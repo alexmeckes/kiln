@@ -503,7 +503,7 @@ fn logical_size(width: u32, height: u32, scale: f64) -> Result<[u32; 2]> {
 }
 
 pub(super) fn run(
-    package: VerifiedPackage,
+    mut package: VerifiedPackage,
     mut runtime: PlayerRuntime,
     mut options: Options,
 ) -> Result<()> {
@@ -520,6 +520,9 @@ pub(super) fn run(
                     "Live scene hot-reload requires a single scene package (not World or Co-op)"
                         .into(),
                 );
+            }
+            if let Some(assets_dir) = &config.hot_reload_assets {
+                package.set_hot_reload_assets(assets_dir.clone())?;
             }
             Some(SceneHotReloader::new(config)?)
         }

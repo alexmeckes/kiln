@@ -98,6 +98,37 @@ impl PageLoader {
             )
         {
             for id in ids {
+                if !self.assets.contains_key(id) && self.package.hot_reload_assets().is_some() {
+                    if self.assets.len() >= 4096 {
+                        return Err("Native asset index exceeds 4096 entries".into());
+                    }
+                    let (bytes, rel_path, ext) = self.package.read_hot_reload_asset(id)?;
+                    let detected = match ext.as_str() {
+                        "tile" => "tile_chunk",
+                        "terrain" => "terrain_page",
+                        "" => {
+                            if engine_features::parse_tile_chunk_page(&bytes).is_ok() {
+                                "tile_chunk"
+                            } else if engine_features::terrain::stream::parse_terrain_page(&bytes)
+                                .is_ok()
+                            {
+                                "terrain_page"
+                            } else {
+                                return Err(format!("Unsupported hot-reload page asset: {id}"));
+                            }
+                        }
+                        _ => return Err("Page kind or byte bound differs from selection".into()),
+                    };
+                    self.assets.insert(
+                        id.clone(),
+                        Asset {
+                            asset_id: id.clone(),
+                            kind: detected.to_owned(),
+                            path: rel_path,
+                            bytes: bytes.len() as u64,
+                        },
+                    );
+                }
                 let asset = self
                     .assets
                     .get(id)

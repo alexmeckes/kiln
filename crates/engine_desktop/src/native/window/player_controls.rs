@@ -207,14 +207,20 @@ impl Player {
         if self.pending.is_some() {
             return Ok(());
         }
-        let candidate =
-            match scene_result.and_then(|scene| self.runtime.hot_reload_candidate(scene)) {
-                Ok(candidate) => candidate,
-                Err(error) => {
-                    self.record_hot_reload_failure(&error);
-                    return Ok(());
-                }
-            };
+        let candidate = match scene_result.and_then(|mut scene| {
+            engine_features::rig::hydrate_scene_rig_clips(&mut scene, |id| {
+                self.resources
+                    .read_payload(&format!("assets/{id}.rig"))
+                    .map(|bytes| bytes.to_vec())
+            })?;
+            self.runtime.hot_reload_candidate(scene)
+        }) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.record_hot_reload_failure(&error);
+                return Ok(());
+            }
+        };
         if let Err(error) = self
             .resources
             .own_engine("candidate", candidate.engine(), &self.renderer)

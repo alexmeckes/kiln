@@ -9,6 +9,25 @@ use std::{
 
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_HOT_RELOAD_ASSET_BYTES: u64 = 32 * 1024 * 1024;
+
+const HOT_RELOAD_ASSET_EXTENSIONS: [&str; 15] = [
+    "glb",
+    "png",
+    "jpg",
+    "jpeg",
+    "wav",
+    "flac",
+    "mp3",
+    "aac",
+    "opus",
+    "audio",
+    "material",
+    "tile",
+    "terrain",
+    "instances",
+    "rig",
+];
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -410,11 +429,86 @@ pub(crate) fn read_regular(path: &Path, maximum: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(crate) fn validate_hot_reload_assets_dir(dir: &Path) -> Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Err("Hot-reload assets directory path cannot be empty".into());
+    }
+    let metadata = fs::symlink_metadata(dir).map_err(|error| {
+        format!(
+            "Hot-reload assets directory '{}' is not accessible: {error}",
+            dir.display()
+        )
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!(
+            "Hot-reload assets directory '{}' must not be a symlink",
+            dir.display()
+        ));
+    }
+    if !metadata.is_dir() {
+        return Err(format!(
+            "Hot-reload assets directory '{}' must be an ordinary directory",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+fn read_hot_reload_regular_file(path: &Path, maximum: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let sym_meta = fs::symlink_metadata(path).map_err(|error| {
+        format!(
+            "Hot-reload asset '{}' is not accessible: {error}",
+            path.display()
+        )
+    })?;
+    if sym_meta.file_type().is_symlink() {
+        return Err(format!(
+            "Hot-reload asset symlink is forbidden: {}",
+            path.display()
+        ));
+    }
+    if !sym_meta.is_file() {
+        return Err(format!(
+            "Hot-reload asset '{}' must be an ordinary file",
+            path.display()
+        ));
+    }
+    if sym_meta.len() > maximum {
+        return Err(format!(
+            "Hot-reload asset '{}' exceeds {maximum} byte limit",
+            path.display()
+        ));
+    }
+    let file = fs::File::open(path).map_err(|error| {
+        format!(
+            "Failed to open hot-reload asset '{}': {error}",
+            path.display()
+        )
+    })?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > maximum {
+        return Err(format!(
+            "Invalid or oversized hot-reload asset: {}",
+            path.display()
+        ));
+    }
+    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(maximum as usize));
+    file.take(maximum + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > maximum {
+        return Err("Hot-reload asset grew past byte limit".into());
+    }
+    Ok(bytes)
+}
+
 #[derive(Clone)]
 pub struct VerifiedPackage {
     pub config: DesktopConfig,
     pub(crate) files: BTreeMap<String, Arc<[u8]>>,
     asset_root: Option<std::path::PathBuf>,
+    hot_reload_assets: Option<std::path::PathBuf>,
 }
 
 pub fn verify_package(config_path: &Path, player_root: &Path) -> Result<VerifiedPackage> {
@@ -427,25 +521,128 @@ pub fn verify_native_package(config_path: &Path, player_root: &Path) -> Result<V
     verify_package_storage(config_path, player_root, true)
 }
 impl VerifiedPackage {
+    /// Configure an opt-in dev fallback directory for newly created content-addressed
+    /// assets (`<sha256>` or `<sha256>.<ext>`) during live hot-reload.
+    pub fn set_hot_reload_assets(&mut self, dir: std::path::PathBuf) -> Result<()> {
+        validate_hot_reload_assets_dir(&dir)?;
+        let canonical = fs::canonicalize(&dir).map_err(|error| {
+            format!(
+                "Hot-reload assets directory '{}' could not be resolved: {error}",
+                dir.display()
+            )
+        })?;
+        validate_hot_reload_assets_dir(&canonical)?;
+        self.hot_reload_assets = Some(canonical);
+        Ok(())
+    }
+
+    pub fn hot_reload_assets(&self) -> Option<&Path> {
+        self.hot_reload_assets.as_deref()
+    }
+
+    /// Resolve a content-addressed SHA-256 asset from the configured hot-reload
+    /// assets directory, checking `<dir>/<id>` and `<dir>/<id>.<ext>` while
+    /// strictly rejecting symlinks, path traversal, oversized files, and digest
+    /// mismatches. Returns `(bytes, "assets/<filename>", extension)`.
+    pub fn read_hot_reload_asset(&self, id: &str) -> Result<(Arc<[u8]>, String, String)> {
+        if !is_hash(id) {
+            return Err(format!(
+                "Invalid hot-reload asset ID '{id}': expected 64 lowercase hexadecimal characters"
+            ));
+        }
+        let dir = self
+            .hot_reload_assets
+            .as_deref()
+            .ok_or("Hot-reload assets directory is not configured")?;
+        validate_hot_reload_assets_dir(dir)?;
+        let mut filename = String::with_capacity(id.len() + 12);
+        for ext in std::iter::once("").chain(HOT_RELOAD_ASSET_EXTENSIONS) {
+            filename.clear();
+            filename.push_str(id);
+            if !ext.is_empty() {
+                filename.push('.');
+                filename.push_str(ext);
+            }
+            let candidate = dir.join(&filename);
+            match fs::symlink_metadata(&candidate) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(format!(
+                        "Hot-reload asset '{}' is not accessible: {error}",
+                        candidate.display()
+                    ));
+                }
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(format!(
+                            "Hot-reload asset symlink is forbidden: {}",
+                            candidate.display()
+                        ));
+                    }
+                    if !meta.is_file() {
+                        return Err(format!(
+                            "Hot-reload asset '{}' must be an ordinary file",
+                            candidate.display()
+                        ));
+                    }
+                    let bytes =
+                        read_hot_reload_regular_file(&candidate, MAX_HOT_RELOAD_ASSET_BYTES)?;
+                    let actual = digest(&bytes);
+                    if actual != id {
+                        return Err(format!(
+                            "Hot-reload asset digest mismatch for {id}: found {actual}"
+                        ));
+                    }
+                    return Ok((
+                        Arc::from(bytes),
+                        format!("assets/{filename}"),
+                        ext.to_owned(),
+                    ));
+                }
+            }
+        }
+        Err(format!(
+            "Resource missing from package and hot-reload assets: {id}"
+        ))
+    }
+
     pub fn read_payload(&self, path: &str) -> Result<Arc<[u8]>> {
         if let Some(bytes) = self.files.get(path) {
             return Ok(bytes.clone());
         }
-        let payload = self
-            .config
-            .payloads
-            .iter()
-            .find(|p| p.path == path)
-            .ok_or("Unknown package payload")?;
-        let root = self
-            .asset_root
-            .as_ref()
-            .ok_or("Missing package asset source")?;
-        let bytes = read_regular(&root.join(path), payload.bytes)?;
-        if bytes.len() as u64 != payload.bytes || digest(&bytes) != payload.sha256 {
-            return Err(format!("Packaged asset changed: {path}"));
+        if let Some(payload) = self.config.payloads.iter().find(|p| p.path == path) {
+            let root = self
+                .asset_root
+                .as_ref()
+                .ok_or("Missing package asset source")?;
+            let bytes = read_regular(&root.join(path), payload.bytes)?;
+            if bytes.len() as u64 != payload.bytes || digest(&bytes) != payload.sha256 {
+                return Err(format!("Packaged asset changed: {path}"));
+            }
+            return Ok(Arc::from(bytes));
         }
-        Ok(Arc::from(bytes))
+        if let Some(dir) = self.hot_reload_assets.as_deref()
+            && let Some(asset) = path.strip_prefix("assets/")
+        {
+            if !allowed_payload(path) {
+                return Err(format!("Invalid hot-reload asset path: {path}"));
+            }
+            validate_hot_reload_assets_dir(dir)?;
+            let (id, ext) = asset.split_once('.').unwrap_or((asset, ""));
+            let candidate = dir.join(asset);
+            let bytes = match fs::symlink_metadata(&candidate) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound && !ext.is_empty() => {
+                    let bare = dir.join(id);
+                    read_hot_reload_regular_file(&bare, MAX_HOT_RELOAD_ASSET_BYTES)?
+                }
+                _ => read_hot_reload_regular_file(&candidate, MAX_HOT_RELOAD_ASSET_BYTES)?,
+            };
+            if digest(&bytes) != id {
+                return Err(format!("Hot-reload asset digest mismatch: {path}"));
+            }
+            return Ok(Arc::from(bytes));
+        }
+        Err("Unknown package payload".into())
     }
 }
 fn verify_package_storage(
@@ -478,6 +675,7 @@ fn verify_package_storage(
         } else {
             None
         },
+        hot_reload_assets: None,
     })
 }
 
@@ -710,6 +908,120 @@ mod tests {
         assert!(verify_package(&root.join("desktop.json"), &player).is_err());
         symlink(&player, root.join("linked-player")).unwrap();
         assert!(verify_package(&root.join("desktop.json"), &root.join("linked-player")).is_err());
+    }
+
+    #[test]
+    fn hot_reload_assets_loads_new_digest_verified_files_and_rejects_corrupt_or_traversal() {
+        let (_temp, root, mut package) = test_package();
+        let live_assets = root.join("live-assets");
+        fs::create_dir(&live_assets).unwrap();
+
+        // Missing or non-directory paths rejected by set_hot_reload_assets.
+        assert!(package.set_hot_reload_assets(root.join("absent")).is_err());
+        let not_a_dir = root.join("file.txt");
+        fs::write(&not_a_dir, b"nope").unwrap();
+        assert!(package.set_hot_reload_assets(not_a_dir).is_err());
+
+        // Configure valid hot-reload assets directory after startup.
+        package.set_hot_reload_assets(live_assets.clone()).unwrap();
+        assert_eq!(package.hot_reload_assets(), Some(live_assets.as_path()));
+
+        // Brand-new asset with extension written AFTER startup is loaded and digest-verified.
+        let png_bytes = b"\x89PNG\r\n\x1a\nfreshly-generated-sprite";
+        let png_id = digest(png_bytes);
+        fs::write(live_assets.join(format!("{png_id}.png")), png_bytes).unwrap();
+        let (loaded, rel_path, ext) = package.read_hot_reload_asset(&png_id).unwrap();
+        assert_eq!(&*loaded, png_bytes);
+        assert_eq!(rel_path, format!("assets/{png_id}.png"));
+        assert_eq!(ext, "png");
+        assert_eq!(&*package.read_payload(&rel_path).unwrap(), png_bytes);
+
+        // Brand-new extensionless `<sha256>` asset written AFTER startup also resolves.
+        let bare_bytes = b"glTFfreshly-generated-bare-mesh";
+        let bare_id = digest(bare_bytes);
+        fs::write(live_assets.join(&bare_id), bare_bytes).unwrap();
+        let (loaded_bare, bare_rel, bare_ext) = package.read_hot_reload_asset(&bare_id).unwrap();
+        assert_eq!(&*loaded_bare, bare_bytes);
+        assert_eq!(bare_rel, format!("assets/{bare_id}"));
+        assert_eq!(bare_ext, "");
+        assert_eq!(&*package.read_payload(&bare_rel).unwrap(), bare_bytes);
+
+        // Corrupt-digest file is strictly rejected.
+        let corrupt_id = "c".repeat(64);
+        fs::write(
+            live_assets.join(format!("{corrupt_id}.png")),
+            b"tampered bytes",
+        )
+        .unwrap();
+        assert!(
+            package
+                .read_hot_reload_asset(&corrupt_id)
+                .unwrap_err()
+                .contains("digest mismatch")
+        );
+        assert!(
+            package
+                .read_payload(&format!("assets/{corrupt_id}.png"))
+                .unwrap_err()
+                .contains("digest mismatch")
+        );
+
+        // Path-traversal and malformed IDs are strictly rejected.
+        fs::write(root.join("secret"), b"top-secret").unwrap();
+        for bad_id in [
+            "../secret",
+            "../../etc/passwd",
+            &"A".repeat(64),
+            "short",
+            &format!("{}g", "a".repeat(63)),
+        ] {
+            assert!(package.read_hot_reload_asset(bad_id).is_err(), "{bad_id}");
+            assert!(
+                package.read_payload(&format!("assets/{bad_id}")).is_err(),
+                "{bad_id}"
+            );
+        }
+        assert!(package.read_payload("../secret").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hot_reload_assets_rejects_symlink_directory_and_symlink_files() {
+        use std::os::unix::fs::symlink;
+        let (_temp, root, mut package) = test_package();
+        let real_assets = root.join("real-assets");
+        fs::create_dir(&real_assets).unwrap();
+        let linked_dir = root.join("linked-assets");
+        symlink(&real_assets, &linked_dir).unwrap();
+
+        // Symlink directory rejected at configuration time.
+        assert!(
+            package
+                .set_hot_reload_assets(linked_dir)
+                .unwrap_err()
+                .contains("symlink")
+        );
+
+        package.set_hot_reload_assets(real_assets.clone()).unwrap();
+
+        // Symlink asset file inside hot-reload directory is strictly rejected even with valid SHA-256.
+        let target_bytes = b"outside-asset-bytes";
+        let target_id = digest(target_bytes);
+        let outside = root.join("outside.png");
+        fs::write(&outside, target_bytes).unwrap();
+        symlink(&outside, real_assets.join(format!("{target_id}.png"))).unwrap();
+        assert!(
+            package
+                .read_hot_reload_asset(&target_id)
+                .unwrap_err()
+                .contains("symlink")
+        );
+        assert!(
+            package
+                .read_payload(&format!("assets/{target_id}.png"))
+                .unwrap_err()
+                .contains("symlink")
+        );
     }
 }
 #[test]

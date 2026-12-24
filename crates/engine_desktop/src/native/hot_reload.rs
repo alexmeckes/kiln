@@ -27,6 +27,7 @@ pub const MAX_HOT_RELOAD_ERROR_CHARS: usize = 160;
 pub struct HotReloadConfig {
     pub scene_path: PathBuf,
     pub poll_interval_ms: u64,
+    pub hot_reload_assets: Option<PathBuf>,
 }
 
 impl HotReloadConfig {
@@ -35,9 +36,18 @@ impl HotReloadConfig {
     }
 
     pub fn with_poll_interval_ms(scene_path: PathBuf, poll_interval_ms: u64) -> Result<Self> {
+        Self::with_options(scene_path, poll_interval_ms, None)
+    }
+
+    pub fn with_options(
+        scene_path: PathBuf,
+        poll_interval_ms: u64,
+        hot_reload_assets: Option<PathBuf>,
+    ) -> Result<Self> {
         let config = Self {
             scene_path,
             poll_interval_ms,
+            hot_reload_assets,
         };
         config.validate()?;
         Ok(config)
@@ -68,6 +78,9 @@ impl HotReloadConfig {
             return Err(format!(
                 "Hot-reload scene exceeds {MAX_HOT_RELOAD_SCENE_BYTES} byte limit"
             ));
+        }
+        if let Some(assets_dir) = &self.hot_reload_assets {
+            crate::package::validate_hot_reload_assets_dir(assets_dir)?;
         }
         Ok(())
     }
@@ -381,6 +394,55 @@ mod tests {
         let big_path = temp.path().join("big.json");
         fs::write(&big_path, vec![b' '; MAX_HOT_RELOAD_SCENE_BYTES + 1]).unwrap();
         assert!(HotReloadConfig::new(big_path).is_err());
+
+        // Optional hot-reload assets directory validated as existing ordinary non-symlink dir
+        let assets_dir = temp.path().join("assets");
+        fs::create_dir(&assets_dir).unwrap();
+        let with_assets = HotReloadConfig::with_options(
+            temp.path().join("scene.json"),
+            100,
+            Some(assets_dir.clone()),
+        )
+        .unwrap();
+        assert_eq!(with_assets.poll_interval_ms, 100);
+        assert_eq!(
+            with_assets.hot_reload_assets.as_deref(),
+            Some(assets_dir.as_path())
+        );
+
+        assert!(
+            HotReloadConfig::with_options(
+                temp.path().join("scene.json"),
+                100,
+                Some(PathBuf::new()),
+            )
+            .is_err()
+        );
+        assert!(
+            HotReloadConfig::with_options(
+                temp.path().join("scene.json"),
+                100,
+                Some(temp.path().join("missing-assets")),
+            )
+            .is_err()
+        );
+        assert!(
+            HotReloadConfig::with_options(
+                temp.path().join("scene.json"),
+                100,
+                Some(temp.path().join("scene.json")),
+            )
+            .is_err()
+        );
+        #[cfg(unix)]
+        {
+            let linked = temp.path().join("linked-assets");
+            std::os::unix::fs::symlink(&assets_dir, &linked).unwrap();
+            assert!(
+                HotReloadConfig::with_options(temp.path().join("scene.json"), 100, Some(linked),)
+                    .is_err()
+            );
+        }
     }
 
     #[test]

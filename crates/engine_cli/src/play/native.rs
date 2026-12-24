@@ -263,6 +263,46 @@ pub(super) fn resolve_hot_reload_scene(
     project.scene_path(scene)
 }
 
+pub(super) fn resolve_hot_reload_assets(project: &Project) -> Result<Option<PathBuf>, CliError> {
+    let assets_dir = project.root().join("assets");
+    match fs::symlink_metadata(&assets_dir) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Ok(Some(
+            crate::project::confined_path(project.root(), "assets", false)?,
+        )),
+        Ok(_) => Err(CliError::new(
+            "invalid_play_options",
+            "Hot-reload assets path must be an ordinary non-symlink directory",
+            json!({"path": assets_dir}),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if toolchain::has_manifest(project.root()) {
+                fs::create_dir(&assets_dir).map_err(|e| CliError::io(&assets_dir, e))?;
+                Ok(Some(crate::project::confined_path(
+                    project.root(),
+                    "assets",
+                    false,
+                )?))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(error) => Err(CliError::io(&assets_dir, error)),
+    }
+}
+
+pub(super) fn append_hot_reload_args(
+    command: &mut Command,
+    scene: Option<&Path>,
+    assets: Option<&Path>,
+) {
+    if let Some(path) = scene {
+        command.arg("--hot-reload").arg(path);
+        if let Some(assets_dir) = assets {
+            command.arg("--hot-reload-assets").arg(assets_dir);
+        }
+    }
+}
+
 pub(super) fn append_performance_args(command: &mut Command, options: &PlayOptions) {
     command
         .arg("--present-mode")
@@ -316,6 +356,11 @@ pub(super) fn run(
     let project = Project::open(root)?;
     let hot_reload_scene = if options.hot_reload {
         Some(resolve_hot_reload_scene(&project, scene)?)
+    } else {
+        None
+    };
+    let hot_reload_assets = if options.hot_reload {
+        resolve_hot_reload_assets(&project)?
     } else {
         None
     };
@@ -399,9 +444,11 @@ pub(super) fn run(
     if let Some(spec) = udp_coop {
         command.args(spec.player_args());
     }
-    if let Some(path) = &hot_reload_scene {
-        command.arg("--hot-reload").arg(path);
-    }
+    append_hot_reload_args(
+        &mut command,
+        hot_reload_scene.as_deref(),
+        hot_reload_assets.as_deref(),
+    );
     append_performance_args(&mut command, options);
     let mut child = cache.spawn(&mut command)?;
     let mut started = json!({"event":"play_started","target":"native","pid":child.id(),"project":root,"scene":scene,"app_id":app_id,"present_mode":options.present_mode.unwrap_or_default().as_str(),"fps_overlay":options.fps_overlay,"build":build,"launch_path":package["launch_path"],"studio_included":false,"hint":"Close the game window to finish. F5 saves; F9 loads paused; Escape pauses/resumes."});
@@ -413,6 +460,9 @@ pub(super) fn run(
     }
     if let Some(path) = &hot_reload_scene {
         started["hot_reload"] = json!(path);
+    }
+    if let Some(path) = &hot_reload_assets {
+        started["hot_reload_assets"] = json!(path);
     }
     eprintln!("{started}");
     let status = match child.wait() {
@@ -439,6 +489,9 @@ pub(super) fn run(
     }
     if let Some(path) = &hot_reload_scene {
         receipt["hot_reload"] = json!(path);
+    }
+    if let Some(path) = &hot_reload_assets {
+        receipt["hot_reload_assets"] = json!(path);
     }
     Ok(receipt)
 }

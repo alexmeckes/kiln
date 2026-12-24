@@ -81,29 +81,90 @@ enum PreparedAssetEntry {
     },
 }
 
-fn prepare_asset_entry(package: &VerifiedPackage, asset: &Asset) -> Result<PreparedAssetEntry> {
+fn prepare_asset_entry_bytes(asset: &Asset, bytes: &[u8]) -> Result<PreparedAssetEntry> {
     if asset.kind == "audio" {
-        let bytes = package.read_payload(&asset.path)?;
-        crate::capabilities::audio_bytes(&bytes)?;
-        let clip = NativeAudioAssets::prepare_metadata_clip(&asset.asset_id, &bytes)?;
+        crate::capabilities::audio_bytes(bytes)?;
+        let clip = NativeAudioAssets::prepare_metadata_clip(&asset.asset_id, bytes)?;
         let reserved = if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
             bytes.len() as u64
         } else {
-            engine_assets::audio::inspect_audio(&bytes)
+            engine_assets::audio::inspect_audio(bytes)
                 .map_err(|error| error.message)?
                 .decoded_bytes
         };
         return Ok(PreparedAssetEntry::Audio { clip, reserved });
     }
     if asset.kind == "material_program" {
-        let bytes = package.read_payload(&asset.path)?;
-        let program =
-            engine_assets::MaterialProgram::parse(&bytes).map_err(|e| format!("{e:?}"))?;
+        let program = engine_assets::MaterialProgram::parse(bytes).map_err(|e| format!("{e:?}"))?;
         return Ok(PreparedAssetEntry::MaterialProgram {
             dependencies: program.texture_dependencies().into_iter().collect(),
         });
     }
     Ok(PreparedAssetEntry::Plain)
+}
+
+fn prepare_asset_entry(package: &VerifiedPackage, asset: &Asset) -> Result<PreparedAssetEntry> {
+    if asset.kind == "audio" || asset.kind == "material_program" {
+        let bytes = package.read_payload(&asset.path)?;
+        return prepare_asset_entry_bytes(asset, &bytes);
+    }
+    Ok(PreparedAssetEntry::Plain)
+}
+
+fn hot_reload_asset_kind(ext: &str, bytes: &[u8], id: &str) -> Result<&'static str> {
+    if !ext.is_empty() {
+        return match ext {
+            "glb" => Ok("mesh"),
+            "png" | "jpg" | "jpeg" => Ok("texture"),
+            "wav" | "flac" | "mp3" | "aac" | "opus" | "audio" => Ok("audio"),
+            "material" => Ok("material_program"),
+            "tile" => Ok("tile_chunk"),
+            "terrain" => Ok("terrain_page"),
+            "instances" => Ok("instance_table"),
+            "rig" => Ok("rig_clips"),
+            _ => Err(format!(
+                "Unsupported hot-reload asset extension '.{ext}' for {id}"
+            )),
+        };
+    }
+    if bytes.starts_with(b"glTF") {
+        return Ok("mesh");
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.starts_with(&[0xff, 0xd8]) {
+        return Ok("texture");
+    }
+    if bytes.starts_with(b"EINS") {
+        return Ok("instance_table");
+    }
+    if bytes.starts_with(b"RIFF")
+        || bytes.starts_with(b"fLaC")
+        || engine_assets::audio::is_compressed_audio(bytes)
+    {
+        return Ok("audio");
+    }
+    if bytes
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+        == Some(b'{')
+    {
+        #[derive(Deserialize)]
+        struct FormatProbe<'a> {
+            #[serde(default, borrow)]
+            format: Option<std::borrow::Cow<'a, str>>,
+        }
+        let format = serde_json::from_slice::<FormatProbe<'_>>(bytes)
+            .ok()
+            .and_then(|probe| probe.format);
+        return match format.as_deref() {
+            Some("engine-audio-stream") => Ok("audio"),
+            Some("engine-tile-chunk") => Ok("tile_chunk"),
+            Some("engine-terrain-page") => Ok("terrain_page"),
+            Some("engine-rig-clips") => Ok("rig_clips"),
+            _ => Ok("material_program"),
+        };
+    }
+    Err(format!("Unrecognized hot-reload asset format for {id}"))
 }
 
 /// Concurrent decode worker budget: multi-core desktop uses up to 8 workers
@@ -266,7 +327,62 @@ impl Resources {
             decoded,
         })
     }
+    #[cfg(feature = "native")]
+    pub fn read_payload(&self, path: &str) -> Result<Arc<[u8]>> {
+        self.package.read_payload(path)
+    }
+
+    fn admit_hot_reload_asset(&mut self, id: &str) -> Result<()> {
+        if self.assets.contains_key(id) {
+            return Ok(());
+        }
+        if self.assets.len() >= 4096 {
+            return Err("Native asset index exceeds 4096 entries".into());
+        }
+        let (bytes, rel_path, ext) = self.package.read_hot_reload_asset(id)?;
+        let kind = hot_reload_asset_kind(&ext, &bytes, id)?;
+        if !matches!(
+            kind,
+            "mesh" | "texture" | "audio" | "material_program" | "instance_table"
+        ) {
+            return Err(format!(
+                "Unsupported hot-reload resource kind '{kind}' for {id}"
+            ));
+        }
+        let asset = Asset {
+            asset_id: id.to_owned(),
+            kind: kind.to_owned(),
+            path: rel_path,
+            bytes: bytes.len() as u64,
+        };
+        match prepare_asset_entry_bytes(&asset, &bytes)? {
+            PreparedAssetEntry::Audio { clip, reserved } => {
+                self.audio_metadata
+                    .insert_prepared_metadata(&asset.asset_id, clip)?;
+                self.audio_reservations
+                    .insert(asset.asset_id.clone(), reserved);
+            }
+            PreparedAssetEntry::MaterialProgram { dependencies } => {
+                self.dependencies
+                    .insert(asset.asset_id.clone(), dependencies);
+            }
+            PreparedAssetEntry::Plain => {}
+        }
+        self.assets.insert(asset.asset_id.clone(), asset);
+        Ok(())
+    }
+
     pub fn own_ids(&mut self, owner: &str, mut ids: BTreeSet<String>, priority: u8) -> Result<()> {
+        if self.package.hot_reload_assets().is_some() {
+            let missing: Vec<String> = ids
+                .iter()
+                .filter(|id| !self.assets.contains_key(id.as_str()))
+                .cloned()
+                .collect();
+            for id in missing {
+                self.admit_hot_reload_asset(&id)?;
+            }
+        }
         self.drop_unavailable(&mut ids);
         if !self.dependencies.is_empty() {
             let mut extra = Vec::new();
@@ -276,6 +392,13 @@ impl Resources {
                 }
             }
             if !extra.is_empty() {
+                if self.package.hot_reload_assets().is_some() {
+                    for id in &extra {
+                        if !self.assets.contains_key(id.as_str()) {
+                            self.admit_hot_reload_asset(id)?;
+                        }
+                    }
+                }
                 ids.extend(extra);
                 self.drop_unavailable(&mut ids);
             }
@@ -1353,5 +1476,94 @@ mod desktop_resource_tests {
         bad_entries[3] = ("audio", corrupt.as_slice());
         let bad_pkg = desktop_package(&root.join("bad"), &bad_entries);
         assert!(Resources::new(bad_pkg).is_err());
+    }
+
+    #[test]
+    fn hot_reload_assets_admit_new_post_startup_assets_and_reject_corrupt_symlink_or_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // Start with an empty initial package (placeholder-only startup).
+        let mut pkg = desktop_package(&root.join("pkg"), &[]);
+        let live_assets = root.join("live_assets");
+        std::fs::create_dir(&live_assets).unwrap();
+        pkg.set_hot_reload_assets(live_assets.clone()).unwrap();
+
+        let mut resources = Resources::new(pkg).unwrap();
+        assert!(resources.assets.is_empty());
+
+        // Write a brand-new WAV audio clip into live_assets AFTER startup.
+        let wav_bytes = synth_wav(420);
+        let wav_id = format!("{:x}", Sha256::digest(&wav_bytes));
+        std::fs::write(live_assets.join(format!("{wav_id}.wav")), &wav_bytes).unwrap();
+
+        // Also write a brand-new extensionless WAV asset to prove bare `<sha256>` works.
+        let bare_wav = synth_wav(777);
+        let bare_id = format!("{:x}", Sha256::digest(&bare_wav));
+        std::fs::write(live_assets.join(&bare_id), &bare_wav).unwrap();
+
+        resources
+            .own_ids(
+                "candidate",
+                BTreeSet::from([wav_id.clone(), bare_id.clone()]),
+                0,
+            )
+            .unwrap();
+        assert_eq!(resources.assets[&wav_id].kind, "audio");
+        assert_eq!(resources.assets[&bare_id].kind, "audio");
+        assert!(resources.audio_reservations.contains_key(&wav_id));
+        assert!(resources.audio_reservations.contains_key(&bare_id));
+        assert_eq!(
+            &*resources
+                .read_payload(&format!("assets/{wav_id}.wav"))
+                .unwrap(),
+            wav_bytes.as_slice()
+        );
+        assert_eq!(
+            &*resources
+                .read_payload(&format!("assets/{bare_id}"))
+                .unwrap(),
+            bare_wav.as_slice()
+        );
+
+        // Corrupt digest file is strictly rejected and never enters self.assets.
+        let corrupt_id = "d".repeat(64);
+        std::fs::write(
+            live_assets.join(format!("{corrupt_id}.wav")),
+            b"corrupt audio payload",
+        )
+        .unwrap();
+        assert!(
+            resources
+                .own_ids("candidate", BTreeSet::from([corrupt_id.clone()]), 0)
+                .unwrap_err()
+                .contains("digest mismatch")
+        );
+        assert!(!resources.assets.contains_key(&corrupt_id));
+
+        // Path traversal ID is strictly rejected.
+        std::fs::write(root.join("secret"), b"secret").unwrap();
+        assert!(
+            resources
+                .own_ids("candidate", BTreeSet::from(["../secret".to_owned()]), 0)
+                .is_err()
+        );
+
+        // Symlink asset inside live_assets is strictly rejected.
+        #[cfg(unix)]
+        {
+            let linked_wav = synth_wav(999);
+            let linked_id = format!("{:x}", Sha256::digest(&linked_wav));
+            let outside = root.join("outside.wav");
+            std::fs::write(&outside, &linked_wav).unwrap();
+            std::os::unix::fs::symlink(&outside, live_assets.join(format!("{linked_id}.wav")))
+                .unwrap();
+            assert!(
+                resources
+                    .own_ids("candidate", BTreeSet::from([linked_id.clone()]), 0)
+                    .unwrap_err()
+                    .contains("symlink")
+            );
+            assert!(!resources.assets.contains_key(&linked_id));
+        }
     }
 }

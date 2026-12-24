@@ -384,6 +384,81 @@ fn hot_reload_parses_resolves_scene_and_rejects_web_or_coop_combinations() {
 }
 
 #[test]
+fn hot_reload_assets_resolution_and_cli_forwarding_rejects_symlinks_and_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+
+    // Scene-only directory without assets/ returns None without creating assets/.
+    let scene_only = root.join("scene_only");
+    fs::create_dir(&scene_only).unwrap();
+    let project = Project::open(&scene_only).unwrap();
+    assert_eq!(native::resolve_hot_reload_assets(&project).unwrap(), None);
+    assert!(!scene_only.join("assets").exists());
+
+    // Existing ordinary assets/ directory is resolved and forwarded to engine-native.
+    fs::create_dir(scene_only.join("assets")).unwrap();
+    let resolved_assets = native::resolve_hot_reload_assets(&project)
+        .unwrap()
+        .expect("assets dir resolved");
+    assert_eq!(resolved_assets, scene_only.join("assets"));
+
+    let scene_file = scene_only.join("main.scene.json");
+    let mut cmd = Command::new("engine-native");
+    native::append_hot_reload_args(&mut cmd, Some(&scene_file), Some(&resolved_assets));
+    let forwarded: Vec<&str> = cmd
+        .get_args()
+        .map(|arg| arg.to_str().expect("utf-8 arg"))
+        .collect();
+    assert_eq!(
+        forwarded,
+        vec![
+            "--hot-reload",
+            scene_file.to_str().unwrap(),
+            "--hot-reload-assets",
+            resolved_assets.to_str().unwrap(),
+        ]
+    );
+
+    // Manifest project creates assets/ automatically when absent so first generated asset hot-swaps.
+    let manifest_proj = root.join("manifest_proj");
+    fs::create_dir(&manifest_proj).unwrap();
+    fs::write(manifest_proj.join("engine.toml"), b"name = \"demo\"\n").unwrap();
+    let project = Project::open(&manifest_proj).unwrap();
+    let created = native::resolve_hot_reload_assets(&project)
+        .unwrap()
+        .expect("manifest project creates assets/");
+    assert_eq!(created, manifest_proj.join("assets"));
+    assert!(created.is_dir());
+
+    // Regular file at assets is rejected.
+    let bad_file = root.join("bad_file");
+    fs::create_dir(&bad_file).unwrap();
+    fs::write(bad_file.join("assets"), b"not a dir").unwrap();
+    let project = Project::open(&bad_file).unwrap();
+    assert_eq!(
+        native::resolve_hot_reload_assets(&project)
+            .unwrap_err()
+            .code,
+        "invalid_play_options"
+    );
+
+    // Symlink at assets is rejected.
+    #[cfg(unix)]
+    {
+        let bad_link = root.join("bad_link");
+        fs::create_dir(&bad_link).unwrap();
+        std::os::unix::fs::symlink(scene_only.join("assets"), bad_link.join("assets")).unwrap();
+        let project = Project::open(&bad_link).unwrap();
+        assert_eq!(
+            native::resolve_hot_reload_assets(&project)
+                .unwrap_err()
+                .code,
+            "invalid_play_options"
+        );
+    }
+}
+
+#[test]
 fn udp_join_and_relay_play_flags_validate_and_reject_invalid_combinations() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let dir = tempfile::tempdir().unwrap();

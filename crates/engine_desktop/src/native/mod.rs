@@ -124,6 +124,8 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
     let mut coop_ticket_file: Option<PathBuf> = None;
     let mut coop_lead: Option<u8> = None;
     let mut hot_reload_path: Option<PathBuf> = None;
+    let mut hot_reload_assets: Option<PathBuf> = None;
+    let mut hot_reload_poll_ms: Option<u64> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--resources" => {
@@ -264,6 +266,31 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
                 let value = args.next().ok_or("Missing --hot-reload scene path")?;
                 hot_reload_path = Some(PathBuf::from(value));
             }
+            "--hot-reload-assets" => {
+                if hot_reload_assets.is_some() {
+                    return Err("Duplicate --hot-reload-assets argument".into());
+                }
+                let value = args
+                    .next()
+                    .ok_or("Missing --hot-reload-assets directory path")?;
+                hot_reload_assets = Some(PathBuf::from(value));
+            }
+            "--hot-reload-poll-ms" => {
+                if hot_reload_poll_ms.is_some() {
+                    return Err("Duplicate --hot-reload-poll-ms argument".into());
+                }
+                let value = args
+                    .next()
+                    .ok_or("Missing --hot-reload-poll-ms value (expected 1..=60000)")?;
+                let poll_ms: u64 = value.parse().map_err(|_| {
+                    format!(
+                        "Invalid --hot-reload-poll-ms '{value}': expected integer {}..={}",
+                        hot_reload::MIN_HOT_RELOAD_POLL_MS,
+                        hot_reload::MAX_HOT_RELOAD_POLL_MS
+                    )
+                })?;
+                hot_reload_poll_ms = Some(poll_ms);
+            }
             _ => return Err(format!("Unknown native player argument: {arg}")),
         }
     }
@@ -345,7 +372,16 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
         if options.offscreen {
             return Err("--hot-reload cannot be combined with --offscreen".into());
         }
-        options.hot_reload = Some(HotReloadConfig::new(scene_path)?);
+        let poll_ms = hot_reload_poll_ms.unwrap_or(hot_reload::DEFAULT_HOT_RELOAD_POLL_MS);
+        options.hot_reload = Some(HotReloadConfig::with_options(
+            scene_path,
+            poll_ms,
+            hot_reload_assets,
+        )?);
+    } else if hot_reload_assets.is_some() {
+        return Err("--hot-reload-assets requires --hot-reload <scene>".into());
+    } else if hot_reload_poll_ms.is_some() {
+        return Err("--hot-reload-poll-ms requires --hot-reload <scene>".into());
     }
     if options.script.is_some() && options.report.is_none() {
         return Err("Script requires --report".into());
@@ -808,10 +844,85 @@ mod tests {
         let hr = opts.hot_reload.as_ref().expect("hot-reload parsed");
         assert_eq!(hr.scene_path, scene_path);
         assert_eq!(hr.poll_interval_ms, hot_reload::DEFAULT_HOT_RELOAD_POLL_MS);
+        assert_eq!(hr.hot_reload_assets, None);
 
-        // Missing value, duplicate flag, missing file
+        // Optional --hot-reload-assets and --hot-reload-poll-ms accepted in any order
+        let assets_dir = temp.path().join("assets");
+        std::fs::create_dir(&assets_dir).unwrap();
+        let assets_arg = assets_dir.to_str().unwrap();
+        let opts_with_assets = parse(&[
+            "--hot-reload-assets",
+            assets_arg,
+            "--hot-reload-poll-ms",
+            "100",
+            "--hot-reload",
+            scene_arg,
+        ])
+        .unwrap();
+        let hr_assets = opts_with_assets.hot_reload.expect("hot-reload parsed");
+        assert_eq!(hr_assets.scene_path, scene_path);
+        assert_eq!(hr_assets.poll_interval_ms, 100);
+        assert_eq!(
+            hr_assets.hot_reload_assets.as_deref(),
+            Some(assets_dir.as_path())
+        );
+
+        // Missing value, duplicate flag, missing file, standalone/invalid assets or poll-ms
         assert!(parse(&["--hot-reload"]).is_err());
         assert!(parse(&["--hot-reload", scene_arg, "--hot-reload", scene_arg]).is_err());
+        assert!(parse(&["--hot-reload-assets", assets_arg]).is_err());
+        assert!(parse(&["--hot-reload-poll-ms", "100"]).is_err());
+        assert!(parse(&["--hot-reload", scene_arg, "--hot-reload-assets"]).is_err());
+        assert!(parse(&["--hot-reload", scene_arg, "--hot-reload-poll-ms"]).is_err());
+        assert!(
+            parse(&[
+                "--hot-reload",
+                scene_arg,
+                "--hot-reload-assets",
+                assets_arg,
+                "--hot-reload-assets",
+                assets_arg,
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--hot-reload",
+                scene_arg,
+                "--hot-reload-poll-ms",
+                "100",
+                "--hot-reload-poll-ms",
+                "200",
+            ])
+            .is_err()
+        );
+        assert!(parse(&["--hot-reload", scene_arg, "--hot-reload-poll-ms", "0"]).is_err());
+        assert!(parse(&["--hot-reload", scene_arg, "--hot-reload-poll-ms", "60001"]).is_err());
+        assert!(parse(&["--hot-reload", scene_arg, "--hot-reload-poll-ms", "fast"]).is_err());
+        assert!(
+            parse(&[
+                "--hot-reload",
+                scene_arg,
+                "--hot-reload-assets",
+                temp.path().join("missing-assets").to_str().unwrap(),
+            ])
+            .is_err()
+        );
+        assert!(parse(&["--hot-reload", scene_arg, "--hot-reload-assets", scene_arg,]).is_err());
+        #[cfg(unix)]
+        {
+            let linked_assets = temp.path().join("linked-assets");
+            std::os::unix::fs::symlink(&assets_dir, &linked_assets).unwrap();
+            assert!(
+                parse(&[
+                    "--hot-reload",
+                    scene_arg,
+                    "--hot-reload-assets",
+                    linked_assets.to_str().unwrap(),
+                ])
+                .is_err()
+            );
+        }
         assert!(
             parse(&[
                 "--hot-reload",
