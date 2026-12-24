@@ -1,11 +1,11 @@
 //! Mode 1 watched-validator declarations, scene validator, and O(dirty) live guards for 3D physics.
 use crate::{
     CHARACTER_BALANCE, CHARACTER_CONTROLLER, CHARACTER_FRAME, CHARACTER_MOTION, CHARACTER_MOTOR,
-    CHARACTER_PLATFORM, COLLIDER, COLLISION_GROUPS, COMPOUND_COLLIDER, CONVEX_COLLIDER,
-    CharacterController, CharacterFrame, Collider, CompoundCollider, ConvexCollider, GROUND_PROBE,
-    MAX_BODIES, NAV_AGENT, NAVIGATION_CARRIERS, NAVIGATION_OBSTACLE, PHYSICS_JOINT, RIGID_BODY,
-    RigidBody, TRIMESH_COLLIDER, TriMeshCollider, VEHICLE, character, geometry,
-    validate_parent_matrix,
+    CHARACTER_PLATFORM, CHARACTER_RIDE, COLLIDER, COLLISION_GROUPS, COMPOUND_COLLIDER,
+    CONVEX_COLLIDER, CharacterController, CharacterFrame, Collider, CompoundCollider,
+    ConvexCollider, GROUND_PROBE, MAX_BODIES, NAV_AGENT, NAVIGATION_CARRIERS, NAVIGATION_OBSTACLE,
+    PHYSICS_JOINT, RIGID_BODY, RigidBody, TRIMESH_COLLIDER, TriMeshCollider, VEHICLE, character,
+    geometry, validate_parent_matrix,
 };
 use engine_core::{EngineBuilder, Terrain, Transform};
 use serde::Deserialize;
@@ -130,6 +130,12 @@ pub(crate) fn register_scene_validator_declarations(
         &[],
         &[(&[CHARACTER_FRAME], &[CHARACTER_FRAME])],
         Some(&[CHARACTER_FRAME]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        CHARACTER_RIDE,
+        &[],
+        &[(&[CHARACTER_RIDE], &[CHARACTER_RIDE])],
+        Some(&[CHARACTER_RIDE]),
     )?;
     registry.declare_builtin_scene_validator_reads(
         "engine.physics.character_motion@1",
@@ -284,6 +290,13 @@ pub(crate) fn register_scene_validator_declarations(
     registry.declare_builtin_scene_validator_watch(
         CHARACTER_FRAME,
         &[CHARACTER_FRAME],
+        &[],
+        false,
+        false,
+    )?;
+    registry.declare_builtin_scene_validator_watch(
+        CHARACTER_RIDE,
+        &[CHARACTER_RIDE],
         &[],
         false,
         false,

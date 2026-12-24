@@ -18,6 +18,8 @@ pub mod character;
 pub mod character_environment;
 #[path = "character_motion.rs"]
 pub mod character_motion;
+#[path = "character_ride.rs"]
+pub mod character_ride;
 #[path = "controller_character.rs"]
 pub mod controller_character;
 #[path = "entity_lifecycle.rs"]

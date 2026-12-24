@@ -1,5 +1,6 @@
 //! Fixed-tick, world-Y-up capsule locomotion using Rapier's swept kinematic controller.
 use super::*;
+use engine_core::deferred_commands::EntityLifetime;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
 use rapier3d::parry::query::ShapeCastOptions;
@@ -177,6 +178,7 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     character_motion::validate_live(world)?;
     character_frame::validate_world(world)?;
     character_push::validate_world(world)?;
+    character_ride::validate_world(world)?;
     let has_controller = world.has_component_type::<CharacterController>();
     let has_motor = world.has_component_type::<CharacterMotor>();
     if !has_controller && !has_motor {
@@ -402,14 +404,49 @@ struct CharacterStepInput {
     motion: Option<character_motion::CharacterMotionRequest>,
     frame: Option<CharacterFrame>,
     push: Option<CharacterPush>,
+    ride: Option<CharacterRide>,
+}
+
+impl CharacterStepInput {
+    fn inherits(&self) -> bool {
+        self.ride.as_ref().is_some_and(|ride| ride.inherit_velocity)
+    }
+
+    /// Platform whose motion this character keeps on this tick.
+    fn carrier(&self) -> Option<&str> {
+        if self.motor.grounded {
+            // Without inherited velocity a jump leaves the platform's frame at once.
+            self.motor
+                .support
+                .as_deref()
+                .filter(|_| !self.motor.jump || self.inherits())
+        } else {
+            self.ride
+                .as_ref()
+                .filter(|ride| ride.inherit_velocity)
+                .and_then(|ride| ride.attachment.as_ref())
+                .map(|attachment| attachment.platform.entity_id.as_str())
+        }
+    }
+}
+
+struct CharacterUpdate {
+    handle: EntityHandle,
+    id: String,
+    motor: CharacterMotor,
+    ride: Option<CharacterRide>,
+    jumped: bool,
+    landed: bool,
 }
 
 #[derive(Default)]
 struct CharacterScratch3d {
     inputs: Vec<CharacterStepInput>,
     platforms: Vec<String>,
+    /// Entity generations parallel to `platforms`, filled only for ride components.
+    platform_generations: Vec<u64>,
     tilting_riders: Vec<TiltingRider>,
-    updates: Vec<(EntityHandle, String, CharacterMotor, bool, bool)>,
+    updates: Vec<CharacterUpdate>,
     push_receipts: Vec<(String, CharacterPushState)>,
     push_collisions: Vec<rapier3d::control::CharacterCollision>,
 }
@@ -418,6 +455,7 @@ impl CharacterScratch3d {
     fn clear_and_cap(&mut self) {
         cap_vec_3d(&mut self.inputs, MAX_CHARACTERS);
         cap_vec_3d(&mut self.platforms, MAX_CHARACTERS);
+        cap_vec_3d(&mut self.platform_generations, MAX_CHARACTERS);
         cap_vec_3d(&mut self.tilting_riders, MAX_CHARACTERS);
         cap_vec_3d(&mut self.updates, MAX_CHARACTERS);
         cap_vec_3d(&mut self.push_receipts, MAX_CHARACTERS);
@@ -431,7 +469,7 @@ std::thread_local! {
 }
 
 #[cfg(test)]
-pub(crate) fn character_scratch_3d_capacities() -> [usize; 6] {
+pub(crate) fn character_scratch_3d_capacities() -> [usize; 7] {
     CHARACTER_SCRATCH_3D.with(|cell| {
         let s = cell.borrow();
         [
@@ -441,6 +479,7 @@ pub(crate) fn character_scratch_3d_capacities() -> [usize; 6] {
             s.push_receipts.capacity(),
             s.push_collisions.capacity(),
             s.tilting_riders.capacity(),
+            s.platform_generations.capacity(),
         ]
     })
 }
@@ -469,6 +508,7 @@ pub(super) fn step(
 
 struct CharacterSweepOutcome {
     motor: CharacterMotor,
+    ride: Option<CharacterRide>,
     destination: Pose,
     jumped: bool,
     landed: bool,
@@ -488,8 +528,12 @@ struct CharacterSweepContext<'a> {
     cache_colliders: &'a ColliderSet,
     end_geometry: Option<&'a (ColliderSet, Bvh)>,
     platforms: &'a [String],
+    platform_generations: &'a [u64],
+    /// Colliders of platforms that move on this tick, sorted; filled only for rides.
+    moving_platforms: &'a [(u32, u32)],
     commanded_platforms: bool,
-    /// Riders sharing a moving tilting platform's frame, sorted by collider.
+    /// Riders sharing a moving tilting platform's frame, including airborne ones
+    /// that inherited its velocity, sorted by collider.
     tilting_riders: &'a [TiltingRider],
     /// Resolved start phases parallel to `tilting_riders`; empty while computing them.
     ride_starts: &'a [CharacterSweepStart],
@@ -523,12 +567,27 @@ fn is_tilting(physics: &PhysicsState, handle: ColliderHandle) -> bool {
         .is_some_and(|policy| policy.tilting)
 }
 
+/// How a character with a ride component moved with a platform on this tick.
+#[derive(Clone, Copy, PartialEq)]
+enum RidePhase {
+    /// No ride component or no platform motion.
+    None,
+    /// Carried by the platform under its feet.
+    Standing,
+    /// Carried by that platform once more while jumping from it.
+    Leaving,
+    /// Airborne with retained platform velocity.
+    Airborne,
+}
+
 /// Everything resolved against tick-start geometry: initial separation, support,
 /// movement intent and swept platform carry. Riders of a tilting platform finish
 /// this phase together before any of them commits an end-of-tick pose.
 #[derive(Clone)]
 struct CharacterSweepStart {
     motor: CharacterMotor,
+    ride: Option<CharacterRide>,
+    phase: RidePhase,
     excluded: Option<ColliderHandle>,
     unpenetrated: Vector,
     /// Pose after initial separation and carry.
@@ -553,6 +612,72 @@ fn platform_end_pose(physics: &PhysicsState, id: &str, dt: f32) -> Pose {
     }
 }
 
+impl CharacterSweepContext<'_> {
+    fn platform_lifetime(&self, id: &str) -> Option<EntityLifetime> {
+        let index = self
+            .platforms
+            .binary_search_by(|p| p.as_str().cmp(id))
+            .ok()?;
+        Some(EntityLifetime {
+            entity_id: id.to_owned(),
+            generation: *self.platform_generations.get(index)?,
+        })
+    }
+
+    /// Velocity over this tick of the platform point that ends at `at`.
+    fn platform_velocity(&self, id: &str, at: Vector) -> Vector {
+        let body = &self.physics.world.bodies[self.physics.links[id].body];
+        let end = platform_end_pose(self.physics, id, self.dt);
+        let from = body
+            .position()
+            .transform_point(end.inverse_transform_point(at));
+        (at - from) / self.dt
+    }
+
+    /// Velocity a ride takes from its support: a platform over this tick, or another
+    /// character as last solved. Loose bodies keep the ordinary character behavior.
+    fn support_velocity(&self, support: ColliderHandle, at: Vector) -> Vector {
+        let Some(id) = self.physics.collider_entity(support) else {
+            return Vector::ZERO;
+        };
+        let link = &self.physics.links[id];
+        if self.platform_lifetime(id).is_some() {
+            self.platform_velocity(id, at)
+        } else if link.character {
+            self.physics.world.bodies[link.body].linvel()
+        } else {
+            Vector::ZERO
+        }
+    }
+
+    /// Vertical platform speed that an arriving ride character is judged against. A
+    /// sinking deck counts only for the character that left it: anyone else is caught.
+    fn platform_climb(
+        &self,
+        input: &CharacterStepInput,
+        support: ColliderHandle,
+        at: Vector,
+    ) -> f32 {
+        if input.motor.grounded || !input.inherits() {
+            return 0.;
+        }
+        let Some(id) = self
+            .physics
+            .collider_entity(support)
+            .filter(|id| self.platform_lifetime(id).is_some())
+        else {
+            return 0.;
+        };
+        let climb = self.platform_velocity(id, at).y;
+        let left = input
+            .ride
+            .as_ref()
+            .and_then(|ride| ride.attachment.as_ref())
+            .is_some_and(|a| a.platform.entity_id == id);
+        if left { climb } else { climb.max(0.) }
+    }
+}
+
 fn start_character_sweep(
     ctx: &CharacterSweepContext<'_>,
     input: &CharacterStepInput,
@@ -572,6 +697,16 @@ fn start_character_sweep(
     let id = input.id.as_str();
     let config = &input.config;
     let mut motor = input.motor.clone();
+    let mut ride = input.ride.clone();
+    let mut phase = RidePhase::None;
+    if let Some(ride) = &mut ride {
+        ride.carry_yaw = 0.;
+        if ride.attachment.as_ref().is_some_and(|a| {
+            ctx.platform_lifetime(&a.platform.entity_id).as_ref() != Some(&a.platform)
+        }) {
+            ride.attachment = None;
+        }
+    }
     let motion = &input.motion;
     let frame = &input.frame;
     let link = physics
@@ -639,10 +774,15 @@ fn start_character_sweep(
     let mut position = Pose::from_translation(unpenetrated.translation) * start;
     let support = support_normal(&queries, shape, &position, config, up, min_slope_cos);
     let supported = support.is_some();
-    let jumped = motor.jump && supported && motor.vertical_velocity <= 0.;
+    // A character arriving from the air meets a platform at their relative speed.
+    let landing = !motor.grounded && input.inherits();
+    let resting = support.is_some_and(|(handle, _)| {
+        motor.vertical_velocity <= ctx.platform_climb(input, handle, position.translation)
+    });
+    let jumped = motor.jump && resting;
     if jumped {
         motor.vertical_velocity = config.jump_speed;
-    } else if supported && motor.vertical_velocity <= 0. {
+    } else if resting {
         // Fresh walkable support cancels gravity. Feeding a downward
         // component into Rapier's slope decomposition every grounded
         // tick can turn a nearly-unit floor normal into a negative
@@ -651,10 +791,17 @@ fn start_character_sweep(
         // resumes gravity on the next tick. Solid sweeps stay active.
         motor.vertical_velocity = 0.;
     } else {
+        if input.motor.grounded
+            && !supported
+            && let Some(ride) = ride.as_ref().filter(|ride| ride.inherit_velocity)
+        {
+            // The support vanished between ticks; its climb was never handed over.
+            motor.vertical_velocity = ride.velocity[1];
+        }
         motor.vertical_velocity =
             (motor.vertical_velocity - config.gravity * dt).max(-config.max_fall_speed);
     }
-    let desired_translation = if let Some(request) = motion {
+    let mut desired_translation = if let Some(request) = motion {
         Vector::new(
             request.displacement[0],
             motor.vertical_velocity * dt,
@@ -673,9 +820,13 @@ fn start_character_sweep(
     };
     let mut carry = Vector::ZERO;
     let mut carry_request_len = 0.0f32;
-    if !jumped
+    // A jump that keeps platform velocity rides the platform for this whole tick, so
+    // the deck neither slides away from nor rises into the character's feet.
+    let leaving = jumped && input.inherits();
+    if (!jumped || leaving)
         && !platforms.is_empty()
-        && motor.vertical_velocity <= 0.
+        && (motor.vertical_velocity <= 0. || leaving)
+        && (resting || !landing)
         && let Some((support_handle, _)) = support
         && let Some(platform_id) = physics
             .collider_entity(support_handle)
@@ -687,11 +838,17 @@ fn start_character_sweep(
             .platform_policy
             .as_ref()
             .ok_or("Platform policy missing")?;
+        // An upright capsule touches a tilting deck through its lower cap. A ride
+        // carries that center, which keeps both the deck position and the clearance.
+        let foot = if policy.tilting && ride.is_some() {
+            character_ride::foot_offset(link.last_transform.scale)
+        } else {
+            Vector::ZERO
+        };
+        let anchor = position.translation + foot;
         let requested = if platform_body.body_type() == RigidBodyType::KinematicPositionBased {
-            let local = platform_body
-                .position()
-                .inverse_transform_point(position.translation);
-            platform_body.next_position().transform_point(local) - position.translation
+            let local = platform_body.position().inverse_transform_point(anchor);
+            platform_body.next_position().transform_point(local) - anchor
         } else if policy.rotating && policy.yaw_speed != 0. {
             let local = platform_body
                 .position()
@@ -716,7 +873,7 @@ fn start_character_sweep(
             ..queries
         };
         let mut carry_controller = controller;
-        if policy.rotating {
+        if policy.rotating || leaving {
             carry_controller.snap_to_ground = None;
             carry_controller.autostep = None;
         }
@@ -736,9 +893,7 @@ fn start_character_sweep(
             if segments > 32 {
                 return Err("Commanded platform carry exceeds 32 arc segments".into());
             }
-            let local = platform_body
-                .position()
-                .inverse_transform_point(position.translation);
+            let local = platform_body.position().inverse_transform_point(anchor);
             let mut carried = Vector::ZERO;
             for segment in 1..=segments {
                 let desired = if segment == segments {
@@ -747,7 +902,7 @@ fn start_character_sweep(
                     platform_body
                         .predict_position_using_velocity(dt * segment as f32 / segments as f32)
                         .transform_point(local)
-                        - position.translation
+                        - anchor
                 };
                 let at = Pose::from_translation(carried) * position;
                 let remaining = desired - carried;
@@ -779,9 +934,114 @@ fn start_character_sweep(
             excluded = Some(support_handle);
         }
         position = Pose::from_translation(carry) * position;
+        if let Some(ride) = &mut ride {
+            // An obstacle that also stops an airborne rider cuts this on its next tick.
+            ride.velocity = (requested / dt).to_array();
+            ride.carry_yaw = character_ride::turn_between(
+                platform_body.position().rotation,
+                platform_end_pose(physics, platform_id, dt).rotation,
+            );
+            ride.attachment = ctx.platform_lifetime(platform_id).map(|platform| {
+                character_ride::attach(
+                    platform,
+                    platform_body.position(),
+                    &position,
+                    character_ride::foot_offset(link.last_transform.scale),
+                )
+            });
+            phase = if leaving {
+                motor.vertical_velocity += ride.velocity[1];
+                RidePhase::Leaving
+            } else {
+                RidePhase::Standing
+            };
+        }
+    } else if let Some(ride) = &mut ride {
+        let resting_on = support.map(|(handle, _)| handle).filter(|_| resting);
+        if !ride.inherit_velocity {
+            ride.velocity = [0.; 3];
+        } else if let Some(handle) = resting_on {
+            // Another character underfoot still carries its rider.
+            let velocity = ctx.support_velocity(handle, position.translation);
+            ride.velocity = [velocity.x, 0., velocity.z]
+                .map(|v| v.clamp(-character_ride::MAX_VELOCITY, character_ride::MAX_VELOCITY));
+        }
+        // Climb or sink with the platform left behind as far as the character's own
+        // vertical motion already agrees, so its end pose never catches this start.
+        let climb = ride
+            .attachment
+            .as_ref()
+            .filter(|_| landing && !resting)
+            .map_or(0., |a| {
+                ctx.platform_velocity(&a.platform.entity_id, position.translation)
+                    .y
+            });
+        let shared = if climb * motor.vertical_velocity > 0. {
+            climb.abs().min(motor.vertical_velocity.abs()) * climb.signum() * dt
+        } else {
+            0.
+        };
+        desired_translation.y -= shared;
+        let requested = Vector::new(ride.velocity[0] * dt, shared, ride.velocity[2] * dt);
+        if requested != Vector::ZERO {
+            let mut ceiling = false;
+            // Tick-start poses of moving platforms are stale for a character moving
+            // with them. The swept push and end-of-tick sweep test their real motion.
+            let moving = ctx.moving_platforms;
+            let not_moving = move |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
+                Some(h) != resting_on
+                    && Some(h) != excluded
+                    && moving.binary_search(&h.into_raw_parts()).is_err()
+                    && !co_rider(h)
+                    && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
+            };
+            let drift_queries = QueryPipeline {
+                filter: queries.filter.predicate(&not_moving),
+                ..queries
+            };
+            let mut drift_controller = controller;
+            drift_controller.snap_to_ground = None;
+            drift_controller.autostep = None;
+            carry = drift_controller
+                .move_shape(
+                    dt,
+                    &drift_queries,
+                    shape,
+                    &position,
+                    requested,
+                    |collision| {
+                        // Characters have not all moved yet, so a neighbour's old pose
+                        // delays this one without ending its momentum.
+                        let normal = collision.hit.normal1;
+                        ceiling |= normal.dot(up) < -0.1;
+                        if normal.dot(up) < min_slope_cos
+                            && let Some(link) = physics
+                                .collider_entity(collision.handle)
+                                .and_then(|id| physics.links.get(id))
+                            && !link.character
+                        {
+                            // Tick-start velocities: an earlier character's push
+                            // must not reach this sweep in only one evaluation order.
+                            let body = &cache_bodies[link.body];
+                            let surface = body.velocity_at_point(collision.hit.witness1);
+                            character_ride::clip(&mut ride.velocity, normal, surface);
+                        }
+                    },
+                )
+                .translation;
+            if ceiling && motor.vertical_velocity > 0. {
+                motor.vertical_velocity = 0.;
+                desired_translation.y = 0.;
+            }
+            carry_request_len += requested.length();
+            position = Pose::from_translation(carry) * position;
+            phase = RidePhase::Airborne;
+        }
     }
     Ok(CharacterSweepStart {
         motor,
+        ride,
+        phase,
         excluded,
         unpenetrated: unpenetrated.translation,
         position,
@@ -828,10 +1088,12 @@ fn evaluate_character_sweep(
         .map_or(Vector::Y, |frame| Vector::from_array(frame.up().to_array()));
     let min_slope_cos = angle_cos(config.max_slope_angle);
     let mut controller = controller(config, link.last_transform.scale[0], up);
-    let ride = tilting_rider(tilting_riders, link.collider);
-    let shared_support = ride.map(|i| tilting_riders[i].support);
+    let shared = tilting_rider(tilting_riders, link.collider);
+    let shared_support = shared.map(|i| tilting_riders[i].support);
     let CharacterSweepStart {
         mut motor,
+        mut ride,
+        phase,
         mut excluded,
         unpenetrated,
         mut position,
@@ -840,7 +1102,7 @@ fn evaluate_character_sweep(
         desired_translation,
         mut carry,
         mut carry_request_len,
-    } = match ride.and_then(|i| ride_starts.get(i)) {
+    } = match shared.and_then(|i| ride_starts.get(i)) {
         Some(start) => start.clone(),
         None => start_character_sweep(ctx, input)?,
     };
@@ -868,14 +1130,26 @@ fn evaluate_character_sweep(
             if let Some(h) = excluded {
                 push_excluded.insert(h.into_raw_parts());
             }
-            if !jumped && let Some(h) = support {
+            if (!jumped || phase == RidePhase::Leaving)
+                && let Some(h) = support
+            {
                 push_excluded.insert(h.into_raw_parts());
             }
+            // Retained velocity is real motion relative to every platform, including
+            // the one it came from.
+            let (push_from, push_motion) = if phase == RidePhase::Airborne {
+                (
+                    Pose::from_translation(-carry) * position,
+                    carry + desired_translation,
+                )
+            } else {
+                (position, desired_translation)
+            };
             if let Some((platform_id, requested)) = crate::platform_motion::swept_push(
                 physics,
                 id,
-                &position,
-                desired_translation / dt,
+                &push_from,
+                push_motion / dt,
                 dt,
                 &push_excluded,
                 config.skin_width,
@@ -918,11 +1192,19 @@ fn evaluate_character_sweep(
                 .length()
                     > 0.001;
                 if (requested - applied).length() > 0.001 && !is_tilting(physics, pushing) {
-                    motor.blocked_platform = Some(platform_id);
+                    motor.blocked_platform = Some(platform_id.clone());
                     excluded = Some(pushing);
                 }
                 position = Pose::from_translation(applied) * position;
                 carry += applied;
+                if phase == RidePhase::Airborne
+                    && let Some(ride) = &mut ride
+                    && let Some(normal) = requested.try_normalize()
+                {
+                    let body = &physics.world.bodies[physics.links[&platform_id].body];
+                    let surface = body.velocity_at_point(position.translation);
+                    character_ride::clip(&mut ride.velocity, normal, surface);
+                }
             }
         }
         let not_blocked_end = |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
@@ -939,7 +1221,9 @@ fn evaluate_character_sweep(
         // Penetration is only corrected by a motionless sweep. Separate a walking
         // rider from neighbours whose carry was obstructed before it moves.
         let mut settled = Vector::ZERO;
-        if shared_support.is_some() && desired_translation != Vector::ZERO {
+        if (shared_support.is_some() || phase == RidePhase::Airborne)
+            && desired_translation != Vector::ZERO
+        {
             let mut settle = controller;
             settle.snap_to_ground = None;
             settle.autostep = None;
@@ -948,7 +1232,18 @@ fn evaluate_character_sweep(
                 .translation;
             position = Pose::from_translation(settled) * position;
         }
-        if motor.vertical_velocity > 0. {
+        // A jump from a sinking deck rises relative to it even while falling.
+        let climbing_from = ride
+            .as_ref()
+            .filter(|_| phase == RidePhase::Airborne)
+            .and_then(|ride| ride.attachment.as_ref())
+            .map_or(0., |a| {
+                ctx.platform_velocity(&a.platform.entity_id, position.translation)
+                    .y
+                    .min(0.)
+            });
+        let rising = motor.vertical_velocity > climbing_from || phase == RidePhase::Leaving;
+        if rising {
             controller.snap_to_ground = None;
         }
         if push.is_some() {
@@ -971,10 +1266,14 @@ fn evaluate_character_sweep(
             },
         );
         let end = Pose::from_translation(moved.translation) * position;
-        let normal = if motor.vertical_velocity <= 0. {
-            support_normal(&queries, shape, &end, config, up, min_slope_cos)
-        } else {
+        let landing = !input.motor.grounded && input.inherits();
+        let normal = if phase == RidePhase::Leaving || (rising && !landing) {
             None
+        } else {
+            support_normal(&queries, shape, &end, config, up, min_slope_cos).filter(|(h, _)| {
+                !landing
+                    || motor.vertical_velocity <= ctx.platform_climb(input, *h, end.translation)
+            })
         };
         let sweep_pad = desired_translation.length()
             + carry_request_len
@@ -1023,6 +1322,9 @@ fn evaluate_character_sweep(
             start_rotation: start.rotation.to_array(),
         }
     });
+    if let Some(ride) = &mut ride {
+        finish_ride(ctx, id, ride, &mut motor, phase, &start, &mut destination);
+    }
     let end_aabb = shape.compute_aabb(&destination);
     let mid_aabb = shape.compute_aabb(&mid_position);
     let query_envelope = start_aabb
@@ -1031,6 +1333,7 @@ fn evaluate_character_sweep(
         .loosened(sweep_pad);
     Ok(CharacterSweepOutcome {
         motor,
+        ride,
         destination,
         jumped,
         landed,
@@ -1044,6 +1347,61 @@ fn evaluate_character_sweep(
     })
 }
 
+/// Publish the ride against the platform's end-of-tick pose.
+fn finish_ride(
+    ctx: &CharacterSweepContext<'_>,
+    id: &str,
+    ride: &mut CharacterRide,
+    motor: &mut CharacterMotor,
+    phase: RidePhase,
+    start: &Pose,
+    destination: &mut Pose,
+) {
+    let physics = ctx.physics;
+    if ride.turn && ride.carry_yaw != 0. {
+        let [x, y, z, w] =
+            character_motion::turned_rotation(start.rotation.to_array(), ride.carry_yaw);
+        destination.rotation = Rotation::from_xyzw(x, y, z, w);
+    }
+    let foot = character_ride::foot_offset(physics.links[id].last_transform.scale);
+    let support = motor
+        .support
+        .as_deref()
+        .and_then(|id| ctx.platform_lifetime(id));
+    if motor.grounded {
+        let continued = phase == RidePhase::Standing
+            && ride.attachment.as_ref().map(|a| &a.platform) == support.as_ref();
+        if !continued {
+            // Landing or stepping across takes the new ground's velocity.
+            let ground = motor
+                .support
+                .as_deref()
+                .and_then(|id| physics.links.get(id));
+            ride.velocity = ground
+                .map_or(Vector::ZERO, |link| {
+                    ctx.support_velocity(link.collider, destination.translation + foot)
+                })
+                .to_array()
+                .map(|v| v.clamp(-character_ride::MAX_VELOCITY, character_ride::MAX_VELOCITY));
+        }
+    } else if phase == RidePhase::Standing {
+        if ride.inherit_velocity {
+            motor.vertical_velocity = ride.velocity[1];
+        } else {
+            ride.velocity = [0.; 3];
+        }
+    }
+    let platform = if motor.grounded {
+        support
+    } else {
+        ride.attachment.take().map(|a| a.platform)
+    };
+    ride.attachment = platform.map(|platform| {
+        let end = platform_end_pose(physics, &platform.entity_id, ctx.dt);
+        character_ride::attach(platform, &end, destination, foot)
+    });
+}
+
 fn step_with_scratch(
     world: &mut EngineWorld,
     context: &TickContext,
@@ -1052,6 +1410,7 @@ fn step_with_scratch(
     let has_motion = world.has_component_type::<CharacterMotion>();
     let has_frame = world.has_component_type::<CharacterFrame>();
     let has_push = world.has_component_type::<CharacterPush>();
+    let has_ride = world.has_component_type::<CharacterRide>();
     scratch.inputs.clear();
     for (view, config) in world.iter_views_with::<CharacterController>() {
         if !view.is_active() {
@@ -1088,20 +1447,34 @@ fn step_with_scratch(
             } else {
                 None
             },
+            ride: if has_ride {
+                view.get::<CharacterRide>().cloned()
+            } else {
+                None
+            },
         });
     }
     if scratch.inputs.is_empty() {
         return Ok(Vec::new());
     }
     scratch.platforms.clear();
+    scratch.platform_generations.clear();
     if world.has_component_type::<CharacterPlatform>() {
         for (view, _) in world.iter_views_with::<CharacterPlatform>() {
             if view.is_active() {
                 scratch.platforms.push(view.id().to_owned());
+                if has_ride {
+                    scratch.platform_generations.push(
+                        world
+                            .entity_generation(view.id())
+                            .ok_or("Missing platform lifetime")?,
+                    );
+                }
             }
         }
     }
     let platforms = &scratch.platforms;
+    let platform_generations = scratch.platform_generations.as_slice();
     scratch.tilting_riders.clear();
     scratch.updates.clear();
     scratch.push_receipts.clear();
@@ -1127,12 +1500,12 @@ fn step_with_scratch(
             _ => CharacterQueryCache::build(physics, platforms),
         };
         for (index, input) in scratch.inputs.iter().enumerate() {
-            // A jump leaves the shared frame on this tick, and a resting platform
-            // needs none: its riders keep the ordinary character path.
-            if !input.motor.jump
-                && input.motor.grounded
-                && let Some(support) = &input.motor.support
-                && platforms.binary_search(support).is_ok()
+            // A resting platform needs no shared frame: its riders keep the ordinary
+            // character path.
+            if let Some(support) = input.carrier()
+                && platforms
+                    .binary_search_by(|p| p.as_str().cmp(support))
+                    .is_ok()
                 && let Some(support) = physics.links.get(support)
                 && support.platform_policy.as_ref().is_some_and(|p| p.tilting)
                 && let body = &physics.world.bodies[support.body]
@@ -1161,6 +1534,18 @@ fn step_with_scratch(
                     == RigidBodyType::KinematicPositionBased
             });
         let has_collision_exceptions = !physics.collision_exceptions.is_empty();
+        let mut moving_platforms = Vec::new();
+        if has_ride {
+            for id in platforms {
+                let link = &physics.links[id];
+                if platform_end_pose(physics, id, context.dt)
+                    != *physics.world.bodies[link.body].position()
+                {
+                    moving_platforms.push(link.collider.into_raw_parts());
+                }
+            }
+            moving_platforms.sort_unstable();
+        }
         // Resolve every shared-frame carry from tick-start geometry before any
         // character commits, so an obstructed rider is predicted where it really is.
         let ride_starts = if tilting_riders.is_empty() {
@@ -1174,6 +1559,8 @@ fn step_with_scratch(
                 cache_colliders: &cache.colliders,
                 end_geometry: None,
                 platforms,
+                platform_generations,
+                moving_platforms: &moving_platforms,
                 commanded_platforms,
                 tilting_riders,
                 ride_starts: &[],
@@ -1241,6 +1628,8 @@ fn step_with_scratch(
                 cache_colliders: &cache.colliders,
                 end_geometry: end_geometry.as_ref(),
                 platforms,
+                platform_generations,
+                moving_platforms: &moving_platforms,
                 commanded_platforms,
                 tilting_riders,
                 ride_starts,
@@ -1267,6 +1656,7 @@ fn step_with_scratch(
                     &mut results[idx],
                     CharacterSweepOutcome {
                         motor: CharacterMotor::default(),
+                        ride: None,
                         destination: Pose::IDENTITY,
                         jumped: false,
                         landed: false,
@@ -1291,6 +1681,8 @@ fn step_with_scratch(
                         cache_colliders: &cache.colliders,
                         end_geometry: end_geometry.as_ref(),
                         platforms,
+                        platform_generations,
+                        moving_platforms: &moving_platforms,
                         commanded_platforms,
                         tilting_riders,
                         ride_starts,
@@ -1309,6 +1701,8 @@ fn step_with_scratch(
                     cache_colliders: &cache.colliders,
                     end_geometry: end_geometry.as_ref(),
                     platforms,
+                    platform_generations,
+                    moving_platforms: &moving_platforms,
                     commanded_platforms,
                     tilting_riders,
                     ride_starts,
@@ -1364,21 +1758,36 @@ fn step_with_scratch(
                     )?,
                 ));
             }
-            scratch.updates.push((
-                input.handle,
-                input.id,
-                outcome.motor,
-                outcome.jumped,
-                outcome.landed,
-            ));
+            scratch.updates.push(CharacterUpdate {
+                handle: input.handle,
+                id: input.id,
+                motor: outcome.motor,
+                ride: outcome.ride,
+                jumped: outcome.jumped,
+                landed: outcome.landed,
+            });
         }
         physics.character_cache = Some(cache);
     }
     for (id, state) in scratch.push_receipts.drain(..) {
         world.insert(&id, state)?;
     }
-    for (handle, id, motor, jumped, landed) in scratch.updates.drain(..) {
+    for update in scratch.updates.drain(..) {
+        let CharacterUpdate {
+            handle,
+            id,
+            motor,
+            ride,
+            jumped,
+            landed,
+        } = update;
         validate_motor(&motor)?;
+        if let Some(ride) = ride {
+            character_ride::validate(&ride)?;
+            if world.get_by_handle::<CharacterRide>(handle) != Some(&ride) {
+                *world.get_mut_by_handle::<CharacterRide>(handle).unwrap() = ride;
+            }
+        }
         let unchanged = world
             .get_by_handle::<CharacterMotor>(handle)
             .is_some_and(|existing| same_character_motor_bits(existing, &motor));

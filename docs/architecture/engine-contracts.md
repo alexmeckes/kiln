@@ -341,6 +341,9 @@ retain a single clipped path over the full tick even when other commands subdivi
 Exclude capsule controllers from platform planning, then sweep their carry/push
 against obstacles. A blocked rider produces receipts, not automatic platform stop
 or game damage. Never infer carry from teleports or requery receipts on restore.
+Heading, momentum and deck-relative pose are the opt-in `engine.character_ride@1`;
+its attachment is lifetime-pinned and names an airborne rider's shared frame, but never
+sets carry.
 `docs/reference/kinematic-batches.md` defines all-or-none coordinated ordinary movers. Capture
 member paths at one boundary, test member-relative trajectories and truncate every
 member at the shared earliest impact. Preflight complete work and endpoints before

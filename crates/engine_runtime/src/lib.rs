@@ -840,6 +840,7 @@ const PHYSICS3D_COMPONENTS: &[&str] = &[
     "engine.character_platform@1",
     "engine.character_push@1",
     "engine.character_push_state@1",
+    "engine.character_ride@1",
     "engine.character_root_motion@1",
     "engine.character_root_motion_state@1",
     "engine.collider@1",

@@ -9,25 +9,25 @@ use glam::{Quat, Vec3};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-const DECK: &str = "50000000-0000-4000-8000-000000000001";
+pub const DECK: &str = "50000000-0000-4000-8000-000000000001";
 const HULL: &str = "50000000-0000-4000-8000-000000000002";
 const WALL: &str = "50000000-0000-4000-8000-000000000003";
-const RADIUS: f32 = 0.4;
+pub const RADIUS: f32 = 0.4;
 const STANDING: f32 = 0.92;
 const TICKS: u32 = 1200;
 
 /// Portable sine and cosine through glam's scalar libm backend.
-fn turn(angle: f32) -> glam::Vec2 {
+pub fn turn(angle: f32) -> glam::Vec2 {
     glam::Vec2::from_angle(angle)
 }
 
-type System = fn(&mut EngineWorld, &TickContext) -> Result<(), String>;
+pub type System = fn(&mut EngineWorld, &TickContext) -> Result<(), String>;
 
-fn rider(index: usize) -> String {
+pub fn rider(index: usize) -> String {
     format!("20000000-0000-4000-8000-{:012}", index + 1)
 }
 
-fn entity(position: [f32; 3], scale: [f32; 3], kind: &str, shape: &str) -> EntityDef {
+pub fn entity(position: [f32; 3], scale: [f32; 3], kind: &str, shape: &str) -> EntityDef {
     EntityDef {
         label: shape.into(),
         parent: None,
@@ -52,12 +52,12 @@ fn entity(position: [f32; 3], scale: [f32; 3], kind: &str, shape: &str) -> Entit
     }
 }
 
-fn part(center: [f32; 3], size: [f32; 3]) -> Value {
+pub fn part(center: [f32; 3], size: [f32; 3]) -> Value {
     json!({"translation": center, "rotation": [0, 0, 0, 1], "shape": {"kind": "box", "size": size}})
 }
 
 /// A 24 x 8 m deck with its walking surface at local zero and a 1 m rail.
-fn deck_parts() -> Vec<Value> {
+pub fn deck_parts() -> Vec<Value> {
     let mut parts: Vec<_> = (0..11)
         .map(|i| {
             part(
@@ -73,7 +73,7 @@ fn deck_parts() -> Vec<Value> {
     parts
 }
 
-fn tilting(position: [f32; 3], parts: Vec<Value>) -> EntityDef {
+pub fn tilting(position: [f32; 3], parts: Vec<Value>) -> EntityDef {
     let mut deck = entity(position, [1.; 3], "kinematic", "compound");
     deck.components
         .insert(COMPOUND_COLLIDER.into(), json!({ "parts": parts }));
@@ -84,7 +84,7 @@ fn tilting(position: [f32; 3], parts: Vec<Value>) -> EntityDef {
     deck
 }
 
-fn scene(riders: &[[f32; 2]]) -> Scene {
+pub fn scene(riders: &[[f32; 2]]) -> Scene {
     let mut entities = BTreeMap::from([(DECK.to_string(), tilting([0.; 3], deck_parts()))]);
     for (index, at) in riders.iter().enumerate() {
         let mut actor = entity(
@@ -110,7 +110,7 @@ fn scene(riders: &[[f32; 2]]) -> Scene {
     }
 }
 
-fn build(scene: Scene, drive: System) -> Engine {
+pub fn build(scene: Scene, drive: System) -> Engine {
     let mut builder = EngineBuilder::new();
     builder.add_plugin(PhysicsPlugin).unwrap();
     builder
@@ -126,7 +126,7 @@ fn build(scene: Scene, drive: System) -> Engine {
 }
 
 /// 5 m/s around a curve with 8 degrees of pitch, 5 of roll and 0.4 m of heave.
-fn sail_pose(tick: u64) -> (Vec3, Quat) {
+pub fn sail_pose(tick: u64) -> (Vec3, Quat) {
     let time = tick as f32 / 60.;
     let wave = |period: f32| turn(time * std::f32::consts::TAU / period).y;
     let yaw = 0.15 * time;
@@ -143,7 +143,7 @@ fn sail_pose(tick: u64) -> (Vec3, Quat) {
     )
 }
 
-fn drive_to(
+pub fn drive_to(
     world: &mut EngineWorld,
     id: &str,
     position: Vec3,
@@ -183,12 +183,12 @@ fn drive_to(
     Ok(())
 }
 
-fn sail(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+pub fn sail(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let (position, rotation) = sail_pose(context.tick + 1);
     drive_to(world, DECK, position, rotation)
 }
 
-fn sail_and_walk(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+pub fn sail_and_walk(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     sail(world, context)?;
     for index in 0.. {
         let id = rider(index);
@@ -244,13 +244,13 @@ fn ride(engine: &mut Engine, riders: &[[f32; 2]], ticks: u32) -> Ride {
     result
 }
 
-fn spread() -> Vec<[f32; 2]> {
+pub fn spread() -> Vec<[f32; 2]> {
     (0..10)
         .map(|i| [-9. + (i % 5) as f32 * 4.5, if i < 5 { -2. } else { 2. }])
         .collect()
 }
 
-fn packed(gap: f32) -> Vec<[f32; 2]> {
+pub fn packed(gap: f32) -> Vec<[f32; 2]> {
     let step = RADIUS * 2. + gap;
     (0..10)
         .map(|i| {
