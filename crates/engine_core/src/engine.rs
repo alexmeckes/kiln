@@ -319,6 +319,8 @@ pub struct Engine {
     pub(crate) validation: validation_policy::ValidationSchedule,
     pub(crate) component_check: ComponentCheck,
     pub(crate) last_step: LastStepRecord,
+    pub(crate) last_tick_dirty: profiling::TickDirtyStats,
+    pub(crate) tick_timing_ring: profiling::TickTimingRing,
     pub(crate) parallel_systems: bool,
     pub(crate) last_wave_stats: system_access::ParallelWaveStats,
     pub(crate) wave_scratch: ParallelWaveScratch,
@@ -435,6 +437,43 @@ impl Engine {
     pub fn last_step_delta(&self) -> StepDelta {
         self.last_step.materialize(&self.world)
     }
+    /// O(1) dirty-write counters captured at the end of the most recent completed step.
+    /// Observation only; never enters checkpoints, snapshots, or `state_hash`.
+    pub fn last_tick_dirty_stats(&self) -> profiling::TickDirtyStats {
+        self.last_tick_dirty
+    }
+    /// Fixed-capacity zero-allocation rolling ring buffer of per-tick timing and dirty-write
+    /// observations. Never enters checkpoints, snapshots, or `state_hash`.
+    pub fn tick_timing_ring(&self) -> &profiling::TickTimingRing {
+        &self.tick_timing_ring
+    }
+    /// Mutable access to the observation-only rolling tick timing ring (e.g., to clear samples).
+    pub fn tick_timing_ring_mut(&mut self) -> &mut profiling::TickTimingRing {
+        &mut self.tick_timing_ring
+    }
+    /// Record externally measured phase durations (in microseconds) paired with the latest
+    /// tick's O(1) dirty-write counters into [`Self::tick_timing_ring`]. Zero heap allocations.
+    pub fn record_tick_timing_us(
+        &mut self,
+        total_us: u32,
+        systems_us: u32,
+        validation_us: u32,
+        presentation_us: u32,
+    ) {
+        let dirty = self.last_tick_dirty;
+        self.tick_timing_ring.push(profiling::TickTimingSample {
+            tick: self.world.tick,
+            total_us,
+            systems_us,
+            validation_us,
+            presentation_us,
+            dirty_entities: dirty.dirty_entities,
+            dirty_components: dirty.dirty_components,
+            dirty_resources: dirty.dirty_resources,
+            structural_changes: dirty.structural_changes,
+            entity_count: dirty.entity_count,
+        });
+    }
     pub fn presentation_receipt(&self) -> PresentationReceipt {
         self.presentation.receipt()
     }
@@ -522,6 +561,8 @@ impl Engine {
             validation,
             component_check: ComponentCheck::default(),
             last_step: LastStepRecord::default(),
+            last_tick_dirty: profiling::TickDirtyStats::default(),
+            tick_timing_ring: profiling::TickTimingRing::new(),
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
             wave_scratch: ParallelWaveScratch::default(),
@@ -607,7 +648,7 @@ impl Engine {
         }
     }
     pub fn step(&mut self, input: InputState) -> Result<(), String> {
-        self.step_inner(input, false, None, None, None, None)
+        self.step_inner(input, false, StepObservability::default())
             .map(|_| ())
     }
     #[inline]
@@ -630,12 +671,39 @@ impl Engine {
         if !self.will_mutate_input_actions(input) && input.messages.is_empty() {
             self.validate_input_actions(input)?;
             let moved = std::mem::take(input);
-            let returned = self.step_inner(moved, true, None, None, None, None)?;
+            let returned = self.step_inner(moved, true, StepObservability::default())?;
             *input = returned;
             Ok(())
         } else {
             self.step(input.clone())
         }
+    }
+    /// Step like [`Self::step_reusing_input`] while recording compact phase timings and O(1)
+    /// dirty-write counters into [`Self::tick_timing_ring`] using a host-supplied monotonic
+    /// millisecond clock with **zero heap allocations**.
+    /// Observation only: never alters `state_hash()`, snapshots, or checkpoints.
+    pub fn step_timed_reusing_input(
+        &mut self,
+        input: &mut InputState,
+        now_ms: &mut dyn FnMut() -> f64,
+    ) -> Result<(), String> {
+        let mut timer = profiling::LightweightTickTimer::new(now_ms);
+        let obs = StepObservability {
+            timer: Some(&mut timer),
+            ..StepObservability::default()
+        };
+        if !self.will_mutate_input_actions(input) && input.messages.is_empty() {
+            self.validate_input_actions(input)?;
+            let moved = std::mem::take(input);
+            let returned = self.step_inner(moved, true, obs)?;
+            *input = returned;
+        } else {
+            let _ = self.step_inner(input.clone(), false, obs)?;
+        }
+        if let Some(sample) = timer.finish(self.world.tick, self.last_tick_dirty) {
+            self.tick_timing_ring.push(sample);
+        }
+        Ok(())
     }
     fn validate_input_actions(&self, input: &InputState) -> Result<(), String> {
         input.validate()?;
@@ -658,7 +726,14 @@ impl Engine {
     pub fn step_traced(&mut self, input: InputState) -> (Result<(), String>, Vec<SystemTrace>) {
         let mut trace = Vec::new();
         let result = self
-            .step_inner(input, false, Some(&mut trace), None, None, None)
+            .step_inner(
+                input,
+                false,
+                StepObservability {
+                    trace: Some(&mut trace),
+                    ..StepObservability::default()
+                },
+            )
             .map(|_| ());
         (result, trace)
     }
@@ -675,7 +750,15 @@ impl Engine {
         }
         let mut trace = Vec::new();
         let result = self
-            .step_inner(input, false, Some(&mut trace), None, Some(config), None)
+            .step_inner(
+                input,
+                false,
+                StepObservability {
+                    trace: Some(&mut trace),
+                    watch: Some(config),
+                    ..StepObservability::default()
+                },
+            )
             .map(|_| ());
         (result, trace)
     }
@@ -701,7 +784,14 @@ impl Engine {
         }
         let mut collector = causal_trace::CausalStepCollector::begin(self, target_pointer, &input);
         let result = self
-            .step_inner(input, false, None, None, None, Some(&mut collector))
+            .step_inner(
+                input,
+                false,
+                StepObservability {
+                    causal: Some(&mut collector),
+                    ..StepObservability::default()
+                },
+            )
             .map(|_| ());
         let trace = collector.finish(self);
         (result, trace)
@@ -729,20 +819,32 @@ impl Engine {
     ) -> (Result<(), String>, TickProfile) {
         let mut profiler = profiling::TickProfiler::new(self.tick(), now_ms, options);
         let result = self
-            .step_inner(input, false, None, Some(&mut profiler), None, None)
+            .step_inner(
+                input,
+                false,
+                StepObservability {
+                    profiler: Some(&mut profiler),
+                    ..StepObservability::default()
+                },
+            )
             .map(|_| ());
-        let report = profiler.finish(self.tick(), &result);
+        let entity_count = self.world.entities.len().min(u32::MAX as usize) as u32;
+        let report = profiler.finish(self.tick(), entity_count, &result);
         (result, report)
     }
     fn step_inner(
         &mut self,
         mut input: InputState,
         input_prevalidated: bool,
-        mut trace: Option<&mut Vec<SystemTrace>>,
-        mut profiler: Option<&mut profiling::TickProfiler<'_>>,
-        watch: Option<&SystemWatchConfig>,
-        mut causal: Option<&mut causal_trace::CausalStepCollector>,
+        obs: StepObservability<'_, '_, '_, '_, '_, '_, '_>,
     ) -> Result<InputState, String> {
+        let StepObservability {
+            mut trace,
+            mut profiler,
+            watch,
+            mut causal,
+            mut timer,
+        } = obs;
         let flags = self.step_flags;
         let mut watch_budget = watch.map(system_watch::TraceBudget::new);
         profiling::observe_phase(&mut profiler, "input_admission", || {
@@ -917,6 +1019,9 @@ impl Engine {
                 dt: 1. / TICK_HZ as f32,
                 input,
             };
+            let systems_start = timer
+                .as_deref_mut()
+                .map(profiling::LightweightTickTimer::now_ms);
             let mut wave_stats = system_access::ParallelWaveStats::default();
             let can_parallel_waves = self.parallel_systems
                 && profiler.is_none()
@@ -1055,12 +1160,18 @@ impl Engine {
                 }
             }
             self.last_wave_stats = wave_stats;
+            if let (Some(t), Some(start)) = (timer.as_deref_mut(), systems_start) {
+                t.record_systems(start);
+            }
             if gameplay_admitted {
                 self.world
                     .record_previous_actions(&gameplay_context.input.actions);
             }
             // Validation policy (docs/validation-policy.md): complete-world validation at
             // every forced point, component-local checks of this step's writes otherwise.
+            let validation_start = timer
+                .as_deref_mut()
+                .map(profiling::LightweightTickTimer::now_ms);
             self.validation.read_marks_into_scratch(&self.world);
             let tick_after = self.world.tick + u64::from(gameplay_admitted);
             let periodic = self.validation.is_periodic();
@@ -1125,11 +1236,20 @@ impl Engine {
                 profiling::skip_phase(&mut profiler, "restore_validation");
             }
             self.validation.finish_step();
+            if let (Some(t), Some(start)) = (timer.as_deref_mut(), validation_start) {
+                t.record_validation(start);
+            }
             // Dirty rows (CONT-5): recompute the rows this step can have changed, commit only
             // when every row and modifier succeeded, so a fault keeps the last good list.
+            let presentation_start = timer
+                .as_deref_mut()
+                .map(profiling::LightweightTickTimer::now_ms);
             let (world, presentation) = (&mut self.world, &mut self.presentation);
             profiling::observe_phase(&mut profiler, "presentation", || presentation.step(world))
                 .inspect_err(|e| self.fault = Some(e.clone()))?;
+            if let (Some(t), Some(start)) = (timer, presentation_start) {
+                t.record_presentation(start);
+            }
             let step_end = self.world.ecs.read_change_tick();
             let step_boundary =
                 bevy_ecs::change_detection::Tick::new(step_end.get().wrapping_sub(1));
@@ -1141,6 +1261,14 @@ impl Engine {
                 self.world.world_swapped(),
                 event_count,
             );
+            if profiler.is_some() && !self.world.has_computed_dirty() {
+                self.world.compute_dirty_values();
+            }
+            let dirty_stats = self.world.tick_dirty_stats();
+            self.last_tick_dirty = dirty_stats;
+            if let Some(p) = profiler {
+                p.record_dirty_stats(dirty_stats);
+            }
             self.world.finish_tick_dirty();
             Ok(gameplay_context.input)
         })();
@@ -1644,12 +1772,12 @@ impl Engine {
         }
         if !self.will_mutate_input_actions(&input) {
             for _ in 0..ticks {
-                input = self.step_inner(input, true, None, None, None, None)?;
+                input = self.step_inner(input, true, StepObservability::default())?;
                 input.messages.clear();
             }
         } else {
             for _ in 0..ticks {
-                let _ = self.step_inner(input.clone(), true, None, None, None, None)?;
+                let _ = self.step_inner(input.clone(), true, StepObservability::default())?;
                 input.messages.clear();
             }
         }
@@ -1756,6 +1884,8 @@ impl Engine {
             validation,
             component_check: ComponentCheck::default(),
             last_step: LastStepRecord::default(),
+            last_tick_dirty: profiling::TickDirtyStats::default(),
+            tick_timing_ring: profiling::TickTimingRing::new(),
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
             wave_scratch: ParallelWaveScratch::default(),
@@ -1833,6 +1963,15 @@ impl Engine {
             fault: self.fault.clone(),
         })
     }
+}
+
+#[derive(Default)]
+struct StepObservability<'t, 'p, 'q, 'w, 'c, 'm, 'n> {
+    trace: Option<&'t mut Vec<SystemTrace>>,
+    profiler: Option<&'p mut profiling::TickProfiler<'q>>,
+    watch: Option<&'w SystemWatchConfig>,
+    causal: Option<&'c mut causal_trace::CausalStepCollector>,
+    timer: Option<&'m mut profiling::LightweightTickTimer<'n>>,
 }
 
 struct SerialTickObservability<'a, 't, 'p, 'q, 'c> {

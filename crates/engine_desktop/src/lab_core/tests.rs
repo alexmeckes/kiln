@@ -393,6 +393,7 @@ pub(super) fn profile(total_ms: f64, world_ms: f64) -> TickProfile {
         clock_valid: true,
         world_validation_stages: Vec::new(),
         restore_validators: Vec::new(),
+        ..Default::default()
     }
 }
 

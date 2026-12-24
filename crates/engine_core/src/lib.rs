@@ -137,7 +137,10 @@ pub use on_demand_presentation::{
 pub use player_controls::{PlayerControlsState, PlayerPause};
 pub use presentation2d::{Camera2d, Sprite, Tilemap};
 pub use procedural_geometry::{PROCEDURAL_MESH, ProceduralMesh, ProceduralVertex};
-pub use profiling::{ProfileOptions, ProfileSample, TickProfile};
+pub use profiling::{
+    ProfileOptions, ProfileSample, TICK_TIMING_RING_CAPACITY, TickDirtyStats, TickProfile,
+    TickTimingRing, TickTimingSample, TickTimingSummary,
+};
 pub use registry::ResourceScope;
 pub(crate) use registry::{
     ComponentBinding, EntityMeta, FastLiveKind, FastMap, FastSet, FastStrBuildHasher,

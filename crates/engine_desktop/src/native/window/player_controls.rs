@@ -662,12 +662,14 @@ impl Player {
             self.ui_upload.record_cpu_fallback_frame();
             if self.perf_overlay.enabled {
                 let stats = self.renderer.frame_stats();
+                let tick_summary = self.runtime.tick_timing_summary();
                 let ready = self.perf_hud.prepare_into(
                     overlay.size,
                     &self.perf_overlay,
                     engine.presentation_ref().len(),
                     PerfHudStats {
                         frame: Some(stats),
+                        tick_timing: (tick_summary.sample_count > 0).then_some(tick_summary),
                         coop: self.runtime.coop_stats(),
                         udp_coop: self.runtime.udp_coop_stats(),
                         coop_camera: self.runtime.is_coop().then(|| self.coop_camera.hud_tag()),
