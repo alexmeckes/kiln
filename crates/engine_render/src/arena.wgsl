@@ -45,13 +45,13 @@ struct _engine_MaterialParameters {
     emissive_normal: vec4<f32>,
     alpha: vec4<f32>, // mode; cutoff; has normal map; use authored tangent
     occlusion: vec4<f32>, // occlusion strength; shading mode; outline owner; outline base
-    transforms: array<_engine_UvTransform, 5>, // rotation_set.w: [0]=clearcoat, [1]=cc_rough, [2]=sheen, [3]=sheen_rough, [4]=rim
+    transforms: array<_engine_UvTransform, 5>, // rotation_set.z: (code<<1)|tex_coord ([0]=translucency, [1]=transmission, [2]=ior); rotation_set.w: [0]=clearcoat, [1]=cc_rough, [2]=sheen, [3]=sheen_rough, [4]=rim
 };
 @group(2) @binding(10) var<uniform> _engine_surface: _engine_MaterialParameters;
 struct _engine_ImageLighting {
     sh: array<vec4<f32>, 9>,
     settings: vec4<f32>, // intensity, cos(yaw), sin(yaw), maximum image mip
-    lightmap: vec4<f32>, // present, intensity, reserved, reserved
+    lightmap: vec4<f32>, // present, intensity, env_prefilter_mode (0=legacy,1=ggx_hdr,2=ggx_rgbm), rgbm_range
     uv: _engine_UvTransform,
 };
 @group(2) @binding(20) var _engine_environment_texture: texture_2d<f32>;
@@ -59,6 +59,8 @@ struct _engine_ImageLighting {
 @group(2) @binding(22) var _engine_lightmap_texture: texture_2d<f32>;
 @group(2) @binding(23) var _engine_lightmap_sampler: sampler;
 @group(2) @binding(24) var<uniform> _engine_image_lighting: _engine_ImageLighting;
+@group(2) @binding(27) var _engine_brdf_lut_texture: texture_2d<f32>;
+@group(2) @binding(28) var _engine_brdf_lut_sampler: sampler;
 fn _engine_environment_direction(n: vec3<f32>) -> vec3<f32> {
     let c = _engine_image_lighting.settings.y;
     let s = _engine_image_lighting.settings.z;
@@ -78,6 +80,20 @@ fn _engine_environment_uv(direction: vec3<f32>) -> vec2<f32> {
 }
 fn _engine_environment_specular(reflection: vec3<f32>, roughness: f32) -> vec3<f32> {
     let r = _engine_environment_direction(reflection);
+    if _engine_image_lighting.lightmap.z > 0.5 {
+        let mip = clamp(roughness, 0.0, 1.0) * _engine_image_lighting.settings.w;
+        let texel = textureSampleLevel(
+            _engine_environment_texture,
+            _engine_environment_sampler,
+            _engine_environment_uv(r),
+            mip,
+        );
+        var hdr = texel.rgb;
+        if _engine_image_lighting.lightmap.z > 1.5 {
+            hdr = texel.rgb * (texel.a * _engine_image_lighting.lightmap.w);
+        }
+        return hdr * _engine_image_lighting.settings.x;
+    }
     let up = select(vec3<f32>(0.,1.,0.),vec3<f32>(1.,0.,0.),abs(r.y)>0.99);
     let tangent = normalize(cross(up,r));
     let bitangent = cross(r,tangent);
@@ -327,7 +343,8 @@ struct _engine_ShadowOutput {
 }
 fn _engine_mapped_uv(index: u32, uv0: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
     let transform = _engine_surface.transforms[index];
-    let uv = select(uv0, uv1, transform.rotation_set.z > 0.5) * transform.offset_scale.zw;
+    let use_uv1 = (u32(round(abs(transform.rotation_set.z))) & 1u) != 0u;
+    let uv = select(uv0, uv1, use_uv1) * transform.offset_scale.zw;
     let c = transform.rotation_set.x;
     let s = transform.rotation_set.y;
     return transform.offset_scale.xy + vec2<f32>(c * uv.x - s * uv.y, s * uv.x + c * uv.y);
@@ -544,6 +561,45 @@ fn _engine_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, rough
     let specular = distribution * geometry * fresnel / max(4.0 * nv * nl, 0.001);
     let diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * base * 0.31830988618;
     return (diffuse + specular) * nl;
+}
+fn _engine_brdf_ior(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    base: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+    f0_dielectric: f32,
+    diffuse_scale: f32,
+) -> vec3<f32> {
+    let nl = dot(n, l);
+    if nl <= 0.0 { return vec3<f32>(0.0); }
+    let sum = l + v;
+    let h = sum * inverseSqrt(max(dot(sum, sum), 1e-10));
+    let nv = max(dot(n, v), 0.001);
+    let nh = max(dot(n, h), 0.0);
+    let vh = max(dot(v, h), 0.0);
+    let f0 = mix(vec3<f32>(f0_dielectric), base, metallic);
+    let omt = 1.0 - vh;
+    let omt2 = omt * omt;
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omt2 * omt2 * omt);
+    let r2 = roughness * roughness;
+    let a2 = r2 * r2;
+    let denominator = nh * nh * (a2 - 1.0) + 1.0;
+    let distribution = a2 / max(3.14159265 * denominator * denominator, 0.00001);
+    let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+    let one_minus_k = 1.0 - k;
+    let geometry = (nv / (nv * one_minus_k + k)) * (nl / (nl * one_minus_k + k));
+    let specular = distribution * geometry * fresnel / max(4.0 * nv * nl, 0.001);
+    let diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * base * (0.31830988618 * diffuse_scale);
+    return (diffuse + specular) * nl;
+}
+fn _engine_subsurface_sss(n: vec3<f32>, v: vec3<f32>, l_dir: vec3<f32>, translucency: f32) -> f32 {
+    let back_vec = -l_dir - n * 0.35;
+    let back_dir = back_vec * inverseSqrt(max(dot(back_vec, back_vec), 1e-10));
+    let back_dot = max(dot(v, back_dir), 0.0);
+    let b2 = back_dot * back_dot;
+    return (b2 * b2) * translucency;
 }
 fn _engine_clearcoat_fresnel(cos_theta: f32) -> f32 {
     let omt = 1.0 - clamp(cos_theta, 0.0, 1.0);
@@ -769,6 +825,7 @@ fn _engine_shade_surface(
     // Unlit retains material-program color/UV/normal preparation, alpha policy,
     // emission and fog. Derivative texture reads above remain unconditional.
     var color = base;
+    var out_alpha = alpha;
     if lit_toon {
         let intensity = _engine_toon_intensity(input, n, l, nl, shadow);
         let glint = _engine_toon_glint(n, l, v, shadow);
@@ -783,6 +840,19 @@ fn _engine_shade_surface(
             roughness = sqrt(widened_r2);
         }
         let metallic = clamp(input.material.y * mr.b, 0.0, 1.0);
+        let translucency_code = u32(round(abs(_engine_surface.transforms[0].rotation_set.z))) >> 1u;
+        let translucency = clamp(f32(translucency_code) * (1.0 / 65535.0), 0.0, 1.0);
+        let transmission_code = u32(round(abs(_engine_surface.transforms[1].rotation_set.z))) >> 1u;
+        let transmission = clamp(f32(transmission_code) * (1.0 / 65535.0), 0.0, 1.0);
+        let ior_code = u32(round(abs(_engine_surface.transforms[2].rotation_set.z))) >> 1u;
+        let ior = select(1.0 + f32(ior_code - 1u) * (1.5 / 65535.0), 1.5, ior_code == 0u);
+        var f0_dielectric = 0.04;
+        if ior_code != 0u {
+            let ior_ratio = (ior - 1.0) / (ior + 1.0);
+            f0_dielectric = ior_ratio * ior_ratio;
+        }
+        let diffuse_scale = 1.0 - transmission;
+        let custom_dielectric = ior_code != 0u || transmission > 0.0;
         var sky: vec3<f32>;
         if _engine_image_lighting.lightmap.x > 0.5 {
             sky = baked;
@@ -807,17 +877,24 @@ fn _engine_shade_surface(
             pbr_occlusion *= mix(1.0, contact_factor, contact_strength);
         }
         color = sky * base * (1.0 - metallic * 0.65) * pbr_occlusion;
+        if transmission > 0.0 {
+            color *= diffuse_scale;
+        }
         if _engine_image_lighting.sh[0].w > 0.5 {
             let reflected = _engine_environment_specular(reflect(-v, n), roughness);
-            let f0 = mix(vec3<f32>(0.04), base, metallic);
-            let omt = 1.0 - max(dot(n, v), 0.0);
-            let omt2 = omt * omt;
-            let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omt2 * omt2 * omt);
-            color += reflected * fresnel * pbr_occlusion;
+            let f0 = mix(vec3<f32>(f0_dielectric), base, metallic);
+            let ndotv_ibl = clamp(dot(n, v), 0.001, 1.0);
+            let brdf = textureSampleLevel(
+                _engine_brdf_lut_texture,
+                _engine_brdf_lut_sampler,
+                vec2<f32>(ndotv_ibl, roughness),
+                0.0,
+            ).rg;
+            color += reflected * (f0 * brdf.x + vec3<f32>(brdf.y)) * pbr_occlusion;
         }
         if _engine_camera.lights_info.y > 0.0 {
             let reflected = _engine_analytic_ibl_specular(reflect(-v, n), roughness);
-            let f0 = mix(vec3<f32>(0.04), base, metallic);
+            let f0 = mix(vec3<f32>(f0_dielectric), base, metallic);
             let omt = 1.0 - max(dot(n, v), 0.0);
             let omt2 = omt * omt;
             let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omt2 * omt2 * omt);
@@ -825,7 +902,16 @@ fn _engine_shade_surface(
             color += reflected * fresnel * (spec_att * pbr_occlusion);
         }
         if nl > 0.0 {
-            color += _engine_brdf(n, v, l, base, roughness, metallic) * _engine_camera.light_color.rgb * shadow;
+            if custom_dielectric {
+                color += _engine_brdf_ior(n, v, l, base, roughness, metallic, f0_dielectric, diffuse_scale) * _engine_camera.light_color.rgb * shadow;
+            } else {
+                color += _engine_brdf(n, v, l, base, roughness, metallic) * _engine_camera.light_color.rgb * shadow;
+            }
+        }
+        if translucency > 0.0 {
+            let sss = _engine_subsurface_sss(n, v, l, translucency);
+            let sss_shadow = mix(0.35, 1.0, shadow);
+            color += base * _engine_camera.light_color.rgb * (sss * (1.0 - metallic) * sss_shadow * 0.5);
         }
         let clearcoat = clamp(_engine_surface.transforms[0].rotation_set.w, 0.0, 1.0);
         var cc_roughness = clamp(_engine_surface.transforms[1].rotation_set.w, 0.045, 1.0);
@@ -857,7 +943,7 @@ fn _engine_shade_surface(
                 if distance_squared >= range_sq { continue; }
                 let direction=delta*inverseSqrt(max(distance_squared,1e-10));
                 let ndotl=dot(n,direction);
-                if ndotl <= 0.0 { continue; }
+                if ndotl <= 0.0 && translucency <= 0.0 { continue; }
                 let relative=distance_squared*inv_range_sq;
                 let range_falloff=1.0-relative*relative;
                 var attenuation=range_falloff*range_falloff/max(distance_squared,0.01);
@@ -872,15 +958,55 @@ fn _engine_shade_surface(
                     let cone=select(1.0,clamp((cosine-light.direction_outer.w)/max(width,0.00001),0.,1.),width>0.00001);
                     attenuation*=cone*cone;
                 }
-                let local_shadow=select(_engine_local_shadow_visibility(emitter,input.world,ndotl),1.,input.no_shadows > 0.5);
-                let local_rad=light.color_intensity.rgb*(light.color_intensity.w*attenuation*local_shadow);
-                color+=_engine_brdf(n,v,direction,base,roughness,metallic)*local_rad;
-                if clearcoat > 0.0 {
-                    cc_local+=local_rad*(_engine_clearcoat_spec(n,v,direction,cc_roughness)*clearcoat);
+                let local_shadow=select(_engine_local_shadow_visibility(emitter,input.world,max(ndotl,0.0)),1.,input.no_shadows > 0.5);
+                if ndotl > 0.0 {
+                    let local_rad=light.color_intensity.rgb*(light.color_intensity.w*attenuation*local_shadow);
+                    if custom_dielectric {
+                        color+=_engine_brdf_ior(n,v,direction,base,roughness,metallic,f0_dielectric,diffuse_scale)*local_rad;
+                    } else {
+                        color+=_engine_brdf(n,v,direction,base,roughness,metallic)*local_rad;
+                    }
+                    if clearcoat > 0.0 {
+                        cc_local+=local_rad*(_engine_clearcoat_spec(n,v,direction,cc_roughness)*clearcoat);
+                    }
+                    if sheen > 0.0 {
+                        sheen_local+=local_rad*_engine_sheen_lobe(n,v,direction,sheen_roughness);
+                    }
                 }
-                if sheen > 0.0 {
-                    sheen_local+=local_rad*_engine_sheen_lobe(n,v,direction,sheen_roughness);
+                if translucency > 0.0 {
+                    let sss = _engine_subsurface_sss(n, v, direction, translucency);
+                    let sss_shadow = mix(0.35, 1.0, local_shadow);
+                    let sss_rad = light.color_intensity.rgb * (light.color_intensity.w * attenuation * sss_shadow);
+                    color += base * sss_rad * (sss * (1.0 - metallic) * 0.5);
                 }
+            }
+        }
+        if transmission > 0.0 {
+            let eta = 1.0 / ior;
+            var refr = refract(-v, n, eta);
+            if dot(refr, refr) < 0.0001 {
+                refr = reflect(-v, n);
+            } else {
+                refr = normalize(refr);
+            }
+            var env_transmitted: vec3<f32>;
+            if _engine_image_lighting.sh[0].w > 0.5 {
+                env_transmitted = _engine_environment_specular(refr, roughness);
+            } else {
+                env_transmitted = _engine_analytic_ibl_specular(refr, roughness);
+            }
+            let f0_t = mix(vec3<f32>(f0_dielectric), base, metallic);
+            let omt_t = 1.0 - max(dot(n, v), 0.0);
+            let omt_t2 = omt_t * omt_t;
+            let fresnel_t = f0_t + (vec3<f32>(1.0) - f0_t) * (omt_t2 * omt_t2 * omt_t);
+            color += env_transmitted * base * ((vec3<f32>(1.0) - fresnel_t) * (transmission * (1.0 - metallic) * pbr_occlusion));
+            if _engine_image_lighting.sh[0].w <= 0.5 && _engine_camera.lights_info.y <= 0.0 {
+                let sky_refl = _engine_analytic_ibl_specular(reflect(-v, n), roughness);
+                color += sky_refl * fresnel_t * (transmission * pbr_occlusion);
+            }
+            if _engine_surface.alpha.x == 2.0 {
+                let fresnel_max = max(max(fresnel_t.r, fresnel_t.g), fresnel_t.b);
+                out_alpha = clamp(alpha * mix(1.0 - transmission * 0.75, 1.0, fresnel_max), 0.05, 1.0);
             }
         }
         if sheen > 0.0 {
@@ -953,7 +1079,7 @@ fn _engine_shade_surface(
     }
     // Accumulate radiance before blending. Exposure and tone mapping belong to
     // the final view pass; LDR fallback explicitly clamps at its target format.
-    return vec4<f32>(_engine_radiance(color), select(1.0, alpha, _engine_surface.alpha.x == 2.0));
+    return vec4<f32>(_engine_radiance(color), select(1.0, out_alpha, _engine_surface.alpha.x == 2.0));
 }
 
 fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {

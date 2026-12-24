@@ -8,7 +8,12 @@
 #[cfg(feature = "gltf-3d")]
 mod animation;
 pub mod audio;
+pub mod hdr;
 pub mod material_program;
+pub use hdr::{
+    HdrImage, MAX_HDR_BYTES, MAX_HDR_HEIGHT, MAX_HDR_WIDTH, decode_hdr, encode_hdr_uncompressed,
+    f32_to_f16_bits, is_hdr,
+};
 pub mod moldpack;
 pub mod moldpack_skin;
 pub mod parallel;

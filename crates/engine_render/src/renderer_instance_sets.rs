@@ -139,6 +139,9 @@ fn instance_buffer_key(
             update_f32(&mut h, f.sheen);
             update_f32(&mut h, f.sheen_roughness);
             update_f32(&mut h, f.rim);
+            update_f32(&mut h, f.translucency);
+            update_f32(&mut h, f.transmission);
+            update_f32(&mut h, f.ior);
             for t in f.texture_transforms.maps() {
                 update_f32(&mut h, t.offset[0]);
                 update_f32(&mut h, t.offset[1]);

@@ -316,6 +316,9 @@ pub(crate) fn material_runtime_eligible(m: &Material) -> bool {
         sheen,
         sheen_roughness,
         rim,
+        translucency,
+        transmission,
+        ior,
         uv_scroll,
         texture_transforms,
     } = m;
@@ -333,6 +336,9 @@ pub(crate) fn material_runtime_eligible(m: &Material) -> bool {
         || !f32_wire_safe(*sheen)
         || !f32_wire_safe(*sheen_roughness)
         || !f32_wire_safe(*rim)
+        || !f32_wire_safe(*translucency)
+        || !f32_wire_safe(*transmission)
+        || !f32_wire_safe(*ior)
     {
         return false;
     }
@@ -422,6 +428,8 @@ pub(crate) fn validate_live_material(
             m.sheen_roughness != 0.,
         ),
         ("rim", m.rim, 4., m.rim != 0.),
+        ("translucency", m.translucency, 1., m.translucency != 0.),
+        ("transmission", m.transmission, 1., m.transmission != 0.),
     ] {
         if required && !material_f32_in(value, 0., maximum) {
             errors.push(engine_model::Diagnostic::new(
@@ -430,6 +438,13 @@ pub(crate) fn validate_live_material(
                 format!("Expected a finite number in [0,{maximum}]"),
             ));
         }
+    }
+    if m.ior != 1.5 && !material_f32_in(m.ior, 1., 2.5) {
+        errors.push(engine_model::Diagnostic::new(
+            "invalid_material_channel",
+            format!("{path}/ior"),
+            "Expected a finite number in [1,2.5]",
+        ));
     }
     if m.uv_scroll != [0.; 2] && !m.uv_scroll.iter().all(|&v| material_f32_in(v, -100., 100.)) {
         errors.push(engine_model::Diagnostic::new(

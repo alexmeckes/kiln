@@ -79,6 +79,9 @@ fn pack_material_to_values(mat: &PackMaterial) -> material::Values {
         sheen: 0.0,
         sheen_roughness: 0.0,
         rim: 0.0,
+        translucency: 0.0,
+        transmission: 0.0,
+        ior: 1.5,
         shading: engine_model::MaterialShading::Pbr,
         transforms,
     }

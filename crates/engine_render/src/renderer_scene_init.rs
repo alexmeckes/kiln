@@ -407,6 +407,12 @@ impl SceneRenderer {
         ) && hdr_features
             .flags
             .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
+        let hdr_filterable = hdr_features
+            .allowed_usages
+            .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+            && hdr_features
+                .flags
+                .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE);
         let adapter_limits = adapter.limits();
         let downlevel = adapter.get_downlevel_capabilities();
         let view_formats_supported = info.backend != wgpu::Backend::Gl
@@ -671,6 +677,28 @@ impl SceneRenderer {
                 anisotropy_clamp,
             ),
         };
+        let brdf_lut_view = texture_gpu::upload_rgba8_mips(
+            &device,
+            &queue,
+            &[(
+                ibl::BRDF_LUT_SIZE,
+                ibl::BRDF_LUT_SIZE,
+                ibl::cached_brdf_lut_rgba8().to_vec(),
+            )],
+            "Split-sum GGX BRDF integration LUT",
+        );
+        let brdf_lut_sampler = texture_gpu::create_sampler(
+            &device,
+            texture::Sampler {
+                u: texture::Wrap::Clamp,
+                v: texture::Wrap::Clamp,
+                mag_linear: true,
+                min_linear: true,
+                mip_linear: false,
+                mipmaps: false,
+            },
+            1,
+        );
         let material_layout = material_gpu::layout(&device);
         let default_program = program_shader::default_program();
         // Renderer pipelines, including optional outline entrypoints, are admitted
@@ -989,6 +1017,7 @@ impl SceneRenderer {
             post_passes,
             render_cache,
             hdr_supported,
+            hdr_filterable,
             view_formats_supported,
             bc_textures_supported,
             etc2_textures_supported,
@@ -1067,6 +1096,8 @@ impl SceneRenderer {
             view_texture_sampler,
             environment_receipts: diagnostics::EnvironmentDraws::default(),
             white_texture,
+            brdf_lut_view,
+            brdf_lut_sampler,
             material_layout,
             shadow_layout,
             programs: Rc::new(RefCell::new(program_gpu::Cache::default())),

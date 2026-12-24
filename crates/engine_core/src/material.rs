@@ -54,6 +54,12 @@ pub struct Material {
     pub sheen_roughness: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rim: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub translucency: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub transmission: f32,
+    #[serde(default = "default_ior", skip_serializing_if = "is_default_ior")]
+    pub ior: f32,
     #[serde(default, skip_serializing_if = "is_zero_vec2")]
     pub uv_scroll: [f32; 2],
     #[serde(default, skip_serializing_if = "is_default_transforms")]
@@ -61,6 +67,13 @@ pub struct Material {
 }
 fn is_zero(v: &f32) -> bool {
     *v == 0.
+}
+const DEFAULT_IOR: f32 = 1.5;
+fn default_ior() -> f32 {
+    DEFAULT_IOR
+}
+fn is_default_ior(v: &f32) -> bool {
+    *v == DEFAULT_IOR
 }
 fn is_zero_vec2(v: &[f32; 2]) -> bool {
     *v == [0.; 2]
@@ -118,6 +131,9 @@ impl Material {
             || self.sheen != 0.0
             || self.sheen_roughness != 0.0
             || self.rim != 0.0
+            || self.translucency != 0.0
+            || self.transmission != 0.0
+            || self.ior != DEFAULT_IOR
             || self.uv_scroll != [0.0; 2]
             || self.texture_transforms != engine_model::MaterialTextureTransforms::default()
     }
@@ -148,6 +164,9 @@ impl Material {
             sheen: self.sheen,
             sheen_roughness: self.sheen_roughness,
             rim: self.rim,
+            translucency: self.translucency,
+            transmission: self.transmission,
+            ior: self.ior,
             uv_scroll: self.uv_scroll,
             texture_transforms: self.texture_transforms,
         })
@@ -199,6 +218,9 @@ impl Material {
             existing.sheen = self.sheen;
             existing.sheen_roughness = self.sheen_roughness;
             existing.rim = self.rim;
+            existing.translucency = self.translucency;
+            existing.transmission = self.transmission;
+            existing.ior = self.ior;
             existing.uv_scroll = self.uv_scroll;
             existing.texture_transforms = self.texture_transforms;
         } else {
@@ -370,5 +392,51 @@ mod tests {
         let roundtrip: Material =
             serde_json::from_value(serde_json::to_value(&disabled).unwrap()).unwrap();
         assert_eq!(roundtrip, disabled);
+    }
+
+    #[test]
+    fn wave17_material_translucency_transmission_ior_defaults_and_features_propagation() {
+        let legacy: Material = serde_json::from_value(json!({
+            "color": [0.8, 0.9, 1.0],
+            "roughness": 0.1,
+            "metallic": 0.0
+        }))
+        .unwrap();
+        assert_eq!(legacy.translucency, 0.0);
+        assert_eq!(legacy.transmission, 0.0);
+        assert_eq!(legacy.ior, DEFAULT_IOR);
+        assert!(legacy.features().is_none());
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json.get("translucency").is_none());
+        assert!(legacy_json.get("transmission").is_none());
+        assert!(legacy_json.get("ior").is_none());
+
+        let crystal: Material = serde_json::from_value(json!({
+            "color": [0.7, 0.95, 0.9],
+            "roughness": 0.08,
+            "metallic": 0.0,
+            "translucency": 0.75,
+            "transmission": 0.85,
+            "ior": 1.33
+        }))
+        .unwrap();
+        let features = crystal
+            .features()
+            .expect("non-default translucency/transmission/ior must emit features");
+        assert_eq!(features.translucency, 0.75);
+        assert_eq!(features.transmission, 0.85);
+        assert_eq!(features.ior, 1.33);
+        let roundtrip: Material =
+            serde_json::from_value(serde_json::to_value(&crystal).unwrap()).unwrap();
+        assert_eq!(roundtrip, crystal);
+
+        let mut slot = None;
+        crystal.write_features_into(&mut slot);
+        let stored = slot.as_deref().expect("slot populated");
+        assert_eq!(stored.translucency, 0.75);
+        assert_eq!(stored.transmission, 0.85);
+        assert_eq!(stored.ior, 1.33);
+        legacy.write_features_into(&mut slot);
+        assert!(slot.is_none());
     }
 }
