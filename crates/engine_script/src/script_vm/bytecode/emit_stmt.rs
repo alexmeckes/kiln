@@ -1,7 +1,7 @@
 //! Statement and fused compare-and-branch bytecode emission.
 
 use super::builder::{BytecodeEmitter, CallSite, ChunkBuilder, LoopCtx};
-use super::opcodes::{BinKind, CmpKind, Op, spans2, spans3, spans4, spans5};
+use super::opcodes::{BinKind, CmpKind, Op, spans2, spans3, spans4, spans5, spans6, spans8};
 use crate::script_vm::compiler::{
     CallTarget, ExprId, FieldKind, IRExpr, IRStmt, MathBuiltin, WorldBuiltin,
 };
@@ -183,12 +183,21 @@ impl<'a> BytecodeEmitter<'a> {
                         && div > 0
                         && i16::try_from(div).is_ok() =>
                     {
-                        out.emit_fused(
+                        let op_jump = if (div & (div - 1)) == 0 {
+                            Op::JumpIfSlotBitMaskNeZero {
+                                slot,
+                                mask: (div - 1) as i16,
+                                target: 0,
+                            }
+                        } else {
                             Op::JumpIfSlotModNeZero {
                                 slot,
                                 divisor: div as i16,
                                 target: 0,
-                            },
+                            }
+                        };
+                        out.emit_fused(
+                            op_jump,
                             rem_span,
                             spans4(stmt_span, op_span, rem_span, slot_span),
                         )
@@ -491,6 +500,114 @@ impl<'a> BytecodeEmitter<'a> {
                                     fma_op,
                                     op_span,
                                     spans5(stmt_span, op_span, acc_span, mul_span, m_span),
+                                );
+                            }
+                            (
+                                IRExpr::Local {
+                                    slot: acc,
+                                    span: acc_span,
+                                },
+                                IRExpr::Binary {
+                                    op: BinOp::Mul,
+                                    left: mul_l,
+                                    right: mul_r,
+                                    span: mul_span,
+                                },
+                            ) if matches!(op, BinOp::Add | BinOp::Sub)
+                                && dst <= 255
+                                && acc <= 255
+                                && let (
+                                    IRExpr::Local {
+                                        slot: ml_slot,
+                                        span: ml_span,
+                                    },
+                                    IRExpr::Local {
+                                        slot: mr_slot,
+                                        span: mr_span,
+                                    },
+                                ) = (
+                                    self.ir.exprs[mul_l.0 as usize],
+                                    self.ir.exprs[mul_r.0 as usize],
+                                )
+                                && ml_slot <= 255
+                                && mr_slot <= 255 =>
+                            {
+                                let fma_op = if matches!(op, BinOp::Add) {
+                                    Op::AddMulSlotsTo {
+                                        dst: dst as u8,
+                                        acc: acc as u8,
+                                        mul_lhs: ml_slot as u8,
+                                        mul_rhs: mr_slot as u8,
+                                    }
+                                } else {
+                                    Op::SubMulSlotsTo {
+                                        dst: dst as u8,
+                                        acc: acc as u8,
+                                        mul_lhs: ml_slot as u8,
+                                        mul_rhs: mr_slot as u8,
+                                    }
+                                };
+                                out.emit_fused(
+                                    fma_op,
+                                    op_span,
+                                    spans6(
+                                        stmt_span, op_span, acc_span, mul_span, ml_span, mr_span,
+                                    ),
+                                );
+                            }
+                            (
+                                IRExpr::Binary {
+                                    op: BinOp::Mul,
+                                    left: l1,
+                                    right: r1,
+                                    span: m1_span,
+                                },
+                                IRExpr::Binary {
+                                    op: BinOp::Mul,
+                                    left: l2,
+                                    right: r2,
+                                    span: m2_span,
+                                },
+                            ) if matches!(op, BinOp::Add)
+                                && dst <= 255
+                                && let (
+                                    IRExpr::Local {
+                                        slot: x1,
+                                        span: sx1,
+                                    },
+                                    IRExpr::Local {
+                                        slot: x2,
+                                        span: sx2,
+                                    },
+                                    IRExpr::Local {
+                                        slot: y1,
+                                        span: sy1,
+                                    },
+                                    IRExpr::Local {
+                                        slot: y2,
+                                        span: sy2,
+                                    },
+                                ) = (
+                                    self.ir.exprs[l1.0 as usize],
+                                    self.ir.exprs[r1.0 as usize],
+                                    self.ir.exprs[l2.0 as usize],
+                                    self.ir.exprs[r2.0 as usize],
+                                )
+                                && x1 == x2
+                                && y1 == y2
+                                && x1 <= 255
+                                && y1 <= 255 =>
+                            {
+                                out.emit_fused(
+                                    Op::SumSqSlotsTo {
+                                        dst: dst as u8,
+                                        x: x1 as u8,
+                                        y: y1 as u8,
+                                    },
+                                    op_span,
+                                    spans8([
+                                        stmt_span, op_span, m1_span, sx1, sx2, m2_span, sy1, sy2,
+                                    ]),
                                 );
                             }
                             (

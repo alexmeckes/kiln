@@ -6,9 +6,11 @@ use super::errors::{err_div_zero, err_int_overflow, err_non_finite};
 use super::{EvalError, EvalScratch, VmValue};
 use crate::script_vm::bytecode::{BinKind, BytecodeChunk, CmpKind};
 use crate::script_vm::parser::Span;
-use crate::script_vm::{MAX_SCRIPT_STRING_BYTES, canonical_f64};
+use crate::script_vm::{MAX_SAFE_INT, MAX_SCRIPT_STRING_BYTES, canonical_f64};
 
-#[inline]
+const MAX_SAFE_U64_SPAN: u64 = (MAX_SAFE_INT as u64) * 2;
+
+#[inline(always)]
 pub(super) fn eval_bin_val_f64(
     kind: BinKind,
     lhs: VmValue,
@@ -39,11 +41,11 @@ pub(super) fn eval_bin_val_f64(
             }
             Ok(VmValue::Float(checked_f64_free(a / rhs, chunk, op_ip)?))
         }
-        (BinKind::Lt, VmValue::Float(a)) => Ok(VmValue::Bool(a.total_cmp(&rhs).is_lt())),
-        (BinKind::Le, VmValue::Float(a)) => Ok(VmValue::Bool(a.total_cmp(&rhs).is_le())),
-        (BinKind::Gt, VmValue::Float(a)) => Ok(VmValue::Bool(a.total_cmp(&rhs).is_gt())),
-        (BinKind::Ge, VmValue::Float(a)) => Ok(VmValue::Bool(a.total_cmp(&rhs).is_ge())),
-        _ => eval_bin_fast(
+        (BinKind::Lt, VmValue::Float(a)) => Ok(VmValue::Bool(a < rhs)),
+        (BinKind::Le, VmValue::Float(a)) => Ok(VmValue::Bool(a <= rhs)),
+        (BinKind::Gt, VmValue::Float(a)) => Ok(VmValue::Bool(a > rhs)),
+        (BinKind::Ge, VmValue::Float(a)) => Ok(VmValue::Bool(a >= rhs)),
+        _ => eval_bin_slow(
             kind,
             lhs,
             VmValue::Float(rhs),
@@ -55,7 +57,7 @@ pub(super) fn eval_bin_val_f64(
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_bin_f64_val(
     kind: BinKind,
     lhs: f64,
@@ -86,7 +88,7 @@ pub(super) fn eval_bin_f64_val(
             }
             Ok(VmValue::Float(checked_f64_free(lhs / b, chunk, op_ip)?))
         }
-        _ => eval_bin_fast(
+        _ => eval_bin_slow(
             kind,
             VmValue::Float(lhs),
             rhs,
@@ -98,7 +100,7 @@ pub(super) fn eval_bin_f64_val(
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_bin_val_i64(
     kind: BinKind,
     lhs: VmValue,
@@ -140,11 +142,11 @@ pub(super) fn eval_bin_val_i64(
         (BinKind::Le, VmValue::Int(a)) => Ok(VmValue::Bool(a <= rhs)),
         (BinKind::Gt, VmValue::Int(a)) => Ok(VmValue::Bool(a > rhs)),
         (BinKind::Ge, VmValue::Int(a)) => Ok(VmValue::Bool(a >= rhs)),
-        _ => eval_bin_fast(kind, lhs, VmValue::Int(rhs), strings, scratch, chunk, op_ip),
+        _ => eval_bin_slow(kind, lhs, VmValue::Int(rhs), strings, scratch, chunk, op_ip),
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_cmp_val_i64(
     kind: CmpKind,
     lhs: VmValue,
@@ -152,24 +154,40 @@ pub(super) fn eval_cmp_val_i64(
     chunk: &BytecodeChunk,
     op_ip: usize,
 ) -> Result<bool, EvalError> {
+    if let VmValue::Int(a) = lhs {
+        return Ok(match kind {
+            CmpKind::Eq => a == rhs,
+            CmpKind::Ne => a != rhs,
+            CmpKind::Lt => a < rhs,
+            CmpKind::Le => a <= rhs,
+            CmpKind::Gt => a > rhs,
+            CmpKind::Ge => a >= rhs,
+        });
+    }
+    eval_cmp_val_i64_slow(kind, lhs, rhs, chunk, op_ip)
+}
+
+#[cold]
+#[inline(never)]
+fn eval_cmp_val_i64_slow(
+    kind: CmpKind,
+    lhs: VmValue,
+    rhs: i64,
+    chunk: &BytecodeChunk,
+    op_ip: usize,
+) -> Result<bool, EvalError> {
     match (kind, lhs) {
-        (CmpKind::Eq, VmValue::Int(a)) => Ok(a == rhs),
-        (CmpKind::Ne, VmValue::Int(a)) => Ok(a != rhs),
-        (CmpKind::Lt, VmValue::Int(a)) => Ok(a < rhs),
-        (CmpKind::Le, VmValue::Int(a)) => Ok(a <= rhs),
-        (CmpKind::Gt, VmValue::Int(a)) => Ok(a > rhs),
-        (CmpKind::Ge, VmValue::Int(a)) => Ok(a >= rhs),
         (CmpKind::Eq, VmValue::Float(a)) => Ok(a == (rhs as f64)),
         (CmpKind::Ne, VmValue::Float(a)) => Ok(a != (rhs as f64)),
         (CmpKind::Eq, _) => Ok(false),
         (CmpKind::Ne, _) => Ok(true),
         (_, VmValue::Float(a)) => {
-            let ord = a.total_cmp(&(rhs as f64));
+            let rf = rhs as f64;
             Ok(match kind {
-                CmpKind::Lt => ord.is_lt(),
-                CmpKind::Le => ord.is_le(),
-                CmpKind::Gt => ord.is_gt(),
-                CmpKind::Ge => ord.is_ge(),
+                CmpKind::Lt => a < rf,
+                CmpKind::Le => a <= rf,
+                CmpKind::Gt => a > rf,
+                CmpKind::Ge => a >= rf,
                 CmpKind::Eq | CmpKind::Ne => unreachable!(),
             })
         }
@@ -180,7 +198,7 @@ pub(super) fn eval_cmp_val_i64(
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_cmp_val_f64(
     kind: CmpKind,
     lhs: VmValue,
@@ -188,24 +206,40 @@ pub(super) fn eval_cmp_val_f64(
     chunk: &BytecodeChunk,
     op_ip: usize,
 ) -> Result<bool, EvalError> {
+    if let VmValue::Float(a) = lhs {
+        return Ok(match kind {
+            CmpKind::Lt => a < rhs,
+            CmpKind::Le => a <= rhs,
+            CmpKind::Gt => a > rhs,
+            CmpKind::Ge => a >= rhs,
+            CmpKind::Eq => a == rhs,
+            CmpKind::Ne => a != rhs,
+        });
+    }
+    eval_cmp_val_f64_slow(kind, lhs, rhs, chunk, op_ip)
+}
+
+#[cold]
+#[inline(never)]
+fn eval_cmp_val_f64_slow(
+    kind: CmpKind,
+    lhs: VmValue,
+    rhs: f64,
+    chunk: &BytecodeChunk,
+    op_ip: usize,
+) -> Result<bool, EvalError> {
     match (kind, lhs) {
-        (CmpKind::Lt, VmValue::Float(a)) => Ok(a.total_cmp(&rhs).is_lt()),
-        (CmpKind::Le, VmValue::Float(a)) => Ok(a.total_cmp(&rhs).is_le()),
-        (CmpKind::Gt, VmValue::Float(a)) => Ok(a.total_cmp(&rhs).is_gt()),
-        (CmpKind::Ge, VmValue::Float(a)) => Ok(a.total_cmp(&rhs).is_ge()),
-        (CmpKind::Eq, VmValue::Float(a)) => Ok(a == rhs),
-        (CmpKind::Ne, VmValue::Float(a)) => Ok(a != rhs),
         (CmpKind::Eq, VmValue::Int(a)) => Ok((a as f64) == rhs),
         (CmpKind::Ne, VmValue::Int(a)) => Ok((a as f64) != rhs),
         (CmpKind::Eq, _) => Ok(false),
         (CmpKind::Ne, _) => Ok(true),
         (_, VmValue::Int(a)) => {
-            let ord = (a as f64).total_cmp(&rhs);
+            let af = a as f64;
             Ok(match kind {
-                CmpKind::Lt => ord.is_lt(),
-                CmpKind::Le => ord.is_le(),
-                CmpKind::Gt => ord.is_gt(),
-                CmpKind::Ge => ord.is_ge(),
+                CmpKind::Lt => af < rhs,
+                CmpKind::Le => af <= rhs,
+                CmpKind::Gt => af > rhs,
+                CmpKind::Ge => af >= rhs,
                 CmpKind::Eq | CmpKind::Ne => unreachable!(),
             })
         }
@@ -216,8 +250,72 @@ pub(super) fn eval_cmp_val_f64(
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_bin_fast(
+    kind: BinKind,
+    lhs: VmValue,
+    rhs: VmValue,
+    strings: &[Box<str>],
+    scratch: &mut EvalScratch,
+    chunk: &BytecodeChunk,
+    op_ip: usize,
+) -> Result<VmValue, EvalError> {
+    match (kind, lhs, rhs) {
+        (BinKind::Add, VmValue::Float(a), VmValue::Float(b)) => {
+            Ok(VmValue::Float(checked_f64_free(a + b, chunk, op_ip)?))
+        }
+        (BinKind::Sub, VmValue::Float(a), VmValue::Float(b)) => {
+            Ok(VmValue::Float(checked_f64_free(a - b, chunk, op_ip)?))
+        }
+        (BinKind::Mul, VmValue::Float(a), VmValue::Float(b)) => {
+            Ok(VmValue::Float(checked_f64_free(a * b, chunk, op_ip)?))
+        }
+        (BinKind::Div, VmValue::Float(a), VmValue::Float(b)) => {
+            if b == 0.0 {
+                return Err(err_div_zero(chunk, op_ip));
+            }
+            Ok(VmValue::Float(checked_f64_free(a / b, chunk, op_ip)?))
+        }
+        (BinKind::Add, VmValue::Int(a), VmValue::Int(b)) => Ok(VmValue::Int(checked_i64_free(
+            a.checked_add(b),
+            chunk,
+            op_ip,
+        )?)),
+        (BinKind::Sub, VmValue::Int(a), VmValue::Int(b)) => Ok(VmValue::Int(checked_i64_free(
+            a.checked_sub(b),
+            chunk,
+            op_ip,
+        )?)),
+        (BinKind::Mul, VmValue::Int(a), VmValue::Int(b)) => Ok(VmValue::Int(checked_i64_free(
+            a.checked_mul(b),
+            chunk,
+            op_ip,
+        )?)),
+        (BinKind::Mul, VmValue::Int(a), VmValue::Float(b)) => Ok(VmValue::Float(checked_f64_free(
+            (a as f64) * b,
+            chunk,
+            op_ip,
+        )?)),
+        (BinKind::Mul, VmValue::Float(a), VmValue::Int(b)) => Ok(VmValue::Float(checked_f64_free(
+            a * (b as f64),
+            chunk,
+            op_ip,
+        )?)),
+        (BinKind::Lt, VmValue::Float(a), VmValue::Float(b)) => Ok(VmValue::Bool(a < b)),
+        (BinKind::Le, VmValue::Float(a), VmValue::Float(b)) => Ok(VmValue::Bool(a <= b)),
+        (BinKind::Gt, VmValue::Float(a), VmValue::Float(b)) => Ok(VmValue::Bool(a > b)),
+        (BinKind::Ge, VmValue::Float(a), VmValue::Float(b)) => Ok(VmValue::Bool(a >= b)),
+        (BinKind::Lt, VmValue::Int(a), VmValue::Int(b)) => Ok(VmValue::Bool(a < b)),
+        (BinKind::Le, VmValue::Int(a), VmValue::Int(b)) => Ok(VmValue::Bool(a <= b)),
+        (BinKind::Gt, VmValue::Int(a), VmValue::Int(b)) => Ok(VmValue::Bool(a > b)),
+        (BinKind::Ge, VmValue::Int(a), VmValue::Int(b)) => Ok(VmValue::Bool(a >= b)),
+        _ => eval_bin_slow(kind, lhs, rhs, strings, scratch, chunk, op_ip),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn eval_bin_slow(
     kind: BinKind,
     lhs: VmValue,
     rhs: VmValue,
@@ -228,30 +326,18 @@ pub(super) fn eval_bin_fast(
 ) -> Result<VmValue, EvalError> {
     match kind {
         BinKind::Add => eval_add_fast(lhs, rhs, strings, scratch, chunk, op_ip),
-        BinKind::Sub => eval_sub_fast(lhs, rhs, chunk, op_ip),
-        BinKind::Mul => eval_mul_fast(lhs, rhs, chunk, op_ip),
-        BinKind::Div => eval_div_fast(lhs, rhs, chunk, op_ip),
+        BinKind::Sub => eval_sub_fast(lhs, rhs, scratch, chunk, op_ip),
+        BinKind::Mul => eval_mul_fast(lhs, rhs, scratch, chunk, op_ip),
+        BinKind::Div => eval_div_fast(lhs, rhs, scratch, chunk, op_ip),
         BinKind::Rem => eval_rem_fast(lhs, rhs, chunk, op_ip),
-        BinKind::Eq => Ok(VmValue::Bool(values_equal(
-            &lhs,
-            &rhs,
-            strings,
-            &scratch.str_arena,
-            &scratch.str_spans,
-        ))),
-        BinKind::Ne => Ok(VmValue::Bool(!values_equal(
-            &lhs,
-            &rhs,
-            strings,
-            &scratch.str_arena,
-            &scratch.str_spans,
-        ))),
+        BinKind::Eq => Ok(VmValue::Bool(values_equal(&lhs, &rhs, strings, scratch))),
+        BinKind::Ne => Ok(VmValue::Bool(!values_equal(&lhs, &rhs, strings, scratch))),
         BinKind::Lt => Ok(VmValue::Bool(eval_cmp_fast(
             CmpKind::Lt,
             lhs,
             rhs,
             strings,
-            (&scratch.str_arena, &scratch.str_spans),
+            scratch,
             chunk,
             op_ip,
         )?)),
@@ -260,7 +346,7 @@ pub(super) fn eval_bin_fast(
             lhs,
             rhs,
             strings,
-            (&scratch.str_arena, &scratch.str_spans),
+            scratch,
             chunk,
             op_ip,
         )?)),
@@ -269,7 +355,7 @@ pub(super) fn eval_bin_fast(
             lhs,
             rhs,
             strings,
-            (&scratch.str_arena, &scratch.str_spans),
+            scratch,
             chunk,
             op_ip,
         )?)),
@@ -278,14 +364,14 @@ pub(super) fn eval_bin_fast(
             lhs,
             rhs,
             strings,
-            (&scratch.str_arena, &scratch.str_spans),
+            scratch,
             chunk,
             op_ip,
         )?)),
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_add_fast(
     lhs: VmValue,
     rhs: VmValue,
@@ -307,10 +393,11 @@ pub(super) fn eval_add_fast(
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_sub_fast(
     lhs: VmValue,
     rhs: VmValue,
+    scratch: &mut EvalScratch,
     chunk: &BytecodeChunk,
     op_ip: usize,
 ) -> Result<VmValue, EvalError> {
@@ -323,14 +410,15 @@ pub(super) fn eval_sub_fast(
             chunk,
             op_ip,
         )?)),
-        _ => eval_sub_slow(lhs, rhs, chunk.spans[op_ip]),
+        _ => eval_sub_slow(lhs, rhs, scratch, chunk.spans[op_ip]),
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_mul_fast(
     lhs: VmValue,
     rhs: VmValue,
+    scratch: &mut EvalScratch,
     chunk: &BytecodeChunk,
     op_ip: usize,
 ) -> Result<VmValue, EvalError> {
@@ -353,7 +441,7 @@ pub(super) fn eval_mul_fast(
             chunk,
             op_ip,
         )?)),
-        _ => eval_mul_slow(lhs, rhs, chunk.spans[op_ip]),
+        _ => eval_mul_slow(lhs, rhs, scratch, chunk.spans[op_ip]),
     }
 }
 
@@ -362,6 +450,7 @@ pub(super) fn eval_mul_fast(
 pub(super) fn eval_mul_fast_with_span(
     lhs: VmValue,
     rhs: VmValue,
+    scratch: &mut EvalScratch,
     span: Span,
 ) -> Result<VmValue, EvalError> {
     match (lhs, rhs) {
@@ -369,10 +458,7 @@ pub(super) fn eval_mul_fast_with_span(
             Ok(VmValue::Float(checked_f64_span(a * b, span)?))
         }
         (VmValue::Int(a), VmValue::Int(b)) => match b.checked_mul(a) {
-            Some(v)
-                if (-crate::script_vm::MAX_SAFE_INT..=crate::script_vm::MAX_SAFE_INT)
-                    .contains(&v) =>
-            {
+            Some(v) if (v.wrapping_add(MAX_SAFE_INT) as u64) <= MAX_SAFE_U64_SPAN => {
                 Ok(VmValue::Int(v))
             }
             _ => Err(EvalError::int_overflow(Some(span))),
@@ -383,14 +469,15 @@ pub(super) fn eval_mul_fast_with_span(
         (VmValue::Float(a), VmValue::Int(b)) => {
             Ok(VmValue::Float(checked_f64_span(a * (b as f64), span)?))
         }
-        _ => eval_mul_slow(lhs, rhs, span),
+        _ => eval_mul_slow(lhs, rhs, scratch, span),
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_div_fast(
     lhs: VmValue,
     rhs: VmValue,
+    scratch: &mut EvalScratch,
     chunk: &BytecodeChunk,
     op_ip: usize,
 ) -> Result<VmValue, EvalError> {
@@ -411,11 +498,11 @@ pub(super) fn eval_div_fast(
                 op_ip,
             )?))
         }
-        _ => eval_div_slow(lhs, rhs, chunk.spans[op_ip]),
+        _ => eval_div_slow(lhs, rhs, scratch, chunk.spans[op_ip]),
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_rem_fast(
     lhs: VmValue,
     rhs: VmValue,
@@ -437,37 +524,53 @@ pub(super) fn eval_rem_fast(
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_cmp_fast(
     kind: CmpKind,
     lhs: VmValue,
     rhs: VmValue,
     strings: &[Box<str>],
-    arena: (&str, &[(u32, u32)]),
+    scratch: &EvalScratch,
     chunk: &BytecodeChunk,
     op_ip: usize,
 ) -> Result<bool, EvalError> {
-    let (str_arena, str_spans) = arena;
-    match (kind, lhs, rhs) {
-        (CmpKind::Eq, _, _) => Ok(values_equal(&lhs, &rhs, strings, str_arena, str_spans)),
-        (CmpKind::Ne, _, _) => Ok(!values_equal(&lhs, &rhs, strings, str_arena, str_spans)),
-        (CmpKind::Lt, VmValue::Float(a), VmValue::Float(b)) => Ok(a.total_cmp(&b).is_lt()),
-        (CmpKind::Le, VmValue::Float(a), VmValue::Float(b)) => Ok(a.total_cmp(&b).is_le()),
-        (CmpKind::Gt, VmValue::Float(a), VmValue::Float(b)) => Ok(a.total_cmp(&b).is_gt()),
-        (CmpKind::Ge, VmValue::Float(a), VmValue::Float(b)) => Ok(a.total_cmp(&b).is_ge()),
-        (CmpKind::Lt, VmValue::Int(a), VmValue::Int(b)) => Ok(a < b),
-        (CmpKind::Le, VmValue::Int(a), VmValue::Int(b)) => Ok(a <= b),
-        (CmpKind::Gt, VmValue::Int(a), VmValue::Int(b)) => Ok(a > b),
-        (CmpKind::Ge, VmValue::Int(a), VmValue::Int(b)) => Ok(a >= b),
+    match (lhs, rhs) {
+        (VmValue::Int(a), VmValue::Int(b)) => Ok(match kind {
+            CmpKind::Eq => a == b,
+            CmpKind::Ne => a != b,
+            CmpKind::Lt => a < b,
+            CmpKind::Le => a <= b,
+            CmpKind::Gt => a > b,
+            CmpKind::Ge => a >= b,
+        }),
+        (VmValue::Float(a), VmValue::Float(b)) => Ok(match kind {
+            CmpKind::Eq => a == b,
+            CmpKind::Ne => a != b,
+            CmpKind::Lt => a < b,
+            CmpKind::Le => a <= b,
+            CmpKind::Gt => a > b,
+            CmpKind::Ge => a >= b,
+        }),
+        _ => eval_cmp_slow(kind, lhs, rhs, strings, scratch, chunk, op_ip),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn eval_cmp_slow(
+    kind: CmpKind,
+    lhs: VmValue,
+    rhs: VmValue,
+    strings: &[Box<str>],
+    scratch: &EvalScratch,
+    chunk: &BytecodeChunk,
+    op_ip: usize,
+) -> Result<bool, EvalError> {
+    match kind {
+        CmpKind::Eq => Ok(values_equal(&lhs, &rhs, strings, scratch)),
+        CmpKind::Ne => Ok(!values_equal(&lhs, &rhs, strings, scratch)),
         _ => {
-            let ord = compare_values(
-                &lhs,
-                &rhs,
-                strings,
-                str_arena,
-                str_spans,
-                chunk.spans[op_ip],
-            )?;
+            let ord = compare_values(&lhs, &rhs, strings, scratch, chunk.spans[op_ip])?;
             Ok(match kind {
                 CmpKind::Lt => ord.is_lt(),
                 CmpKind::Le => ord.is_le(),
@@ -479,9 +582,10 @@ pub(super) fn eval_cmp_fast(
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_neg_fast(
     val: VmValue,
+    scratch: &mut EvalScratch,
     chunk: &BytecodeChunk,
     op_ip: usize,
 ) -> Result<VmValue, EvalError> {
@@ -492,23 +596,32 @@ pub(super) fn eval_neg_fast(
             chunk,
             op_ip,
         )?)),
-        _ => eval_neg_slow(val, chunk.spans[op_ip]),
+        _ => eval_neg_slow(val, scratch, chunk.spans[op_ip]),
     }
 }
 
 #[cold]
 #[inline(never)]
-fn eval_neg_slow(val: VmValue, span: Span) -> Result<VmValue, EvalError> {
+fn eval_neg_slow(
+    val: VmValue,
+    scratch: &mut EvalScratch,
+    span: Span,
+) -> Result<VmValue, EvalError> {
     match val {
-        VmValue::Vec2([x, y]) => Ok(VmValue::Vec2([
-            checked_f64_span(-x, span)?,
-            checked_f64_span(-y, span)?,
-        ])),
-        VmValue::Vec3([x, y, z]) => Ok(VmValue::Vec3([
-            checked_f64_span(-x, span)?,
-            checked_f64_span(-y, span)?,
-            checked_f64_span(-z, span)?,
-        ])),
+        VmValue::Vec2(idx) => {
+            let [x, y] = scratch.vec2_arena[idx as usize];
+            let res = [checked_f64_span(-x, span)?, checked_f64_span(-y, span)?];
+            Ok(scratch.push_vec2(res))
+        }
+        VmValue::Vec3(idx) => {
+            let [x, y, z] = scratch.vec3_arena[idx as usize];
+            let res = [
+                checked_f64_span(-x, span)?,
+                checked_f64_span(-y, span)?,
+                checked_f64_span(-z, span)?,
+            ];
+            Ok(scratch.push_vec3(res))
+        }
         other => Err(EvalError::type_error(
             format!("cannot negate value of type {}", other.type_name()),
             Some(span),
@@ -553,17 +666,15 @@ fn eval_add_slow(
                     Some(span),
                 ));
             }
-            // Zero-alloc concatenation into `scratch.str_arena` using `scratch.tmp_str`
-            // whenever either operand already lives in `str_arena`.
             if !matches!(a, VmValue::OwnedStr(_)) && !matches!(b, VmValue::OwnedStr(_)) {
                 let a_str = match a {
                     VmValue::LitStr(i) => strings[i as usize].as_ref(),
-                    VmValue::StaticStr(s) => s,
+                    VmValue::StaticStr(id) => id.as_str(),
                     _ => unreachable!(),
                 };
                 let b_str = match b {
                     VmValue::LitStr(i) => strings[i as usize].as_ref(),
-                    VmValue::StaticStr(s) => s,
+                    VmValue::StaticStr(id) => id.as_str(),
                     _ => unreachable!(),
                 };
                 let start = scratch.str_arena.len();
@@ -585,15 +696,25 @@ fn eval_add_slow(
                 Ok(scratch.finish_arena_str(start))
             }
         }
-        (VmValue::Vec2([ax, ay]), VmValue::Vec2([bx, by])) => Ok(VmValue::Vec2([
-            checked_f64_span(ax + bx, span)?,
-            checked_f64_span(ay + by, span)?,
-        ])),
-        (VmValue::Vec3([ax, ay, az]), VmValue::Vec3([bx, by, bz])) => Ok(VmValue::Vec3([
-            checked_f64_span(ax + bx, span)?,
-            checked_f64_span(ay + by, span)?,
-            checked_f64_span(az + bz, span)?,
-        ])),
+        (VmValue::Vec2(ai), VmValue::Vec2(bi)) => {
+            let [ax, ay] = scratch.vec2_arena[ai as usize];
+            let [bx, by] = scratch.vec2_arena[bi as usize];
+            let res = [
+                checked_f64_span(ax + bx, span)?,
+                checked_f64_span(ay + by, span)?,
+            ];
+            Ok(scratch.push_vec2(res))
+        }
+        (VmValue::Vec3(ai), VmValue::Vec3(bi)) => {
+            let [ax, ay, az] = scratch.vec3_arena[ai as usize];
+            let [bx, by, bz] = scratch.vec3_arena[bi as usize];
+            let res = [
+                checked_f64_span(ax + bx, span)?,
+                checked_f64_span(ay + by, span)?,
+                checked_f64_span(az + bz, span)?,
+            ];
+            Ok(scratch.push_vec3(res))
+        }
         (a, b) => Err(EvalError::type_error(
             format!("cannot add {} and {}", a.type_name(), b.type_name()),
             Some(span),
@@ -603,7 +724,12 @@ fn eval_add_slow(
 
 #[cold]
 #[inline(never)]
-fn eval_sub_slow(lhs: VmValue, rhs: VmValue, span: Span) -> Result<VmValue, EvalError> {
+fn eval_sub_slow(
+    lhs: VmValue,
+    rhs: VmValue,
+    scratch: &mut EvalScratch,
+    span: Span,
+) -> Result<VmValue, EvalError> {
     match (lhs, rhs) {
         (VmValue::Int(a), VmValue::Float(b)) => {
             Ok(VmValue::Float(checked_f64_span((a as f64) - b, span)?))
@@ -611,15 +737,25 @@ fn eval_sub_slow(lhs: VmValue, rhs: VmValue, span: Span) -> Result<VmValue, Eval
         (VmValue::Float(a), VmValue::Int(b)) => {
             Ok(VmValue::Float(checked_f64_span(a - (b as f64), span)?))
         }
-        (VmValue::Vec2([ax, ay]), VmValue::Vec2([bx, by])) => Ok(VmValue::Vec2([
-            checked_f64_span(ax - bx, span)?,
-            checked_f64_span(ay - by, span)?,
-        ])),
-        (VmValue::Vec3([ax, ay, az]), VmValue::Vec3([bx, by, bz])) => Ok(VmValue::Vec3([
-            checked_f64_span(ax - bx, span)?,
-            checked_f64_span(ay - by, span)?,
-            checked_f64_span(az - bz, span)?,
-        ])),
+        (VmValue::Vec2(ai), VmValue::Vec2(bi)) => {
+            let [ax, ay] = scratch.vec2_arena[ai as usize];
+            let [bx, by] = scratch.vec2_arena[bi as usize];
+            let res = [
+                checked_f64_span(ax - bx, span)?,
+                checked_f64_span(ay - by, span)?,
+            ];
+            Ok(scratch.push_vec2(res))
+        }
+        (VmValue::Vec3(ai), VmValue::Vec3(bi)) => {
+            let [ax, ay, az] = scratch.vec3_arena[ai as usize];
+            let [bx, by, bz] = scratch.vec3_arena[bi as usize];
+            let res = [
+                checked_f64_span(ax - bx, span)?,
+                checked_f64_span(ay - by, span)?,
+                checked_f64_span(az - bz, span)?,
+            ];
+            Ok(scratch.push_vec3(res))
+        }
         (a, b) => Err(EvalError::type_error(
             format!("cannot subtract {} and {}", a.type_name(), b.type_name()),
             Some(span),
@@ -629,35 +765,50 @@ fn eval_sub_slow(lhs: VmValue, rhs: VmValue, span: Span) -> Result<VmValue, Eval
 
 #[cold]
 #[inline(never)]
-fn eval_mul_slow(lhs: VmValue, rhs: VmValue, span: Span) -> Result<VmValue, EvalError> {
+fn eval_mul_slow(
+    lhs: VmValue,
+    rhs: VmValue,
+    scratch: &mut EvalScratch,
+    span: Span,
+) -> Result<VmValue, EvalError> {
     match (lhs, rhs) {
-        (VmValue::Vec2([ax, ay]), VmValue::Vec2([bx, by])) => Ok(VmValue::Vec2([
-            checked_f64_span(ax * bx, span)?,
-            checked_f64_span(ay * by, span)?,
-        ])),
-        (VmValue::Vec2([ax, ay]), scalar) | (scalar, VmValue::Vec2([ax, ay]))
-            if scalar.as_f64().is_some() =>
-        {
+        (VmValue::Vec2(ai), VmValue::Vec2(bi)) => {
+            let [ax, ay] = scratch.vec2_arena[ai as usize];
+            let [bx, by] = scratch.vec2_arena[bi as usize];
+            let res = [
+                checked_f64_span(ax * bx, span)?,
+                checked_f64_span(ay * by, span)?,
+            ];
+            Ok(scratch.push_vec2(res))
+        }
+        (VmValue::Vec2(ai), scalar) | (scalar, VmValue::Vec2(ai)) if scalar.as_f64().is_some() => {
+            let [ax, ay] = scratch.vec2_arena[ai as usize];
             let s = scalar.as_f64().unwrap();
-            Ok(VmValue::Vec2([
+            let res = [
                 checked_f64_span(ax * s, span)?,
                 checked_f64_span(ay * s, span)?,
-            ]))
+            ];
+            Ok(scratch.push_vec2(res))
         }
-        (VmValue::Vec3([ax, ay, az]), VmValue::Vec3([bx, by, bz])) => Ok(VmValue::Vec3([
-            checked_f64_span(ax * bx, span)?,
-            checked_f64_span(ay * by, span)?,
-            checked_f64_span(az * bz, span)?,
-        ])),
-        (VmValue::Vec3([ax, ay, az]), scalar) | (scalar, VmValue::Vec3([ax, ay, az]))
-            if scalar.as_f64().is_some() =>
-        {
+        (VmValue::Vec3(ai), VmValue::Vec3(bi)) => {
+            let [ax, ay, az] = scratch.vec3_arena[ai as usize];
+            let [bx, by, bz] = scratch.vec3_arena[bi as usize];
+            let res = [
+                checked_f64_span(ax * bx, span)?,
+                checked_f64_span(ay * by, span)?,
+                checked_f64_span(az * bz, span)?,
+            ];
+            Ok(scratch.push_vec3(res))
+        }
+        (VmValue::Vec3(ai), scalar) | (scalar, VmValue::Vec3(ai)) if scalar.as_f64().is_some() => {
+            let [ax, ay, az] = scratch.vec3_arena[ai as usize];
             let s = scalar.as_f64().unwrap();
-            Ok(VmValue::Vec3([
+            let res = [
                 checked_f64_span(ax * s, span)?,
                 checked_f64_span(ay * s, span)?,
                 checked_f64_span(az * s, span)?,
-            ]))
+            ];
+            Ok(scratch.push_vec3(res))
         }
         (a, b) => Err(EvalError::type_error(
             format!("cannot multiply {} and {}", a.type_name(), b.type_name()),
@@ -668,7 +819,12 @@ fn eval_mul_slow(lhs: VmValue, rhs: VmValue, span: Span) -> Result<VmValue, Eval
 
 #[cold]
 #[inline(never)]
-fn eval_div_slow(lhs: VmValue, rhs: VmValue, span: Span) -> Result<VmValue, EvalError> {
+fn eval_div_slow(
+    lhs: VmValue,
+    rhs: VmValue,
+    scratch: &mut EvalScratch,
+    span: Span,
+) -> Result<VmValue, EvalError> {
     match (lhs, rhs) {
         (a, b) if a.as_f64().is_some() && b.as_f64().is_some() => {
             let denom = b.as_f64().unwrap();
@@ -680,45 +836,55 @@ fn eval_div_slow(lhs: VmValue, rhs: VmValue, span: Span) -> Result<VmValue, Eval
                 span,
             )?))
         }
-        (VmValue::Vec2([ax, ay]), VmValue::Vec2([bx, by])) => {
+        (VmValue::Vec2(ai), VmValue::Vec2(bi)) => {
+            let [ax, ay] = scratch.vec2_arena[ai as usize];
+            let [bx, by] = scratch.vec2_arena[bi as usize];
             if bx == 0.0 || by == 0.0 {
                 return Err(EvalError::div_by_zero(Some(span)));
             }
-            Ok(VmValue::Vec2([
+            let res = [
                 checked_f64_span(ax / bx, span)?,
                 checked_f64_span(ay / by, span)?,
-            ]))
+            ];
+            Ok(scratch.push_vec2(res))
         }
-        (VmValue::Vec2([ax, ay]), scalar) if scalar.as_f64().is_some() => {
+        (VmValue::Vec2(ai), scalar) if scalar.as_f64().is_some() => {
+            let [ax, ay] = scratch.vec2_arena[ai as usize];
             let denom = scalar.as_f64().unwrap();
             if denom == 0.0 {
                 return Err(EvalError::div_by_zero(Some(span)));
             }
-            Ok(VmValue::Vec2([
+            let res = [
                 checked_f64_span(ax / denom, span)?,
                 checked_f64_span(ay / denom, span)?,
-            ]))
+            ];
+            Ok(scratch.push_vec2(res))
         }
-        (VmValue::Vec3([ax, ay, az]), VmValue::Vec3([bx, by, bz])) => {
+        (VmValue::Vec3(ai), VmValue::Vec3(bi)) => {
+            let [ax, ay, az] = scratch.vec3_arena[ai as usize];
+            let [bx, by, bz] = scratch.vec3_arena[bi as usize];
             if bx == 0.0 || by == 0.0 || bz == 0.0 {
                 return Err(EvalError::div_by_zero(Some(span)));
             }
-            Ok(VmValue::Vec3([
+            let res = [
                 checked_f64_span(ax / bx, span)?,
                 checked_f64_span(ay / by, span)?,
                 checked_f64_span(az / bz, span)?,
-            ]))
+            ];
+            Ok(scratch.push_vec3(res))
         }
-        (VmValue::Vec3([ax, ay, az]), scalar) if scalar.as_f64().is_some() => {
+        (VmValue::Vec3(ai), scalar) if scalar.as_f64().is_some() => {
+            let [ax, ay, az] = scratch.vec3_arena[ai as usize];
             let denom = scalar.as_f64().unwrap();
             if denom == 0.0 {
                 return Err(EvalError::div_by_zero(Some(span)));
             }
-            Ok(VmValue::Vec3([
+            let res = [
                 checked_f64_span(ax / denom, span)?,
                 checked_f64_span(ay / denom, span)?,
                 checked_f64_span(az / denom, span)?,
-            ]))
+            ];
+            Ok(scratch.push_vec3(res))
         }
         (a, b) => Err(EvalError::type_error(
             format!("cannot divide {} by {}", a.type_name(), b.type_name()),
@@ -747,7 +913,7 @@ fn eval_rem_slow(lhs: VmValue, rhs: VmValue, span: Span) -> Result<VmValue, Eval
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn checked_f64_free(
     value: f64,
     chunk: &BytecodeChunk,
@@ -760,19 +926,18 @@ pub(super) fn checked_f64_free(
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn checked_i64_free(
     value: Option<i64>,
     chunk: &BytecodeChunk,
     op_ip: usize,
 ) -> Result<i64, EvalError> {
-    match value {
-        Some(v)
-            if (-crate::script_vm::MAX_SAFE_INT..=crate::script_vm::MAX_SAFE_INT).contains(&v) =>
-        {
-            Ok(v)
-        }
-        _ => Err(err_int_overflow(chunk, op_ip)),
+    if let Some(v) = value
+        && (v.wrapping_add(MAX_SAFE_INT) as u64) <= MAX_SAFE_U64_SPAN
+    {
+        Ok(v)
+    } else {
+        Err(err_int_overflow(chunk, op_ip))
     }
 }
 

@@ -2,7 +2,8 @@
 //! `EngineWorld`, dense variable stores, inputs, signals, events, and audio cues.
 
 use super::stores::{
-    DenseEntityVarsStore, DenseGlobalsStore, INVALID_VAR_ID, PooledLabelCache, VarInterner,
+    DenseEntityVarsStore, DenseGlobalsStore, DenseParamsStore, INVALID_VAR_ID, PooledLabelCache,
+    VarInterner,
 };
 use super::{canonical_f32, transform_scale, transform_yaw};
 use crate::script_vm::eval::{HostValueTag, ScriptHost};
@@ -33,8 +34,29 @@ pub(super) struct WorldScriptHost<'a> {
     pub(super) interner: &'a mut VarInterner,
     pub(super) dense_globals: &'a mut DenseGlobalsStore,
     pub(super) dense_entity_vars: &'a mut DenseEntityVarsStore,
+    pub(super) dense_params: &'a DenseParamsStore,
+    pub(super) cached_transform: Option<Transform>,
+    pub(super) transform_dirty: bool,
     pub(super) has_activation: bool,
     pub(super) despawn_requested: bool,
+}
+
+impl WorldScriptHost<'_> {
+    #[inline]
+    pub(super) fn flush_transform(&mut self) {
+        if self.transform_dirty {
+            self.transform_dirty = false;
+            if let (Some(cached), Some(dst)) = (
+                self.cached_transform.as_ref(),
+                self.world
+                    .get_mut_by_handle::<Transform>(self.entity_handle),
+            ) {
+                dst.translation = cached.translation;
+                dst.rotation = cached.rotation;
+                dst.scale = cached.scale;
+            }
+        }
+    }
 }
 
 impl ScriptHost for WorldScriptHost<'_> {
@@ -50,9 +72,10 @@ impl ScriptHost for WorldScriptHost<'_> {
         f64::from(self.tick.dt)
     }
 
+    #[inline]
     fn get_pos(&self) -> [f64; 3] {
-        self.world
-            .get_by_handle::<Transform>(self.entity_handle)
+        self.cached_transform
+            .as_ref()
             .map(|t| {
                 [
                     canonical_f64(f64::from(t.translation[0])),
@@ -71,7 +94,16 @@ impl ScriptHost for WorldScriptHost<'_> {
         self.translate_impl(delta)
     }
     fn get_entity_pos(&self, id: &str) -> Option<[f64; 3]> {
-        let handle = self.resolve_handle(id)?;
+        if id == self.entity_id {
+            return self.cached_transform.as_ref().map(|t| {
+                [
+                    canonical_f64(f64::from(t.translation[0])),
+                    canonical_f64(f64::from(t.translation[1])),
+                    canonical_f64(f64::from(t.translation[2])),
+                ]
+            });
+        }
+        let handle = self.world.entity_handle(id)?;
         self.world.get_by_handle::<Transform>(handle).map(|t| {
             [
                 canonical_f64(f64::from(t.translation[0])),
@@ -268,14 +300,20 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn get_entity_rotation(&self, entity_id: &str) -> Option<f64> {
-        let handle = self.resolve_handle(entity_id)?;
+        if entity_id == self.entity_id {
+            return self.cached_transform.as_ref().map(transform_yaw);
+        }
+        let handle = self.world.entity_handle(entity_id)?;
         self.world
             .get_by_handle::<Transform>(handle)
             .map(transform_yaw)
     }
 
     fn get_entity_scale(&self, entity_id: &str) -> Option<[f64; 3]> {
-        let handle = self.resolve_handle(entity_id)?;
+        if entity_id == self.entity_id {
+            return self.cached_transform.as_ref().map(transform_scale);
+        }
+        let handle = self.world.entity_handle(entity_id)?;
         self.world
             .get_by_handle::<Transform>(handle)
             .map(transform_scale)
@@ -288,9 +326,10 @@ impl ScriptHost for WorldScriptHost<'_> {
         self.is_handle_active_fast(handle)
     }
 
+    #[inline]
     fn get_rotation(&self) -> f64 {
-        self.world
-            .get_by_handle::<Transform>(self.entity_handle)
+        self.cached_transform
+            .as_ref()
             .map(transform_yaw)
             .unwrap_or(0.0)
     }
@@ -306,9 +345,10 @@ impl ScriptHost for WorldScriptHost<'_> {
     fn look_at(&mut self, target: [f64; 3]) -> Result<(), String> {
         self.look_at_impl(target)
     }
+    #[inline]
     fn get_scale(&self) -> [f64; 3] {
-        self.world
-            .get_by_handle::<Transform>(self.entity_handle)
+        self.cached_transform
+            .as_ref()
             .map(transform_scale)
             .unwrap_or([1.0, 1.0, 1.0])
     }
@@ -402,6 +442,7 @@ impl ScriptHost for WorldScriptHost<'_> {
         self.set_var(key, value)
     }
 
+    #[inline]
     fn read_var_lit_fast(
         &mut self,
         lit_idx: u16,
@@ -417,6 +458,29 @@ impl ScriptHost for WorldScriptHost<'_> {
         }
         self.get_var(key)
             .map(|v| HostValueTag::from_script_into(v, out_str))
+    }
+
+    #[inline]
+    fn set_var_lit_tag(
+        &mut self,
+        lit_idx: u16,
+        key: &str,
+        tag: HostValueTag,
+    ) -> Result<(), String> {
+        self.dense_entity_vars
+            .ensure_loaded(self.entity_id, self.state, self.interner);
+        if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
+            && var_id != INVALID_VAR_ID
+        {
+            return self.dense_entity_vars.set_tag_by_id(
+                self.entity_id,
+                var_id,
+                tag,
+                self.state.entity_vars.len(),
+                self.interner,
+            );
+        }
+        self.set_var(key, tag.into_script())
     }
 
     fn set_var_lit_str(&mut self, lit_idx: u16, key: &str, val: &str) -> Result<(), String> {
@@ -569,6 +633,7 @@ impl ScriptHost for WorldScriptHost<'_> {
         self.get_global(key).or_else(|| self.get_var(key))
     }
 
+    #[inline]
     fn read_global_lit_fast(
         &mut self,
         lit_idx: u16,
@@ -583,6 +648,22 @@ impl ScriptHost for WorldScriptHost<'_> {
         }
         self.get_global(key)
             .map(|v| HostValueTag::from_script_into(v, out_str))
+    }
+
+    #[inline]
+    fn set_global_lit_tag(
+        &mut self,
+        lit_idx: u16,
+        key: &str,
+        tag: HostValueTag,
+    ) -> Result<(), String> {
+        if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
+            && var_id != INVALID_VAR_ID
+            && !self.interner.is_cd_prefix[var_id as usize]
+        {
+            return self.dense_globals.set_tag_by_id(var_id, tag, self.interner);
+        }
+        self.set_global(key, tag.into_script())
     }
 
     fn set_global_lit_str(&mut self, lit_idx: u16, key: &str, val: &str) -> Result<(), String> {
@@ -651,10 +732,34 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn read_param_fast(&self, key: &str, out_str: &mut String) -> Option<HostValueTag> {
+        if self.dense_params.is_empty() {
+            return None;
+        }
+        if let Some(var_id) = self.interner.get(key) {
+            return self.dense_params.read_by_id_into(var_id, out_str);
+        }
         self.world
             .get_by_handle::<ScriptComponent>(self.entity_handle)
             .and_then(|c| c.params.get(key))
             .map(|v| HostValueTag::from_script_ref_into(v, out_str))
+    }
+
+    #[inline]
+    fn read_param_lit_fast(
+        &self,
+        lit_idx: u16,
+        key: &str,
+        out_str: &mut String,
+    ) -> Option<HostValueTag> {
+        if self.dense_params.is_empty() {
+            return None;
+        }
+        if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
+            && var_id != INVALID_VAR_ID
+        {
+            return self.dense_params.read_by_id_into(var_id, out_str);
+        }
+        self.read_param_fast(key, out_str)
     }
 
     fn action_pressed(&self, name: &str) -> bool {
@@ -765,8 +870,8 @@ impl ScriptHost for WorldScriptHost<'_> {
             if let Some((mixer_id, is_spatial)) = mixer_match {
                 let options = AudioPlayOptions {
                     position: is_spatial.then(|| {
-                        self.world
-                            .get_by_handle::<Transform>(self.entity_handle)
+                        self.cached_transform
+                            .as_ref()
                             .map_or([0.0; 3], |t| t.translation)
                     }),
                     gain: 1.0,

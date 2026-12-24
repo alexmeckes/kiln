@@ -70,7 +70,7 @@ fn is_zero_u64(v: &u64) -> bool {
     *v == 0
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn canonical_f64(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
@@ -102,9 +102,10 @@ pub(crate) fn is_valid_script_string(value: &str) -> bool {
     value.len() <= MAX_SCRIPT_STRING_BYTES && !value.chars().any(char::is_control)
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn is_finite_wire_f64(value: f64) -> bool {
-    value.is_finite() && value.abs() <= MAX_SAFE_INT as f64
+    // IEEE 754: NaN.abs() <= M and (+/-Inf).abs() <= M are both false.
+    value.abs() <= MAX_SAFE_INT as f64
 }
 
 /// Portable, deterministic value type shared across `engine.script@1` params,

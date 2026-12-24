@@ -1,5 +1,6 @@
 //! Process-local and thread-local compiled script AST caches for `engine.script@1`.
 
+use super::stores::FxBuildHasher;
 use crate::script_vm::parser::{Program, parse_program};
 use engine_core::EntityHandle;
 use std::cell::RefCell;
@@ -13,11 +14,16 @@ static CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 pub(super) static GLOBAL_TL_HITS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
-struct HandleCachedScript {
-    source: Arc<str>,
-    program: Arc<Program>,
-    interner_epoch: u64,
-    lit_var_ids: Arc<[u16]>,
+pub(super) struct HandleCachedScript {
+    pub(super) source: Arc<str>,
+    pub(super) program: Arc<Program>,
+    pub(super) interner_epoch: u64,
+    pub(super) lit_var_ids: Arc<[u16]>,
+}
+
+#[inline]
+pub(super) fn current_cache_generation() -> u64 {
+    CACHE_GENERATION.load(Ordering::Relaxed)
 }
 
 #[derive(Default)]
@@ -36,24 +42,6 @@ impl ThreadLocalScriptCache {
             self.cache.clear();
             self.handle_slots.clear();
             self.generation = current_gen;
-        }
-    }
-
-    #[inline]
-    pub(super) fn lookup_handle_hit(
-        &self,
-        handle: EntityHandle,
-        source: &str,
-        interner_epoch: u64,
-    ) -> Option<(Arc<Program>, Arc<[u16]>)> {
-        let slot = self.handle_slots.get(handle.index())?.as_ref()?;
-        if slot.interner_epoch == interner_epoch
-            && slot.source.len() == source.len()
-            && slot.source.as_ref() == source
-        {
-            Some((Arc::clone(&slot.program), Arc::clone(&slot.lit_var_ids)))
-        } else {
-            None
         }
     }
 
@@ -103,8 +91,9 @@ struct CachedScript {
 
 #[derive(Default)]
 pub(crate) struct CompiledScriptCache {
-    entries: HashMap<String, CachedScript>,
-    valid_sources: HashSet<Arc<str>>,
+    entries: HashMap<String, CachedScript, FxBuildHasher>,
+    by_source: HashMap<Arc<str>, Arc<Program>, FxBuildHasher>,
+    valid_sources: HashSet<Arc<str>, FxBuildHasher>,
     clock: u64,
     hits: u64,
     misses: u64,
@@ -147,10 +136,18 @@ impl CompiledScriptCache {
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.by_source.clear();
         self.valid_sources.clear();
         self.clock = 0;
         self.hits = 0;
         self.misses = 0;
+    }
+
+    #[inline]
+    pub(super) fn lookup_by_source(&self, source: &str) -> Option<(Arc<str>, Arc<Program>)> {
+        self.by_source
+            .get_key_value(source)
+            .map(|(k, v)| (Arc::clone(k), Arc::clone(v)))
     }
 
     pub(super) fn lookup_hit(
@@ -182,6 +179,22 @@ impl CompiledScriptCache {
         self.clock = self.clock.wrapping_add(1);
         let stamp = self.clock;
         self.record_valid_source(Arc::clone(&source));
+        if self.by_source.len() >= COMPILED_CACHE_CAPACITY
+            && !self.by_source.contains_key(source.as_ref())
+        {
+            self.by_source.clear();
+            for entry in self.entries.values() {
+                if self.by_source.len() < COMPILED_CACHE_CAPACITY {
+                    self.by_source
+                        .insert(Arc::clone(&entry.source), Arc::clone(&entry.program));
+                }
+            }
+        }
+        if self.by_source.len() < COMPILED_CACHE_CAPACITY {
+            self.by_source
+                .entry(Arc::clone(&source))
+                .or_insert_with(|| Arc::clone(program));
+        }
         // Replace any previous cached revision for this entity (hot-reload invalidation).
         if let Some(existing) = self.entries.get_mut(entity_id) {
             existing.source = source;
@@ -291,6 +304,10 @@ pub(super) fn get_or_compile_script_global(
             guard.clock = next_clock;
             guard.hits += 1;
             return Ok((src, program));
+        }
+        if let Some((shared_src, shared_prog)) = guard.lookup_by_source(source) {
+            guard.insert_compiled(entity_id, Arc::clone(&shared_src), &shared_prog);
+            return Ok((shared_src, shared_prog));
         }
     }
 

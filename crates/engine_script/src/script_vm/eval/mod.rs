@@ -54,6 +54,18 @@ impl HostValueTag {
     }
 
     #[inline]
+    pub fn into_script(self) -> ScriptValue {
+        match self {
+            Self::Null | Self::StrInBuf => ScriptValue::Null,
+            Self::Bool(b) => ScriptValue::Bool(b),
+            Self::Int(i) => ScriptValue::Int(i),
+            Self::Float(f) => ScriptValue::Float(f),
+            Self::Vec2(v) => ScriptValue::Vec2(v),
+            Self::Vec3(v) => ScriptValue::Vec3(v),
+        }
+    }
+
+    #[inline]
     pub fn from_script_ref_into(value: &ScriptValue, out_str: &mut String) -> Self {
         match value {
             ScriptValue::Null => Self::Null,
@@ -70,14 +82,34 @@ impl HostValueTag {
     }
 }
 
-/// Internal `Copy` VM value representation (zero `Drop` glue!).
+/// Compact 1-byte static string tag for `str(null|true|false)` so `VmValue` stays 16 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum StaticStrId {
+    Null = 0,
+    True = 1,
+    False = 2,
+}
+
+impl StaticStrId {
+    #[inline(always)]
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Null => "null",
+            Self::True => "true",
+            Self::False => "false",
+        }
+    }
+}
+
+/// Internal compact 16-byte `Copy` VM value representation (zero `Drop` glue!).
 ///
 /// String literals from [`BytecodeProgram::strings`] travel as `u32` pool indices
-/// (`LitStr`), static strings (`"null"`, `"true"`, `"false"`) travel as `StaticStr`,
-/// and dynamically created strings live in [`EvalScratch::str_arena`] indexed by
-/// `OwnedStr(u32)` via [`EvalScratch::str_spans`]. Because `VmValue` is `Copy`, stack
-/// pops, `Vec::truncate`, slot overwrites, and call-frame unwinds execute with zero
-/// `drop_in_place` branches and zero per-tick string heap allocations.
+/// (`LitStr`), static strings (`"null"`, `"true"`, `"false"`) travel as 1-byte
+/// `StaticStrId`, dynamic strings live in [`EvalScratch::str_arena`], and `Vec2`/`Vec3`
+/// values live in [`EvalScratch::vec2_arena`] / [`EvalScratch::vec3_arena`]. Keeping
+/// `VmValue` at 16 bytes allows values to pass in two CPU registers and halves L1
+/// cache traffic across `var_values` and `arg_stack`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) enum VmValue {
     #[default]
@@ -86,14 +118,14 @@ pub(crate) enum VmValue {
     Int(i64),
     Float(f64),
     LitStr(u32),
-    StaticStr(&'static str),
+    StaticStr(StaticStrId),
     OwnedStr(u32),
-    Vec2([f64; 2]),
-    Vec3([f64; 3]),
+    Vec2(u32),
+    Vec3(u32),
 }
 
 impl VmValue {
-    #[inline]
+    #[inline(always)]
     pub(crate) fn from_host_tag(
         tag: HostValueTag,
         arena_start: usize,
@@ -105,32 +137,27 @@ impl VmValue {
             HostValueTag::Int(i) => Self::Int(i),
             HostValueTag::Float(f) => Self::Float(f),
             HostValueTag::StrInBuf => scratch.finish_arena_str(arena_start),
-            HostValueTag::Vec2(v) => Self::Vec2(v),
-            HostValueTag::Vec3(v) => Self::Vec3(v),
+            HostValueTag::Vec2(v) => scratch.push_vec2(v),
+            HostValueTag::Vec3(v) => scratch.push_vec3(v),
         }
     }
 
     #[inline]
-    pub(crate) fn into_script(
-        self,
-        strings: &[Box<str>],
-        str_arena: &str,
-        str_spans: &[(u32, u32)],
-    ) -> ScriptValue {
+    pub(crate) fn into_script(self, strings: &[Box<str>], scratch: &EvalScratch) -> ScriptValue {
         match self {
             Self::Null => ScriptValue::Null,
             Self::Bool(b) => ScriptValue::Bool(b),
             Self::Int(i) => ScriptValue::Int(i),
             Self::Float(f) => ScriptValue::Float(f),
             Self::LitStr(idx) => ScriptValue::Str(strings[idx as usize].to_string()),
-            Self::StaticStr(s) => ScriptValue::Str(s.to_owned()),
+            Self::StaticStr(id) => ScriptValue::Str(id.as_str().to_owned()),
             Self::OwnedStr(idx) => {
-                let (start, len) = str_spans[idx as usize];
-                let s = &str_arena[start as usize..(start + len) as usize];
+                let (start, len) = scratch.str_spans[idx as usize];
+                let s = &scratch.str_arena[start as usize..(start + len) as usize];
                 ScriptValue::Str(s.to_owned())
             }
-            Self::Vec2(v) => ScriptValue::Vec2(v),
-            Self::Vec3(v) => ScriptValue::Vec3(v),
+            Self::Vec2(idx) => ScriptValue::Vec2(scratch.vec2_arena[idx as usize]),
+            Self::Vec3(idx) => ScriptValue::Vec3(scratch.vec3_arena[idx as usize]),
         }
     }
 
@@ -138,8 +165,7 @@ impl VmValue {
     pub(crate) fn to_script_canonical(
         self,
         strings: &[Box<str>],
-        str_arena: &str,
-        str_spans: &[(u32, u32)],
+        scratch: &EvalScratch,
     ) -> ScriptValue {
         match self {
             Self::Null => ScriptValue::Null,
@@ -147,14 +173,18 @@ impl VmValue {
             Self::Int(i) => ScriptValue::Int(i),
             Self::Float(f) => ScriptValue::Float(canonical_f64(f)),
             Self::LitStr(idx) => ScriptValue::Str(strings[idx as usize].to_string()),
-            Self::StaticStr(s) => ScriptValue::Str(s.to_owned()),
+            Self::StaticStr(id) => ScriptValue::Str(id.as_str().to_owned()),
             Self::OwnedStr(idx) => {
-                let (start, len) = str_spans[idx as usize];
-                let s = &str_arena[start as usize..(start + len) as usize];
+                let (start, len) = scratch.str_spans[idx as usize];
+                let s = &scratch.str_arena[start as usize..(start + len) as usize];
                 ScriptValue::Str(s.to_owned())
             }
-            Self::Vec2([x, y]) => ScriptValue::Vec2([canonical_f64(x), canonical_f64(y)]),
-            Self::Vec3([x, y, z]) => {
+            Self::Vec2(idx) => {
+                let [x, y] = scratch.vec2_arena[idx as usize];
+                ScriptValue::Vec2([canonical_f64(x), canonical_f64(y)])
+            }
+            Self::Vec3(idx) => {
+                let [x, y, z] = scratch.vec3_arena[idx as usize];
                 ScriptValue::Vec3([canonical_f64(x), canonical_f64(y), canonical_f64(z)])
             }
         }
@@ -173,7 +203,7 @@ impl VmValue {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn as_f64(&self) -> Option<f64> {
         match *self {
             Self::Int(i) => Some(i as f64),
@@ -182,7 +212,7 @@ impl VmValue {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn as_i64(&self) -> Option<i64> {
         match *self {
             Self::Int(i) => Some(i),
@@ -190,7 +220,7 @@ impl VmValue {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn as_bool(&self) -> Option<bool> {
         match *self {
             Self::Bool(b) => Some(b),
@@ -198,7 +228,7 @@ impl VmValue {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn as_str<'s>(
         &self,
         strings: &'s [Box<str>],
@@ -207,7 +237,7 @@ impl VmValue {
     ) -> Option<&'s str> {
         match *self {
             Self::LitStr(idx) => Some(&strings[idx as usize]),
-            Self::StaticStr(s) => Some(s),
+            Self::StaticStr(id) => Some(id.as_str()),
             Self::OwnedStr(idx) => {
                 let (start, len) = str_spans[idx as usize];
                 Some(&str_arena[start as usize..(start + len) as usize])
@@ -451,6 +481,33 @@ pub trait ScriptHost {
             .map(|v| HostValueTag::from_script_into(v, out_str))
     }
     #[doc(hidden)]
+    fn read_param_lit_fast(
+        &self,
+        _lit_idx: u16,
+        key: &str,
+        out_str: &mut String,
+    ) -> Option<HostValueTag> {
+        self.read_param_fast(key, out_str)
+    }
+    #[doc(hidden)]
+    fn set_var_lit_tag(
+        &mut self,
+        lit_idx: u16,
+        key: &str,
+        tag: HostValueTag,
+    ) -> Result<(), String> {
+        self.set_var_lit(lit_idx, key, tag.into_script())
+    }
+    #[doc(hidden)]
+    fn set_global_lit_tag(
+        &mut self,
+        lit_idx: u16,
+        key: &str,
+        tag: HostValueTag,
+    ) -> Result<(), String> {
+        self.set_global_lit(lit_idx, key, tag.into_script())
+    }
+    #[doc(hidden)]
     fn set_var_lit_str(&mut self, lit_idx: u16, key: &str, val: &str) -> Result<(), String> {
         self.set_var_lit(lit_idx, key, ScriptValue::Str(val.to_owned()))
     }
@@ -630,6 +687,10 @@ pub struct EvalScratch {
     pub(super) str_arena: String,
     /// `(byte_offset, byte_len)` slices into [`Self::str_arena`].
     pub(super) str_spans: Vec<(u32, u32)>,
+    /// Contiguous arena backing 2D vector values (`VmValue::Vec2(u32)`).
+    pub(super) vec2_arena: Vec<[f64; 2]>,
+    /// Contiguous arena backing 3D vector values (`VmValue::Vec3(u32)`).
+    pub(super) vec3_arena: Vec<[f64; 3]>,
     /// Reusable temporary buffer for safe string concatenation when operands reside in `str_arena`.
     pub(super) tmp_str: String,
     pub(super) key_buf: String,
@@ -645,9 +706,25 @@ impl EvalScratch {
             for_stack: Vec::with_capacity(4),
             str_arena: String::new(),
             str_spans: Vec::new(),
+            vec2_arena: Vec::new(),
+            vec3_arena: Vec::new(),
             tmp_str: String::new(),
             key_buf: String::new(),
         }
+    }
+
+    #[inline(always)]
+    pub(super) fn push_vec2(&mut self, v: [f64; 2]) -> VmValue {
+        let idx = u32::try_from(self.vec2_arena.len()).expect("vec2 arena overflow");
+        self.vec2_arena.push(v);
+        VmValue::Vec2(idx)
+    }
+
+    #[inline(always)]
+    pub(super) fn push_vec3(&mut self, v: [f64; 3]) -> VmValue {
+        let idx = u32::try_from(self.vec3_arena.len()).expect("vec3 arena overflow");
+        self.vec3_arena.push(v);
+        VmValue::Vec3(idx)
     }
 
     #[inline]
@@ -682,6 +759,8 @@ impl EvalScratch {
         self.for_stack.clear();
         self.str_arena.clear();
         self.str_spans.clear();
+        self.vec2_arena.clear();
+        self.vec3_arena.clear();
         self.tmp_str.clear();
         self.key_buf.clear();
     }
@@ -694,6 +773,7 @@ impl EvalScratch {
         const MAX_FOR_CAP: usize = 32;
         const MAX_STR_ARENA_CAP: usize = 4_096;
         const MAX_STR_SPANS_CAP: usize = 128;
+        const MAX_VEC_ARENA_CAP: usize = 256;
         const MAX_TMP_STR_CAP: usize = 512;
         const MAX_KEY_CAP: usize = 128;
         self.clear();
@@ -714,6 +794,12 @@ impl EvalScratch {
         }
         if self.str_spans.capacity() > MAX_STR_SPANS_CAP {
             self.str_spans.shrink_to_fit();
+        }
+        if self.vec2_arena.capacity() > MAX_VEC_ARENA_CAP {
+            self.vec2_arena.shrink_to_fit();
+        }
+        if self.vec3_arena.capacity() > MAX_VEC_ARENA_CAP {
+            self.vec3_arena.shrink_to_fit();
         }
         if self.tmp_str.capacity() > MAX_TMP_STR_CAP {
             self.tmp_str.shrink_to_fit();
@@ -798,11 +884,7 @@ pub fn evaluate_program_with_scratch<H: ScriptHost>(
     let fuel_used = fuel_limit.saturating_sub(fuel_remaining);
     let result = match outcome {
         Ok(value) => Ok(EvalOutcome {
-            value: value.into_script(
-                &bytecode.strings,
-                &eval.scratch.str_arena,
-                &eval.scratch.str_spans,
-            ),
+            value: value.into_script(&bytecode.strings, eval.scratch),
             fuel_used,
         }),
         Err(err) => Err((err, fuel_used)),

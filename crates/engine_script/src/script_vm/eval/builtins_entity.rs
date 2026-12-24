@@ -43,11 +43,9 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             EntityBuiltin::GetPos => {
                 expect_0(name, args, span)?;
                 let [x, y, z] = self.host.get_pos();
-                Ok(VmValue::Vec3([
-                    canonical_f64(x),
-                    canonical_f64(y),
-                    canonical_f64(z),
-                ]))
+                Ok(self
+                    .scratch
+                    .push_vec3([canonical_f64(x), canonical_f64(y), canonical_f64(z)]))
             }
             EntityBuiltin::GetPosX | EntityBuiltin::GetPosY | EntityBuiltin::GetPosZ => {
                 let axis = match builtin {
@@ -95,7 +93,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     let cur = self.host.get_pos();
                     [x, y, cur[2]]
                 } else {
-                    expect_vec3_or_3_nums(name, args, span)?
+                    expect_vec3_or_3_nums(name, args, &self.scratch.vec3_arena, span)?
                 };
                 self.host
                     .set_pos(pos)
@@ -118,7 +116,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     })?;
                     [dx, dy, 0.0]
                 } else {
-                    expect_vec3_or_3_nums(name, args, span)?
+                    expect_vec3_or_3_nums(name, args, &self.scratch.vec3_arena, span)?
                 };
                 self.host
                     .translate(delta)
@@ -128,9 +126,11 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             EntityBuiltin::GetEntityPos => {
                 let id = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 Ok(match self.host.get_entity_pos(id) {
-                    Some([x, y, z]) => {
-                        VmValue::Vec3([canonical_f64(x), canonical_f64(y), canonical_f64(z)])
-                    }
+                    Some([x, y, z]) => self.scratch.push_vec3([
+                        canonical_f64(x),
+                        canonical_f64(y),
+                        canonical_f64(z),
+                    ]),
                     None => VmValue::Null,
                 })
             }
@@ -154,7 +154,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                             Some(span),
                         )
                     })?;
-                let pos = expect_vec3_or_3_nums(name, &args[1..], span)?;
+                let pos = expect_vec3_or_3_nums(name, &args[1..], &self.scratch.vec3_arena, span)?;
                 let updated = self
                     .host
                     .set_entity_pos(id, pos)
@@ -165,8 +165,10 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                match (&args[0], &args[1]) {
-                    (VmValue::Vec2([ax, ay]), VmValue::Vec2([bx, by])) => {
+                match (args[0], args[1]) {
+                    (VmValue::Vec2(ai), VmValue::Vec2(bi)) => {
+                        let [ax, ay] = self.scratch.vec2_arena[ai as usize];
+                        let [bx, by] = self.scratch.vec2_arena[bi as usize];
                         let dx = bx - ax;
                         let dy = by - ay;
                         Ok(VmValue::Float(Self::checked_f64(
@@ -174,7 +176,9 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                             Some(span),
                         )?))
                     }
-                    (VmValue::Vec3([ax, ay, az]), VmValue::Vec3([bx, by, bz])) => {
+                    (VmValue::Vec3(ai), VmValue::Vec3(bi)) => {
+                        let [ax, ay, az] = self.scratch.vec3_arena[ai as usize];
+                        let [bx, by, bz] = self.scratch.vec3_arena[bi as usize];
                         let dx = bx - ax;
                         let dy = by - ay;
                         let dz = bz - az;
@@ -266,7 +270,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             EntityBuiltin::CountEntitiesInRadius => {
                 let (center, radius) = match args.len() {
                     2 => {
-                        let VmValue::Vec3(pos) = args[0] else {
+                        let VmValue::Vec3(pi) = args[0] else {
                             return Err(EvalError::type_error(
                                 format!(
                                     "count_entities_in_radius() 2-arg form requires (vec3, radius), got {}",
@@ -275,6 +279,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                                 Some(span),
                             ));
                         };
+                        let pos = self.scratch.vec3_arena[pi as usize];
                         let r = args[1].as_f64().ok_or_else(|| {
                             EvalError::type_error(
                                 format!(
@@ -316,7 +321,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             EntityBuiltin::FindEntityInRadius => {
                 let (center, radius, index_val) = match args.len() {
                     3 => {
-                        let VmValue::Vec3(pos) = args[0] else {
+                        let VmValue::Vec3(pi) = args[0] else {
                             return Err(EvalError::type_error(
                                 format!(
                                     "find_entity_in_radius() 3-arg form requires (vec3, radius, index), got {}",
@@ -325,6 +330,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                                 Some(span),
                             ));
                         };
+                        let pos = self.scratch.vec3_arena[pi as usize];
                         let r = args[1].as_f64().ok_or_else(|| {
                             EvalError::type_error(
                                 format!(
@@ -560,11 +566,14 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             EntityBuiltin::GetEntityScale => {
                 let id = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 match self.host.get_entity_scale(id) {
-                    Some([sx, sy, sz]) => Ok(VmValue::Vec3([
-                        Self::checked_f64(sx, Some(span))?,
-                        Self::checked_f64(sy, Some(span))?,
-                        Self::checked_f64(sz, Some(span))?,
-                    ])),
+                    Some([sx, sy, sz]) => {
+                        let res = [
+                            Self::checked_f64(sx, Some(span))?,
+                            Self::checked_f64(sy, Some(span))?,
+                            Self::checked_f64(sz, Some(span))?,
+                        ];
+                        Ok(self.scratch.push_vec3(res))
+                    }
                     None => Ok(VmValue::Null),
                 }
             }
@@ -593,7 +602,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                             };
                             pos
                         }
-                        VmValue::Vec3(pos) => *pos,
+                        VmValue::Vec3(pi) => self.scratch.vec3_arena[*pi as usize],
                         other => {
                             return Err(EvalError::type_error(
                                 format!(
@@ -705,14 +714,15 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 Ok(VmValue::Null)
             }
             EntityBuiltin::SetRotationEuler => {
-                let [rx, ry, rz] = expect_vec3_or_3_nums(name, args, span)?;
+                let [rx, ry, rz] =
+                    expect_vec3_or_3_nums(name, args, &self.scratch.vec3_arena, span)?;
                 self.host
                     .set_rotation_euler(rx, ry, rz)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(VmValue::Null)
             }
             EntityBuiltin::LookAt => {
-                let target = expect_vec3_or_3_nums(name, args, span)?;
+                let target = expect_vec3_or_3_nums(name, args, &self.scratch.vec3_arena, span)?;
                 self.host
                     .look_at(target)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
@@ -721,14 +731,14 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             EntityBuiltin::GetScale => {
                 expect_0(name, args, span)?;
                 let [sx, sy, sz] = self.host.get_scale();
-                Ok(VmValue::Vec3([
+                Ok(self.scratch.push_vec3([
                     canonical_f64(sx),
                     canonical_f64(sy),
                     canonical_f64(sz),
                 ]))
             }
             EntityBuiltin::SetScale => {
-                let scale = expect_vec3_or_3_nums(name, args, span)?;
+                let scale = expect_vec3_or_3_nums(name, args, &self.scratch.vec3_arena, span)?;
                 self.host
                     .set_scale(scale)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
@@ -845,7 +855,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         )
                     })?;
                 let (pos, label, color, scale) =
-                    if let VmValue::Vec3(pos) = args[1] {
+                    if let VmValue::Vec3(pi) = args[1] {
+                        let pos = self.scratch.vec3_arena[pi as usize];
                         if args.len() > 3 {
                             return Err(EvalError::arity_error(
                                 name,

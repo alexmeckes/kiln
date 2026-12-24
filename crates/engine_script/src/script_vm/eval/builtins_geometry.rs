@@ -20,8 +20,14 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
                 }
                 let len = match args[0] {
-                    VmValue::Vec2([x, y]) => libm::sqrt(x * x + y * y),
-                    VmValue::Vec3([x, y, z]) => libm::sqrt(x * x + y * y + z * z),
+                    VmValue::Vec2(idx) => {
+                        let [x, y] = self.scratch.vec2_arena[idx as usize];
+                        libm::sqrt(x * x + y * y)
+                    }
+                    VmValue::Vec3(idx) => {
+                        let [x, y, z] = self.scratch.vec3_arena[idx as usize];
+                        libm::sqrt(x * x + y * y + z * z)
+                    }
                     _ => {
                         return Err(EvalError::type_error(
                             format!(
@@ -38,38 +44,46 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                match (&args[0], &args[1]) {
-                    (VmValue::Vec2([vx, vy]), VmValue::Vec2([nx, ny])) => {
+                match (args[0], args[1]) {
+                    (VmValue::Vec2(vi), VmValue::Vec2(ni)) => {
+                        let [vx, vy] = self.scratch.vec2_arena[vi as usize];
+                        let [nx, ny] = self.scratch.vec2_arena[ni as usize];
                         let nlen = libm::sqrt(nx * nx + ny * ny);
-                        if !nlen.is_finite() || nlen < 1e-6 {
-                            return Ok(VmValue::Vec2([
-                                Self::checked_f64(*vx, Some(span))?,
-                                Self::checked_f64(*vy, Some(span))?,
-                            ]));
-                        }
-                        let (ux, uy) = (nx / nlen, ny / nlen);
-                        let d = vx * ux + vy * uy;
-                        Ok(VmValue::Vec2([
-                            Self::checked_f64(vx - 2.0 * d * ux, Some(span))?,
-                            Self::checked_f64(vy - 2.0 * d * uy, Some(span))?,
-                        ]))
+                        let res = if !nlen.is_finite() || nlen < 1e-6 {
+                            [
+                                Self::checked_f64(vx, Some(span))?,
+                                Self::checked_f64(vy, Some(span))?,
+                            ]
+                        } else {
+                            let (ux, uy) = (nx / nlen, ny / nlen);
+                            let d = vx * ux + vy * uy;
+                            [
+                                Self::checked_f64(vx - 2.0 * d * ux, Some(span))?,
+                                Self::checked_f64(vy - 2.0 * d * uy, Some(span))?,
+                            ]
+                        };
+                        Ok(self.scratch.push_vec2(res))
                     }
-                    (VmValue::Vec3([vx, vy, vz]), VmValue::Vec3([nx, ny, nz])) => {
+                    (VmValue::Vec3(vi), VmValue::Vec3(ni)) => {
+                        let [vx, vy, vz] = self.scratch.vec3_arena[vi as usize];
+                        let [nx, ny, nz] = self.scratch.vec3_arena[ni as usize];
                         let nlen = libm::sqrt(nx * nx + ny * ny + nz * nz);
-                        if !nlen.is_finite() || nlen < 1e-6 {
-                            return Ok(VmValue::Vec3([
-                                Self::checked_f64(*vx, Some(span))?,
-                                Self::checked_f64(*vy, Some(span))?,
-                                Self::checked_f64(*vz, Some(span))?,
-                            ]));
-                        }
-                        let (ux, uy, uz) = (nx / nlen, ny / nlen, nz / nlen);
-                        let d = vx * ux + vy * uy + vz * uz;
-                        Ok(VmValue::Vec3([
-                            Self::checked_f64(vx - 2.0 * d * ux, Some(span))?,
-                            Self::checked_f64(vy - 2.0 * d * uy, Some(span))?,
-                            Self::checked_f64(vz - 2.0 * d * uz, Some(span))?,
-                        ]))
+                        let res = if !nlen.is_finite() || nlen < 1e-6 {
+                            [
+                                Self::checked_f64(vx, Some(span))?,
+                                Self::checked_f64(vy, Some(span))?,
+                                Self::checked_f64(vz, Some(span))?,
+                            ]
+                        } else {
+                            let (ux, uy, uz) = (nx / nlen, ny / nlen, nz / nlen);
+                            let d = vx * ux + vy * uy + vz * uz;
+                            [
+                                Self::checked_f64(vx - 2.0 * d * ux, Some(span))?,
+                                Self::checked_f64(vy - 2.0 * d * uy, Some(span))?,
+                                Self::checked_f64(vz - 2.0 * d * uz, Some(span))?,
+                            ]
+                        };
+                        Ok(self.scratch.push_vec3(res))
                     }
                     _ => Err(EvalError::type_error(
                         format!(
@@ -85,17 +99,25 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                let (dot, la, lb) = match (&args[0], &args[1]) {
-                    (VmValue::Vec2([ax, ay]), VmValue::Vec2([bx, by])) => (
-                        ax * bx + ay * by,
-                        libm::sqrt(ax * ax + ay * ay),
-                        libm::sqrt(bx * bx + by * by),
-                    ),
-                    (VmValue::Vec3([ax, ay, az]), VmValue::Vec3([bx, by, bz])) => (
-                        ax * bx + ay * by + az * bz,
-                        libm::sqrt(ax * ax + ay * ay + az * az),
-                        libm::sqrt(bx * bx + by * by + bz * bz),
-                    ),
+                let (dot, la, lb) = match (args[0], args[1]) {
+                    (VmValue::Vec2(ai), VmValue::Vec2(bi)) => {
+                        let [ax, ay] = self.scratch.vec2_arena[ai as usize];
+                        let [bx, by] = self.scratch.vec2_arena[bi as usize];
+                        (
+                            ax * bx + ay * by,
+                            libm::sqrt(ax * ax + ay * ay),
+                            libm::sqrt(bx * bx + by * by),
+                        )
+                    }
+                    (VmValue::Vec3(ai), VmValue::Vec3(bi)) => {
+                        let [ax, ay, az] = self.scratch.vec3_arena[ai as usize];
+                        let [bx, by, bz] = self.scratch.vec3_arena[bi as usize];
+                        (
+                            ax * bx + ay * by + az * bz,
+                            libm::sqrt(ax * ax + ay * ay + az * az),
+                            libm::sqrt(bx * bx + by * by + bz * bz),
+                        )
+                    }
                     _ => {
                         return Err(EvalError::type_error(
                             format!(
@@ -287,10 +309,11 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     ));
                 }
                 if len_sq == 0.0 {
-                    return Ok(VmValue::Vec2([
+                    let res = [
                         Self::checked_f64(ax, Some(span))?,
                         Self::checked_f64(ay, Some(span))?,
-                    ]));
+                    ];
+                    return Ok(self.scratch.push_vec2(res));
                 }
                 let apx = px - ax;
                 let apy = py - ay;
@@ -302,10 +325,11 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     ));
                 }
                 let t = (dot / len_sq).clamp(0.0, 1.0);
-                Ok(VmValue::Vec2([
+                let res = [
                     Self::checked_f64(ax + abx * t, Some(span))?,
                     Self::checked_f64(ay + aby * t, Some(span))?,
-                ]))
+                ];
+                Ok(self.scratch.push_vec2(res))
             }
             GeometryBuiltin::RayHitsSphere => {
                 let [ox, oy, oz, dx, dy, dz, cx, cy, cz, radius] =

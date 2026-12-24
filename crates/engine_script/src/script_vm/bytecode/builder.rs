@@ -67,29 +67,44 @@ impl ChunkBuilder {
 
     #[inline]
     pub(super) fn emit(&mut self, op: Op, span: Span) -> u16 {
-        // Peephole-coalesce consecutive `Fuel1` / `FuelN` checkpoints when no jump lands between them.
-        if matches!(op, Op::Fuel1) && !self.ops.is_empty() && self.ip() > self.last_label_ip {
+        // Peephole-coalesce consecutive `Fuel1` / `FuelN` checkpoints and `IncSlot`/`DecSlot` + `Jump`
+        // when no jump lands between them.
+        if !self.ops.is_empty() && self.ip() > self.last_label_ip {
             let last_idx = self.ops.len() - 1;
-            match self.ops[last_idx] {
-                Op::Fuel1 => {
-                    let prev_span = self.spans[last_idx];
-                    self.ops[last_idx] = Op::FuelN(2);
-                    self.fused_spans.push(FusedFuelSpans {
-                        op_ip: last_idx as u16,
-                        spans: spans2(prev_span, span),
-                    });
-                    return last_idx as u16;
-                }
-                Op::FuelN(n) if n < 6 => {
-                    self.ops[last_idx] = Op::FuelN(n + 1);
-                    if let Some(entry) = self.fused_spans.last_mut()
-                        && entry.op_ip == last_idx as u16
-                    {
-                        entry.spans[n as usize] = span;
+            if matches!(op, Op::Fuel1) {
+                match self.ops[last_idx] {
+                    Op::Fuel1 => {
+                        let prev_span = self.spans[last_idx];
+                        self.ops[last_idx] = Op::FuelN(2);
+                        self.fused_spans.push(FusedFuelSpans {
+                            op_ip: last_idx as u16,
+                            spans: spans2(prev_span, span),
+                        });
+                        return last_idx as u16;
                     }
-                    return last_idx as u16;
+                    Op::FuelN(n) if n < 8 => {
+                        self.ops[last_idx] = Op::FuelN(n + 1);
+                        if let Some(entry) = self.fused_spans.last_mut()
+                            && entry.op_ip == last_idx as u16
+                        {
+                            entry.spans[n as usize] = span;
+                        }
+                        return last_idx as u16;
+                    }
+                    _ => {}
                 }
-                _ => {}
+            } else if let Op::Jump(target) = op {
+                match self.ops[last_idx] {
+                    Op::IncSlot(slot, imm) => {
+                        self.ops[last_idx] = Op::IncSlotJump { slot, imm, target };
+                        return last_idx as u16;
+                    }
+                    Op::DecSlot(slot, imm) => {
+                        self.ops[last_idx] = Op::DecSlotJump { slot, imm, target };
+                        return last_idx as u16;
+                    }
+                    _ => {}
+                }
             }
         }
         let idx = self.ip();
@@ -99,7 +114,7 @@ impl ChunkBuilder {
     }
 
     #[inline]
-    pub(super) fn emit_fused(&mut self, op: Op, err_span: Span, fuel_spans: [Span; 6]) -> u16 {
+    pub(super) fn emit_fused(&mut self, op: Op, err_span: Span, fuel_spans: [Span; 8]) -> u16 {
         let idx = self.ip();
         self.ops.push(op);
         self.spans.push(err_span);
@@ -131,8 +146,11 @@ impl ChunkBuilder {
             | Op::JumpIfNotCmpSlotFloat { target: dst, .. }
             | Op::JumpIfNotCmpSlots { target: dst, .. }
             | Op::JumpIfSlotModNeZero { target: dst, .. }
+            | Op::JumpIfSlotBitMaskNeZero { target: dst, .. }
             | Op::JumpIfNotCmpSlotStack { target: dst, .. }
-            | Op::JumpIfCooldownNotReady { target: dst, .. } => *dst = target,
+            | Op::JumpIfCooldownNotReady { target: dst, .. }
+            | Op::IncSlotJump { target: dst, .. }
+            | Op::DecSlotJump { target: dst, .. } => *dst = target,
             Op::ForCheck { end_jump, .. } => *end_jump = target,
             other => panic!("cannot patch non-jump op {other:?}"),
         }

@@ -4,12 +4,12 @@
 use super::ops::{checked_f64_free, checked_i64_free};
 use super::{EvalError, Evaluator, ScriptHost, VmValue};
 use crate::script_vm::bytecode::{BytecodeChunk, WorldGetKind, WorldSetKind};
+use crate::script_vm::canonical_f64;
 use crate::script_vm::compiler::{EntityBuiltin, MathBuiltin, WorldBuiltin};
 use crate::script_vm::parser::Span;
-use crate::script_vm::{ScriptValue, canonical_f64};
 
 impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
-    #[inline]
+    #[inline(never)]
     pub(super) fn read_world_lit_direct(
         &mut self,
         kind: WorldGetKind,
@@ -30,12 +30,34 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 self.host
                     .read_var_or_lit_fast(key_idx, key, &mut self.scratch.str_arena)
             }
-            WorldGetKind::Param => self.host.read_param_fast(key, &mut self.scratch.str_arena),
+            WorldGetKind::Param => {
+                self.host
+                    .read_param_lit_fast(key_idx, key, &mut self.scratch.str_arena)
+            }
         };
         tag.map(|t| VmValue::from_host_tag(t, start, self.scratch))
     }
 
-    #[inline]
+    #[inline(always)]
+    fn vm_to_non_str_tag(&self, val: VmValue) -> super::HostValueTag {
+        match val {
+            VmValue::Null => super::HostValueTag::Null,
+            VmValue::Bool(b) => super::HostValueTag::Bool(b),
+            VmValue::Int(i) => super::HostValueTag::Int(i),
+            VmValue::Float(f) => super::HostValueTag::Float(canonical_f64(f)),
+            VmValue::Vec2(idx) => {
+                let [x, y] = self.scratch.vec2_arena[idx as usize];
+                super::HostValueTag::Vec2([canonical_f64(x), canonical_f64(y)])
+            }
+            VmValue::Vec3(idx) => {
+                let [x, y, z] = self.scratch.vec3_arena[idx as usize];
+                super::HostValueTag::Vec3([canonical_f64(x), canonical_f64(y), canonical_f64(z)])
+            }
+            VmValue::LitStr(_) | VmValue::StaticStr(_) | VmValue::OwnedStr(_) => unreachable!(),
+        }
+    }
+
+    #[inline(never)]
     pub(super) fn exec_world_set_val(
         &mut self,
         kind: WorldSetKind,
@@ -53,12 +75,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 ) {
                     self.host.set_var_lit_str(key_idx, key, s)
                 } else {
-                    let sv = val.to_script_canonical(
-                        &self.program.strings,
-                        &self.scratch.str_arena,
-                        &self.scratch.str_spans,
-                    );
-                    self.host.set_var_lit(key_idx, key, sv)
+                    let tag = self.vm_to_non_str_tag(val);
+                    self.host.set_var_lit_tag(key_idx, key, tag)
                 };
                 res.map_err(|e| EvalError::host_error(e, Some(span)))
             }
@@ -70,12 +88,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 ) {
                     self.host.set_global_lit_str(key_idx, key, s)
                 } else {
-                    let sv = val.to_script_canonical(
-                        &self.program.strings,
-                        &self.scratch.str_arena,
-                        &self.scratch.str_spans,
-                    );
-                    self.host.set_global_lit(key_idx, key, sv)
+                    let tag = self.vm_to_non_str_tag(val);
+                    self.host.set_global_lit_tag(key_idx, key, tag)
                 };
                 res.map_err(|e| EvalError::host_error(e, Some(span)))
             }
@@ -86,7 +100,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         }
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn exec_game_add_lit(
         &mut self,
         key_idx: u16,
@@ -99,30 +113,30 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             .host
             .read_global_lit_fast(key_idx, key, &mut self.scratch.tmp_str)
             .unwrap_or(super::HostValueTag::Int(0));
-        let (next_sv, next_vm) = match (current, delta) {
+        let (next_tag, next_vm) = match (current, delta) {
             (super::HostValueTag::Null, VmValue::Int(d)) => {
                 let v = Self::checked_i64(Some(d), Some(span))?;
-                (ScriptValue::Int(v), VmValue::Int(v))
+                (super::HostValueTag::Int(v), VmValue::Int(v))
             }
             (super::HostValueTag::Null, VmValue::Float(d)) => {
                 let v = Self::checked_f64(d, Some(span))?;
-                (ScriptValue::Float(v), VmValue::Float(v))
+                (super::HostValueTag::Float(v), VmValue::Float(v))
             }
             (super::HostValueTag::Int(c), VmValue::Int(d)) => {
                 let v = Self::checked_i64(c.checked_add(d), Some(span))?;
-                (ScriptValue::Int(v), VmValue::Int(v))
+                (super::HostValueTag::Int(v), VmValue::Int(v))
             }
             (super::HostValueTag::Int(c), VmValue::Float(d)) => {
                 let v = Self::checked_f64((c as f64) + d, Some(span))?;
-                (ScriptValue::Float(v), VmValue::Float(v))
+                (super::HostValueTag::Float(v), VmValue::Float(v))
             }
             (super::HostValueTag::Float(c), VmValue::Int(d)) => {
                 let v = Self::checked_f64(c + (d as f64), Some(span))?;
-                (ScriptValue::Float(v), VmValue::Float(v))
+                (super::HostValueTag::Float(v), VmValue::Float(v))
             }
             (super::HostValueTag::Float(c), VmValue::Float(d)) => {
                 let v = Self::checked_f64(c + d, Some(span))?;
-                (ScriptValue::Float(v), VmValue::Float(v))
+                (super::HostValueTag::Float(v), VmValue::Float(v))
             }
             (c, d) => {
                 let c_name = match c {
@@ -144,12 +158,12 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             }
         };
         self.host
-            .set_global_lit(key_idx, key, next_sv)
+            .set_global_lit_tag(key_idx, key, next_tag)
             .map_err(|e| EvalError::host_error(e, Some(span)))?;
         Ok(next_vm)
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn exec_entity_pop(
         &mut self,
         b: EntityBuiltin,
@@ -214,7 +228,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         Ok(())
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn exec_world_pop(
         &mut self,
         b: WorldBuiltin,
@@ -275,7 +289,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         Ok(())
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn exec_math1_val(
         &mut self,
         b: MathBuiltin,
@@ -368,7 +382,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
 
     /// In-place fast-path math execution for the hottest 1/2/3-arg math ops,
     /// falling back to `call_math_builtin` for less frequent builtins or errors.
-    #[inline]
+    #[inline(never)]
     pub(super) fn exec_math_op(
         &mut self,
         b: MathBuiltin,
@@ -475,7 +489,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     let cx = checked_f64_free(x, chunk, op_ip)?;
                     let cy = checked_f64_free(y, chunk, op_ip)?;
                     self.scratch.arg_stack.truncate(arg_base + 1);
-                    self.scratch.arg_stack[arg_base] = VmValue::Vec2([cx, cy]);
+                    self.scratch.arg_stack[arg_base] = self.scratch.push_vec2([cx, cy]);
                     return Ok(());
                 }
             }
@@ -489,7 +503,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     let cy = checked_f64_free(y, chunk, op_ip)?;
                     let cz = checked_f64_free(z, chunk, op_ip)?;
                     self.scratch.arg_stack.truncate(arg_base + 1);
-                    self.scratch.arg_stack[arg_base] = VmValue::Vec3([cx, cy, cz]);
+                    self.scratch.arg_stack[arg_base] = self.scratch.push_vec3([cx, cy, cz]);
                     return Ok(());
                 }
             }
@@ -501,7 +515,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         Ok(())
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn exec_entity0(
         &mut self,
         b: EntityBuiltin,
@@ -516,7 +530,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             EntityBuiltin::Dt => VmValue::Float(Self::checked_f64(self.host.dt(), Some(span))?),
             EntityBuiltin::GetPos => {
                 let [x, y, z] = self.host.get_pos();
-                VmValue::Vec3([canonical_f64(x), canonical_f64(y), canonical_f64(z)])
+                self.scratch
+                    .push_vec3([canonical_f64(x), canonical_f64(y), canonical_f64(z)])
             }
             EntityBuiltin::GetPosX => VmValue::Float(canonical_f64(self.host.get_pos()[0])),
             EntityBuiltin::GetPosY => VmValue::Float(canonical_f64(self.host.get_pos()[1])),
@@ -532,7 +547,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             }
             EntityBuiltin::GetScale => {
                 let [sx, sy, sz] = self.host.get_scale();
-                VmValue::Vec3([canonical_f64(sx), canonical_f64(sy), canonical_f64(sz)])
+                self.scratch
+                    .push_vec3([canonical_f64(sx), canonical_f64(sy), canonical_f64(sz)])
             }
             EntityBuiltin::DespawnSelf => {
                 self.host.despawn_self();
@@ -542,7 +558,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         })
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn exec_world_lit1(
         &mut self,
         wb: WorldBuiltin,

@@ -2,7 +2,9 @@
 //! inputs, signals, events, audio cues, visual styling, HUD text, and camera shake builtins.
 
 use super::args::{expect_1_num, expect_1_str, expect_3_nums, expect_4_nums, expect_key_arg};
-use super::{EvalError, Evaluator, ScriptHost, VmValue, deterministic_rand_f32, splitmix64_mix};
+use super::{
+    EvalError, Evaluator, ScriptHost, StaticStrId, VmValue, deterministic_rand_f32, splitmix64_mix,
+};
 use crate::script_vm::compiler::WorldBuiltin;
 use crate::script_vm::parser::Span;
 use crate::script_vm::{
@@ -346,11 +348,11 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     if let Some(s) = args[1].as_str(strings, str_arena, str_spans) {
                         self.host.set_var_lit_str(lit_idx, key, s)
                     } else {
-                        let val = args[1].to_script_canonical(strings, str_arena, str_spans);
+                        let val = args[1].to_script_canonical(strings, self.scratch);
                         self.host.set_var_lit(lit_idx, key, val)
                     }
                 } else {
-                    let val = args[1].to_script_canonical(strings, str_arena, str_spans);
+                    let val = args[1].to_script_canonical(strings, self.scratch);
                     self.host.set_var(key, val)
                 };
                 res.map_err(|e| EvalError::host_error(e, Some(span)))?;
@@ -402,11 +404,11 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     if let Some(s) = args[1].as_str(strings, str_arena, str_spans) {
                         self.host.set_global_lit_str(lit_idx, key, s)
                     } else {
-                        let val = args[1].to_script_canonical(strings, str_arena, str_spans);
+                        let val = args[1].to_script_canonical(strings, self.scratch);
                         self.host.set_global_lit(lit_idx, key, val)
                     }
                 } else {
-                    let val = args[1].to_script_canonical(strings, str_arena, str_spans);
+                    let val = args[1].to_script_canonical(strings, self.scratch);
                     self.host.set_global(key, val)
                 };
                 res.map_err(|e| EvalError::host_error(e, Some(span)))?;
@@ -464,9 +466,9 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
                 }
                 match args[0] {
-                    VmValue::Null => Ok(VmValue::StaticStr("null")),
-                    VmValue::Bool(true) => Ok(VmValue::StaticStr("true")),
-                    VmValue::Bool(false) => Ok(VmValue::StaticStr("false")),
+                    VmValue::Null => Ok(VmValue::StaticStr(StaticStrId::Null)),
+                    VmValue::Bool(true) => Ok(VmValue::StaticStr(StaticStrId::True)),
+                    VmValue::Bool(false) => Ok(VmValue::StaticStr(StaticStrId::False)),
                     VmValue::LitStr(idx) => {
                         if strings[idx as usize].len() > MAX_SCRIPT_STRING_BYTES {
                             return Err(EvalError::host_error(
@@ -476,7 +478,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         }
                         Ok(VmValue::LitStr(idx))
                     }
-                    VmValue::StaticStr(s) => Ok(VmValue::StaticStr(s)),
+                    VmValue::StaticStr(id) => Ok(VmValue::StaticStr(id)),
                     VmValue::OwnedStr(idx) => {
                         let (_, len) = str_spans[idx as usize];
                         if len as usize > MAX_SCRIPT_STRING_BYTES {
@@ -511,7 +513,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         }
                         Ok(self.scratch.finish_arena_str(start))
                     }
-                    VmValue::Vec2([x, y]) => {
+                    VmValue::Vec2(idx) => {
+                        let [x, y] = self.scratch.vec2_arena[idx as usize];
                         let start = self.scratch.str_arena.len();
                         let _ = write!(
                             &mut self.scratch.str_arena,
@@ -528,7 +531,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         }
                         Ok(self.scratch.finish_arena_str(start))
                     }
-                    VmValue::Vec3([x, y, z]) => {
+                    VmValue::Vec3(idx) => {
+                        let [x, y, z] = self.scratch.vec3_arena[idx as usize];
                         let start = self.scratch.str_arena.len();
                         let _ = write!(
                             &mut self.scratch.str_arena,
@@ -637,7 +641,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                             Some(span),
                         )
                     })?;
-                let val = args[1].to_script_canonical(strings, str_arena, str_spans);
+                let val = args[1].to_script_canonical(strings, self.scratch);
                 self.host
                     .emit_event(key, val)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
