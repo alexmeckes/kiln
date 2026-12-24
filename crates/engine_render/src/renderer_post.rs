@@ -65,6 +65,8 @@ pub(super) struct AllocationKey {
     pub hdr: bool,
     /// What `hdr`, pixel mode and `tone_mapping` resolve the scene format to.
     pub accumulation: Accumulation,
+    /// Resolved hardware MSAA sample count (`1` or `4`, adapter support applied).
+    pub msaa_samples: u32,
     pub transparency: TransparencyMode,
     /// Scene requires silhouette IDs and style tables.
     pub outline_targets: bool,
@@ -104,6 +106,7 @@ impl AllocationKey {
             } else {
                 Accumulation::Rgba8Unorm
             },
+            msaa_samples: config.msaa,
             transparency: config.transparency,
             outline_targets: false,
             outline_normals: false,
@@ -128,6 +131,7 @@ impl AllocationKey {
             && self.pixel == query.pixel
             && self.hdr == query.hdr
             && self.accumulation == query.accumulation
+            && self.msaa_samples == query.msaa_samples
             && self.transparency == query.config.transparency
             && self.outline_targets == query.outline_targets
             && self.outline_normals == query.outline_normals
@@ -178,6 +182,7 @@ impl AllocationKey {
             ),
             self.hdr,
             self.accumulation,
+            self.msaa_samples,
             transparency,
             (self.outline_targets, self.outline_normals),
             self.custom_effects,
@@ -192,6 +197,7 @@ type AllocationOrder<'a> = (
     ([u32; 2], u32, Option<[u32; 2]>, u64, Option<FitInputs>),
     bool,
     Accumulation,
+    u32,
     u8,
     (bool, bool),
     bool,
@@ -220,6 +226,8 @@ pub(super) struct Target {
     pub size: [u32; 2],
     pub scene: wgpu::TextureView,
     pub depth: wgpu::TextureView,
+    pub color_msaa: Option<wgpu::TextureView>,
+    pub depth_msaa: Option<wgpu::TextureView>,
     pub soft_depth: wgpu::TextureView,
     pub soft: super::soft_particles::Binding,
     pub oit: Option<super::oit::Targets>,
@@ -291,6 +299,7 @@ pub(super) struct PreparedQuery<'a> {
     pixel: Option<FitInputs>,
     hdr: bool,
     accumulation: Accumulation,
+    msaa_samples: u32,
     outline_targets: bool,
     outline_normals: bool,
     custom_effects: bool,
@@ -303,6 +312,7 @@ impl<'a> PreparedQuery<'a> {
         surface: [u32; 2],
         hdr: bool,
         accumulation: Accumulation,
+        msaa_samples: u32,
         shadow_map_size: u32,
         outlines: outline::Requirements,
     ) -> Self {
@@ -327,6 +337,7 @@ impl<'a> PreparedQuery<'a> {
             pixel,
             hdr,
             accumulation,
+            msaa_samples,
             outline_targets: outlines.targets,
             outline_normals: outlines.normals,
             custom_effects: !config.post.effects.is_empty(),
@@ -432,12 +443,48 @@ pub(super) fn hdr_enabled(config: &RenderPipeline, supported: bool) -> Result<bo
         _ => Ok(supported),
     }
 }
-fn target_bytes([width, height]: [u32; 2], hdr: bool) -> u64 {
+/// Returns whether a texture format's feature set supports 4x MSAA rendering and resolve.
+#[cfg(test)]
+pub(super) fn format_supports_msaa_x4(features: wgpu::TextureFormatFeatures) -> bool {
+    features
+        .allowed_usages
+        .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        && features.flags.contains(
+            wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
+                | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE,
+        )
+}
+
+/// Query an adapter directly for 4x MSAA + resolve support on `format`.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn adapter_supports_msaa_x4(
+    adapter: &wgpu::Adapter,
+    format: wgpu::TextureFormat,
+) -> bool {
+    format_supports_msaa_x4(adapter.get_texture_format_features(format))
+}
+
+/// Resolve requested MSAA sample count against adapter capability, gracefully falling back to 1x.
+pub(super) fn effective_msaa_samples(requested: u32, msaa_x4_supported: bool) -> u32 {
+    if requested == 4 && msaa_x4_supported {
+        4
+    } else {
+        1
+    }
+}
+
+fn target_bytes([width, height]: [u32; 2], hdr: bool, msaa_samples: u32) -> u64 {
     let pixels = u64::from(width) * u64::from(height);
     let half_pixels = u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2));
+    let color_bpp = if hdr { 8 } else { 4 };
+    let msaa_bytes = if msaa_samples > 1 {
+        // 4x multisampled scene color + 4x multisampled depth (4 bytes/sample).
+        pixels * u64::from(msaa_samples) * (color_bpp + 4)
+    } else {
+        0
+    };
     // Half-res bloom_a/bloom_b plus half-res ssao_a/ssao_b (2 x Rgba8Unorm).
-    pixels * (if hdr { 8 } else { 4 } + 4 + 4 + 4 + 4)
-        + half_pixels * (if hdr { 16 } else { 8 } + 8)
+    pixels * (color_bpp + 4 + 4 + 4 + 4) + half_pixels * (if hdr { 16 } else { 8 } + 8) + msaa_bytes
 }
 /// Byte count and dimension check for an already validated configuration's key.
 pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Result<u64, String> {
@@ -456,7 +503,7 @@ pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Re
         if dimensions.iter().any(|v| *v == 0 || *v > max_dimension) {
             return Err("Render target exceeds the adapter's dimension limit".into());
         }
-        bytes += target_bytes(dimensions, key.hdr);
+        bytes += target_bytes(dimensions, key.hdr, key.msaa_samples);
         if key.custom_effects {
             bytes +=
                 u64::from(dimensions[0]) * u64::from(dimensions[1]) * if key.hdr { 16 } else { 8 };
@@ -510,15 +557,47 @@ pub(super) fn texture(
         })
         .create_view(&Default::default())
 }
-fn target(
+fn msaa_texture(
     device: &wgpu::Device,
-    passes: &Passes,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+    label: &str,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+struct TargetSpec {
     size: [u32; 2],
     accumulation: Accumulation,
+    msaa_samples: u32,
     weighted: bool,
     outlines: Option<bool>,
     effects: bool,
-) -> Target {
+}
+fn target(device: &wgpu::Device, passes: &Passes, spec: TargetSpec) -> Target {
+    let TargetSpec {
+        size,
+        accumulation,
+        msaa_samples,
+        weighted,
+        outlines,
+        effects,
+    } = spec;
     // Bloom needs float targets, so only the scene follows the accumulation format.
     let format = if accumulation == Accumulation::Rgba16Float {
         wgpu::TextureFormat::Rgba16Float
@@ -532,6 +611,26 @@ fn target(
         accumulation.format(),
         "Linear scene accumulation",
     );
+    let (color_msaa, depth_msaa) = if msaa_samples == 4 {
+        (
+            Some(msaa_texture(
+                device,
+                size,
+                accumulation.format(),
+                4,
+                "MSAA 4x linear scene accumulation",
+            )),
+            Some(msaa_texture(
+                device,
+                size,
+                wgpu::TextureFormat::Depth24Plus,
+                4,
+                "MSAA 4x view depth",
+            )),
+        )
+    } else {
+        (None, None)
+    };
     let tone = texture(device, size, DISPLAY_FORMAT, "Tone mapped view");
     let antialiased = texture(device, size, DISPLAY_FORMAT, "Antialiased view");
     let bloom_a = texture(device, half, format, "Bloom extraction/vertical blur");
@@ -567,6 +666,8 @@ fn target(
         size,
         oit: weighted.then(|| super::oit::Targets::new(device, &passes.oit_layout, size)),
         depth: texture(device, size, wgpu::TextureFormat::Depth24Plus, "View depth"),
+        color_msaa,
+        depth_msaa,
         outline: outlines.map(|normals| passes.outline.target(device, size, &soft_depth, normals)),
         soft,
         post: passes.tone.bind(
@@ -602,11 +703,14 @@ pub(super) fn prepare(
     let primary = target(
         device,
         passes,
-        key.target,
-        key.accumulation,
-        weighted,
-        key.outline_targets.then_some(key.outline_normals),
-        key.custom_effects,
+        TargetSpec {
+            size: key.target,
+            accumulation: key.accumulation,
+            msaa_samples: key.msaa_samples,
+            weighted,
+            outlines: key.outline_targets.then_some(key.outline_normals),
+            effects: key.custom_effects,
+        },
     );
     let views: Vec<Target> = key
         .views
@@ -615,11 +719,14 @@ pub(super) fn prepare(
             target(
                 device,
                 passes,
-                *size,
-                key.accumulation,
-                weighted,
-                key.outline_targets.then_some(key.outline_normals),
-                key.custom_effects,
+                TargetSpec {
+                    size: *size,
+                    accumulation: key.accumulation,
+                    msaa_samples: key.msaa_samples,
+                    weighted,
+                    outlines: key.outline_targets.then_some(key.outline_normals),
+                    effects: key.custom_effects,
+                },
             )
         })
         .collect();
@@ -647,6 +754,12 @@ pub(super) struct Passes {
     pub tone: tone::Tone,
     pub compose: compose::Compose,
     pub outline: outline::Passes,
+    /// Lazily compiled 4x MSAA scene pipelines (zero startup cost when msaa == 1).
+    pub msaa_ldr: Option<Box<super::pipelines::MsaaScenePipelines>>,
+    pub msaa_hdr: Option<Box<super::pipelines::MsaaScenePipelines>>,
+    pub active_msaa_samples: u32,
+    #[cfg(test)]
+    pub msaa_x4_override: Option<bool>,
 }
 impl Passes {
     pub fn new(
@@ -664,6 +777,11 @@ impl Passes {
             tone: tone::Tone::new(device, hdr_supported),
             compose: compose::Compose::new(device, surface),
             outline: outline::Passes::new(device, hdr_supported),
+            msaa_ldr: None,
+            msaa_hdr: None,
+            active_msaa_samples: 1,
+            #[cfg(test)]
+            msaa_x4_override: None,
         }
     }
 }
@@ -1045,5 +1163,59 @@ mod tests {
         }));
         assert!(validate_allocation(&smaller, 2048).unwrap() < bytes);
         assert!(validate_allocation(&key(&config), 100).is_err());
+    }
+
+    #[test]
+    fn wave17_msaa_allocation_key_budget_and_fallback_helpers() {
+        let base_cfg = pipeline(|_| {});
+        let msaa_cfg = pipeline(|v| v["msaa"] = json!(4));
+        let k1 = key(&base_cfg);
+        let k4 = key(&msaa_cfg);
+        assert_eq!(k1.msaa_samples, 1);
+        assert_eq!(k4.msaa_samples, 4);
+        assert_ne!(k1, k4);
+        assert_eq!(k4.resized([160, 120]).msaa_samples, 4);
+
+        // HDR 4x MSAA adds 4 * (8 + 4) = 48 bytes per pixel across primary + secondary views.
+        let total_pixels = u64::from(k4.target[0]) * u64::from(k4.target[1])
+            + k4.views
+                .iter()
+                .map(|(_, s)| u64::from(s[0]) * u64::from(s[1]))
+                .sum::<u64>();
+        let b1 = validate_allocation(&k1, 2048).unwrap();
+        let b4 = validate_allocation(&k4, 2048).unwrap();
+        assert_eq!(b4 - b1, total_pixels * 4 * (8 + 4));
+
+        // LDR 4x MSAA adds 4 * (4 + 4) = 32 bytes per pixel.
+        let ldr1 = AllocationKey::new(&base_cfg, [320, 240], false, 2048);
+        let ldr4 = AllocationKey::new(&msaa_cfg, [320, 240], false, 2048);
+        assert_eq!(
+            validate_allocation(&ldr4, 2048).unwrap() - validate_allocation(&ldr1, 2048).unwrap(),
+            total_pixels * 4 * (4 + 4)
+        );
+
+        // Adapter feature query helper and graceful fallback to 1x.
+        assert_eq!(effective_msaa_samples(1, true), 1);
+        assert_eq!(effective_msaa_samples(1, false), 1);
+        assert_eq!(effective_msaa_samples(4, true), 4);
+        assert_eq!(effective_msaa_samples(4, false), 1);
+
+        let supported_features = wgpu::TextureFormatFeatures {
+            allowed_usages: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            flags: wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
+                | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE,
+        };
+        assert!(format_supports_msaa_x4(supported_features));
+        let no_resolve = wgpu::TextureFormatFeatures {
+            allowed_usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            flags: wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4,
+        };
+        assert!(!format_supports_msaa_x4(no_resolve));
+        let no_msaa = wgpu::TextureFormatFeatures {
+            allowed_usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            flags: wgpu::TextureFormatFeatureFlags::empty(),
+        };
+        assert!(!format_supports_msaa_x4(no_msaa));
     }
 }

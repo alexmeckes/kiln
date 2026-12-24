@@ -130,6 +130,7 @@ impl SceneRenderer {
                     mode: CameraOpaquePass::Outline {
                         normals: outlines.normals.is_some(),
                     },
+                    sample_count: 1,
                     has_debug_lines: ctx.has_debug_lines,
                 },
                 visible_instances,
@@ -140,6 +141,7 @@ impl SceneRenderer {
             self.outline_pass_count += 1;
         } else if (ctx.settings.ssao.enabled && ctx.settings.ssao.intensity > 0.)
             || ctx.target.effects.is_some()
+            || (ctx.target.depth_msaa.is_some() && ctx.has_debug_lines)
             || ctx.trail_needs_soft_depth
             || ctx.particle_instances.iter().any(|p| p.soft_distance > 0.)
             || (!ctx.gpu_visible.is_empty()
@@ -188,6 +190,7 @@ impl SceneRenderer {
                     instance_world_bounds: ctx.instance_world_bounds,
                     frustum: ctx.camera_frustum,
                     mode: CameraOpaquePass::SoftDepth,
+                    sample_count: 1,
                     has_debug_lines: ctx.has_debug_lines,
                 },
                 visible_instances,
@@ -227,14 +230,26 @@ impl SceneRenderer {
         let mut opaque_front_to_back_draws = 0u32;
         let mut main_culled_draws = 0u32;
         let mut main_culled_instances = 0u32;
+        let pass_samples = if ctx.target.color_msaa.is_some() {
+            4
+        } else {
+            1
+        };
+        let (color_view, resolve_target, depth_view) =
+            match (&ctx.target.color_msaa, &ctx.target.depth_msaa) {
+                (Some(color_msaa), Some(depth_msaa)) => {
+                    (color_msaa, Some(&ctx.target.scene), depth_msaa)
+                }
+                _ => (&ctx.target.scene, None, &ctx.target.depth),
+            };
         {
             // The scene target decodes/encodes sRGB around blending on both browser backends.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lit scene and editor overlays"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &ctx.target.scene,
+                    view: color_view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: srgb_clear_channel(f64::from(self.clear_color[0])),
@@ -246,7 +261,7 @@ impl SceneRenderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &ctx.target.depth,
+                    view: depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.),
                         store: wgpu::StoreOp::Store,
@@ -257,12 +272,17 @@ impl SceneRenderer {
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
             if self.sky_settings.enabled {
-                self.sky_pass.draw(&mut pass, self.active_accumulation);
+                self.sky_pass
+                    .draw(&mut pass, self.active_accumulation, pass_samples);
             }
             // The editor grid is a background reference. Draw it first without depth writes so
             // opaque geometry covers it consistently, including low-precision WebGL depth paths.
             if ctx.grid_count > 0 {
-                pass.set_pipeline(&self.scene_pipelines().grid);
+                pass.set_pipeline(if pass_samples == 4 {
+                    &self.msaa_scene_pipelines().grid
+                } else {
+                    &self.scene_pipelines().grid
+                });
                 pass.set_bind_group(0, self.active_camera_group(), &[]);
                 pass.set_vertex_buffer(0, self.line_buffer.slice(..));
                 pass.draw(0..ctx.grid_count, 0..1);
@@ -277,6 +297,7 @@ impl SceneRenderer {
                         instance_world_bounds: ctx.instance_world_bounds,
                         frustum: ctx.camera_frustum,
                         mode: CameraOpaquePass::Color,
+                        sample_count: pass_samples,
                         has_debug_lines: ctx.has_debug_lines,
                     },
                     visible_instances,
@@ -303,6 +324,7 @@ impl SceneRenderer {
                     transparent_ctx,
                     xy_draws,
                     xy_materials,
+                    pass_samples,
                 );
                 main_culled_draws = main_culled_draws.saturating_add(sorted_cd);
                 main_culled_instances = main_culled_instances.saturating_add(sorted_ci);
@@ -434,6 +456,7 @@ impl SceneRenderer {
                                                     batch,
                                                     start..idx,
                                                     Some(phase),
+                                                    1,
                                                     &mut state,
                                                 );
                                                 drew_any = true;
@@ -446,6 +469,7 @@ impl SceneRenderer {
                                             batch,
                                             start..batch.end,
                                             Some(phase),
+                                            1,
                                             &mut state,
                                         );
                                         drew_any = true;
@@ -478,6 +502,7 @@ impl SceneRenderer {
                             material_slot,
                             soft: soft_group,
                             weighted: Some(phase),
+                            sample_count: 1,
                         },
                         &mut state,
                     );
@@ -488,8 +513,11 @@ impl SceneRenderer {
                 ctx.entities,
                 ctx.gpu_visible,
                 soft_group,
-                Some(phase),
-                false,
+                gpu_particles::GpuParticleDrawMode {
+                    weighted: Some(phase),
+                    additive_only: false,
+                    sample_count: 1,
+                },
             );
         }
         self.oit
@@ -537,7 +565,7 @@ impl SceneRenderer {
             ..Default::default()
         });
         self.set_world_viewport(&mut pass, ctx.target.size);
-        self.record_sorted_transparent_and_xy_draws(&mut pass, ctx, xy_draws, xy_materials)
+        self.record_sorted_transparent_and_xy_draws(&mut pass, ctx, xy_draws, xy_materials, 1)
     }
 
     fn record_sorted_transparent_and_xy_draws<'t, 'xy>(
@@ -546,6 +574,7 @@ impl SceneRenderer {
         ctx: &TransparentPassContext<'t>,
         xy_draws: &mut Vec<trails::XyDraw<'xy>>,
         xy_materials: &[usize],
+        sample_count: u32,
     ) -> (u32, u32) {
         let mut culled_draws = 0u32;
         let mut culled_instances = 0u32;
@@ -589,6 +618,7 @@ impl SceneRenderer {
                                                 batch,
                                                 start..idx,
                                                 None,
+                                                sample_count,
                                                 &mut transparent_state,
                                             );
                                             drew_any = true;
@@ -601,6 +631,7 @@ impl SceneRenderer {
                                         batch,
                                         start..batch.end,
                                         None,
+                                        sample_count,
                                         &mut transparent_state,
                                     );
                                     drew_any = true;
@@ -631,6 +662,7 @@ impl SceneRenderer {
                         material_slot,
                         soft: soft_group,
                         weighted: None,
+                        sample_count,
                     },
                     &mut transparent_state,
                 );
@@ -654,6 +686,7 @@ impl SceneRenderer {
                             material_slot,
                             soft: soft_group,
                             weighted: None,
+                            sample_count,
                         },
                         &mut xy_trail_state,
                     );
@@ -669,12 +702,18 @@ impl SceneRenderer {
             if xy_quad_pipeline != Some(pipeline_key) {
                 if let Some(id) = material.program {
                     let programs = self.programs.borrow();
-                    pass.set_pipeline(
-                        programs
-                            .programs
-                            .by_id(id)
-                            .sprite_pipeline(self.active_hdr, batch.additive),
-                    );
+                    pass.set_pipeline(programs.programs.by_id(id).sprite_pipeline_for(
+                        self.active_hdr,
+                        batch.additive,
+                        sample_count,
+                    ));
+                } else if sample_count == 4 {
+                    let pipelines = self.msaa_scene_pipelines();
+                    pass.set_pipeline(if batch.additive {
+                        &pipelines.additive_sprites
+                    } else {
+                        &pipelines.sprites
+                    });
                 } else {
                     pass.set_pipeline(if batch.additive {
                         &self.scene_pipelines().additive_sprites
@@ -706,8 +745,11 @@ impl SceneRenderer {
             ctx.entities,
             ctx.gpu_visible,
             soft_group,
-            None,
-            ctx.weighted,
+            gpu_particles::GpuParticleDrawMode {
+                weighted: None,
+                additive_only: ctx.weighted,
+                sample_count,
+            },
         );
         (culled_draws, culled_instances)
     }

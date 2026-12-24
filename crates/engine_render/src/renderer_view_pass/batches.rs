@@ -16,6 +16,7 @@ pub(super) struct OpaquePassContext<'a> {
     pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
     pub(super) frustum: Option<&'a gpu_bounds::FrustumPlanes>,
     pub(super) mode: CameraOpaquePass,
+    pub(super) sample_count: u32,
     pub(super) has_debug_lines: bool,
 }
 
@@ -73,6 +74,7 @@ pub(super) struct TransparentDrawTarget<'a> {
     pub(super) material_slot: usize,
     pub(super) soft: &'a wgpu::BindGroup,
     pub(super) weighted: Option<oit::Phase>,
+    pub(super) sample_count: u32,
 }
 
 struct IndirectDrawSpec {
@@ -137,7 +139,7 @@ fn push_indirect_op(
 }
 
 macro_rules! record_opaque_ops_impl {
-    ($kind:ident, $enc:expr, $renderer:expr, $programs:expr, $batches:expr, $mode:expr, $ops:expr, $op_batches:expr) => {{
+    ($kind:ident, $enc:expr, $renderer:expr, $programs:expr, $batches:expr, $mode:expr, $sample_count:expr, $ops:expr, $op_batches:expr) => {{
         $enc.set_bind_group(0, $renderer.active_camera_group(), &[]);
         $enc.set_bind_group(1, &$renderer.shadow_group, &[]);
         let mut state = BatchPassState::default();
@@ -184,16 +186,21 @@ macro_rules! record_opaque_ops_impl {
                 match $mode {
                     CameraOpaquePass::Color => {
                         if let Some(id) = program {
-                            let surface = $programs.programs.by_id(id).surface();
-                            let pipelines = if $renderer.active_hdr {
-                                surface.hdr.as_ref().unwrap_or(&surface.ldr)
-                            } else {
-                                &surface.ldr
-                            };
+                            let pipelines = $programs
+                                .programs
+                                .by_id(id)
+                                .surface_color($renderer.active_hdr, $sample_count);
                             $enc.set_pipeline(if use_culled {
                                 &pipelines.opaque_culled
                             } else {
                                 &pipelines.opaque
+                            });
+                        } else if $sample_count == 4 {
+                            let scene = $renderer.msaa_scene_pipelines();
+                            $enc.set_pipeline(if use_culled {
+                                &scene.opaque_culled
+                            } else {
+                                &scene.opaque
                             });
                         } else {
                             let scene = $renderer.scene_pipelines();
@@ -574,14 +581,14 @@ impl SceneRenderer {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         batch: &Batch,
-        soft: bool,
+        sample_count: u32,
         weighted: Option<oit::Phase>,
         state: &mut BatchPassState,
     ) {
         self.draw_mesh_batch_range_stateful(
             pass,
             batch,
-            soft,
+            sample_count,
             weighted,
             state,
             batch.start..batch.end,
@@ -592,7 +599,7 @@ impl SceneRenderer {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         batch: &Batch,
-        soft: bool,
+        sample_count: u32,
         weighted: Option<oit::Phase>,
         state: &mut BatchPassState,
         range: std::ops::Range<u32>,
@@ -600,38 +607,44 @@ impl SceneRenderer {
         if range.is_empty() {
             return;
         }
-        let use_culled = !batch.blended && !soft && weighted.is_none() && batch.cull_back;
+        let use_culled = !batch.blended && weighted.is_none() && batch.cull_back;
         if state.program != Some(batch.material.program) || state.cull_back != Some(use_culled) {
             if let Some(id) = batch.material.program {
                 let programs = self.programs.borrow();
-                let program = programs.programs.by_id(id).surface();
-                let pipelines = if self.active_hdr {
-                    program.hdr.as_ref().unwrap_or(&program.ldr)
-                } else {
-                    &program.ldr
-                };
+                let prog = programs.programs.by_id(id);
                 pass.set_pipeline(if let Some(phase) = weighted {
-                    program.oit.as_ref().unwrap().get(phase)
-                } else if soft {
-                    &program.soft_depth
-                } else if batch.blended {
-                    &pipelines.blend
-                } else if use_culled {
-                    &pipelines.opaque_culled
+                    prog.surface().oit.as_ref().unwrap().get(phase)
                 } else {
-                    &pipelines.opaque
+                    let pipelines = prog.surface_color(self.active_hdr, sample_count);
+                    if batch.blended {
+                        &pipelines.blend
+                    } else if use_culled {
+                        &pipelines.opaque_culled
+                    } else {
+                        &pipelines.opaque
+                    }
                 });
             } else {
                 pass.set_pipeline(if let Some(phase) = weighted {
                     self.oit.as_ref().unwrap().mesh.get(phase)
-                } else if soft {
-                    &self.scene_pipelines().soft_depth
-                } else if batch.blended {
-                    &self.scene_pipelines().blend
-                } else if use_culled {
-                    &self.scene_pipelines().opaque_culled
+                } else if sample_count == 4 {
+                    let scene = self.msaa_scene_pipelines();
+                    if batch.blended {
+                        &scene.blend
+                    } else if use_culled {
+                        &scene.opaque_culled
+                    } else {
+                        &scene.opaque
+                    }
                 } else {
-                    &self.scene_pipelines().opaque
+                    let scene = self.scene_pipelines();
+                    if batch.blended {
+                        &scene.blend
+                    } else if use_culled {
+                        &scene.opaque_culled
+                    } else {
+                        &scene.opaque
+                    }
                 });
             }
             state.program = Some(batch.material.program);
@@ -920,6 +933,11 @@ impl SceneRenderer {
         if bundle_ops.is_empty() {
             return (drawn_batches, culled_draws, culled_instances);
         }
+        let pass_sample_count = if matches!(ctx.mode, CameraOpaquePass::Color) {
+            ctx.sample_count
+        } else {
+            1
+        };
         if self.opaque_bundles.enabled {
             let pass_mode = match ctx.mode {
                 CameraOpaquePass::Color => {
@@ -936,7 +954,7 @@ impl SceneRenderer {
             let header = render_bundle::BundleHeader {
                 mode: pass_mode,
                 camera_slot: self.active_camera_slot,
-                sample_count: 1,
+                sample_count: pass_sample_count,
                 surface_generation: self.surface_generation,
                 shadow_group_generation: self.shadow_group_generation,
                 instance_buffer_generation: self.instance_buffer_generation,
@@ -974,6 +992,7 @@ impl SceneRenderer {
                             programs,
                             ctx.batches,
                             ctx.mode,
+                            pass_sample_count,
                             bundle_ops,
                             bundle_op_batches
                         );
@@ -995,6 +1014,7 @@ impl SceneRenderer {
                 programs,
                 ctx.batches,
                 ctx.mode,
+                pass_sample_count,
                 bundle_ops,
                 bundle_op_batches
             );
@@ -1590,6 +1610,7 @@ impl SceneRenderer {
             material_slot,
             soft,
             weighted,
+            sample_count,
         } = target;
         let pipeline_key = TransparentPipelineKey::Trail {
             program: material.program,
@@ -1599,16 +1620,16 @@ impl SceneRenderer {
         if state.pipeline != Some(pipeline_key) {
             if let Some(id) = material.program {
                 let programs = self.programs.borrow();
-                let program = programs.programs.by_id(id).surface();
-                let color = if self.active_hdr {
-                    program.hdr.as_ref().unwrap_or(&program.ldr)
-                } else {
-                    &program.ldr
-                };
-                let effects = &color.effects;
+                let prog = programs.programs.by_id(id);
                 pass.set_pipeline(if let Some(phase) = weighted {
-                    program.effects_oit.as_ref().unwrap().trails.get(phase)
+                    prog.surface()
+                        .effects_oit
+                        .as_ref()
+                        .unwrap()
+                        .trails
+                        .get(phase)
                 } else {
+                    let effects = &prog.surface_color(self.active_hdr, sample_count).effects;
                     match (chunk.dimension, chunk.additive) {
                         (engine_features::TrailDimension::Xy, false) => &effects.trails_xy,
                         (engine_features::TrailDimension::Xy, true) => &effects.additive_trails_xy,
@@ -1619,10 +1640,22 @@ impl SceneRenderer {
                     }
                 });
             } else {
-                let pipelines = self.scene_pipelines();
                 pass.set_pipeline(if let Some(phase) = weighted {
                     self.oit.as_ref().unwrap().trails.get(phase)
+                } else if sample_count == 4 {
+                    let pipelines = self.msaa_scene_pipelines();
+                    match (chunk.dimension, chunk.additive) {
+                        (engine_features::TrailDimension::Xy, false) => &pipelines.trails_xy,
+                        (engine_features::TrailDimension::Xy, true) => {
+                            &pipelines.additive_trails_xy
+                        }
+                        (engine_features::TrailDimension::Billboard, false) => &pipelines.trails,
+                        (engine_features::TrailDimension::Billboard, true) => {
+                            &pipelines.additive_trails
+                        }
+                    }
                 } else {
+                    let pipelines = self.scene_pipelines();
                     match (chunk.dimension, chunk.additive) {
                         (engine_features::TrailDimension::Xy, false) => &pipelines.trails_xy,
                         (engine_features::TrailDimension::Xy, true) => {
@@ -1672,6 +1705,7 @@ impl SceneRenderer {
         batch: &Batch,
         range: std::ops::Range<u32>,
         weighted: Option<oit::Phase>,
+        sample_count: u32,
         state: &mut TransparentPassState<'a>,
     ) {
         if range.is_empty() {
@@ -1692,7 +1726,7 @@ impl SceneRenderer {
         self.draw_mesh_batch_range_stateful(
             pass,
             batch,
-            false,
+            sample_count,
             weighted,
             &mut state.mesh_state,
             range,
@@ -1715,6 +1749,7 @@ impl SceneRenderer {
             material_slot,
             soft,
             weighted,
+            sample_count,
         } = target;
         match draw {
             TransparentDraw::Trail(batch) => self.draw_trail_batch(pass, batch, target, state),
@@ -1734,7 +1769,7 @@ impl SceneRenderer {
                 self.draw_mesh_batch_stateful(
                     pass,
                     &batches[*index],
-                    false,
+                    sample_count,
                     weighted,
                     &mut state.mesh_state,
                 );
@@ -1750,22 +1785,32 @@ impl SceneRenderer {
                 if state.pipeline != Some(pipeline_key) {
                     if let Some(id) = material.program {
                         let programs = self.programs.borrow();
-                        let program = programs.programs.by_id(id).surface();
-                        let color = if self.active_hdr {
-                            program.hdr.as_ref().unwrap_or(&program.ldr)
-                        } else {
-                            &program.ldr
-                        };
+                        let prog = programs.programs.by_id(id);
                         pass.set_pipeline(if let Some(phase) = weighted {
-                            program.effects_oit.as_ref().unwrap().particles.get(phase)
-                        } else if batch.additive {
-                            &color.effects.additive_particles
+                            prog.surface()
+                                .effects_oit
+                                .as_ref()
+                                .unwrap()
+                                .particles
+                                .get(phase)
                         } else {
-                            &color.effects.particles
+                            let color = prog.surface_color(self.active_hdr, sample_count);
+                            if batch.additive {
+                                &color.effects.additive_particles
+                            } else {
+                                &color.effects.particles
+                            }
                         });
                     } else {
                         pass.set_pipeline(if let Some(phase) = weighted {
                             self.oit.as_ref().unwrap().particles.get(phase)
+                        } else if sample_count == 4 {
+                            let pipelines = self.msaa_scene_pipelines();
+                            if batch.additive {
+                                &pipelines.additive_particles
+                            } else {
+                                &pipelines.particles
+                            }
                         } else if batch.additive {
                             &self.scene_pipelines().additive_particles
                         } else {

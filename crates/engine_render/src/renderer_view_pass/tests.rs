@@ -3168,3 +3168,422 @@ fn wave16_steady_state_prep_zero_alloc_and_prepared_cache_fast_path() {
     assert_eq!(renderer.capture_rgba().unwrap().pixel_sha256(), sha_ref);
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn wave17_msaa_4x_smooths_diagonal_silhouette_and_preserves_1x_bit_exact() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 6.0,
+                "ortho_height": 3.0,
+                "fov_y": 0.8,
+                "near": 0.1,
+                "far": 40.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let rot = glam::Quat::from_rotation_z(0.52);
+    let make_scene_entities = |msaa: Option<u32>| {
+        let mut pipe_json = serde_json::json!({
+            "hdr": "auto",
+            "environment": {
+                "clear_color": [0.0, 0.0, 0.0],
+                "fog_density": 0.0,
+                "shadows": false
+            },
+            "post": {
+                "tone_mapping": "none",
+                "fxaa": false
+            },
+            "views": []
+        });
+        if let Some(samples) = msaa {
+            pipe_json["msaa"] = serde_json::json!(samples);
+        }
+        let pipeline = engine_model::RenderPipeline::parse_value(pipe_json).unwrap();
+        let features = engine_model::MaterialFeatures {
+            shading: engine_model::MaterialShading::Unlit,
+            ..Default::default()
+        };
+        vec![RenderEntity {
+            id: "e1700000-0000-4000-8000-000000000001".into(),
+            label: "Rotated White Box".into(),
+            kind: "box".into(),
+            role: "decoration".into(),
+            active: true,
+            color: [1.0, 1.0, 1.0],
+            roughness: 1.0,
+            metallic: 0.0,
+            material_override: false,
+            translation: [0.0, 0.0, 0.0],
+            rotation: rot.to_array(),
+            scale: [1.6, 1.6, 0.4],
+            world_matrix: Some(
+                Mat4::from_scale_rotation_translation(Vec3::new(1.6, 1.6, 0.4), rot, Vec3::ZERO)
+                    .to_cols_array_2d(),
+            ),
+            color_texture: None,
+            material_features: Some(Box::new(features)),
+            surface: None,
+            light: None,
+            light2d: None,
+            light2d_environment: None,
+            light2d_occluder: None,
+            light2d_receiver: None,
+            environment_lighting: None,
+            reflection_probe: None,
+            lightmap: None,
+            decal: None,
+            debug_draw: None,
+            gpu_particle_emitter: None,
+            gpu_particle_state: None,
+            instance_set: None,
+            instance_burst: None,
+            procedural_mesh: None,
+            terrain: None,
+            mesh_id: None,
+            mesh_node: None,
+            mesh_lod: None,
+            lod: None,
+            camera2d: None,
+            skin: None,
+            morph_weights: None,
+            sprite: None,
+            tilemap: None,
+            sprite_skin: None,
+            render_pipeline: Some(Box::new(pipeline)),
+            view_texture: None,
+            pixel_snap: None,
+            dither_fade: None,
+        }]
+    };
+
+    // 1. Default omitted msaa compiles ZERO MSAA pipelines and reports msaa_samples == 1.
+    let entities_default = make_scene_entities(None);
+    pollster::block_on(
+        renderer
+            .prepare_scene_render_pipeline(&entities_default)
+            .unwrap(),
+    )
+    .unwrap();
+    renderer.draw_entities(&entities_default, &[]).unwrap();
+    let capture_default = renderer.capture_rgba().unwrap();
+    assert!(
+        renderer.post_passes.msaa_ldr.is_none() && renderer.post_passes.msaa_hdr.is_none(),
+        "default msaa == 1 must lazily compile zero 4x MSAA pipelines"
+    );
+    let caps_default: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps_default["msaa_samples"], 1);
+    assert_eq!(caps_default["tone"]["msaa_samples"], 1);
+
+    // 2. Explicit msaa: 1 is 100% bit-exact with omitted default and has hard binary stair-stepping.
+    let entities_1x = make_scene_entities(Some(1));
+    pollster::block_on(
+        renderer
+            .prepare_scene_render_pipeline(&entities_1x)
+            .unwrap(),
+    )
+    .unwrap();
+    renderer.draw_entities(&entities_1x, &[]).unwrap();
+    let capture_1x = renderer.capture_rgba().unwrap();
+    assert_eq!(
+        capture_1x.pixel_sha256(),
+        capture_default.pixel_sha256(),
+        "explicit msaa: 1 must render bit-exact identically to omitted default"
+    );
+
+    let count_bands = |rgba: &[u8]| -> (usize, usize, usize) {
+        let mut bg = 0usize;
+        let mut mid = 0usize;
+        let mut fg = 0usize;
+        for px in rgba.as_chunks::<4>().0 {
+            let luma = px[0];
+            if luma <= 5 {
+                bg += 1;
+            } else if luma >= 250 {
+                fg += 1;
+            } else {
+                mid += 1;
+            }
+        }
+        (bg, mid, fg)
+    };
+    let (bg_1x, mid_1x, fg_1x) = count_bands(&capture_1x.rgba);
+    assert!(
+        bg_1x > 1000 && fg_1x > 1000,
+        "scene must show white box on black bg"
+    );
+    assert_eq!(
+        mid_1x, 0,
+        "msaa: 1 unlit white-on-black silhouette must have hard binary edges (0 intermediate pixels)"
+    );
+
+    // 3. Opt-in msaa: 4 activates 4x hardware MSAA on native Metal and produces smooth edge pixels.
+    let entities_4x = make_scene_entities(Some(4));
+    pollster::block_on(
+        renderer
+            .prepare_scene_render_pipeline(&entities_4x)
+            .unwrap(),
+    )
+    .unwrap();
+    renderer.draw_entities(&entities_4x, &[]).unwrap();
+    let capture_4x = renderer.capture_rgba().unwrap();
+    let caps_4x: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    if renderer.backend_name == "Metal" {
+        assert_eq!(caps_4x["msaa_samples"], 4);
+        assert_eq!(caps_4x["tone"]["msaa_samples"], 4);
+        assert_eq!(caps_4x["render_pipeline"]["msaa_samples"], 4);
+    }
+    if caps_4x["msaa_samples"] == 4 {
+        let (bg_4x, mid_4x, fg_4x) = count_bands(&capture_4x.rgba);
+        assert!(bg_4x > 1000 && fg_4x > 1000);
+        assert!(
+            mid_4x >= 40,
+            "msaa: 4 must produce smooth intermediate anti-aliased edge pixels along diagonal edges, got {mid_4x}"
+        );
+        assert_ne!(capture_4x.pixel_sha256(), capture_1x.pixel_sha256());
+
+        // Second static frame must hit the 4x RenderBundle cache with bit-exact output.
+        let hits_before = renderer.render_bundle_hits();
+        renderer.draw_entities(&entities_4x, &[]).unwrap();
+        assert_eq!(renderer.render_bundle_hits(), hits_before + 1);
+        assert_eq!(
+            renderer.capture_rgba().unwrap().pixel_sha256(),
+            capture_4x.pixel_sha256()
+        );
+    }
+
+    // 4. Adapter fallback: when adapter lacks 4x MSAA support, gracefully resolves to 1x without panic/fault.
+    renderer.post_passes.msaa_x4_override = Some(false);
+    pollster::block_on(
+        renderer
+            .prepare_scene_render_pipeline(&entities_4x)
+            .unwrap(),
+    )
+    .unwrap();
+    renderer.draw_entities(&entities_4x, &[]).unwrap();
+    let caps_fallback: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps_fallback["msaa_samples"], 1);
+    assert_eq!(caps_fallback["tone"]["msaa_samples"], 1);
+    assert_eq!(caps_fallback["render_pipeline"]["msaa_requested"], 4);
+    assert_eq!(caps_fallback["render_pipeline"]["msaa_samples"], 1);
+    assert_eq!(
+        renderer.capture_rgba().unwrap().pixel_sha256(),
+        capture_1x.pixel_sha256(),
+        "fallback to 1x must match msaa: 1 bit-for-bit"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn wave17_msaa_4x_hdr_sky_shadows_ssao_and_outlines_zero_validation_errors() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([96, 96]))
+    else {
+        return;
+    };
+    renderer.set_grid(true);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.5, 0.0],
+                "yaw": 0.65,
+                "pitch": 0.38,
+                "distance": 7.5,
+                "ortho_height": 6.0,
+                "fov_y": 0.85,
+                "near": 0.1,
+                "far": 80.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    if let Ok(adapter) =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        && renderer.backend_name == "Metal"
+    {
+        assert!(
+            post::adapter_supports_msaa_x4(&adapter, wgpu::TextureFormat::Rgba16Float),
+            "native Metal adapter must report MULTISAMPLE_X4 + MULTISAMPLE_RESOLVE for Rgba16Float"
+        );
+    }
+
+    let make_box =
+        |idx: usize, pos: [f32; 3], scale: [f32; 3], rot: glam::Quat, color: [f32; 3]| {
+            RenderEntity {
+                id: format!("e1710000-0000-4000-8000-{idx:012}"),
+                label: format!("MsaaBox {idx}"),
+                kind: "box".into(),
+                role: "decoration".into(),
+                active: true,
+                color,
+                roughness: 0.45,
+                metallic: 0.1,
+                material_override: false,
+                translation: pos,
+                rotation: rot.to_array(),
+                scale,
+                world_matrix: Some(
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::from_array(scale),
+                        rot,
+                        Vec3::from_array(pos),
+                    )
+                    .to_cols_array_2d(),
+                ),
+                color_texture: None,
+                material_features: Some(Box::new(engine_model::MaterialFeatures::default())),
+                surface: None,
+                light: None,
+                light2d: None,
+                light2d_environment: None,
+                light2d_occluder: None,
+                light2d_receiver: None,
+                environment_lighting: None,
+                reflection_probe: None,
+                lightmap: None,
+                decal: None,
+                debug_draw: None,
+                gpu_particle_emitter: None,
+                gpu_particle_state: None,
+                instance_set: None,
+                instance_burst: None,
+                procedural_mesh: None,
+                terrain: None,
+                mesh_id: None,
+                mesh_node: None,
+                mesh_lod: None,
+                lod: None,
+                camera2d: None,
+                skin: None,
+                morph_weights: None,
+                sprite: None,
+                tilemap: None,
+                sprite_skin: None,
+                render_pipeline: None,
+                view_texture: None,
+                pixel_snap: None,
+                dither_fade: None,
+            }
+        };
+
+    let pipeline = engine_model::RenderPipeline::parse_value(serde_json::json!({
+        "hdr": "auto",
+        "msaa": 4,
+        "environment": {
+            "light_direction": [-0.5, 0.85, 0.35],
+            "light_color": [4.5, 4.2, 3.8],
+            "ambient": [0.25, 0.3, 0.4],
+            "shadows": true,
+            "sky": {
+                "enabled": true,
+                "zenith_color": [0.1, 0.25, 0.65],
+                "horizon_color": [0.6, 0.78, 0.95],
+                "ground_color": [0.18, 0.16, 0.14],
+                "sun_disc_size": 2.0,
+                "sun_disc_intensity": 6.0
+            }
+        },
+        "post": {
+            "bloom": { "enabled": true, "strength": 0.3, "threshold": 1.0 },
+            "ssao": { "enabled": true, "intensity": 0.8, "radius": 0.5 }
+        },
+        "views": []
+    }))
+    .unwrap();
+
+    let mut ground = make_box(
+        1,
+        [0.0, -0.5, 0.0],
+        [12.0, 0.5, 12.0],
+        glam::Quat::IDENTITY,
+        [0.6, 0.62, 0.66],
+    );
+    ground.render_pipeline = Some(Box::new(pipeline));
+    let caster = make_box(
+        2,
+        [0.0, 0.8, 0.0],
+        [1.4, 1.8, 1.4],
+        glam::Quat::from_rotation_y(0.6) * glam::Quat::from_rotation_z(0.25),
+        [0.9, 0.35, 0.25],
+    );
+    let mut glass = make_box(
+        3,
+        [1.8, 0.7, 1.1],
+        [1.0, 1.2, 1.0],
+        glam::Quat::IDENTITY,
+        [0.25, 0.75, 0.95],
+    );
+    glass.material_features.as_mut().unwrap().alpha_mode = engine_model::AlphaMode::Blend;
+    glass.material_features.as_mut().unwrap().opacity = 0.5;
+
+    let mut entities = vec![ground, caster, glass];
+
+    // Pass 1: HDR + 4x MSAA + sky dome + shadows + SSAO + bloom + merged sorted transparency.
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let frame1 = renderer.capture_rgba().unwrap();
+    assert!(
+        frame1.rgba.iter().any(|&c| c > 20),
+        "rendered HDR MSAA scene must be non-black"
+    );
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    if renderer.hdr_supported {
+        assert_eq!(caps["render_pipeline"]["hdr_active"], true);
+    }
+    if renderer.backend_name == "Metal" {
+        assert_eq!(caps["msaa_samples"], 4);
+    }
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "HDR + sky + shadows + SSAO + bloom + 4x MSAA must emit zero wgpu validation errors"
+    );
+
+    // Pass 2: Add outlines (exercises single-sampled outline prepass + 4x MSAA lit pass + outline composite + 1x transparent pass).
+    entities[1].material_features.as_mut().unwrap().outline = Some(engine_model::MaterialOutline {
+        color: [0.05, 0.05, 0.08],
+        width: 2,
+        ..Default::default()
+    });
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let _frame2 = renderer.capture_rgba().unwrap();
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "4x MSAA combined with outlines and transparency must emit zero wgpu validation errors"
+    );
+
+    // Pass 3: Resize while 4x MSAA is active and draw again cleanly.
+    renderer.resize(128, 96).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let frame3 = renderer.capture_rgba().unwrap();
+    assert_eq!((frame3.width, frame3.height), (128, 96));
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "resizing with 4x MSAA active must emit zero wgpu validation errors"
+    );
+}

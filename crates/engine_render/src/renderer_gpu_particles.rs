@@ -79,10 +79,20 @@ pub(super) struct Cache {
     compute: wgpu::ComputePipeline,
     compute_layout: wgpu::BindGroupLayout,
     uniform_layout: wgpu::BindGroupLayout,
+    shader: wgpu::ShaderModule,
+    render_layout: wgpu::PipelineLayout,
     ldr: [wgpu::RenderPipeline; 2],
     hdr: Option<[wgpu::RenderPipeline; 2]>,
+    msaa_ldr: Option<[wgpu::RenderPipeline; 2]>,
+    msaa_hdr: Option<[wgpu::RenderPipeline; 2]>,
     weighted: Option<oit::Pair>,
     owners: BTreeMap<String, Owner>,
+}
+#[derive(Clone, Copy)]
+pub(super) struct GpuParticleDrawMode {
+    pub weighted: Option<oit::Phase>,
+    pub additive_only: bool,
+    pub sample_count: u32,
 }
 #[derive(Clone)]
 struct Prepared {
@@ -144,6 +154,7 @@ fn render_pipeline(
     format: wgpu::TextureFormat,
     additive: bool,
     weighted: Option<oit::Phase>,
+    sample_count: u32,
 ) -> wgpu::RenderPipeline {
     let attributes = wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4];
     let blend = if additive {
@@ -203,7 +214,10 @@ fn render_pipeline(
             stencil: Default::default(),
             bias: Default::default(),
         }),
-        multisample: Default::default(),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
         multiview_mask: None,
         cache: None,
     })
@@ -264,36 +278,82 @@ impl Cache {
         });
         let make = |format| {
             [
-                render_pipeline(device, &render_layout, &shader, format, false, None),
-                render_pipeline(device, &render_layout, &shader, format, true, None),
+                render_pipeline(device, &render_layout, &shader, format, false, None, 1),
+                render_pipeline(device, &render_layout, &shader, format, true, None, 1),
             ]
         };
+        let ldr = make(wgpu::TextureFormat::Rgba8Unorm);
+        let hdr_pipelines = hdr.then(|| make(wgpu::TextureFormat::Rgba16Float));
+        let weighted = hdr.then(|| oit::Pair {
+            accumulation: render_pipeline(
+                device,
+                &render_layout,
+                &shader,
+                wgpu::TextureFormat::Rgba16Float,
+                false,
+                Some(oit::Phase::Accumulation),
+                1,
+            ),
+            revealage: render_pipeline(
+                device,
+                &render_layout,
+                &shader,
+                wgpu::TextureFormat::Rgba8Unorm,
+                false,
+                Some(oit::Phase::Revealage),
+                1,
+            ),
+        });
         Self {
             compute,
             compute_layout,
             uniform_layout,
-            ldr: make(wgpu::TextureFormat::Rgba8Unorm),
-            hdr: hdr.then(|| make(wgpu::TextureFormat::Rgba16Float)),
-            weighted: hdr.then(|| oit::Pair {
-                accumulation: render_pipeline(
-                    device,
-                    &render_layout,
-                    &shader,
-                    wgpu::TextureFormat::Rgba16Float,
-                    false,
-                    Some(oit::Phase::Accumulation),
-                ),
-                revealage: render_pipeline(
-                    device,
-                    &render_layout,
-                    &shader,
-                    wgpu::TextureFormat::Rgba8Unorm,
-                    false,
-                    Some(oit::Phase::Revealage),
-                ),
-            }),
+            shader,
+            render_layout,
+            ldr,
+            hdr: hdr_pipelines,
+            msaa_ldr: None,
+            msaa_hdr: None,
+            weighted,
             owners: BTreeMap::new(),
         }
+    }
+    fn ensure_msaa(&mut self, device: &wgpu::Device, hdr: bool) -> u32 {
+        let use_hdr = hdr && self.hdr.is_some();
+        let slot = if use_hdr {
+            &mut self.msaa_hdr
+        } else {
+            &mut self.msaa_ldr
+        };
+        if slot.is_some() {
+            return 0;
+        }
+        let format = if use_hdr {
+            wgpu::TextureFormat::Rgba16Float
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        *slot = Some([
+            render_pipeline(
+                device,
+                &self.render_layout,
+                &self.shader,
+                format,
+                false,
+                None,
+                4,
+            ),
+            render_pipeline(
+                device,
+                &self.render_layout,
+                &self.shader,
+                format,
+                true,
+                None,
+                4,
+            ),
+        ]);
+        2
     }
     fn owner(&self, device: &wgpu::Device, capacity: u32) -> Owner {
         let output = device.create_buffer(&wgpu::BufferDescriptor {
@@ -755,6 +815,16 @@ impl SceneRenderer {
         }
         Ok(())
     }
+    pub(super) fn ensure_gpu_particles_msaa(&mut self, hdr: bool) -> u32 {
+        let mut state = self.gpu_particles.borrow_mut();
+        let mut compiled = 0u32;
+        for entry in state.prepared.values_mut() {
+            if let Some(cache) = &mut entry.cache {
+                compiled += cache.ensure_msaa(&self.device, hdr);
+            }
+        }
+        compiled
+    }
     // Compute output is shared by accumulation/revealage; no second dispatch or
     // per-pass upload. Each view finishes its draws before another view updates inputs.
     pub(super) fn draw_gpu_particles(
@@ -763,9 +833,13 @@ impl SceneRenderer {
         entities: &[RenderEntity],
         visible: &[&str],
         soft: &wgpu::BindGroup,
-        weighted: Option<oit::Phase>,
-        additive_only: bool,
+        mode: GpuParticleDrawMode,
     ) {
+        let GpuParticleDrawMode {
+            weighted,
+            additive_only,
+            sample_count,
+        } = mode;
         if visible.is_empty() {
             return;
         }
@@ -798,7 +872,20 @@ impl SceneRenderer {
             if live == 0 {
                 continue;
             }
-            let pipelines = if self.active_hdr {
+            let pipelines = if sample_count == 4 {
+                if self.active_hdr {
+                    cache
+                        .msaa_hdr
+                        .as_ref()
+                        .or(cache.msaa_ldr.as_ref())
+                        .expect("MSAA GPU particle pipelines prepared before drawing")
+                } else {
+                    cache
+                        .msaa_ldr
+                        .as_ref()
+                        .expect("MSAA GPU particle pipelines prepared before drawing")
+                }
+            } else if self.active_hdr {
                 cache.hdr.as_ref().unwrap_or(&cache.ldr)
             } else {
                 &cache.ldr
