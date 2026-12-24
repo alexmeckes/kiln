@@ -1675,6 +1675,12 @@ fn tilting_platform_riders_match_sequential_order_exactly() {
                 ..Default::default()
             }),
         );
+        // Riders with and without retained momentum share the deck.
+        if i % 3 == 0 {
+            rider
+                .components
+                .insert(CHARACTER_RIDE.into(), json!(CharacterRide::default()));
+        }
         entities.insert(format!("55210000-0000-4000-8000-{i:012}"), rider);
     }
     let scene = Scene {
@@ -1700,6 +1706,10 @@ fn tilting_platform_riders_match_sequential_order_exactly() {
                     .collect();
                 for id in done {
                     acknowledge_kinematic_command::<3>(world, id)?;
+                }
+                for i in [0, 3, 9, 12] {
+                    let id = format!("55210000-0000-4000-8000-{i:012}");
+                    world.get_mut::<CharacterMotor>(&id).unwrap().jump = context.tick % 55 == i;
                 }
                 // Rest every fourth stretch: riders then leave the shared frame.
                 if context.tick % 80 >= 60 {

@@ -88,11 +88,58 @@ character. Upright platforms keep the exclusion described below.
 Riders grounded on the same tilting platform share its frame. Their carry ignores one
 another, then each rider's own movement is swept against the others' end-of-tick
 poses. Closely packed riders therefore move together in every UUID order. A rider that
-jumps leaves the shared frame on that tick and does not inherit platform velocity. A
-rider joins the frame on the tick after landing; until then a close neighbour can
-still obstruct its carry for one tick.
+jumps leaves the shared frame on that tick. A rider joins the frame on the tick after
+landing; until then a close neighbour can still obstruct its carry for one tick.
 
-Rider heading does not turn with the platform.
+By default a rider neither turns with the platform nor keeps its velocity when it
+jumps. Add the component below for both.
+
+## Riding: heading, momentum and deck position
+
+Add `engine.character_ride@1` to a 3D character to make it belong to whichever
+`CharacterPlatform` it stands on, whether that platform translates, yaws or tilts:
+
+```json
+"engine.character_ride@1": {}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `turn` | Default true. Turn the character's transform with the platform |
+| `inherit_velocity` | Default true. Keep the platform's velocity after a jump or lost support |
+| `carry_yaw` | Output: how far the platform turned about world Y this tick |
+| `velocity` | Output: velocity of the supporting platform or character at the feet, zero on other ground. While airborne, the retained momentum |
+| `attachment` | Output: platform lifetime, foot position in the platform's frame and relative yaw |
+
+- **Heading** is the twist of a rotation about world Y. It depends only on the deck's
+  orientation, so pitching and rolling never add up to a turn. A game that writes an
+  absolute heading, such as a mouse look, sets `turn:false` and adds `carry_yaw`.
+  Author decks with local +Y up: a platform turned nearly upside down has no defined
+  heading.
+- **The foot** is the center of the capsule's lower cap. On a tilting platform a ride
+  carries this point instead of the capsule center, so the feet stay on one spot while
+  the upright body leans relative to the deck. Platform scale is not applied to it.
+- **A jump** adds the platform's vertical speed to `jump_speed` and keeps its X/Z
+  velocity in the air. On a deck moving at constant velocity it lands where it began.
+  A deck that turns or accelerates meanwhile moves away from that straight flight, and
+  an airborne character does not turn.
+- **In the air** the retained velocity is swept against the world. An obstacle, or a
+  platform that slowed down, takes away only the speed relative to itself. Landing
+  on a platform takes its velocity, landing on another character takes and follows its
+  X/Z velocity, and any other ground ends the momentum. Dynamic bodies and unmarked
+  kinematic bodies give no momentum. A velocity-driven platform met in the air pushes
+  the character aside without reducing its retained velocity. A game may
+  edit `velocity` before `physics.step`, for example for drag or when entering water.
+- **The attachment** stays while airborne, measured from the platform last stood on, and
+  clears on landing elsewhere or when that platform's lifetime ends. It never sets the
+  carry, but an airborne character still shares the frame and co-riders of the platform
+  it names, so edit `velocity` rather than `attachment`. Like motor `support`, it is an
+  entity reference: set it to null before moving a persistent character to another
+  scene, even while airborne.
+
+`max_speed` still limits only the character's own movement. A ride needs a world-Y
+character, so it rejects `CharacterFrame`. With `CharacterMotion`, whose receipt owns
+the turn, set `turn:false` and add `carry_yaw` to the next request's `delta_yaw`.
 
 ## Choosing what can stop a move
 
@@ -161,7 +208,7 @@ constrained by its wall/ceiling sweep; an obstructed upright carrier is excluded
 separation so end-pose recovery cannot shove the character through that obstacle.
 The game reads the receipts and decides whether to stop issuing commands, reverse,
 apply damage or move the character to safety. This primitive does not implement
-coupled crushing, simultaneous multi-platform wedges or inherited jump momentum.
+coupled crushing or simultaneous multi-platform wedges.
 Legacy 3D velocity platforms retain their existing carry-only crossing policy.
 
 ## Saves and verification
@@ -187,7 +234,8 @@ replacement and coexistence with ordinary turns that subdivide the solver.
 The verifier compares complete native-dev and release Node-Wasm snapshots and
 checkpoints using the shared cache. Tilting rides, packed riders, rails, an external
 obstacle, a pinning second hull and exact restore are covered by
-`cargo test -p engine_physics --test it --locked -- tilting_platforms::`. No new game, GPU, device or performance claim.
+`cargo test -p engine_physics --test it --locked -- tilting_platforms::`; heading,
+jumps, crowds and lost support by the same command with `character_ride::`. No new game, GPU, device or performance claim.
 
 Recorded acceptance pins the verified sources,
 checks and artifacts. Earlier acceptance records retain their original scope.

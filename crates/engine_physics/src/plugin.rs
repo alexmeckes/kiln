@@ -9,11 +9,12 @@ use crate::types::{
 };
 use crate::{
     BODY_MASS_PROPERTIES, BODY_MOTION_SETTINGS, CHARACTER_CONTROLLER, CHARACTER_MOTION,
-    CHARACTER_MOTOR, COLLIDER, COLLISION_GROUPS, COMPOUND_COLLIDER, CONVEX_COLLIDER, Collider,
-    JOINT_STATE, PHYSICS_JOINT, PHYSICS_MATERIAL, PHYSICS_SETTINGS, PHYSICS_STATE, PhysicsSettings,
-    PhysicsState, RIGID_BODY, RigidBody, TRIMESH_COLLIDER, audio, character, character_frame,
-    character_motion, character_push, geometry, grounding, joints, mass_properties, material,
-    motion_settings, navigation, particles, perception, platform, vehicle,
+    CHARACTER_MOTOR, CHARACTER_RIDE, COLLIDER, COLLISION_GROUPS, COMPOUND_COLLIDER,
+    CONVEX_COLLIDER, Collider, JOINT_STATE, PHYSICS_JOINT, PHYSICS_MATERIAL, PHYSICS_SETTINGS,
+    PHYSICS_STATE, PhysicsSettings, PhysicsState, RIGID_BODY, RigidBody, TRIMESH_COLLIDER, audio,
+    character, character_frame, character_motion, character_push, character_ride, geometry,
+    grounding, joints, mass_properties, material, motion_settings, navigation, particles,
+    perception, platform, vehicle,
 };
 use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
 use serde_json::json;
@@ -93,6 +94,7 @@ impl Plugin for PhysicsTypesPlugin {
         character::register(builder)?;
         character_frame::register(builder)?;
         character_push::register(builder)?;
+        character_ride::register(builder)?;
         platform::register(builder)?;
         vehicle::register(builder)?;
         character_motion::register(builder)?;
@@ -165,6 +167,7 @@ impl Plugin for PhysicsPlugin {
             .writes(JOINT_STATE)
             .writes(CHARACTER_MOTOR)
             .writes(CHARACTER_MOTION)
+            .writes(CHARACTER_RIDE)
             .writes(RIGID_BODY)
             .writes("engine.transform3d@1")
             .writes(engine_core::collision_exceptions::collision_exceptions_name::<3>())

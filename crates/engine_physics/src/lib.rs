@@ -67,11 +67,13 @@ pub use grounding::{
 mod character;
 mod character_frame;
 mod character_push;
+mod character_ride;
 pub use character_frame::{CHARACTER_FRAME, CharacterFrame};
 pub use character_push::{
     CHARACTER_PUSH, CHARACTER_PUSH_STATE, CharacterPush, CharacterPushHit, CharacterPushSample,
     CharacterPushState,
 };
+pub use character_ride::{CHARACTER_RIDE, CharacterRide, RideAttachment};
 mod character_motion;
 mod contact_separation;
 mod platform;

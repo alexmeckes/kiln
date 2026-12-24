@@ -252,10 +252,8 @@ fn unobstructed<const D: u8>(samples: &mut Vec<Value>) -> Result<(), String> {
     }
     Ok(())
 }
-/// A compound deck with an offset center of mass turning about a slanted axis,
-/// carrying two close riders. Every tick is a complete saved boundary.
-fn tilting(samples: &mut Vec<Value>) -> Result<(), String> {
-    const NEIGHBOUR: &str = "bc030000-0000-4000-8000-000000000004";
+const NEIGHBOUR: &str = "bc030000-0000-4000-8000-000000000004";
+fn tilting_scene() -> engine_model::Scene {
     let mut s = scene::<3>("lift");
     turns::rotations::geometry::transform(&mut s, sweeps::PUSHER, [0.; 3], [1.; 3]);
     let part = |center: [f32; 3], size: [f32; 3]| json!({"translation":center,"rotation":[0,0,0,1],"shape":{"kind":"box","size":size}});
@@ -285,6 +283,12 @@ fn tilting(samples: &mut Vec<Value>) -> Result<(), String> {
         }),
     );
     s.entities.insert(NEIGHBOUR.into(), neighbour);
+    s
+}
+/// A compound deck with an offset center of mass turning about a slanted axis,
+/// carrying two close riders. Every tick is a complete saved boundary.
+fn tilting(samples: &mut Vec<Value>) -> Result<(), String> {
+    let s = tilting_scene();
     let mut e = sweeps::builder::<3>()?.build(s.clone(), 23)?;
     sweeps::advance::<3>(&mut e, &s, 1)?;
     for i in 0..8 {
@@ -317,6 +321,62 @@ fn tilting(samples: &mut Vec<Value>) -> Result<(), String> {
         record::<3>(&e, &s, &format!("tilt {i}: completed"), samples)?;
     }
     Ok(())
+}
+/// One rider jumps and lands with deck momentum while its neighbour turns with it.
+fn riding(samples: &mut Vec<Value>) -> Result<(), String> {
+    use engine_physics::{CHARACTER_RIDE, CharacterMotor, CharacterRide};
+    let mut s = tilting_scene();
+    for id in [ACTOR, NEIGHBOUR] {
+        s.entities
+            .get_mut(id)
+            .unwrap()
+            .components
+            .insert(CHARACTER_RIDE.into(), json!(CharacterRide::default()));
+    }
+    let mut e = sweeps::builder::<3>()?.build(s.clone(), 31)?;
+    sweeps::advance::<3>(&mut e, &s, 1)?;
+    let mut airborne = 0;
+    for i in 0..60 {
+        let (next, _) = submit::<3>(
+            &e,
+            RotationMove {
+                displacement: [0.05, 0.002, 0.02],
+                pivot: [0.; 3],
+                axis: [0., 1., 0.],
+                angle: 0.004,
+                max_pair_tests: 65536,
+                max_samples: 65536,
+            },
+        )?;
+        e = next;
+        if i == 2 {
+            e = e.edited_candidate(|w| {
+                w.get_mut::<CharacterMotor>(ACTOR).unwrap().jump = true;
+                Ok(())
+            })?;
+        }
+        sweeps::advance::<3>(&mut e, &s, 1)?;
+        let motor = e.world().get::<CharacterMotor>(ACTOR).unwrap();
+        airborne += u32::from(!motor.grounded);
+        for id in [ACTOR, NEIGHBOUR] {
+            check(
+                e.world()
+                    .get::<CharacterRide>(id)
+                    .unwrap()
+                    .attachment
+                    .is_some(),
+                &format!("ride {i}: {id} lost its attachment"),
+            )?;
+        }
+        if i % 10 == 2 {
+            record::<3>(&e, &s, &format!("ride {i}"), samples)?;
+        }
+    }
+    let motor = e.world().get::<CharacterMotor>(ACTOR).unwrap();
+    check(
+        motor.grounded && (30..50).contains(&airborne),
+        &format!("ride: airborne {airborne}, {motor:?}"),
+    )
 }
 fn trial<const D: u8>() -> Result<Value, String> {
     let mut samples = vec![];
@@ -435,6 +495,7 @@ fn trial<const D: u8>() -> Result<Value, String> {
     unobstructed::<D>(&mut samples)?;
     if D == 3 {
         tilting(&mut samples)?;
+        riding(&mut samples)?;
     }
     Ok(json!({"dimension":D,"samples":samples}))
 }

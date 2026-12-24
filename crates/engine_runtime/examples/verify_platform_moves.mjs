@@ -46,7 +46,7 @@ try {
   );
   for (const t of native.result.trials) {
     // XYZ adds eight pending and completed tilting-deck boundaries.
-    assert.equal(t.samples.length, t.dimension === 3 ? 49 : 33);
+    assert.equal(t.samples.length, t.dimension === 3 ? 55 : 33);
     assert(t.samples.every((s) => s.observation?.checkpoint && s.observation?.snapshot));
   }
   run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
