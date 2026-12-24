@@ -55,6 +55,7 @@ impl SceneRenderer {
                         uv1: [0.; 2],
                         tangent: [0.; 4],
                         joints: [0; 4],
+                        color: DEFAULT_VERTEX_COLOR,
                         weights: [0.; 4],
                     })
                     .collect();

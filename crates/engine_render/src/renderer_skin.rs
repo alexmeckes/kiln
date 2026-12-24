@@ -498,6 +498,7 @@ mod tests {
                     } else {
                         [j0, j1, j2, j3]
                     },
+                    color: [u16::MAX; 4],
                     weights: if single {
                         [1.0, 0.0, 0.0, 0.0]
                     } else {
@@ -586,6 +587,7 @@ mod tests {
                 uv: [0.0, 0.0],
                 uv1: [0.0, 0.0],
                 joints: [0, 1, 2, 3],
+                color: [u16::MAX; 4],
                 weights: [0.4, 0.3, 0.2, 0.1],
                 tangent: [1.0, 0.0, 0.0, 1.0],
             })

@@ -1,6 +1,19 @@
 //! Internal draw, batch, geometry, material-key, and per-view scratch container types.
 use super::*;
 
+pub(super) const DEFAULT_VERTEX_COLOR: [u16; 4] = [u16::MAX; 4];
+
+#[inline]
+pub(super) fn pack_vertex_color(rgba: [f32; 4]) -> [u16; 4] {
+    rgba.map(|c| {
+        if c.is_finite() {
+            (c.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16
+        } else {
+            u16::MAX
+        }
+    })
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Vertex {
@@ -8,10 +21,15 @@ pub(super) struct Vertex {
     pub(super) normal: [f32; 3],
     pub(super) uv: [f32; 2],
     pub(super) uv1: [f32; 2],
+    /// Packed with `color` as one `Uint32x4` attribute (`@location(12)`) so
+    /// total vertex attributes stay at 15 (preserving ANGLE WebGL2's 16th slot).
     pub(super) joints: [u16; 4],
+    pub(super) color: [u16; 4],
     pub(super) weights: [f32; 4],
     pub(super) tangent: [f32; 4],
 }
+
+const _: () = assert!(cfg!(target_endian = "little") && std::mem::size_of::<Vertex>() == 88);
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Instance {

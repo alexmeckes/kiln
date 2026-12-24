@@ -146,6 +146,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
                         uv: v.uv,
                         uv1: v.uv1,
                         joints: v.joints,
+                        color: super::pack_vertex_color(v.color),
                         weights: v.weights,
                         tangent: v.tangent,
                     })

@@ -74,6 +74,7 @@ pub(super) fn cube_geometry() -> (Vec<Vertex>, Vec<u16>) {
             normal,
             uv,
             joints: [0; 4],
+            color: [u16::MAX; 4],
             weights: [1., 0., 0., 0.],
             tangent: [0., 0., 0., 1.],
         }));
@@ -99,6 +100,7 @@ pub(super) fn sphere_geometry() -> (Vec<Vertex>, Vec<u16>) {
                 position: (normal * 0.5).to_array(),
                 uv: [segment as f32 / segments as f32, ring as f32 / rings as f32],
                 joints: [0; 4],
+                color: [u16::MAX; 4],
                 weights: [1., 0., 0., 0.],
                 tangent: [0., 0., 0., 1.],
                 uv1: [0.; 2],
@@ -163,6 +165,7 @@ pub(super) fn curved_geometry(kind: &str) -> (Vec<Vertex>, Vec<u16>) {
                 },
                 uv1: [0.; 2],
                 joints: [0; 4],
+                color: [u16::MAX; 4],
                 weights: [1., 0., 0., 0.],
                 tangent: [0., 0., 0., 1.],
             });

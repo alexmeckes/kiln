@@ -92,7 +92,7 @@ impl SceneRenderer {
                             );
                         let mut instance = Instance::with_model(model, color, roughness, metallic);
                         instance.color[3] = features.opacity;
-                        instance.material[3] += if features.double_sided { 1. } else { 0. };
+                        instance.material[3] += features.instance_flags();
                         instance.normal[0][3] = t.fade;
                         instance.normal[2][3] = f32::from(*row);
                         instances.push(instance);

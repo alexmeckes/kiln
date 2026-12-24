@@ -384,10 +384,16 @@ pub fn prepare(
             2,
             vertices.iter().flat_map(|v| v.uv1).collect(),
         ),
+        (
+            "COLOR_0",
+            4,
+            vertices.iter().flat_map(|v| v.color).collect(),
+        ),
     ] {
         if name == "TANGENT" && vertices.iter().any(|v| v.tangent[..3] == [0.; 3])
             || name == "TEXCOORD_0" && !p.has_uv
             || name == "TEXCOORD_1" && !p.has_uv1
+            || name == "COLOR_0" && !p.has_color
         {
             continue;
         }

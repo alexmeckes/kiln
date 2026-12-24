@@ -747,7 +747,7 @@ impl SceneRenderer {
                         instance.normal[0][3] = fade;
                         instance.color[3] = features.opacity;
                         instance.material[2] = if palette_index.is_some() { 1. } else { 0. };
-                        instance.material[3] += if features.double_sided { 1. } else { 0. };
+                        instance.material[3] += features.instance_flags();
                         let morphed_verts = match sampled_vertices {
                             std::borrow::Cow::Owned(verts) => Some(verts),
                             std::borrow::Cow::Borrowed(_) => None,
@@ -919,7 +919,7 @@ impl SceneRenderer {
                     instance.material[2] = -1. - blend;
                 }
                 instance.color[3] = features.opacity;
-                instance.material[3] += if features.double_sided { 1. } else { 0. };
+                instance.material[3] += features.instance_flags();
                 if features.blended() {
                     buffers.transparent.push((
                         (world_origin - cam_eye).dot(view_direction),

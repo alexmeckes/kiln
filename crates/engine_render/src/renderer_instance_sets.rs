@@ -130,7 +130,7 @@ fn instance_buffer_key(
                 update_f32(&mut h, v);
             }
             update_opt_str(&mut h, f.emissive_texture.as_deref());
-            h.update([u8::from(f.double_sided)]);
+            h.update([u8::from(f.double_sided), u8::from(f.use_vertex_color)]);
             update_opt_str(&mut h, f.occlusion_texture.as_deref());
             update_f32(&mut h, f.occlusion_strength);
             update_f32(&mut h, f.clearcoat);
@@ -558,7 +558,7 @@ impl SceneRenderer {
                         let mut value = Instance::with_model(model, color, roughness, metallic);
                         value.color[3] = features.opacity;
                         value.normal[0][3] = fade;
-                        value.material[3] += if features.double_sided { 1. } else { 0. };
+                        value.material[3] += features.instance_flags();
                         value.normal[1][3] = if set.shadows == InstanceShadows::None {
                             1.
                         } else {

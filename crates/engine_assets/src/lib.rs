@@ -207,6 +207,16 @@ pub struct AssetSkin {
     pub inverse_bind_matrices: Vec<[[f32; 4]; 4]>,
     pub skeleton: Option<usize>,
 }
+pub const DEFAULT_VERTEX_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
+fn default_vertex_color() -> [f32; 4] {
+    DEFAULT_VERTEX_COLOR
+}
+
+fn is_default_vertex_color(color: &[f32; 4]) -> bool {
+    *color == DEFAULT_VERTEX_COLOR
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Vertex {
@@ -218,6 +228,12 @@ pub struct Vertex {
     pub uv: [f32; 2],
     #[serde(default)]
     pub uv1: [f32; 2],
+    /// Optional linear RGBA per-vertex color (`COLOR_0`), defaulting to opaque white.
+    #[serde(
+        default = "default_vertex_color",
+        skip_serializing_if = "is_default_vertex_color"
+    )]
+    pub color: [f32; 4],
     /// Indices into the associated skin's joint list, not glTF node indices.
     pub joints: [u16; 4],
     /// Nonnegative, normalized influences. Unskinned vertices use [1,0,0,0].
@@ -306,6 +322,8 @@ pub struct Primitive {
     pub material: Material,
     pub has_uv: bool,
     pub has_uv1: bool,
+    #[serde(default)]
+    pub has_color: bool,
     #[serde(default)]
     pub morph_targets: Vec<MorphTarget>,
     #[serde(default)]

@@ -38,7 +38,7 @@ fn semantic_err(
             format!("Invalid accessor shape, component type or normalization for {semantic:?}")
         }
         "unsupported" => format!(
-            "Unsupported attribute {semantic:?}; export positions, normals, tangents, UV0/UV1 and at most four joint influences"
+            "Unsupported attribute {semantic:?}; export positions, normals, tangents, UV0/UV1, COLOR_0 and at most four joint influences"
         ),
         _ => format!("{semantic:?} count differs from POSITION"),
     };
@@ -125,6 +125,10 @@ pub(crate) fn read(
                         accessor.dimensions() == Dimensions::Vec2
                             && (float || unsigned && accessor.normalized())
                     }
+                    gltf::Semantic::Colors(0) => {
+                        matches!(accessor.dimensions(), Dimensions::Vec3 | Dimensions::Vec4)
+                            && (float || unsigned && accessor.normalized())
+                    }
                     gltf::Semantic::Joints(0) => {
                         accessor.dimensions() == Dimensions::Vec4
                             && unsigned
@@ -151,6 +155,7 @@ pub(crate) fn read(
                     | gltf::Semantic::Normals
                     | gltf::Semantic::Tangents
                     | gltf::Semantic::TexCoords(0 | 1)
+                    | gltf::Semantic::Colors(0)
                     | gltf::Semantic::Joints(0)
                     | gltf::Semantic::Weights(0) => {}
                     _ => {
@@ -200,6 +205,7 @@ pub(crate) fn read(
                 gltf::Semantic::Tangents,
                 gltf::Semantic::TexCoords(0),
                 gltf::Semantic::TexCoords(1),
+                gltf::Semantic::Colors(0),
                 gltf::Semantic::Joints(0),
                 gltf::Semantic::Weights(0),
             ] {
@@ -279,6 +285,7 @@ pub(crate) fn read(
             let material = material(primitive.material(), mesh_idx, prim_idx)?;
             let has_uv = primitive.get(&gltf::Semantic::TexCoords(0)).is_some();
             let has_uv1 = primitive.get(&gltf::Semantic::TexCoords(1)).is_some();
+            let has_color = primitive.get(&gltf::Semantic::Colors(0)).is_some();
             if [
                 material.color_texture,
                 material.normal_texture,
@@ -328,6 +335,24 @@ pub(crate) fn read(
                             )
                         })?
                         .into_f32()
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            let colors: Option<Vec<[f32; 4]>> = if has_color {
+                Some(
+                    reader
+                        .read_colors(0)
+                        .ok_or_else(|| {
+                            Diagnostic::primitive(
+                                "color_data",
+                                mesh_idx,
+                                prim_idx,
+                                "Cannot read COLOR_0 vertex colors",
+                            )
+                        })?
+                        .into_rgba_f32()
                         .collect(),
                 )
             } else {
@@ -431,6 +456,7 @@ pub(crate) fn read(
             };
             if uvs.as_ref().is_some_and(|v| v.len() != count)
                 || uvs1.as_ref().is_some_and(|v| v.len() != count)
+                || colors.as_ref().is_some_and(|v| v.len() != count)
                 || normals.len() != count
                 || tangents.as_ref().is_some_and(|v| v.len() != count)
                 || joints.as_ref().is_some_and(|v| v.len() != count)
@@ -455,6 +481,7 @@ pub(crate) fn read(
                 tangents: tangents.as_deref(),
                 uvs: uvs.as_deref(),
                 uvs1: uvs1.as_deref(),
+                colors: colors.as_deref(),
                 joints: joints.as_deref(),
                 weights: weights.as_deref(),
             };
@@ -477,6 +504,7 @@ pub(crate) fn read(
                 material,
                 has_uv,
                 has_uv1,
+                has_color,
                 morph_targets,
                 morph_weights: morph_weights.clone(),
             });
@@ -499,6 +527,7 @@ struct PrimitiveVertexSource<'a> {
     tangents: Option<&'a [[f32; 4]]>,
     uvs: Option<&'a [[f32; 2]]>,
     uvs1: Option<&'a [[f32; 2]]>,
+    colors: Option<&'a [[f32; 4]]>,
     joints: Option<&'a [[u16; 4]]>,
     weights: Option<&'a [[f32; 4]]>,
 }
@@ -518,6 +547,7 @@ fn validate_single_vertex(
         tangents,
         uvs,
         uvs1,
+        colors,
         joints,
         weights,
     } = *src;
@@ -544,6 +574,17 @@ fn validate_single_vertex(
     };
     let uv = uvs.map_or([0.; 2], |v| v[i]);
     let uv1 = uvs1.map_or([0.; 2], |v| v[i]);
+    let color = colors.map_or(DEFAULT_VERTEX_COLOR, |v| v[i]);
+    if color.iter().any(|c| !c.is_finite() || *c < 0. || *c > 1.) {
+        return Err(vertex_err(
+            "vertex_values",
+            mesh_idx,
+            prim_idx,
+            i,
+            "color",
+            "Vertex COLOR_0 channels must be finite linear RGBA values in [0,1]",
+        ));
+    }
     let normal_len_sq = normal.length_squared();
     let mut normalized_weights = false;
     let (vertex_joints, vertex_weights) = if let (Some(joints), Some(weights), Some(joint_count)) =
@@ -620,6 +661,7 @@ fn validate_single_vertex(
             tangent,
             uv,
             uv1,
+            color,
             joints: vertex_joints,
             weights: vertex_weights,
         },
@@ -963,6 +1005,7 @@ mod tests {
             tangents: Some(&tangents),
             uvs: Some(&uvs),
             uvs1: None,
+            colors: None,
             joints: Some(&joints),
             weights: Some(&weights),
         };
@@ -991,5 +1034,160 @@ mod tests {
         let par_err = build_validated_vertices(&bad_source, true).unwrap_err();
         assert_eq!(par_err, seq_err);
         assert!(par_err.path.contains("/vertices/600"), "{par_err:?}");
+    }
+
+    fn build_test_glb(color_accessor: Option<(usize, &str, bool, Vec<u8>)>) -> Vec<u8> {
+        let positions: Vec<[f32; 3]> = vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        let normals: Vec<[f32; 3]> = vec![[0., 0., 1.]; 3];
+        let indices: Vec<u16> = vec![0, 1, 2];
+        let mut bin = Vec::new();
+        let mut views = Vec::new();
+        let mut accessors = Vec::new();
+        let mut push_view = |data: &[u8]| -> usize {
+            while !bin.len().is_multiple_of(4) {
+                bin.push(0);
+            }
+            let idx = views.len();
+            views.push(serde_json::json!({
+                "buffer": 0,
+                "byteOffset": bin.len(),
+                "byteLength": data.len(),
+            }));
+            bin.extend_from_slice(data);
+            idx
+        };
+        let pos_bytes: Vec<u8> = positions
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
+        let pos_view = push_view(&pos_bytes);
+        accessors.push(serde_json::json!({
+            "bufferView": pos_view, "componentType": 5126, "count": 3, "type": "VEC3",
+            "min": [0., 0., 0.], "max": [1., 1., 0.]
+        }));
+        let norm_bytes: Vec<u8> = normals
+            .iter()
+            .flat_map(|n| n.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
+        let norm_view = push_view(&norm_bytes);
+        accessors.push(serde_json::json!({
+            "bufferView": norm_view, "componentType": 5126, "count": 3, "type": "VEC3"
+        }));
+        let idx_bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let idx_view = push_view(&idx_bytes);
+        accessors.push(serde_json::json!({
+            "bufferView": idx_view, "componentType": 5123, "count": 3, "type": "SCALAR"
+        }));
+        let mut attrs = serde_json::json!({"POSITION": 0, "NORMAL": 1});
+        if let Some((comp_type, ty, normalized, data)) = color_accessor {
+            let color_view = push_view(&data);
+            let mut acc = serde_json::json!({
+                "bufferView": color_view, "componentType": comp_type, "count": 3, "type": ty
+            });
+            if normalized {
+                acc["normalized"] = serde_json::json!(true);
+            }
+            attrs["COLOR_0"] = serde_json::json!(accessors.len());
+            accessors.push(acc);
+        }
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let doc = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": attrs, "indices": 2}]}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": views,
+            "accessors": accessors
+        });
+        let mut json_bytes = serde_json::to_vec(&doc).unwrap();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(&0x46546C67u32.to_le_bytes());
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
+    #[test]
+    fn gltf_color_0_parses_vec3_vec4_defaults_white_and_rejects_invalid() {
+        // 1. Omitted COLOR_0 defaults to opaque white with has_color = false.
+        let plain = CharacterAsset::parse(&build_test_glb(None)).unwrap();
+        assert!(!plain.primitives[0].has_color);
+        assert!(
+            plain.primitives[0]
+                .vertices
+                .iter()
+                .all(|v| v.color == DEFAULT_VERTEX_COLOR)
+        );
+
+        // 2. VEC3 F32 expands alpha to 1.0.
+        let rgb_f32: Vec<u8> = [1.0f32, 0.0, 0.25, 0.0, 1.0, 0.5, 0.2, 0.4, 0.8]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let parsed_vec3 =
+            CharacterAsset::parse(&build_test_glb(Some((5126, "VEC3", false, rgb_f32)))).unwrap();
+        assert!(parsed_vec3.primitives[0].has_color);
+        assert_eq!(
+            parsed_vec3.primitives[0].vertices[0].color,
+            [1.0, 0.0, 0.25, 1.0]
+        );
+        assert_eq!(
+            parsed_vec3.primitives[0].vertices[2].color,
+            [0.2, 0.4, 0.8, 1.0]
+        );
+
+        // 3. Normalized U16 VEC4 parses into [0, 1] linear RGBA.
+        let rgba_u16: Vec<u8> = [
+            u16::MAX,
+            0,
+            32768,
+            u16::MAX,
+            0,
+            u16::MAX,
+            0,
+            32768,
+            0,
+            0,
+            u16::MAX,
+            u16::MAX,
+        ]
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+        let parsed_u16 =
+            CharacterAsset::parse(&build_test_glb(Some((5123, "VEC4", true, rgba_u16)))).unwrap();
+        assert!(parsed_u16.primitives[0].has_color);
+        assert_eq!(parsed_u16.primitives[0].vertices[0].color[0], 1.0);
+        assert_eq!(parsed_u16.primitives[0].vertices[0].color[1], 0.0);
+        assert!((parsed_u16.primitives[0].vertices[0].color[2] - 0.5).abs() < 0.001);
+
+        // 4. Out-of-range F32 COLOR_0 is rejected.
+        let bad_f32: Vec<u8> = [1.5f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let err = CharacterAsset::parse(&build_test_glb(Some((5126, "VEC3", false, bad_f32))))
+            .unwrap_err();
+        assert_eq!(err[0].code, "vertex_values");
+
+        // 5. Unnormalized U8 COLOR_0 is rejected per glTF 2.0 spec.
+        let bad_u8 = vec![255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255];
+        let err = CharacterAsset::parse(&build_test_glb(Some((5121, "VEC4", false, bad_u8))))
+            .unwrap_err();
+        assert_eq!(err[0].code, "attribute_type");
     }
 }

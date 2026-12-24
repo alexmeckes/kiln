@@ -1642,6 +1642,7 @@ impl SceneRenderer {
                             normal: v.normal,
                             uv: v.uv,
                             joints: v.weights.map(|w| (w * 65535.).round() as u16),
+                            color: DEFAULT_VERTEX_COLOR,
                             weights: if textured {
                                 [1.; 4]
                             } else {

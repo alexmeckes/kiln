@@ -27,6 +27,16 @@ fn line(lines: &mut Vec<LineVertex>, a: glam::Vec3, b: glam::Vec3, color: [f32; 
     ]);
 }
 #[cfg(not(feature = "native"))]
+fn pack_vertex_color(rgba: [f32; 4]) -> [u16; 4] {
+    rgba.map(|c| {
+        if c.is_finite() {
+            (c.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16
+        } else {
+            u16::MAX
+        }
+    })
+}
+#[cfg(not(feature = "native"))]
 #[derive(Clone)]
 struct Vertex {
     position: [f32; 3],
@@ -34,6 +44,7 @@ struct Vertex {
     uv: [f32; 2],
     uv1: [f32; 2],
     joints: [u16; 4],
+    color: [u16; 4],
     weights: [f32; 4],
     tangent: [f32; 4],
 }
@@ -928,6 +939,7 @@ fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
             normal: [0., 0., 1.],
             uv: [0., 0.],
             joints: [0, 1, 2, 3],
+            color: [u16::MAX; 4],
             weights: [0.1, 0.2, 0.3, 0.4],
             tangent: [0., 0., 0., 1.],
         },
@@ -937,6 +949,7 @@ fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
             normal: [0., 0., 1.],
             uv: [0., 0.],
             joints: [0, 1, 2, 3],
+            color: [u16::MAX; 4],
             weights: [0.1, 0.2, 0.3, 0.4],
             tangent: [0., 0., 0., 1.],
         },
@@ -946,6 +959,7 @@ fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
             normal: [0., 0., 1.],
             uv: [0., 0.],
             joints: [0, 1, 2, 3],
+            color: [u16::MAX; 4],
             weights: [0.1, 0.2, 0.3, 0.4],
             tangent: [0., 0., 0., 1.],
         },
@@ -1051,6 +1065,7 @@ fn nonexact_weight_sum_does_not_scale_large_mesh_translation() {
         normal: [0., 1., 0.],
         uv: [0., 0.],
         joints: [0, 1, 2, 3],
+        color: [u16::MAX; 4],
         weights: [0.33333334, 0.33333334, 0.33333325, 0.],
         tangent: [0., 0., 0., 1.],
     };
@@ -1658,6 +1673,7 @@ fn morph_sampling_precedes_skinning_and_does_not_mutate_shared_geometry() {
         uv: [0.; 2],
         uv1: [0.; 2],
         joints: [0; 4],
+        color: [u16::MAX; 4],
         weights: [1., 0., 0., 0.],
         tangent: [1., 0., 0., 1.],
     }];
@@ -2929,11 +2945,16 @@ fn pr3_half_res_ssao_passes_and_early_z_opaque_culled_entry_translate_to_webgl2(
 fn ggx_scene_vertex_inputs_leave_slot_for_webgl2_instance_id() {
     // WebGL2/ANGLE reserves one of the 16 vertex attribute slots for gl_InstanceID
     // when `@builtin(instance_index)` is used in `_engine_vertex_main`.
-    assert_eq!(std::mem::size_of::<Vertex>(), 80);
+    assert_eq!(std::mem::size_of::<Vertex>(), 88);
     assert_eq!(
         std::mem::offset_of!(Vertex, uv1),
         std::mem::offset_of!(Vertex, uv) + std::mem::size_of::<[f32; 2]>(),
         "uv and uv1 must stay contiguous for packed Float32x4 @location(11)"
+    );
+    assert_eq!(
+        std::mem::offset_of!(Vertex, color),
+        std::mem::offset_of!(Vertex, joints) + std::mem::size_of::<[u16; 4]>(),
+        "joints and color must stay contiguous for packed Uint32x4 @location(12)"
     );
     let mesh = program_shader::mesh(&program_shader::default_program());
     let start = mesh

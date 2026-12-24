@@ -117,7 +117,7 @@ struct _engine_VertexInput {
     @location(6) normal0: vec4<f32>, @location(7) normal1: vec4<f32>, @location(8) normal2: vec4<f32>,
     @location(11) uvs: vec4<f32>,
     @location(14) tangent: vec4<f32>,
-    @location(12) joints: vec4<u32>, @location(13) weights: vec4<f32>,
+    @location(12) joints_color: vec4<u32>, @location(13) weights: vec4<f32>,
     @location(9) color: vec4<f32>, @location(10) material: vec4<f32>,
 };
 struct _engine_VertexOutput {
@@ -151,16 +151,28 @@ fn _engine_vertex_deform(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) 
     }
     return result;
 }
+fn _engine_unpack_joints(jc: vec4<u32>) -> vec4<u32> {
+    return vec4<u32>(jc.x & 0xffffu, jc.x >> 16u, jc.y & 0xffffu, jc.y >> 16u);
+}
+fn _engine_unpack_vertex_color(jc: vec4<u32>) -> vec4<f32> {
+    return vec4<f32>(
+        f32(jc.z & 0xffffu),
+        f32(jc.z >> 16u),
+        f32(jc.w & 0xffffu),
+        f32(jc.w >> 16u),
+    ) * (1.0 / 65535.0);
+}
 // Skin palettes are mesh-local; the mesh instance matrix is applied once after blending.
 fn _engine_skin_matrix(input: _engine_VertexInput) -> mat4x4<f32> {
     if input.material.z < 0.5 {
         return mat4x4<f32>(vec4<f32>(1.0,0.0,0.0,0.0),vec4<f32>(0.0,1.0,0.0,0.0),
             vec4<f32>(0.0,0.0,1.0,0.0),vec4<f32>(0.0,0.0,0.0,1.0));
     }
-    return _engine_skin_palette.matrices[input.joints.x] * input.weights.x
-        + _engine_skin_palette.matrices[input.joints.y] * input.weights.y
-        + _engine_skin_palette.matrices[input.joints.z] * input.weights.z
-        + _engine_skin_palette.matrices[input.joints.w] * input.weights.w;
+    let joints = _engine_unpack_joints(input.joints_color);
+    return _engine_skin_palette.matrices[joints.x] * input.weights.x
+        + _engine_skin_palette.matrices[joints.y] * input.weights.y
+        + _engine_skin_palette.matrices[joints.z] * input.weights.z
+        + _engine_skin_palette.matrices[joints.w] * input.weights.w;
 }
 fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     // Cofactor / determinant is inverse-transpose. CPU admission rejects singular blends.
@@ -208,11 +220,13 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
         let terrain_normal = normalize(mix(input.normal, input.tangent.xyz, clamp(-input.material.z - 1., 0., 1.)));
         output.normal = normalize(normal_matrix * terrain_normal);
         output.terrain_normal = terrain_normal;
-        let raw_weights = vec4<f32>(input.joints) * (1.0 / 65535.0);
+        let raw_weights = vec4<f32>(_engine_unpack_joints(input.joints_color)) * (1.0 / 65535.0);
         output.terrain_weights = raw_weights / max(dot(raw_weights, vec4<f32>(1.)), 0.00001);
         output.tangent = vec4<f32>(0.);
     } else {
-        output.color = input.color;
+        let ignore_vc = (u32(round(input.material.w)) & 4u) != 0u;
+        let vertex_color = select(_engine_unpack_vertex_color(input.joints_color), vec4<f32>(1.0), ignore_vc);
+        output.color = input.color * vertex_color;
         output.normal = normalize(normal_matrix * deformed.normal);
         let orientation = select(-1.0, 1.0, determinant(linear) >= 0.0);
         output.tangent = vec4<f32>(linear * input.tangent.xyz, input.tangent.w * orientation);
@@ -250,13 +264,19 @@ struct _engine_ShadowOutput {
     output.clip = _engine_camera.light_projection * world;
     output.uv = input.uvs.xy;
     output.uv1 = input.uvs.zw;
-    output.opacity = input.color.a;
     output.lod_fade = input.normal0.w;
     output.facing_flags = input.material.w;
     output.world = world.xyz;
     output.normal = normalize(mat3x3<f32>(input.normal0.xyz, input.normal1.xyz, input.normal2.xyz) * deformed.normal);
-    output.color = input.color.rgb;
-    if input.material.z < -0.5 { output.color *= input.weights.rgb; }
+    if input.material.z < -0.5 {
+        output.opacity = input.color.a;
+        output.color = input.color.rgb * input.weights.rgb;
+    } else {
+        let ignore_vc = (u32(round(input.material.w)) & 4u) != 0u;
+        let vertex_color = select(_engine_unpack_vertex_color(input.joints_color), vec4<f32>(1.0), ignore_vc);
+        output.opacity = input.color.a * vertex_color.a;
+        output.color = input.color.rgb * vertex_color.rgb;
+    }
     return output;
 }
 fn _engine_mapped_uv(index: u32, uv0: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
@@ -280,8 +300,9 @@ fn _engine_lod_discard(pixel:vec2<f32>, fade:f32)->bool {
     // Sample before divergent discard; mask color and shadow use the same alpha.
     let effect = _engine_material(MaterialInput(vec4(input.color,input.opacity),_engine_surface.emissive_normal.rgb,input.normal,input.uv,input.world,_engine_camera.lights_info.z));
     let alpha = textureSample(_engine_base_color_texture, _engine_base_color_sampler, _engine_mapped_uv(0u, effect.uv, input.uv1)).a * effect.base_color.a;
-    let facing = select(front, !front, input.facing_flags >= 2.0);
-    let double_sided = fract(input.facing_flags * 0.5) > 0.25;
+    let flags = u32(round(input.facing_flags));
+    let facing = select(front, !front, (flags & 2u) != 0u);
+    let double_sided = (flags & 1u) != 0u;
     if (!double_sided && !facing) || (_engine_surface.alpha.x == 1.0 && alpha < _engine_surface.alpha.y) {
         discard;
     }
@@ -560,8 +581,9 @@ fn _engine_packed_depth(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     if _engine_lod_discard(input.clip.xy,input.lod_fade) {discard;}
     let effect = _engine_material(MaterialInput(input.color,_engine_surface.emissive_normal.rgb,input.normal,input.uv,input.world,_engine_camera.lights_info.z));
     let texel = textureSample(_engine_base_color_texture,_engine_base_color_sampler,_engine_mapped_uv(0u,effect.uv,input.uv1));
-    let facing = select(front,!front,input.material.w>=2.);
-    let double_sided = fract(input.material.w*0.5)>0.25;
+    let flags = u32(round(input.material.w));
+    let facing = select(front, !front, (flags & 2u) != 0u);
+    let double_sided = (flags & 1u) != 0u;
     if (!double_sided && !facing) || (_engine_surface.alpha.x==1. && texel.a*effect.base_color.a<_engine_surface.alpha.y) {discard;}
     let packed = u32(clamp(input.clip.z,0.,1.)*16777215.);
     return vec4<f32>(f32((packed>>16u)&255u),f32((packed>>8u)&255u),f32(packed&255u),255.)/255.;
@@ -868,8 +890,9 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
         mr = textureSample(_engine_mr_texture, _engine_mr_sampler, _engine_mapped_uv(2u, effect.uv, input.uv1));
     }
     let emissive = textureSample(_engine_emissive_texture, _engine_emissive_sampler, _engine_mapped_uv(3u, effect.uv, input.uv1)).rgb;
-    let facing = select(front, !front, input.material.w >= 2.0);
-    let double_sided = fract(input.material.w * 0.5) > 0.25;
+    let flags = u32(round(input.material.w));
+    let facing = select(front, !front, (flags & 2u) != 0u);
+    let double_sided = (flags & 1u) != 0u;
     let n = _engine_mapped_normal(shaded_input, normal_uv, normal_texel, facing);
     var normal_variance = 0.0;
     if lit_pbr && _engine_camera.env_fx.y > 0.0 {

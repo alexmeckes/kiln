@@ -218,9 +218,10 @@ pub(super) fn geometry_pipeline_mode(
     } else {
         None
     };
-    // Pack uv and uv1 into one Float32x4 so total attributes stay at 15 (locations 0..=14),
-    // leaving a slot for ANGLE's gl_InstanceID within WebGL2's 16-attribute limit.
-    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint16x4,13=>Float32x4,14=>Float32x4];
+    // Pack uv+uv1 into Float32x4 and joints+color (Unorm16x4) into Uint32x4 so total
+    // attributes stay at 15 (locations 0..=14), leaving a slot for ANGLE's gl_InstanceID
+    // within WebGL2's 16-attribute limit.
+    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
     let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(if shadow {
