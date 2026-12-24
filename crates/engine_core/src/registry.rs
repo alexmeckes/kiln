@@ -14,7 +14,26 @@ use std::{
     sync::Arc,
 };
 
-pub(crate) type SnapshotColumnFn = fn(&EcsWorld, &[Entity]) -> Option<Arc<dyn Any + Send + Sync>>;
+pub(crate) type SnapshotColumnIntoFn = fn(
+    &EcsWorld,
+    &[Entity],
+    Option<Arc<dyn Any + Send + Sync>>,
+) -> Option<Arc<dyn Any + Send + Sync>>;
+pub(crate) type SnapshotColumnDeltaFn = fn(
+    &Arc<dyn Any + Send + Sync>,
+    &EcsWorld,
+    &[Entity],
+    &[u32],
+    Option<Arc<dyn Any + Send + Sync>>,
+) -> Option<Arc<dyn Any + Send + Sync>>;
+pub(crate) type RestoreColumnInPlaceDeltaFn = fn(
+    &Arc<dyn Any + Send + Sync>,
+    Option<&Arc<dyn Any + Send + Sync>>,
+    Option<&[u32]>,
+    &mut EcsWorld,
+    &[Entity],
+    &mut Vec<u32>,
+) -> bool;
 pub(crate) type ValidateTypedStreamingFn =
     fn(
         &EcsWorld,
@@ -29,8 +48,9 @@ pub(crate) struct ComponentBinding {
     pub(crate) normalize: fn(Value) -> Result<Value, String>,
     pub(crate) insert: fn(&mut EcsWorld, Entity, Value) -> Result<(), String>,
     pub(crate) copy: fn(&EcsWorld, Entity, &mut EcsWorld, Entity),
-    pub(crate) snapshot_column: SnapshotColumnFn,
-    pub(crate) restore_column_in_place: fn(&dyn Any, &mut EcsWorld, &[Entity]),
+    pub(crate) snapshot_column_into: SnapshotColumnIntoFn,
+    pub(crate) snapshot_column_delta: SnapshotColumnDeltaFn,
+    pub(crate) restore_column_in_place_delta: RestoreColumnInPlaceDeltaFn,
     pub(crate) restore_column_insert: fn(&dyn Any, &mut EcsWorld, &[Entity]),
     pub(crate) encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
     pub(crate) encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
@@ -288,6 +308,8 @@ pub(crate) struct ResourceBinding {
     pub(crate) descriptor: Value,
     pub(crate) initial: Arc<dyn Fn() -> Box<dyn Any + Send + Sync> + Send + Sync>,
     pub(crate) clone: fn(&dyn Any) -> Box<dyn Any + Send + Sync>,
+    pub(crate) clone_arc: fn(&dyn Any) -> Arc<dyn Any + Send + Sync>,
+    pub(crate) clone_into: fn(&dyn Any, &mut dyn Any),
     pub(crate) decode: fn(&Value) -> Result<Box<dyn Any + Send + Sync>, String>,
     pub(crate) encode: fn(&dyn Any) -> Result<Value, String>,
     pub(crate) encode_checked: Option<ResourceCheckedEncoder>,

@@ -72,6 +72,8 @@ pub struct EngineWorld {
     pub(crate) state_hash_cache: std::sync::Mutex<canonical_hash::state::StateHashCache>,
     pub(crate) snapshot_column_cache: std::sync::Mutex<fast_snapshot::FastSnapshotCache>,
     pub(crate) validation_cache: std::sync::Mutex<world_validation::WorldValidationCache>,
+    pub(crate) presentation_arch_cache:
+        std::sync::Mutex<crate::world_presentation::PresentationArchCache>,
     pub(crate) typed_query_cache: typed_queries::QueryCache,
     pub(crate) restore_projection: entity_lifecycle::RestoreProjection,
     pub(crate) ecs: EcsWorld,
@@ -141,6 +143,9 @@ impl EngineWorld {
             ),
             validation_cache: std::sync::Mutex::new(
                 world_validation::WorldValidationCache::default(),
+            ),
+            presentation_arch_cache: std::sync::Mutex::new(
+                crate::world_presentation::PresentationArchCache::default(),
             ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
@@ -317,6 +322,9 @@ impl EngineWorld {
             validation_cache: std::sync::Mutex::new(
                 world_validation::WorldValidationCache::default(),
             ),
+            presentation_arch_cache: std::sync::Mutex::new(
+                crate::world_presentation::PresentationArchCache::default(),
+            ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
             ecs,
@@ -388,6 +396,9 @@ impl EngineWorld {
             ),
             validation_cache: std::sync::Mutex::new(
                 world_validation::WorldValidationCache::default(),
+            ),
+            presentation_arch_cache: std::sync::Mutex::new(
+                crate::world_presentation::PresentationArchCache::default(),
             ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),

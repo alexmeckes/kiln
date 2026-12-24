@@ -216,6 +216,7 @@ impl OnDemandPresentation {
                     )?;
                 } else {
                     let gate_ids = &scratch.active_gate_ids;
+                    let masks = world.presentation_arch_masks();
                     let chunks: Vec<Result<PatchChunk, String>> = parallel::map_chunks(
                         resolved.len(),
                         PARALLEL_PRESENTATION_MIN_CHUNK,
@@ -254,7 +255,8 @@ impl OnDemandPresentation {
                                     }
                                 } else {
                                     chunk.full_rebuilt += 1;
-                                    let row = world.presentation_row(id, meta)?;
+                                    let row =
+                                        world.presentation_row_with_masks(id, meta, &masks)?;
                                     if row_needs_modifier {
                                         chunk.gated_positions.push(position);
                                         chunk.gated_fresh.push(row);
@@ -278,6 +280,7 @@ impl OnDemandPresentation {
                     }
                 }
             } else {
+                let mut arch_masks: Option<Arc<[u64]>> = None;
                 for &id in &dirty.all {
                     let position = advance_cursor(base_rows, &mut base_cursor, id)
                         .expect("No structural change");
@@ -323,11 +326,15 @@ impl OnDemandPresentation {
                         }
                     } else {
                         full_rebuilt += 1;
+                        let masks =
+                            arch_masks.get_or_insert_with(|| world.presentation_arch_masks());
                         let row = if let Some(mut slot) = scratch.take_reusable(id) {
-                            world.update_presentation_row_in_place(id, meta, &mut slot)?;
+                            world.update_presentation_row_in_place_with_masks(
+                                id, meta, &mut slot, masks,
+                            )?;
                             slot
                         } else {
-                            world.presentation_row(id, meta)?
+                            world.presentation_row_with_masks(id, meta, masks)?
                         };
                         if row_needs_modifier {
                             scratch.gated_positions.push(position);
@@ -335,8 +342,9 @@ impl OnDemandPresentation {
                         } else {
                             let base_opt = (!rows.base_mirrors_published).then(|| {
                                 if let Some(mut slot) = scratch.take_reusable(id) {
-                                    let _ =
-                                        world.update_presentation_row_in_place(id, meta, &mut slot);
+                                    let _ = world.update_presentation_row_in_place_with_masks(
+                                        id, meta, &mut slot, masks,
+                                    );
                                     slot
                                 } else {
                                     row.clone()

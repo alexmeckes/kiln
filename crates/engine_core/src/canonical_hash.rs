@@ -36,13 +36,20 @@ impl ser::Error for CanonicalError {
 struct EntrySpan {
     entry_start: usize,
     entry_end: usize,
-    key_start: usize,
     key_end: usize,
     wire_error: bool,
 }
 
+impl EntrySpan {
+    #[inline]
+    fn key_start(self) -> usize {
+        self.entry_start + 8
+    }
+}
+
 const MAX_RETAINED_SCRATCH_BYTES: usize = 1024 * 1024;
 const MAX_RETAINED_ENTRY_SPANS: usize = 4096;
+const ENCODER_OUT_BUF_LEN: usize = 256;
 
 #[derive(Default)]
 struct CanonicalScratch {
@@ -57,7 +64,12 @@ thread_local! {
 }
 
 #[inline]
-fn write_direct_raw(digest: &mut Sha256, out: &mut [u8; 4096], out_len: &mut usize, bytes: &[u8]) {
+fn write_direct_raw(
+    digest: &mut Sha256,
+    out: &mut [u8; ENCODER_OUT_BUF_LEN],
+    out_len: &mut usize,
+    bytes: &[u8],
+) {
     if bytes.len() <= out.len() - *out_len {
         out[*out_len..*out_len + bytes.len()].copy_from_slice(bytes);
         *out_len += bytes.len();
@@ -77,18 +89,22 @@ fn write_direct_raw(digest: &mut Sha256, out: &mut [u8; 4096], out_len: &mut usi
 
 struct CanonicalEncoder {
     digest: Sha256,
-    out: [u8; 4096],
+    out: [u8; ENCODER_OUT_BUF_LEN],
     out_len: usize,
     buf: Vec<u8>,
     buf_depth: usize,
     entry_spans: Vec<EntrySpan>,
     reorder_scratch: Vec<u8>,
+    scratch_loaded: bool,
     wire_error: bool,
     non_finite: bool,
 }
 
 impl Drop for CanonicalEncoder {
     fn drop(&mut self) {
+        if !self.scratch_loaded {
+            return;
+        }
         let mut buf = std::mem::take(&mut self.buf);
         let mut entry_spans = std::mem::take(&mut self.entry_spans);
         let mut reorder_scratch = std::mem::take(&mut self.reorder_scratch);
@@ -124,22 +140,18 @@ impl CanonicalEncoder {
     }
 
     pub(super) fn new_with_prefix(prefix: &[u8]) -> Self {
-        debug_assert!(prefix.len() <= 4096);
-        let mut out = [0u8; 4096];
+        debug_assert!(prefix.len() <= ENCODER_OUT_BUF_LEN);
+        let mut out = [0u8; ENCODER_OUT_BUF_LEN];
         out[..prefix.len()].copy_from_slice(prefix);
-        let scratch = CANONICAL_SCRATCH
-            .try_with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
-            .ok()
-            .flatten()
-            .unwrap_or_default();
         Self {
             digest: Sha256::new(),
             out,
             out_len: prefix.len(),
-            buf: scratch.buf,
+            buf: Vec::new(),
             buf_depth: 0,
-            entry_spans: scratch.entry_spans,
-            reorder_scratch: scratch.reorder_scratch,
+            entry_spans: Vec::new(),
+            reorder_scratch: Vec::new(),
+            scratch_loaded: false,
             wire_error: false,
             non_finite: false,
         }
@@ -153,14 +165,32 @@ impl CanonicalEncoder {
             .unwrap_or_default();
         Self {
             digest: Sha256::new(),
-            out: [0u8; 4096],
+            out: [0u8; ENCODER_OUT_BUF_LEN],
             out_len: 0,
             buf: scratch.buf,
             buf_depth: 1,
             entry_spans: scratch.entry_spans,
             reorder_scratch: scratch.reorder_scratch,
+            scratch_loaded: true,
             wire_error: false,
             non_finite: false,
+        }
+    }
+
+    #[inline]
+    fn ensure_scratch(&mut self) {
+        if self.scratch_loaded {
+            return;
+        }
+        self.scratch_loaded = true;
+        if let Some(scratch) = CANONICAL_SCRATCH
+            .try_with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
+            .ok()
+            .flatten()
+        {
+            self.buf = scratch.buf;
+            self.entry_spans = scratch.entry_spans;
+            self.reorder_scratch = scratch.reorder_scratch;
         }
     }
 
@@ -212,7 +242,7 @@ impl CanonicalEncoder {
     }
 
     #[inline]
-    fn write_bytes(&mut self, bytes: &[u8]) {
+    pub(super) fn write_bytes(&mut self, bytes: &[u8]) {
         if self.buf_depth == 0 {
             self.write_direct(bytes);
         } else {
@@ -337,6 +367,25 @@ impl CanonicalEncoder {
     #[inline]
     pub(super) fn write_f32_array_field<const N: usize>(&mut self, key: &str, values: &[f32; N]) {
         self.write_key(key);
+        if N <= 4
+            && values
+                .iter()
+                .all(|&v| v.is_finite() && f64::from(v).abs() <= SAFE_INT_F64)
+        {
+            let mut tmp = [0u8; 45];
+            tmp[0] = b'a';
+            tmp[1..9].copy_from_slice(&(N as u64).to_be_bytes());
+            let mut off = 9usize;
+            for &v in values {
+                let f = f64::from(v);
+                let bits = if f == 0.0 { 0u64 } else { f.to_bits() };
+                tmp[off] = b'n';
+                tmp[off + 1..off + 9].copy_from_slice(&bits.to_be_bytes());
+                off += 9;
+            }
+            self.write_bytes(&tmp[..off]);
+            return;
+        }
         self.write_tag_len(b'a', N);
         for &v in values {
             self.write_float(f64::from(v));
@@ -350,12 +399,14 @@ impl CanonicalEncoder {
 
     pub(super) fn hex_encode(bytes: &[u8; 32]) -> String {
         const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut out = String::with_capacity(64);
-        for &byte in bytes {
-            out.push(HEX[(byte >> 4) as usize] as char);
-            out.push(HEX[(byte & 0x0f) as usize] as char);
+        let mut out = [0u8; 64];
+        for (idx, &byte) in bytes.iter().enumerate() {
+            out[idx * 2] = HEX[(byte >> 4) as usize];
+            out[idx * 2 + 1] = HEX[(byte & 0x0f) as usize];
         }
-        out
+        std::str::from_utf8(&out)
+            .expect("hex digits are ASCII")
+            .to_owned()
     }
 
     pub(super) fn finish_bytes(mut self) -> Result<[u8; 32], String> {
@@ -525,7 +576,18 @@ impl<'a> Serializer for CanonicalSerializer<'a> {
         value.serialize(self)
     }
 
-    fn serialize_seq(self, _len: Option<usize>) -> Result<SeqEncoder<'a>, CanonicalError> {
+    fn serialize_seq(self, len: Option<usize>) -> Result<SeqEncoder<'a>, CanonicalError> {
+        if self.encoder.buf_depth == 0
+            && let Some(expected_len) = len
+        {
+            self.encoder.write_tag_len(b'a', expected_len);
+            return Ok(SeqEncoder {
+                encoder: self.encoder,
+                header_pos: None,
+                streamed_expected: Some(expected_len),
+                count: 0,
+            });
+        }
         let header_pos = if self.encoder.buf_depth > 0 {
             let pos = self.encoder.buf.len();
             self.encoder.buf.push(b'a');
@@ -538,6 +600,7 @@ impl<'a> Serializer for CanonicalSerializer<'a> {
         Ok(SeqEncoder {
             encoder: self.encoder,
             header_pos,
+            streamed_expected: None,
             count: 0,
         })
     }
@@ -596,6 +659,7 @@ impl<'a> Serializer for CanonicalSerializer<'a> {
 struct SeqEncoder<'a> {
     encoder: &'a mut CanonicalEncoder,
     header_pos: Option<usize>,
+    streamed_expected: Option<usize>,
     count: usize,
 }
 
@@ -607,7 +671,8 @@ impl SerializeSeq for SeqEncoder<'_> {
         &mut self,
         value: &T,
     ) -> Result<(), CanonicalError> {
-        if self.header_pos.is_none() {
+        if self.streamed_expected.is_none() && self.header_pos.is_none() {
+            self.encoder.ensure_scratch();
             let pos = self.encoder.buf.len();
             self.encoder.buf.push(b'a');
             self.encoder.buf.extend_from_slice(&0u64.to_be_bytes());
@@ -621,6 +686,15 @@ impl SerializeSeq for SeqEncoder<'_> {
     }
 
     fn end(self) -> Result<(), CanonicalError> {
+        if let Some(expected) = self.streamed_expected {
+            if self.count != expected {
+                return Err(CanonicalError(format!(
+                    "Sequence length mismatch: declared {expected}, serialized {}",
+                    self.count
+                )));
+            }
+            return Ok(());
+        }
         self.encoder.buf_depth -= 1;
         if let Some(header_pos) = self.header_pos {
             self.encoder.buf[header_pos + 1..header_pos + 9]
@@ -741,6 +815,8 @@ impl<'a> MapEncoder<'a> {
 
     fn ensure_header(&mut self) {
         if self.header_pos.is_none() {
+            self.encoder.ensure_scratch();
+            self.spans_base = self.encoder.entry_spans.len();
             let pos = self.encoder.buf.len();
             self.encoder.buf.push(b'o');
             self.encoder.buf.extend_from_slice(&0u64.to_be_bytes());
@@ -764,7 +840,6 @@ impl<'a> MapEncoder<'a> {
     fn finish_value<T: ?Sized + Serialize>(
         &mut self,
         entry_start: usize,
-        key_start: usize,
         key_end: usize,
         value: &T,
     ) -> Result<(), CanonicalError> {
@@ -781,7 +856,6 @@ impl<'a> MapEncoder<'a> {
         self.encoder.entry_spans.push(EntrySpan {
             entry_start,
             entry_end,
-            key_start,
             key_end,
             wire_error: entry_wire_error,
         });
@@ -805,9 +879,9 @@ impl<'a> MapEncoder<'a> {
             return false;
         };
         let buf = &mut self.encoder.buf;
-        let key = &buf[last.key_start..last.key_end];
+        let key = &buf[last.key_start()..last.key_end];
         let Err(index) =
-            prefix.binary_search_by(|entry| buf[entry.key_start..entry.key_end].cmp(key))
+            prefix.binary_search_by(|entry| buf[entry.key_start()..entry.key_end].cmp(key))
         else {
             return false;
         };
@@ -840,12 +914,14 @@ impl<'a> MapEncoder<'a> {
                 let buf = &self.encoder.buf;
                 let spans = &mut self.encoder.entry_spans[self.spans_base..];
                 // Stable sort preserves insertion order so duplicate keys keep the last value.
-                spans.sort_by(|a, b| buf[a.key_start..a.key_end].cmp(&buf[b.key_start..b.key_end]));
+                spans.sort_by(|a, b| {
+                    buf[a.key_start()..a.key_end].cmp(&buf[b.key_start()..b.key_end])
+                });
                 let mut unique_count = 0usize;
                 for read in 0..spans.len() {
                     let is_last = read + 1 == spans.len()
-                        || buf[spans[read].key_start..spans[read].key_end]
-                            != buf[spans[read + 1].key_start..spans[read + 1].key_end];
+                        || buf[spans[read].key_start()..spans[read].key_end]
+                            != buf[spans[read + 1].key_start()..spans[read + 1].key_end];
                     if is_last {
                         spans[unique_count] = spans[read];
                         unique_count += 1;
@@ -931,11 +1007,11 @@ impl SerializeMap for MapEncoder<'_> {
     }
 
     fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CanonicalError> {
-        let (entry_start, key_start, key_end) = self
+        let (entry_start, _key_start, key_end) = self
             .pending_key
             .take()
             .ok_or_else(|| CanonicalError("serialize_value called before serialize_key".into()))?;
-        self.finish_value(entry_start, key_start, key_end, value)
+        self.finish_value(entry_start, key_end, value)
     }
 
     fn end(self) -> Result<(), CanonicalError> {
@@ -961,7 +1037,7 @@ impl SerializeStruct for MapEncoder<'_> {
         self.encoder.buf.extend_from_slice(key.as_bytes());
         let key_end = self.encoder.buf.len();
         self.record_key_order(key_start, key_end);
-        self.finish_value(entry_start, key_start, key_end, value)
+        self.finish_value(entry_start, key_end, value)
     }
 
     fn end(self) -> Result<(), CanonicalError> {
