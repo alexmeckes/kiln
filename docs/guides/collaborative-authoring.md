@@ -6,6 +6,43 @@ time. Pair `kiln collab` with `kiln play --hot-reload` so scene edits and newly
 generated assets appear in every running native window within a fraction of a
 second—without restarting the game or handing out remote shell access.
 
+## 1-Command Co-op Jam (`kiln collab jam` / `kiln collab play`)
+
+Start a live 2-human + 2-agent co-op editing session with a **single command per
+machine** and **one shared ticket file** (see the zero-compile 2-player starter
+in [examples/coop-arena/README.md](../../examples/coop-arena/README.md)):
+
+```sh
+# 1. Host: starts collab hub (+ optional relay), authoritative TCP co-op with
+#    live scene hot-reload, derived 0600 per-peer co-op tickets, and `kiln play`
+kiln collab jam \
+  --project examples/coop-arena \
+  --actor host \
+  --guests guest
+
+# (Add `--relay <URL> --room-code <CODE> --coop-bind 0.0.0.0:7777 --allow-lan`
+#  for remote sessions, or `--no-play` for headless servers/CI.)
+```
+
+`kiln collab jam` emits a structured `collab_jam_ready` JSON event on stderr
+with a ready-to-paste `join_command` and zero secret bytes. Share only
+`.engine/collab.ticket` out-of-band; each peer derives its own `0600` co-op
+ticket locally via `sha256("kiln-coop-jam-v1:" + collab_ticket + ":" + peer)`:
+
+```sh
+# 2. Friend: syncs mirror scenes + SHA-256 assets, derives `.engine/coop-guest.ticket`,
+#    keeps live mirror sync running, and launches `kiln play --hot-reload`
+kiln collab play \
+  --url http://<host-ip>:<hub-port> \
+  --coop-join <host-ip>:<coop-port> \
+  --ticket-file ./collab.ticket \
+  --project ./coop-mirror \
+  --actor guest
+```
+
+For internet room-code relay sessions, replace `--url` with
+`--relay <URL> --room-code <CODE>`.
+
 ## Two humans + two agents workflow
 
 A typical session pairs a host project directory with one or more synchronized
