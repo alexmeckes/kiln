@@ -5,11 +5,12 @@ use super::{PreparedMesh, SceneRenderer, Vertex, glb, material, texture};
 use crate::{RenderError, error};
 pub use engine_assets::moldpack::{
     BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose, MoldPackAnimBlender,
-    MoldPackBoneSockets, MoldPackPoseEvaluator, ResolvedSocketTransform,
+    MoldPackBoneSockets, MoldPackLodSelector, MoldPackPoseEvaluator, MoldPackWindParams,
+    ResolvedSocketTransform,
 };
 use engine_assets::moldpack::{
     InstanceBatch, PackAsset, PackCompressedTexture, PackMaterial, PackSkin, load_moldpack_bytes,
-    parse_ktx2,
+    pack_asset_is_foliage_wind, pack_material_is_splatmap, parse_ktx2,
 };
 use engine_core::{RenderEntity, RenderSkin};
 use engine_model::instances::{InstanceRecord, InstanceTable};
@@ -68,6 +69,10 @@ fn pack_material_to_values(mat: &PackMaterial) -> material::Values {
         alpha_cutoff: mat.alpha_cutoff,
         double_sided: mat.double_sided,
         use_vertex_color: true,
+        foliage_wind: false,
+        terrain_splatmap: pack_material_is_splatmap(
+            mat.base_color_texture.as_ref().map(|r| r.uri.as_str()),
+        ),
         occlusion_strength: mat.occlusion_strength.unwrap_or(1.0),
         clearcoat,
         clearcoat_roughness,
@@ -415,7 +420,14 @@ pub(super) fn convert_pack_asset(
             Some(r) => resolve_uri(&r.uri)?,
             None => None,
         };
-        let features = pack_material_to_values(mat);
+        let mut features = pack_material_to_values(mat);
+        features.foliage_wind = pack_asset_is_foliage_wind(
+            &asset.name,
+            mat.name.as_deref(),
+            mat.alpha_mode.as_ref(),
+            &mesh.colors,
+            asset.skin.is_some(),
+        );
         let prim_morphs = if sub_idx == 0 {
             std::mem::take(&mut morph_targets)
         } else {
@@ -631,6 +643,51 @@ impl MoldPackBatchCache {
             self.batches.insert(batch.asset_name.clone(), lods);
         }
         Ok(Some((id, bytes, count)))
+    }
+}
+
+/// Metadata for one imported LOD of a multi-LOD `MOLDPAK1` asset (including impostors).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoldPackImportedLod {
+    pub lod_index: usize,
+    pub asset_id: String,
+    pub bounds_min: [f32; 3],
+    pub bounds_max: [f32; 3],
+    pub bounding_radius: f32,
+}
+
+/// Complete imported LOD chain (`LOD0`, `LOD1`, `LOD2 Impostor`, ...) for one `PackAsset`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoldPackLodSet {
+    pub asset_name: String,
+    pub lods: Vec<MoldPackImportedLod>,
+}
+
+impl MoldPackLodSet {
+    /// Select the registered GPU `asset_id` for a camera `distance` using `selector`.
+    pub fn select_asset_id(&self, selector: &MoldPackLodSelector, distance: f32) -> Option<&str> {
+        let base_radius = self.lods.first()?.bounding_radius;
+        let idx = selector.select_lod_index(distance, base_radius, self.lods.len());
+        self.lods.get(idx).map(|entry| entry.asset_id.as_str())
+    }
+
+    /// Select the registered GPU `asset_id` with hysteresis against `current_lod`.
+    pub fn select_lod_with_hysteresis(
+        &self,
+        selector: &MoldPackLodSelector,
+        distance: f32,
+        current_lod: usize,
+    ) -> Option<(usize, &str)> {
+        let base_radius = self.lods.first()?.bounding_radius;
+        let idx = selector.select_lod_index_with_hysteresis(
+            distance,
+            base_radius,
+            self.lods.len(),
+            current_lod,
+        );
+        self.lods
+            .get(idx)
+            .map(|entry| (idx, entry.asset_id.as_str()))
     }
 }
 
@@ -872,6 +929,21 @@ impl SceneRenderer {
         self.etc2_textures_supported
     }
 
+    /// Configure deterministic GPU foliage wind parameters (`COLOR_0` vertex sway in WGSL).
+    pub fn set_moldpack_wind(&mut self, params: MoldPackWindParams) {
+        if self.moldpack_wind != params {
+            self.moldpack_wind = params;
+            if self.shadows {
+                self.shadow_cache.invalidate_all();
+            }
+        }
+    }
+
+    /// Current deterministic GPU foliage wind parameters.
+    pub fn moldpack_wind(&self) -> MoldPackWindParams {
+        self.moldpack_wind
+    }
+
     /// Decode and upload one `MOLDPAK1` [`PackAsset`] LOD (with optional KTX2 BC1/BC4/BC5/BC7/ETC2
     /// textures) into Kiln's GPU mesh cache under a 64-character SHA-256 `asset_id`.
     pub fn import_moldpack_asset(
@@ -890,6 +962,48 @@ impl SceneRenderer {
         )
         .map_err(error)?;
         self.import_prepared_mesh(asset_id, prepared)
+    }
+
+    /// Import every LOD (e.g. `LOD0`, `LOD1`, `LOD2` cross-card impostor) of a `MOLDPAK1`
+    /// [`PackAsset`] under deterministic 64-character SHA-256 asset IDs derived from
+    /// `(base_asset_id_prefix, asset.name, lod_index)`.
+    pub fn import_moldpack_all_lods(
+        &mut self,
+        base_asset_id_prefix: &str,
+        asset: &PackAsset,
+        compressed_textures: &[PackCompressedTexture],
+    ) -> Result<MoldPackLodSet, RenderError> {
+        if asset.lods.is_empty() {
+            return Err(error(format!(
+                "PackAsset '{}' has no LOD meshes to import",
+                asset.name
+            )));
+        }
+        let mut lods = Vec::with_capacity(asset.lods.len());
+        for (lod_index, mesh) in asset.lods.iter().enumerate() {
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(base_asset_id_prefix.as_bytes());
+            hasher.update(b":");
+            hasher.update(asset.name.as_bytes());
+            hasher.update(b":lod");
+            hasher.update((lod_index as u64).to_le_bytes());
+            let asset_id = format!("{:x}", hasher.finalize());
+            self.import_moldpack_asset(&asset_id, asset, lod_index, compressed_textures)?;
+            let min = Vec3::from_array(mesh.bounds.0);
+            let max = Vec3::from_array(mesh.bounds.1);
+            let radius = ((max - min).length() * 0.5).max(0.25);
+            lods.push(MoldPackImportedLod {
+                lod_index,
+                asset_id,
+                bounds_min: mesh.bounds.0,
+                bounds_max: mesh.bounds.1,
+                bounding_radius: radius,
+            });
+        }
+        Ok(MoldPackLodSet {
+            asset_name: asset.name.clone(),
+            lods,
+        })
     }
 
     /// Atomically hot-reload one `MOLDPAK1` [`PackAsset`] in-place under `asset_id` without
@@ -2395,6 +2509,268 @@ mod tests {
         let cap_blue_off = renderer.capture_moldpack_frame(&[blue_ignored]).unwrap();
         assert_eq!(cap_red_off.pixel_sha256, cap_blue_off.pixel_sha256);
         assert_eq!(cap_red_off.pixel_sha256, cap_white_authored.pixel_sha256);
+        assert!(renderer.fault.lock().unwrap().is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn moldpack_full_world_splatmap_wind_sway_lod_and_skinned_capture() {
+        use engine_assets::moldpack::PackTexture;
+        use std::io::Cursor;
+
+        let Ok(mut renderer) =
+            pollster::block_on(SceneRenderer::create_native_offscreen([160, 160]))
+        else {
+            return;
+        };
+        renderer
+            .configure_moldpack_capture(&MoldPackCaptureConfig {
+                target: [0.0, 1.0, 0.0],
+                yaw: 0.25,
+                pitch: 0.28,
+                distance: 7.5,
+                fov_y: 0.82,
+                shadows: false,
+            })
+            .unwrap();
+
+        // 1. Build a 4-channel RGBA splatmap PNG (16x16):
+        //    NW = pure Grass (R), NE = pure Dirt (G), SW = pure Road Cobble (A), SE = Cliff (B)
+        let mut splat_rgba = vec![0u8; 16 * 16 * 4];
+        for y in 0..16usize {
+            for x in 0..16usize {
+                let idx = (y * 16 + x) * 4;
+                let px = match (x < 8, y < 8) {
+                    (true, true) => [255, 0, 0, 0],   // Grass (R)
+                    (false, true) => [0, 255, 0, 0],  // Dirt (G)
+                    (true, false) => [0, 0, 0, 255],  // Road Cobble (A)
+                    (false, false) => [0, 0, 255, 0], // Cliff Rock (B)
+                };
+                splat_rgba[idx..idx + 4].copy_from_slice(&px);
+            }
+        }
+        let mut splat_png = Cursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut splat_png,
+            &splat_rgba,
+            16,
+            16,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+
+        // Terrain chunk with flat quad + steep cliff wall (`abs(normal.y) < 0.72`).
+        let terrain_asset = PackAsset {
+            name: "ribstone_terrain_chunk_0".into(),
+            materials: vec![PackMaterial {
+                name: Some("terrain_splat".into()),
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                roughness: 0.85,
+                metallic: 0.0,
+                base_color_texture: Some(TextureReference {
+                    uri: "ribstone_terrain_splatmap.png".into(),
+                    tex_coord: 0,
+                }),
+                ..PackMaterial::default()
+            }],
+            textures: vec![PackTexture {
+                uri: "ribstone_terrain_splatmap.png".into(),
+                png_bytes: splat_png.into_inner(),
+            }],
+            lods: vec![PackMesh {
+                name: "terrain_chunk_lod0".into(),
+                lod_level: 0,
+                positions: vec![
+                    // Ground quad (y = 0)
+                    [-4.0, 0.0, -4.0],
+                    [4.0, 0.0, -4.0],
+                    [4.0, 0.0, 4.0],
+                    [-4.0, 0.0, 4.0],
+                    // Steep cliff ridge at back (normal ~ [0, 0.25, 0.96], abs(ny) < 0.72)
+                    [-4.0, 0.0, -3.5],
+                    [4.0, 0.0, -3.5],
+                    [4.0, 2.2, -4.0],
+                    [-4.0, 2.2, -4.0],
+                ],
+                normals: vec![
+                    [0.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [0.0, 0.22, 0.975],
+                    [0.0, 0.22, 0.975],
+                    [0.0, 0.22, 0.975],
+                    [0.0, 0.22, 0.975],
+                ],
+                uvs: vec![
+                    [0.0, 0.0],
+                    [1.0, 0.0],
+                    [1.0, 1.0],
+                    [0.0, 1.0],
+                    [0.0, 0.0],
+                    [1.0, 0.0],
+                    [1.0, 1.0],
+                    [0.0, 1.0],
+                ],
+                tangents: vec![[1.0, 0.0, 0.0, 1.0]; 8],
+                colors: Vec::new(),
+                indices: vec![0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7],
+                submeshes: vec![PackSubMesh {
+                    material_index: 0,
+                    material_slot: 0,
+                    index_offset: 0,
+                    index_count: 12,
+                }],
+                bounds: ([-4.0, 0.0, -4.0], [4.0, 2.2, 4.0]),
+                max_distance_error: 0.0,
+                max_normal_error_deg: 0.0,
+            }],
+            colliders: Vec::new(),
+            skin: None,
+        };
+
+        // 2. Build a 3-LOD wind-weighted botanical pine tree (LOD0, LOD1, LOD2 Impostor)
+        //    with COLOR_0 root R==0.0 pinned and crown R==0.95 swaying.
+        let make_tree_lod = |lod: u32, half_w: f32, height: f32| -> PackMesh {
+            let mut m = make_box_mesh(
+                &format!("botanical_pine_lod{lod}"),
+                [-half_w, 0.0, -half_w],
+                [half_w, height, half_w],
+            );
+            m.lod_level = lod;
+            m.colors = m
+                .positions
+                .iter()
+                .map(|p| {
+                    let h_norm = (p[1] / height).clamp(0.0, 1.0);
+                    if h_norm <= 0.05 {
+                        [0.0, 0.0, 0.25, 0.45] // Pinned root (R == 0.0, G == 0.0)
+                    } else {
+                        [0.95, 0.70, 0.35, 0.95] // Swaying crown
+                    }
+                })
+                .collect();
+            m
+        };
+        let tree_asset = PackAsset {
+            name: "botanical_pine_hero".into(),
+            materials: vec![PackMaterial {
+                name: Some("pine_canopy_foliage".into()),
+                base_color: [0.18, 0.55, 0.22, 1.0],
+                roughness: 0.75,
+                metallic: 0.0,
+                ..PackMaterial::default()
+            }],
+            textures: Vec::new(),
+            lods: vec![
+                make_tree_lod(0, 0.85, 3.2),
+                make_tree_lod(1, 0.75, 3.0),
+                make_tree_lod(2, 0.65, 2.8),
+            ],
+            colliders: Vec::new(),
+            skin: None,
+        };
+
+        // 3. Build skinned hero character.
+        let hero_asset = make_animated_character_pack_asset([0.78, 0.62, 0.24, 1.0]);
+        let terrain_id = format!("{:064x}", 0x7100_u64);
+        let hero_id = format!("{:064x}", 0x7101_u64);
+        renderer
+            .import_moldpack_asset(&terrain_id, &terrain_asset, 0, &[])
+            .unwrap();
+        renderer
+            .import_moldpack_asset(&hero_id, &hero_asset, 0, &[])
+            .unwrap();
+        let tree_lods = renderer
+            .import_moldpack_all_lods("world_v1", &tree_asset, &[])
+            .unwrap();
+        assert_eq!(tree_lods.lods.len(), 3);
+
+        // Verify deterministic distance LOD switching LOD0 -> LOD1 -> LOD2 Impostor.
+        let lod_sel = MoldPackLodSelector::default();
+        let lod0_id = tree_lods.select_asset_id(&lod_sel, 4.0).unwrap().to_owned();
+        let lod1_id = tree_lods
+            .select_asset_id(&lod_sel, 15.0)
+            .unwrap()
+            .to_owned();
+        let lod2_id = tree_lods
+            .select_asset_id(&lod_sel, 50.0)
+            .unwrap()
+            .to_owned();
+        assert_eq!(lod0_id, tree_lods.lods[0].asset_id);
+        assert_eq!(lod1_id, tree_lods.lods[1].asset_id);
+        assert_eq!(lod2_id, tree_lods.lods[2].asset_id);
+
+        let evaluator =
+            MoldPackPoseEvaluator::from_pack_skin(hero_asset.skin.as_ref().unwrap()).unwrap();
+        let hero_pose = evaluator.evaluate_clip("attack", 0.35, true).unwrap();
+
+        let id_tf = engine_assets::NodeTransform {
+            translation: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let tree_tf = engine_assets::NodeTransform {
+            translation: [-1.4, 0.0, -0.5],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let hero_tf = engine_assets::NodeTransform {
+            translation: [1.3, 0.0, 0.4],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+
+        let entities = vec![
+            base_moldpack_render_entity("terrain", &terrain_id, &id_tf, None),
+            base_moldpack_render_entity("pine_tree", &lod0_id, &tree_tf, None),
+            moldpack_skinned_render_entity("hero", &hero_id, &hero_tf, &hero_pose),
+        ];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+        // Render at wind_time = 0.0 vs wind_time = 1.2 (same static hero pose & camera!).
+        renderer.set_moldpack_wind(MoldPackWindParams {
+            time_sec: 0.0,
+            strength: 1.5,
+            direction_xz: [1.0, 0.25],
+        });
+        let cap_w0 = renderer.capture_moldpack_frame(&entities).unwrap();
+        assert!(cap_w0.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(
+            cap_w0.non_background_pixels > 1000,
+            "full-world capture must show terrain + tree + hero (got {} fg pixels)",
+            cap_w0.non_background_pixels
+        );
+
+        // Verify splatmap biome color diversity across foreground pixels (distinct green & warm hues).
+        let mut saw_green_dominant = false;
+        let mut saw_warm_dominant = false;
+        for px in cap_w0.frame.rgba.as_chunks::<4>().0 {
+            if px[1] > px[0].saturating_add(12) && px[1] > px[2].saturating_add(12) {
+                saw_green_dominant = true;
+            }
+            if px[0] > px[2].saturating_add(15) && px[0] > 40 {
+                saw_warm_dominant = true;
+            }
+        }
+        assert!(
+            saw_green_dominant && saw_warm_dominant,
+            "splatmap terrain + world capture must exhibit distinct biome color variation (green={saw_green_dominant}, warm={saw_warm_dominant})"
+        );
+
+        renderer.set_moldpack_wind(MoldPackWindParams {
+            time_sec: 1.2,
+            strength: 1.5,
+            direction_xz: [1.0, 0.25],
+        });
+        let cap_w1 = renderer.capture_moldpack_frame(&entities).unwrap();
+        let delta = compare_moldpack_captures(&cap_w0, &cap_w1).unwrap();
+        assert_ne!(delta.sha256_a, delta.sha256_b);
+        assert!(
+            delta.changed_pixels > 50,
+            "GPU COLOR_0 wind sway between t=0.0 and t=1.2 must produce measurable pixel delta: {delta:?}"
+        );
         assert!(renderer.fault.lock().unwrap().is_none());
     }
 }

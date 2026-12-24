@@ -10,6 +10,8 @@ pub(super) struct Values {
     pub alpha_cutoff: f32,
     pub double_sided: bool,
     pub use_vertex_color: bool,
+    pub foliage_wind: bool,
+    pub terrain_splatmap: bool,
     pub occlusion_strength: f32,
     pub clearcoat: f32,
     pub clearcoat_roughness: f32,
@@ -29,6 +31,8 @@ impl Default for Values {
             alpha_cutoff: 0.5,
             double_sided: false,
             use_vertex_color: true,
+            foliage_wind: false,
+            terrain_splatmap: false,
             occlusion_strength: 1.,
             clearcoat: 0.,
             clearcoat_roughness: 0.,
@@ -82,6 +86,8 @@ impl Values {
             alpha_cutoff: value.alpha_cutoff,
             double_sided: value.double_sided,
             use_vertex_color: value.use_vertex_color,
+            foliage_wind: false,
+            terrain_splatmap: false,
             occlusion_strength: value.occlusion_strength,
             clearcoat: value.clearcoat,
             clearcoat_roughness: value.clearcoat_roughness,
@@ -106,6 +112,8 @@ impl Values {
             alpha_cutoff: value.alpha_cutoff,
             double_sided: value.double_sided,
             use_vertex_color: true,
+            foliage_wind: false,
+            terrain_splatmap: false,
             occlusion_strength: value.occlusion_strength,
             clearcoat: 0.,
             clearcoat_roughness: 0.,
@@ -126,7 +134,10 @@ impl Values {
     }
     #[inline]
     pub fn instance_flags(self) -> f32 {
-        (if self.double_sided { 1. } else { 0. }) + (if !self.use_vertex_color { 4. } else { 0. })
+        (if self.double_sided { 1. } else { 0. })
+            + (if !self.use_vertex_color { 4. } else { 0. })
+            + (if self.foliage_wind { 8. } else { 0. })
+            + (if self.terrain_splatmap { 16. } else { 0. })
     }
     pub fn parameters(self, normal_map: bool) -> [u32; 52] {
         let mut values = [0.; 52];

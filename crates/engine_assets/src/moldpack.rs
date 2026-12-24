@@ -1681,3 +1681,223 @@ pub fn decode_ktx2_mip_to_rgba8(
         }
     }
 }
+
+/// Deterministic GPU foliage wind parameters for `MOLDPAK1` assets carrying `COLOR_0` wind weights
+/// (`R = trunk_sway`, `G = branch_flutter`, `B = leaf_phase`, `A = canopy_ao`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MoldPackWindParams {
+    /// Monotonic simulation or presentation time in seconds.
+    pub time_sec: f32,
+    /// Wind displacement amplitude (`0.0` disables sway; `1.0` = brisk breeze).
+    pub strength: f32,
+    /// Horizontal XZ wind direction vector (normalized on upload; defaults to `[1.0, 0.0]`).
+    pub direction_xz: [f32; 2],
+}
+
+impl Default for MoldPackWindParams {
+    fn default() -> Self {
+        Self {
+            time_sec: 0.0,
+            strength: 0.0,
+            direction_xz: [1.0, 0.0],
+        }
+    }
+}
+
+impl MoldPackWindParams {
+    /// Pack into `[time_sec, strength, dir_x, dir_z]` suitable for GPU camera uniforms.
+    pub fn to_uniform_vec4(self) -> [f32; 4] {
+        let time = if self.time_sec.is_finite() {
+            self.time_sec
+        } else {
+            0.0
+        };
+        let strength = if self.strength.is_finite() {
+            self.strength.clamp(0.0, 8.0)
+        } else {
+            0.0
+        };
+        let dx = if self.direction_xz[0].is_finite() {
+            self.direction_xz[0]
+        } else {
+            1.0
+        };
+        let dz = if self.direction_xz[1].is_finite() {
+            self.direction_xz[1]
+        } else {
+            0.0
+        };
+        let len_sq = dx * dx + dz * dz;
+        let (nx, nz) = if len_sq > 1e-10 {
+            let inv = 1.0 / len_sq.sqrt();
+            (dx * inv, dz * inv)
+        } else {
+            (1.0, 0.0)
+        };
+        [time, strength, nx, nz]
+    }
+}
+
+/// Deterministic screen-space ratio LOD selector (`LOD0 -> LOD1 -> LOD2 Impostor`) for
+/// multi-LOD `MOLDPAK1` botanical foliage and world prop assets.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MoldPackLodSelector {
+    /// Minimum `bounding_radius / distance` ratio required to keep `LOD0` (default `0.18`).
+    pub lod1_screen_ratio: f32,
+    /// Minimum `bounding_radius / distance` ratio required to stay above the coarsest impostor LOD
+    /// (default `0.06`).
+    pub impostor_screen_ratio: f32,
+    /// Band half-width for [`Self::select_lod_index_with_hysteresis`] preventing rapid popping.
+    pub hysteresis: f32,
+}
+
+impl Default for MoldPackLodSelector {
+    fn default() -> Self {
+        Self {
+            lod1_screen_ratio: 0.18,
+            impostor_screen_ratio: 0.06,
+            hysteresis: 0.015,
+        }
+    }
+}
+
+impl MoldPackLodSelector {
+    /// Select a deterministic LOD index in `0..lod_count` from camera `distance` and
+    /// `bounding_radius`. Monotonically coarsens as `distance` increases.
+    pub fn select_lod_index(&self, distance: f32, bounding_radius: f32, lod_count: usize) -> usize {
+        if lod_count <= 1 {
+            return 0;
+        }
+        let dist = if distance.is_finite() && distance > 1e-3 {
+            distance
+        } else {
+            1e-3
+        };
+        let radius = if bounding_radius.is_finite() && bounding_radius > 0.0 {
+            bounding_radius
+        } else {
+            1.0
+        };
+        let ratio = radius / dist;
+        let lod1 = self.lod1_screen_ratio.max(1e-4);
+        let imp = self.impostor_screen_ratio.clamp(1e-5, lod1);
+
+        if ratio >= lod1 {
+            return 0;
+        }
+        if lod_count == 2 {
+            return 1;
+        }
+        if ratio < imp {
+            return lod_count - 1;
+        }
+        if lod_count == 3 {
+            return 1;
+        }
+        // Spread intermediate LODs `1..=(lod_count - 2)` linearly across `[imp, lod1)`.
+        let span = (lod1 - imp).max(1e-5);
+        let t = ((lod1 - ratio) / span).clamp(0.0, 0.9999);
+        let mid_levels = lod_count - 2;
+        1 + ((t * mid_levels as f32) as usize).min(mid_levels - 1)
+    }
+
+    /// Hysteresis-guarded variant of [`Self::select_lod_index`] that preserves `current_lod`
+    /// when `bounding_radius / distance` sits inside the hysteresis deadband.
+    pub fn select_lod_index_with_hysteresis(
+        &self,
+        distance: f32,
+        bounding_radius: f32,
+        lod_count: usize,
+        current_lod: usize,
+    ) -> usize {
+        if lod_count <= 1 {
+            return 0;
+        }
+        let cur = current_lod.min(lod_count - 1);
+        let candidate = self.select_lod_index(distance, bounding_radius, lod_count);
+        if candidate == cur {
+            return cur;
+        }
+        let hyst = self.hysteresis.clamp(0.0, 0.1);
+        let adjusted = if candidate > cur {
+            // Require crossing slightly further before coarsening.
+            Self {
+                lod1_screen_ratio: (self.lod1_screen_ratio - hyst).max(1e-4),
+                impostor_screen_ratio: (self.impostor_screen_ratio - hyst).max(1e-5),
+                hysteresis: 0.0,
+            }
+        } else {
+            // Require coming slightly closer before refining.
+            Self {
+                lod1_screen_ratio: self.lod1_screen_ratio + hyst,
+                impostor_screen_ratio: self.impostor_screen_ratio + hyst,
+                hysteresis: 0.0,
+            }
+        };
+        let confirmed = adjusted.select_lod_index(distance, bounding_radius, lod_count);
+        if (candidate > cur && confirmed > cur) || (candidate < cur && confirmed < cur) {
+            confirmed
+        } else {
+            cur
+        }
+    }
+}
+
+/// Returns `true` when a `MOLDPAK1` asset's `COLOR_0` vertex attribute encodes botanical wind
+/// weights (`R=trunk_sway`, `G=branch_flutter`, `B=leaf_phase`, `A=canopy_ao`) rather than a
+/// static flat RGB vertex tint.
+pub fn pack_asset_is_foliage_wind(
+    asset_name: &str,
+    material_name: Option<&str>,
+    alpha_mode: Option<&AlphaMode>,
+    colors: &[[f32; 4]],
+    has_skin: bool,
+) -> bool {
+    if has_skin || colors.is_empty() {
+        return false;
+    }
+    let has_keyword = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("foliage")
+            || lower.contains("pine")
+            || lower.contains("oak")
+            || lower.contains("tree")
+            || lower.contains("deadwood")
+            || lower.contains("shrub")
+            || lower.contains("grass")
+            || lower.contains("leaf")
+            || lower.contains("canopy")
+            || lower.contains("bark")
+            || lower.contains("wind")
+            || lower.contains("impostor")
+    };
+    if has_keyword(asset_name) || material_name.is_some_and(has_keyword) {
+        return true;
+    }
+    if matches!(alpha_mode, Some(AlphaMode::Mask)) {
+        return true;
+    }
+    let mut has_pinned_root = false;
+    let mut has_swaying_crown = false;
+    for c in colors {
+        if c[0] <= 0.02 {
+            has_pinned_root = true;
+        }
+        if c[0] >= 0.25 {
+            has_swaying_crown = true;
+        }
+        if has_pinned_root && has_swaying_crown {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when a `MOLDPAK1` material's base color texture URI carries a 4-channel
+/// terrain splatmap (`R=grass, G=dirt, B=cliff_rock, A=road_cobble`).
+pub fn pack_material_is_splatmap(base_color_uri: Option<&str>) -> bool {
+    base_color_uri.is_some_and(|uri| {
+        let lower = uri.to_ascii_lowercase();
+        lower.contains("terrain_splatmap") || lower.contains("splatmap")
+    })
+}

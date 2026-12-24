@@ -893,3 +893,70 @@ fn moldpack_etc2_compressed_texture_roundtrip() {
     );
     assert_eq!(parsed_unorm.format, CompressedTextureFormat::Etc2Rgb8Unorm);
 }
+
+#[test]
+fn moldpack_wind_params_lod_selector_and_material_classifiers() {
+    use engine_assets::moldpack::{
+        AlphaMode, MoldPackLodSelector, MoldPackWindParams, pack_asset_is_foliage_wind,
+        pack_material_is_splatmap,
+    };
+
+    let wind = MoldPackWindParams {
+        time_sec: 1.5,
+        strength: 0.75,
+        direction_xz: [3.0, 4.0],
+    };
+    let u = wind.to_uniform_vec4();
+    assert_eq!(u[0], 1.5);
+    assert_eq!(u[1], 0.75);
+    assert!((u[2] - 0.6).abs() < 1e-6);
+    assert!((u[3] - 0.8).abs() < 1e-6);
+
+    let sel = MoldPackLodSelector::default();
+    assert_eq!(sel.select_lod_index(3.0, 2.0, 3), 0); // ratio 0.66 >= 0.18 -> LOD0
+    assert_eq!(sel.select_lod_index(16.0, 2.0, 3), 1); // ratio 0.125 in [0.06, 0.18) -> LOD1
+    assert_eq!(sel.select_lod_index(60.0, 2.0, 3), 2); // ratio 0.033 < 0.06 -> LOD2 Impostor
+    assert_eq!(sel.select_lod_index(100.0, 2.0, 1), 0);
+    // Hysteresis keeps current LOD0 right inside deadband around 0.18 (ratio = 0.172).
+    assert_eq!(sel.select_lod_index_with_hysteresis(11.6, 2.0, 3, 0), 0);
+    assert_eq!(sel.select_lod_index_with_hysteresis(16.0, 2.0, 3, 0), 1);
+
+    // Foliage wind classifier distinguishes wind-gradient botanical assets from flat RGB tints.
+    let wind_grad = [[0.0, 0.0, 0.1, 0.4], [0.85, 0.6, 0.5, 0.9]];
+    let flat_red = [[0.95, 0.05, 0.05, 1.0]; 4];
+    assert!(pack_asset_is_foliage_wind(
+        "pine_tree_0",
+        Some("leaf_cards"),
+        Some(&AlphaMode::Mask),
+        &wind_grad,
+        false
+    ));
+    assert!(pack_asset_is_foliage_wind(
+        "custom_prop",
+        None,
+        None,
+        &wind_grad,
+        false
+    ));
+    assert!(!pack_asset_is_foliage_wind(
+        "socket_sword",
+        Some("sword_steel"),
+        None,
+        &flat_red,
+        false
+    ));
+    assert!(!pack_asset_is_foliage_wind(
+        "hero_pine_costume",
+        None,
+        None,
+        &wind_grad,
+        true
+    ));
+
+    assert!(pack_material_is_splatmap(Some(
+        "ribstone_reach_terrain_splatmap.png"
+    )));
+    assert!(pack_material_is_splatmap(Some("zone_splatmap.ktx2")));
+    assert!(!pack_material_is_splatmap(Some("albedo_stone.png")));
+    assert!(!pack_material_is_splatmap(None));
+}

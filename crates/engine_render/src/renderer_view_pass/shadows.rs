@@ -190,6 +190,7 @@ impl SceneRenderer {
                 self.contact_shadow,
                 0.0,
             ],
+            wind_params: self.moldpack_wind.to_uniform_vec4(),
             view_projection: self.view_projection.to_cols_array_2d(),
             light_projection: light_projection.to_cols_array_2d(),
             eye: self.effective_camera().eye().extend(1.).to_array(),
@@ -677,6 +678,7 @@ impl SceneRenderer {
                 let mut far_uniforms = Uniforms::zeroed();
                 far_uniforms.light_projection = plan.light_projection_far.to_cols_array_2d();
                 far_uniforms.lights_info[2] = shadow_time;
+                far_uniforms.wind_params = self.moldpack_wind.to_uniform_vec4();
                 let far_unchanged =
                     self.far_shadow_uniforms_uploaded
                         .as_deref()
@@ -765,6 +767,7 @@ impl SceneRenderer {
                     let mut face_uniforms = Uniforms::zeroed();
                     face_uniforms.light_projection = *projection;
                     face_uniforms.lights_info[2] = shadow_time;
+                    face_uniforms.wind_params = self.moldpack_wind.to_uniform_vec4();
                     let face_unchanged = self.local_shadow_uniforms_uploaded[index]
                         .as_deref()
                         .is_some_and(|prev| {
