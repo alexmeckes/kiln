@@ -103,6 +103,8 @@ pub(super) struct Uniforms {
     pub(super) shadow_cascade: [f32; 4],
     /// `(hemisphere_ambient, specular_aa, contact_shadow, 0.0)`
     pub(super) env_fx: [f32; 4],
+    /// `(time_sec, strength, dir_x, dir_z)` for GPU `COLOR_0` foliage wind-sway.
+    pub(super) wind_params: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

@@ -73,7 +73,8 @@ mod material_gpu;
 mod moldpack;
 pub use moldpack::{
     BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose, MoldPackAnimBlender,
-    MoldPackBatchCache, MoldPackBoneSockets, MoldPackPoseEvaluator, MoldPackReloadReport,
+    MoldPackBatchCache, MoldPackBoneSockets, MoldPackImportedLod, MoldPackLodSelector,
+    MoldPackLodSet, MoldPackPoseEvaluator, MoldPackReloadReport, MoldPackWindParams,
     ResolvedSocketTransform, build_moldpack_character_entities, moldpack_skinned_render_entity,
     moldpack_socket_render_entities,
 };
@@ -677,6 +678,7 @@ pub struct SceneRenderer {
     hemisphere_ambient: f32,
     specular_aa: f32,
     contact_shadow: f32,
+    moldpack_wind: moldpack::MoldPackWindParams,
     sky_settings: engine_model::SkySettings,
     sky_pass: sky::Sky,
 }

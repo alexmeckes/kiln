@@ -24,6 +24,7 @@ struct _engine_Camera {
     light_projection_far: mat4x4<f32>,
     shadow_cascade: vec4<f32>,
     env_fx: vec4<f32>,
+    wind_params: vec4<f32>, // (time_sec, strength, dir_x, dir_z)
 };
 @group(0) @binding(0) var<uniform> _engine_camera: _engine_Camera;
 @group(1) @binding(0) var _engine_shadow_map: texture_depth_2d;
@@ -182,10 +183,35 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     let transformed = mat3x3<f32>(cross(b,c),cross(c,a),cross(a,b)) * normal;
     return transformed / dot(a,cross(b,c));
 }
+fn _engine_foliage_wind_offset(
+    world_pos: vec3<f32>,
+    model_origin: vec3<f32>,
+    wind_weights: vec4<f32>,
+) -> vec3<f32> {
+    let strength = _engine_camera.wind_params.y;
+    let trunk_sway = wind_weights.x;
+    let branch_flutter = wind_weights.y;
+    if strength <= 0.0 || (trunk_sway <= 0.0001 && branch_flutter <= 0.0001) {
+        return vec3<f32>(0.0);
+    }
+    let t = _engine_camera.wind_params.x;
+    let dir = _engine_camera.wind_params.zw;
+    let leaf_phase = wind_weights.z;
+    let phase_seed = dot(model_origin.xz, vec2<f32>(0.37, 0.71)) + leaf_phase * 6.2831853;
+    let primary = sin(t * 1.85 + phase_seed) * trunk_sway * strength * 0.28;
+    let flutter = sin(t * 4.70 + leaf_phase * 12.56637 + world_pos.y * 1.35) * branch_flutter * strength * 0.09;
+    let lateral = cos(t * 1.35 + phase_seed * 1.3) * trunk_sway * strength * 0.09;
+    let perp = vec2<f32>(-dir.y, dir.x);
+    let disp_xz = dir * (primary + flutter) + perp * lateral;
+    let drop_y = -abs(primary) * 0.08 * trunk_sway;
+    return vec3<f32>(disp_xz.x, drop_y, disp_xz.y);
+}
 @vertex fn _engine_vertex_main(input: _engine_VertexInput, @builtin(instance_index) instance_index: u32) -> _engine_VertexOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
     let skinned = input.material.z >= 0.5;
     let is_terrain = input.material.z < -0.5;
+    let inst_flags = u32(round(input.material.w));
+    let foliage_wind = !skinned && !is_terrain && (inst_flags & 8u) != 0u;
     var local_pos = input.position;
     var local_normal = input.normal;
     var linear = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
@@ -199,7 +225,11 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     }
     let deformed = _engine_vertex_deform(local_pos, local_normal, input.uvs.xy);
     // Match CPU affine point transforms even when normalized f32 weights sum to 1 +/- ULP.
-    let world = model * vec4<f32>(deformed.position, 1.0);
+    var world = model * vec4<f32>(deformed.position, 1.0);
+    let raw_vc = _engine_unpack_vertex_color(input.joints_color);
+    if foliage_wind {
+        world = vec4<f32>(world.xyz + _engine_foliage_wind_offset(world.xyz, model[3].xyz, raw_vc), 1.0);
+    }
     let normal_matrix = mat3x3<f32>(input.normal0.xyz, input.normal1.xyz, input.normal2.xyz);
     var output: _engine_VertexOutput;
     output.clip = _engine_camera.view_projection * world;
@@ -224,9 +254,14 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
         output.terrain_weights = raw_weights / max(dot(raw_weights, vec4<f32>(1.)), 0.00001);
         output.tangent = vec4<f32>(0.);
     } else {
-        let ignore_vc = (u32(round(input.material.w)) & 4u) != 0u;
-        let vertex_color = select(_engine_unpack_vertex_color(input.joints_color), vec4<f32>(1.0), ignore_vc);
-        output.color = input.color * vertex_color;
+        if foliage_wind {
+            let canopy_ao = mix(0.45, 1.0, raw_vc.a);
+            output.color = vec4<f32>(input.color.rgb * canopy_ao, input.color.a);
+        } else {
+            let ignore_vc = (inst_flags & 4u) != 0u;
+            let vertex_color = select(raw_vc, vec4<f32>(1.0), ignore_vc);
+            output.color = input.color * vertex_color;
+        }
         output.normal = normalize(normal_matrix * deformed.normal);
         let orientation = select(-1.0, 1.0, determinant(linear) >= 0.0);
         output.tangent = vec4<f32>(linear * input.tangent.xyz, input.tangent.w * orientation);
@@ -249,17 +284,25 @@ struct _engine_ShadowOutput {
 };
 @vertex fn _engine_vertex_shadow(input: _engine_VertexInput) -> _engine_ShadowOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
+    let inst_flags = u32(round(input.material.w));
+    let skinned = input.material.z >= 0.5;
+    let is_terrain = input.material.z < -0.5;
+    let foliage_wind = !skinned && !is_terrain && (inst_flags & 8u) != 0u;
     var local_pos = input.position;
     var local_normal = input.normal;
-    if input.material.z >= 0.5 {
+    if skinned {
         let skin = _engine_skin_matrix(input);
         local_pos = (skin * vec4<f32>(input.position, 1.0)).xyz;
         local_normal = _engine_skin_normal(skin, input.normal);
-    } else if input.material.z < -0.5 {
+    } else if is_terrain {
         local_pos.y += input.tangent.w * clamp(-input.material.z - 1., 0., 1.);
     }
     let deformed = _engine_vertex_deform(local_pos, local_normal, input.uvs.xy);
-    let world = model * vec4<f32>(deformed.position, 1.0);
+    var world = model * vec4<f32>(deformed.position, 1.0);
+    let raw_vc = _engine_unpack_vertex_color(input.joints_color);
+    if foliage_wind {
+        world = vec4<f32>(world.xyz + _engine_foliage_wind_offset(world.xyz, model[3].xyz, raw_vc), 1.0);
+    }
     var output: _engine_ShadowOutput;
     output.clip = _engine_camera.light_projection * world;
     output.uv = input.uvs.xy;
@@ -268,12 +311,15 @@ struct _engine_ShadowOutput {
     output.facing_flags = input.material.w;
     output.world = world.xyz;
     output.normal = normalize(mat3x3<f32>(input.normal0.xyz, input.normal1.xyz, input.normal2.xyz) * deformed.normal);
-    if input.material.z < -0.5 {
+    if is_terrain {
         output.opacity = input.color.a;
         output.color = input.color.rgb * input.weights.rgb;
+    } else if foliage_wind {
+        output.opacity = input.color.a;
+        output.color = input.color.rgb * mix(0.45, 1.0, raw_vc.a);
     } else {
-        let ignore_vc = (u32(round(input.material.w)) & 4u) != 0u;
-        let vertex_color = select(_engine_unpack_vertex_color(input.joints_color), vec4<f32>(1.0), ignore_vc);
+        let ignore_vc = (inst_flags & 4u) != 0u;
+        let vertex_color = select(raw_vc, vec4<f32>(1.0), ignore_vc);
         output.opacity = input.color.a * vertex_color.a;
         output.color = input.color.rgb * vertex_color.rgb;
     }
@@ -299,8 +345,9 @@ fn _engine_lod_discard(pixel:vec2<f32>, fade:f32)->bool {
     if _engine_lod_discard(input.clip.xy,input.lod_fade) {discard;}
     // Sample before divergent discard; mask color and shadow use the same alpha.
     let effect = _engine_material(MaterialInput(vec4(input.color,input.opacity),_engine_surface.emissive_normal.rgb,input.normal,input.uv,input.world,_engine_camera.lights_info.z));
-    let alpha = textureSample(_engine_base_color_texture, _engine_base_color_sampler, _engine_mapped_uv(0u, effect.uv, input.uv1)).a * effect.base_color.a;
     let flags = u32(round(input.facing_flags));
+    let is_splatmap = (flags & 16u) != 0u;
+    let alpha = select(textureSample(_engine_base_color_texture, _engine_base_color_sampler, _engine_mapped_uv(0u, effect.uv, input.uv1)).a * effect.base_color.a, effect.base_color.a, is_splatmap);
     let facing = select(front, !front, (flags & 2u) != 0u);
     let double_sided = (flags & 1u) != 0u;
     if (!double_sided && !facing) || (_engine_surface.alpha.x == 1.0 && alpha < _engine_surface.alpha.y) {
@@ -655,6 +702,40 @@ fn _engine_terrain_color(input:_engine_VertexOutput)->vec3<f32> {
     return result;
 }
 
+// 4-channel MOLDPAK1 terrain splatmap (R=grass, G=dirt, B=cliff_rock, A=road_cobble)
+// with world-space triplanar cliff-rock shading on steep slopes (`abs(world_normal.y) < 0.72`).
+fn _engine_moldpack_splatmap(texel: vec4<f32>, world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    // Recover linear 0..1 splat weights from sRGB-decoded RGB + linear A channel (strictly >0 base for WebGL2 pow).
+    let sw_rgb = select(vec3<f32>(0.0), pow(max(texel.rgb, vec3<f32>(0.0001)), vec3<f32>(0.45454545)), texel.rgb > vec3<f32>(0.0001));
+    let sw = vec4<f32>(sw_rgb, texel.a);
+    let w = sw / max(dot(sw, vec4<f32>(1.0)), 0.0001);
+
+    // Deterministic world-space triplanar rock strata & biome micro-variation.
+    let an = abs(n);
+    let tri_w = an / max(an.x + an.y + an.z, 0.0001);
+    let strata_xy = 0.84 + 0.16 * sin(world_pos.y * 6.5 + sin(world_pos.x * 1.9) * 1.4);
+    let strata_zy = 0.84 + 0.16 * sin(world_pos.y * 6.5 + sin(world_pos.z * 1.9) * 1.4);
+    let strata_xz = 0.88 + 0.12 * sin(world_pos.x * 3.1 + world_pos.z * 2.7);
+    let triplanar_rock = strata_zy * tri_w.x + strata_xz * tri_w.y + strata_xy * tri_w.z;
+
+    let grass_var = 0.90 + 0.10 * sin(world_pos.x * 2.3 + world_pos.z * 2.9);
+    let cobble_var = 0.88 + 0.12 * sin(world_pos.x * 7.5) * cos(world_pos.z * 7.5);
+
+    let grass_albedo = vec3<f32>(0.15, 0.38, 0.11) * grass_var;
+    let dirt_albedo = vec3<f32>(0.38, 0.24, 0.13) * (0.92 + 0.08 * strata_xz);
+    let cliff_albedo = vec3<f32>(0.24, 0.26, 0.30) * triplanar_rock;
+    let road_albedo = vec3<f32>(0.52, 0.48, 0.41) * cobble_var;
+
+    var albedo = grass_albedo * w.r + dirt_albedo * w.g + cliff_albedo * w.b + road_albedo * w.a;
+    var rough = 0.86 * w.r + 0.90 * w.g + 0.78 * w.b + 0.72 * w.a;
+
+    // Steep slopes (`abs(world_normal.y) < 0.72`) smoothly transition into triplanar cliff rock.
+    let slope_rock = clamp((0.72 - abs(n.y)) / 0.26, 0.0, 1.0);
+    albedo = mix(albedo, cliff_albedo, slope_rock * 0.85);
+    rough = mix(rough, 0.78, slope_rock * 0.85);
+    return vec4<f32>(albedo, rough);
+}
+
 fn _engine_shade_surface(
     input: _engine_VertexOutput,
     effect: MaterialOutput,
@@ -676,7 +757,15 @@ fn _engine_shade_surface(
     let to_eye = _engine_camera.eye.xyz - input.world;
     let eye_dist_sq = dot(to_eye, to_eye);
     let v = to_eye * inverseSqrt(max(eye_dist_sq, 1e-12));
-    let base = max(effect.base_color.rgb * texel.rgb * _engine_terrain_color(input), vec3<f32>(0.0));
+    let surface_flags = u32(round(input.material.w));
+    let is_splatmap = (surface_flags & 16u) != 0u;
+    var base = max(effect.base_color.rgb * texel.rgb * _engine_terrain_color(input), vec3<f32>(0.0));
+    var splat_roughness = input.material.x;
+    if is_splatmap {
+        let splat = _engine_moldpack_splatmap(texel, input.world, n);
+        base = max(effect.base_color.rgb * splat.rgb, vec3<f32>(0.0));
+        splat_roughness = splat.a;
+    }
     // Unlit retains material-program color/UV/normal preparation, alpha policy,
     // emission and fog. Derivative texture reads above remain unconditional.
     var color = base;
@@ -686,7 +775,7 @@ fn _engine_shade_surface(
         let texel_row = _engine_toon_texel_row(base_uv);
         color = _engine_toon_color(input.clip.xy, intensity, glint, input.instance_metadata.x, texel_row, base);
     } else if lit_pbr {
-        var roughness = clamp(input.material.x * mr.g, 0.045, 1.0);
+        var roughness = clamp(splat_roughness * mr.g, 0.045, 1.0);
         let spec_aa = _engine_camera.env_fx.y;
         if spec_aa > 0.0 {
             let r2 = roughness * roughness;
@@ -914,7 +1003,8 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     if lit_pbr && _engine_image_lighting.lightmap.x > 0.5 {
         baked = textureSample(_engine_lightmap_texture,_engine_lightmap_sampler,_engine_lightmap_uv(input.uv,input.uv1)).rgb * _engine_image_lighting.lightmap.y;
     }
-    let alpha = effect.base_color.a * texel.a;
+    let is_splatmap = (flags & 16u) != 0u;
+    let alpha = select(effect.base_color.a * texel.a, effect.base_color.a, is_splatmap);
     if (!double_sided && !facing) || (_engine_surface.alpha.x == 1.0 && alpha < _engine_surface.alpha.y) { discard; }
     return _engine_shade_surface(
         input, effect, texel, base_uv, n, normal_variance, occlusion, shadow, baked, alpha,
