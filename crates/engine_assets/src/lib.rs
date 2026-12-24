@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 #[cfg(feature = "gltf-3d")]
 mod animation;
+#[cfg(feature = "gltf-3d")]
+pub use animation::{TrackReductionConfig, reduce_baked_transform_track};
 pub mod audio;
 pub mod hdr;
 pub mod material_program;

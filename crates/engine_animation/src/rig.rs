@@ -7,6 +7,7 @@ use engine_core::Transform;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod binary;
 mod dense;
 mod runtime;
 mod shared_clips;
@@ -15,6 +16,11 @@ mod validation;
 #[cfg(test)]
 mod tests;
 
+pub use binary::{
+    RIG_CLIPS_BINARY_MAGIC, RIG_CLIPS_BINARY_VERSION, RigCompressConfig, RigCompressStats,
+    compress_rig_clips_asset, decode_rig_clips_v2, encode_rig_clips_v2,
+    encode_rig_clips_v2_with_stats, pack_quat48, reduce_transform_track, unpack_quat48,
+};
 pub use shared_clips::SharedRigClips;
 
 pub const RIG: &str = "engine.rig@1";
