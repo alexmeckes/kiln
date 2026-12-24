@@ -2900,7 +2900,7 @@ fn wave48_arena_wgsl_contact_shadow_translates_to_wgsl_and_webgl2_glsl_es_300() 
     let mesh = program_shader::mesh(&program_shader::default_program());
     assert!(mesh.contains("let contact_strength = _engine_camera.env_fx.z;"));
     assert!(mesh.contains("let height_dist = abs(input.world.y - _engine_camera.light_color.w);"));
-    assert!(mesh.contains("let facing_ground = 1.0 - max(n.y, 0.0);"));
+    assert!(mesh.contains("let facing_ground = 1.0 - max(surf_n.y, 0.0);"));
     assert!(mesh.contains("pbr_occlusion *= mix(1.0, contact_factor, contact_strength);"));
     validate_shader(&mesh);
 }
