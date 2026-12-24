@@ -9,6 +9,7 @@ pub mod store {
 }
 
 pub mod cloud_progress;
+pub mod collab;
 pub mod network;
 pub mod network_native;
 pub mod network_proxy;
