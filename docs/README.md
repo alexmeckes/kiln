@@ -1,6 +1,6 @@
 # Kiln Documentation Index
 
-This index organizes all **190** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
+This index organizes all **191** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
 
 - Engineering map & crate layers: [`ARCHITECTURE.md`](../ARCHITECTURE.md) · machine-readable policy: [`architecture.json`](architecture.json)
 - Project mission & non-negotiables: [`CONSTITUTION.md`](../CONSTITUTION.md) · contributor guide: [`AGENTS.md`](../AGENTS.md)
@@ -8,7 +8,7 @@ This index organizes all **190** active documentation guides under `docs/` into 
 
 ## Contents
 
-- [Guides](#guides) (37) — `guides/`: Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verification, and shipping guides.
+- [Guides](#guides) (38) — `guides/`: Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verification, and shipping guides.
 - [Architecture & Contracts](#architecture--contracts) (35) — `architecture/`: Engine layering, determinism, ECS scheduling, persistence, multiplayer, rendering architecture, mobile ABI, and platform contracts.
 - [Subsystem & Feature Reference](#subsystem--feature-reference) (118) — `reference/`: Component schemas, benchmarks, scripting, physics, navigation, animation, UI, audio, materials, lighting, and VFX references.
 
@@ -21,6 +21,7 @@ Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verif
 - [Build storage and retention](guides/build-storage.md) — `guides/build-storage.md`
 - [Executable change plans](guides/changes.md) — `guides/changes.md`
 - [Import and animate a character](guides/characters.md) — `guides/characters.md`
+- [Collaborative authoring](guides/collaborative-authoring.md) — `guides/collaborative-authoring.md`
 - [Controllable character recipe](guides/controllable-character.md) — `guides/controllable-character.md`
 - [Isolated runtime debugging](guides/debugger.md) — `guides/debugger.md`
 - [Windows, macOS and Linux game exports](guides/desktop-exports.md) — `guides/desktop-exports.md`
