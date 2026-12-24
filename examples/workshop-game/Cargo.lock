@@ -1888,7 +1888,7 @@ dependencies = [
 [[package]]
 name = "mold-runtime"
 version = "0.1.0"
-source = "git+https://github.com/alexmeckes/mold?tag=v0.3.0#b42d1a24b8845a9a0803f58196eb61135d212476"
+source = "git+https://github.com/alexmeckes/mold?tag=v0.4.1#34158d70f578562351fc1dab333fc520074ff96c"
 dependencies = [
  "serde",
  "thiserror",

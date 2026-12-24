@@ -156,10 +156,11 @@ try {
         120000,
         'Joint preview startup',
       );
+      const tickTimeoutMs = options.has('software') ? 240000 : 120000;
       for (const tick of ticks) {
         const actual = await withTimeout(
           page.evaluate((tick) => window.advanceTo(tick), tick),
-          120000,
+          tickTimeoutMs,
           `Joint preview tick ${tick}`,
         );
         assert.equal(actual.renderer.backend, selected === 'webgpu' ? 'BrowserWebGpu' : 'Gl');
