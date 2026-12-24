@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -664,6 +665,26 @@ impl RelayNetworkHost {
         &mut self.core.network
     }
 
+    pub fn hot_reload_scene(&mut self, scene: engine_model::Scene) -> Result<String, String> {
+        self.core.hot_reload_scene(scene)
+    }
+
+    pub fn set_hot_reload_scene(
+        &mut self,
+        path: PathBuf,
+        poll_interval: Duration,
+    ) -> Result<(), String> {
+        self.core.set_hot_reload_scene(path, poll_interval)
+    }
+
+    pub fn poll_hot_reload_scene(&mut self) -> Result<Option<String>, String> {
+        self.core.poll_hot_reload_scene()
+    }
+
+    pub fn last_hot_reload_error(&self) -> Option<&str> {
+        self.core.last_hot_reload_error()
+    }
+
     /// Service up to `config.max_requests_per_pump` queued client requests from the relay.
     pub fn pump_once(&mut self) -> Result<usize, String> {
         let max_frame = self.config.max_frame_bytes;
@@ -730,6 +751,7 @@ impl RelayNetworkHost {
                 ticks += 1;
             }
             let serviced = self.pump_once()?;
+            let _ = self.poll_hot_reload_scene();
             if serviced == 0 {
                 let sleep_for = next_tick
                     .saturating_duration_since(Instant::now())

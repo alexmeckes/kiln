@@ -231,6 +231,7 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
         b'.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
         b':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
         b'-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        b'=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
         b'%' => [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13],
         b'/' => [0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10],
         _ => [0x00; 7],
@@ -252,6 +253,9 @@ pub(super) fn write_coop_hud_line(out: &mut String, stats: &crate::native::CoopS
         " S:{} P:{} R:{} L:{}",
         stats.server_tick, stats.predicted_tick, stats.reconciliations, stats.late_inputs
     );
+    if stats.scene_reloads > 0 {
+        let _ = write!(out, " reloads={}", stats.scene_reloads);
+    }
 }
 
 /// Format compact live co-op telemetry for the host F3 diagnostics HUD.

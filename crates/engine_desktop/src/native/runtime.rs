@@ -135,6 +135,15 @@ impl PlayerRuntime {
             _ => None,
         }
     }
+    pub fn coop_scene_reloads(&self) -> u64 {
+        self.coop_stats().map_or(0, |stats| stats.scene_reloads)
+    }
+    pub fn poll_coop(&mut self) -> Result<Option<engine_runtime::network::PredictionReport>> {
+        match self {
+            Self::Coop(session) => session.poll_authoritative().map(Some),
+            _ => Ok(None),
+        }
+    }
     pub fn udp_coop_stats(&self) -> Option<&UdpCoopStats> {
         match self {
             Self::UdpCoop(session) => Some(session.stats()),

@@ -257,6 +257,7 @@ pub struct CoopStats {
     pub predicted_tick: u64,
     pub reconciliations: u64,
     pub late_inputs: u64,
+    pub scene_reloads: u64,
     pub last_error: Option<String>,
 }
 
@@ -330,6 +331,7 @@ impl<T: CoopTransport> NativeCoopSession<T> {
             predicted_tick: simulation.engine().tick(),
             reconciliations: 0,
             late_inputs,
+            scene_reloads: 0,
             last_error: None,
         };
 
@@ -370,14 +372,27 @@ impl<T: CoopTransport> NativeCoopSession<T> {
         let _ = self.snapshots.capture(self.simulation.engine());
         self.presentation.observe(self.simulation.engine());
 
+        let epoch_before = self.client.authoritative_frame().ownership_epoch;
         let admission = match self.transport.send_input(&self.config.ticket, packet) {
-            Ok(admission) => admission,
+            Ok(admission) => Some(admission),
+            Err(error) if error == "Stale session or ownership epoch" => {
+                // Host may have advanced ownership_epoch (transfer or live scene hot-reload);
+                // poll the authoritative frame to reconcile before deciding whether this failed.
+                let report = self.poll_authoritative()?;
+                if report.reloaded_scene
+                    || self.client.authoritative_frame().ownership_epoch > epoch_before
+                {
+                    return Ok(report);
+                }
+                self.stats.last_error = Some(error.clone());
+                return Err(error);
+            }
             Err(error) => {
                 self.stats.last_error = Some(error.clone());
                 return Err(error);
             }
         };
-        if admission == InputAdmission::Late {
+        if admission == Some(InputAdmission::Late) {
             self.stats.late_inputs = self.stats.late_inputs.saturating_add(1);
         }
 
@@ -406,7 +421,17 @@ impl<T: CoopTransport> NativeCoopSession<T> {
                 self.stats.last_error = Some(error.clone());
             })?;
 
-        if !report.ignored {
+        if report.reloaded_scene {
+            self.stats.scene_reloads = self.stats.scene_reloads.saturating_add(1);
+            self.presentation.network_connect(
+                self.simulation.engine(),
+                self.client.peer().to_owned(),
+                presentation_epoch,
+            );
+            self.presentation.snap(self.simulation.engine());
+            self.snapshots.clear();
+            let _ = self.snapshots.capture(self.simulation.engine());
+        } else if !report.ignored {
             self.presentation
                 .network_reconciled(self.simulation.engine());
             let _ = self.snapshots.capture(self.simulation.engine());
@@ -1235,5 +1260,148 @@ mod tests {
             alice.simulation().engine().state_hash().unwrap(),
             diverged.engine().state_hash().unwrap()
         );
+    }
+
+    fn coop_hot_reload_factory() -> Result<EngineBuilder> {
+        let mut builder = EngineBuilder::new();
+        builder.set_application_identity(&engine_core::canonical_hash(
+            &"desktop-coop-hotreload-test-v1",
+        )?)?;
+        builder.add_plugin(NetworkPlugin)?;
+        builder.register_action("move_x", "Horizontal motion", -1.0, 1.0)?;
+        builder.add_system(
+            SystemDescriptor::new("test.coop_hotreload_motion")
+                .reads(NETWORK_INPUTS)
+                .reads(NETWORK_OWNER)
+                .writes("engine.transform3d@1"),
+            |world, ctx| {
+                for id in world.query::<engine_runtime::network::NetworkOwner>() {
+                    let dx = owned_action(world, &id, "move_x");
+                    world
+                        .get_mut::<Transform>(&id)
+                        .ok_or("Missing entity transform")?
+                        .translation[0] += dx * ctx.dt * 6.0;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(builder)
+    }
+
+    #[test]
+    fn coop_session_increments_scene_reloads_and_snaps_presentation_on_host_hot_reload() {
+        std::thread::spawn(|| {
+            engine_runtime::install_application(coop_hot_reload_factory).unwrap();
+
+            let scene_v1 = test_scene();
+            let tickets = BTreeMap::from([
+                ("alice".into(), test_ticket("alice")),
+                ("bob".into(), test_ticket("bob")),
+            ]);
+            let server = Arc::new(Mutex::new(
+                NetworkServer::new(
+                    Simulation::new(scene_v1.clone(), 42).unwrap(),
+                    "coop-hot-reload".into(),
+                    tickets,
+                )
+                .unwrap(),
+            ));
+
+            let alice_cfg =
+                CoopJoinConfig::new(test_addr(), "alice".into(), test_ticket("alice"), 2).unwrap();
+            let bob_cfg =
+                CoopJoinConfig::new(test_addr(), "bob".into(), test_ticket("bob"), 2).unwrap();
+
+            let mut alice = NativeCoopSession::connect(
+                LoopbackCoopTransport::new(server.clone()),
+                alice_cfg,
+                Simulation::new(scene_v1.clone(), 42).unwrap(),
+            )
+            .unwrap();
+            let mut bob = NativeCoopSession::connect(
+                LoopbackCoopTransport::new(server.clone()),
+                bob_cfg,
+                Simulation::new(scene_v1, 42).unwrap(),
+            )
+            .unwrap();
+
+            for _ in 0..4 {
+                alice.step_actions(move_x(1.0)).unwrap();
+                bob.step_actions(move_x(-0.5)).unwrap();
+                server.lock().unwrap().tick().unwrap();
+                alice.poll_authoritative().unwrap();
+                bob.poll_authoritative().unwrap();
+            }
+            assert_eq!(alice.stats().scene_reloads, 0);
+            assert_eq!(bob.stats().scene_reloads, 0);
+            let alice_snaps_before = alice.presentation().status().snaps;
+            let bob_snaps_before = bob.presentation().status().snaps;
+
+            // Host hot-reloads to a new scene with an added prop entity.
+            let mut scene_v2 = test_scene();
+            scene_v2.label = "Co-op Reloaded V2".into();
+            scene_v2.entities.insert(
+                "c00b0000-0000-4000-8000-000000000003".into(),
+                serde_json::from_value(json!({
+                    "label": "New Prop",
+                    "components": {
+                        "engine.transform3d@1": Transform {
+                            translation: [3.0, 0.0, 1.0],
+                            ..Default::default()
+                        }
+                    }
+                }))
+                .unwrap(),
+            );
+            let rev_v2 = scene_v2.revision();
+            server.lock().unwrap().hot_reload_scene(scene_v2).unwrap();
+
+            // Alice steps actions (handling stale-epoch rejection seamlessly) and Bob polls.
+            let rep_a = alice.step_actions(move_x(1.0)).unwrap();
+            let rep_b = bob.poll_authoritative().unwrap();
+            assert!(rep_a.reloaded_scene);
+            assert!(rep_b.reloaded_scene);
+            assert_eq!(alice.stats().scene_reloads, 1);
+            assert_eq!(bob.stats().scene_reloads, 1);
+            assert!(alice.presentation().status().snaps > alice_snaps_before);
+            assert!(bob.presentation().status().snaps > bob_snaps_before);
+            assert_eq!(alice.snapshot_ring().len(), 1);
+            assert_eq!(bob.snapshot_ring().len(), 1);
+            assert_eq!(alice.simulation().engine().scene_revision(), rev_v2);
+            assert_eq!(bob.simulation().engine().scene_revision(), rev_v2);
+            assert_eq!(alice.simulation().engine().presentation_ref().len(), 3);
+            assert_eq!(bob.simulation().engine().presentation_ref().len(), 3);
+
+            // Continue stepping post-reload in lockstep.
+            for _ in 0..6 {
+                alice.step_actions(move_x(1.0)).unwrap();
+                bob.step_actions(move_x(-0.5)).unwrap();
+                server.lock().unwrap().tick().unwrap();
+                alice.poll_authoritative().unwrap();
+                bob.poll_authoritative().unwrap();
+            }
+            for _ in 0..4 {
+                server.lock().unwrap().tick().unwrap();
+                alice.poll_authoritative().unwrap();
+                bob.poll_authoritative().unwrap();
+            }
+            let expected_hash = server
+                .lock()
+                .unwrap()
+                .simulation()
+                .engine()
+                .state_hash()
+                .unwrap();
+            assert_eq!(
+                alice.simulation().engine().state_hash().unwrap(),
+                expected_hash
+            );
+            assert_eq!(
+                bob.simulation().engine().state_hash().unwrap(),
+                expected_hash
+            );
+        })
+        .join()
+        .unwrap();
     }
 }

@@ -77,6 +77,7 @@ impl ViewClient {
             corrected: false,
             corrections: 0,
             pending: 0,
+            reloaded_scene: false,
         })
     }
     pub fn input(&mut self, actions: Actions) -> Result<InputPacket, String> {

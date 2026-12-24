@@ -6,13 +6,15 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Default maximum serialized JSON frame payload size (2 MiB).
 pub const MAX_WIRE_FRAME_BYTES: usize = 2 * 1024 * 1024;
@@ -481,6 +483,178 @@ impl PeerConnection {
     }
 }
 
+const MAX_HOT_RELOAD_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+struct HostSceneWatcher {
+    path: PathBuf,
+    poll_interval: Duration,
+    last_poll: Option<Instant>,
+    last_modified: Option<SystemTime>,
+    last_byte_len: Option<u64>,
+    last_content_hash: Option<String>,
+    last_error: Option<String>,
+}
+
+fn read_bounded_host_scene_file(path: &Path) -> Result<(Option<SystemTime>, u64, String), String> {
+    let meta = fs::symlink_metadata(path).map_err(|error| {
+        format!(
+            "Failed to inspect hot-reload scene '{}': {error}",
+            path.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "Hot-reload scene '{}' must be an ordinary non-symlink file",
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_STATE_BYTES as u64 {
+        return Err(format!(
+            "Hot-reload scene exceeds {MAX_STATE_BYTES} byte limit"
+        ));
+    }
+    let file = fs::File::open(path).map_err(|error| {
+        format!(
+            "Failed to open hot-reload scene '{}': {error}",
+            path.display()
+        )
+    })?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_STATE_BYTES));
+    file.take((MAX_STATE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            format!(
+                "Failed to read hot-reload scene '{}': {error}",
+                path.display()
+            )
+        })?;
+    if bytes.len() > MAX_STATE_BYTES {
+        return Err(format!(
+            "Hot-reload scene exceeds {MAX_STATE_BYTES} byte limit"
+        ));
+    }
+    let byte_len = bytes.len() as u64;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "Hot-reload scene file must be valid UTF-8".to_owned())?;
+    Ok((meta.modified().ok(), byte_len, text))
+}
+
+impl HostSceneWatcher {
+    fn new(path: PathBuf, poll_interval: Duration) -> Result<Self, String> {
+        if path.as_os_str().is_empty() {
+            return Err("Hot-reload scene path cannot be empty".into());
+        }
+        if poll_interval > MAX_HOT_RELOAD_POLL_INTERVAL {
+            return Err("Hot-reload poll interval must be at most 60 seconds".into());
+        }
+        let (modified, byte_len, text) = read_bounded_host_scene_file(&path)?;
+        let content_hash = engine_core::canonical_hash(&text)?;
+        Ok(Self {
+            path,
+            poll_interval,
+            last_poll: None,
+            last_modified: modified,
+            last_byte_len: Some(byte_len),
+            last_content_hash: Some(content_hash),
+            last_error: None,
+        })
+    }
+
+    fn poll_changed_scene(&mut self, now: Instant) -> Option<Result<engine_model::Scene, String>> {
+        if self
+            .last_poll
+            .is_some_and(|prev| now.saturating_duration_since(prev) < self.poll_interval)
+        {
+            return None;
+        }
+        self.last_poll = Some(now);
+
+        let meta = match fs::symlink_metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                let err = format!(
+                    "Failed to inspect hot-reload scene '{}': {error}",
+                    self.path.display()
+                );
+                let marker = format!("io:{err}");
+                if self.last_content_hash.as_deref() == Some(marker.as_str()) {
+                    return None;
+                }
+                self.last_modified = None;
+                self.last_byte_len = None;
+                self.last_content_hash = Some(marker);
+                self.last_error = Some(err.clone());
+                return Some(Err(err));
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            let err = format!(
+                "Hot-reload scene '{}' must be an ordinary non-symlink file",
+                self.path.display()
+            );
+            let marker = format!("kind:{err}");
+            if self.last_content_hash.as_deref() == Some(marker.as_str()) {
+                return None;
+            }
+            self.last_modified = None;
+            self.last_byte_len = None;
+            self.last_content_hash = Some(marker);
+            self.last_error = Some(err.clone());
+            return Some(Err(err));
+        }
+
+        let modified = meta.modified().ok();
+        let byte_len = meta.len();
+        if modified == self.last_modified && Some(byte_len) == self.last_byte_len {
+            return None;
+        }
+
+        let (fresh_modified, fresh_len, text) = match read_bounded_host_scene_file(&self.path) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let marker = format!("read:{error}");
+                self.last_modified = modified;
+                self.last_byte_len = Some(byte_len);
+                if self.last_content_hash.as_deref() == Some(marker.as_str()) {
+                    return None;
+                }
+                self.last_content_hash = Some(marker);
+                self.last_error = Some(error.clone());
+                return Some(Err(error));
+            }
+        };
+
+        let content_hash = match engine_core::canonical_hash(&text) {
+            Ok(hash) => hash,
+            Err(error) => {
+                self.last_error = Some(error.clone());
+                return Some(Err(error));
+            }
+        };
+        self.last_modified = fresh_modified;
+        self.last_byte_len = Some(fresh_len);
+        if self.last_content_hash.as_deref() == Some(content_hash.as_str()) {
+            return None;
+        }
+        self.last_content_hash = Some(content_hash);
+
+        let parsed = crate::parse_scene(&text).map_err(|diagnostics| {
+            if let Some(first) = diagnostics.first() {
+                format!(
+                    "Invalid hot-reload scene ({} at {}): {}",
+                    first.code, first.path, first.message
+                )
+            } else {
+                "Invalid hot-reload scene document".into()
+            }
+        });
+        if let Err(error) = &parsed {
+            self.last_error = Some(error.clone());
+        }
+        Some(parsed)
+    }
+}
+
 /// Shared authoritative session + wire-request dispatch used by both [`NativeNetworkHost`]
 /// and [`super::relay::RelayNetworkHost`].
 pub(super) struct NetworkSessionCore {
@@ -488,6 +662,8 @@ pub(super) struct NetworkSessionCore {
     pub(super) bootstrap: NetworkBootstrap,
     bootstrap_payload: Vec<u8>,
     bootstrap_framed: Vec<u8>,
+    max_frame_bytes: usize,
+    scene_watcher: Option<HostSceneWatcher>,
 }
 
 impl NetworkSessionCore {
@@ -526,7 +702,71 @@ impl NetworkSessionCore {
             bootstrap,
             bootstrap_payload,
             bootstrap_framed,
+            max_frame_bytes,
+            scene_watcher: None,
         })
+    }
+
+    pub fn hot_reload_scene(&mut self, scene: engine_model::Scene) -> Result<String, String> {
+        let mut next_identity = self.network.identity().clone();
+        next_identity.source = scene.revision();
+        let next_bootstrap = NetworkBootstrap {
+            session_id: self.bootstrap.session_id.clone(),
+            source: scene.clone(),
+            seed: self.bootstrap.seed,
+            identity: next_identity,
+            view_mode: self.bootstrap.view_mode,
+            view_identity: self.bootstrap.view_identity.clone(),
+        };
+        let next_payload =
+            serde_json::to_vec(&WireResponse::Bootstrap(Box::new(next_bootstrap.clone())))
+                .map_err(|e| format!("Failed to encode hot-reload bootstrap response: {e}"))?;
+        let next_framed = encode_frame(&next_payload, self.max_frame_bytes)?;
+        let revision = self.network.hot_reload_scene(scene)?;
+        self.bootstrap = next_bootstrap;
+        self.bootstrap_payload = next_payload;
+        self.bootstrap_framed = next_framed;
+        Ok(revision)
+    }
+
+    pub fn set_hot_reload_scene(
+        &mut self,
+        path: PathBuf,
+        poll_interval: Duration,
+    ) -> Result<(), String> {
+        self.scene_watcher = Some(HostSceneWatcher::new(path, poll_interval)?);
+        Ok(())
+    }
+
+    pub fn poll_hot_reload_scene(&mut self) -> Result<Option<String>, String> {
+        let Some(scene_result) = self
+            .scene_watcher
+            .as_mut()
+            .and_then(|watcher| watcher.poll_changed_scene(Instant::now()))
+        else {
+            return Ok(None);
+        };
+        let scene = scene_result?;
+        match self.hot_reload_scene(scene) {
+            Ok(revision) => {
+                if let Some(watcher) = self.scene_watcher.as_mut() {
+                    watcher.last_error = None;
+                }
+                Ok(Some(revision))
+            }
+            Err(error) => {
+                if let Some(watcher) = self.scene_watcher.as_mut() {
+                    watcher.last_error = Some(error.clone());
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub fn last_hot_reload_error(&self) -> Option<&str> {
+        self.scene_watcher
+            .as_ref()
+            .and_then(|watcher| watcher.last_error.as_deref())
     }
 
     pub(super) fn dispatch(&mut self, request: WireRequest) -> WireResponse {
@@ -707,6 +947,26 @@ impl NativeNetworkHost {
         self.connections.len()
     }
 
+    pub fn hot_reload_scene(&mut self, scene: engine_model::Scene) -> Result<String, String> {
+        self.core.hot_reload_scene(scene)
+    }
+
+    pub fn set_hot_reload_scene(
+        &mut self,
+        path: PathBuf,
+        poll_interval: Duration,
+    ) -> Result<(), String> {
+        self.core.set_hot_reload_scene(path, poll_interval)
+    }
+
+    pub fn poll_hot_reload_scene(&mut self) -> Result<Option<String>, String> {
+        self.core.poll_hot_reload_scene()
+    }
+
+    pub fn last_hot_reload_error(&self) -> Option<&str> {
+        self.core.last_hot_reload_error()
+    }
+
     fn accept_pending(&mut self) -> Result<(), String> {
         loop {
             match self.listener.accept() {
@@ -853,6 +1113,7 @@ impl NativeNetworkHost {
                 ticks += 1;
             }
             let serviced = self.pump_once()?;
+            let _ = self.poll_hot_reload_scene();
             if serviced == 0 {
                 let sleep_for = next_tick
                     .saturating_duration_since(Instant::now())
@@ -1141,5 +1402,152 @@ mod tests {
             ..Default::default()
         };
         assert!(client.validate().is_err());
+    }
+
+    #[test]
+    fn live_tcp_host_hot_reload_and_file_watcher_syncs_connected_client() {
+        use engine_core::Transform;
+        use serde_json::json;
+
+        let make_scene = |label: &str, extra: bool| -> engine_model::Scene {
+            let mut entities = serde_json::Map::new();
+            entities.insert(
+                "d11e0000-0000-4000-8000-000000000001".into(),
+                json!({
+                    "label": "Alice",
+                    "components": {
+                        "engine.transform3d@1": Transform::default(),
+                        NETWORK_OWNER: { "peer": "alice" }
+                    }
+                }),
+            );
+            if extra {
+                entities.insert(
+                    "d11e0000-0000-4000-8000-000000000002".into(),
+                    json!({
+                        "label": "Crate",
+                        "components": {
+                            "engine.transform3d@1": Transform {
+                                translation: [2.0, 1.0, 0.0],
+                                ..Default::default()
+                            }
+                        }
+                    }),
+                );
+            }
+            serde_json::from_value(json!({
+                "schema_version": 1,
+                "id": "d11e0000-0000-4000-8000-000000000000",
+                "label": label,
+                "entities": entities
+            }))
+            .unwrap()
+        };
+
+        let unique = format!(
+            "kiln-tcp-hotreload-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let temp_dir = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&temp_dir).unwrap();
+        let scene_path = temp_dir.join("watched.scene.json");
+
+        let scene_v1 = make_scene("TCP Watch V1", false);
+        let rev_v1 = scene_v1.revision();
+        fs::write(&scene_path, serde_json::to_string(&scene_v1).unwrap()).unwrap();
+
+        let alice_ticket = "tcp-hotreload-alice-ticket-0123456789abcdef012345";
+        let tickets = BTreeMap::from([("alice".into(), alice_ticket.into())]);
+        let server = NetworkServer::new(
+            Simulation::new(scene_v1.clone(), 13).unwrap(),
+            "tcp-hotreload".into(),
+            tickets,
+        )
+        .unwrap();
+        let mut host = NativeNetworkHost::bind(
+            server,
+            scene_v1.clone(),
+            13,
+            NativeTransportConfig::new("127.0.0.1:0".parse().unwrap()),
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            let link_path = temp_dir.join("linked.scene.json");
+            std::os::unix::fs::symlink(&scene_path, &link_path).unwrap();
+            assert!(
+                host.set_hot_reload_scene(link_path, Duration::ZERO)
+                    .is_err()
+            );
+        }
+        host.set_hot_reload_scene(scene_path.clone(), Duration::ZERO)
+            .unwrap();
+        assert_eq!(host.poll_hot_reload_scene().unwrap(), None);
+
+        let addr = host.local_addr();
+        let rev_v1_client = rev_v1.clone();
+        let client_thread = std::thread::spawn(move || {
+            let mut client =
+                NativeNetworkClient::connect(addr, NativeClientConfig::default()).unwrap();
+            let boot = client.bootstrap().unwrap();
+            assert_eq!(boot.identity.source, rev_v1_client);
+            let mut sim = Simulation::new(boot.source.clone(), boot.seed).unwrap();
+            let welcome = client
+                .join("alice", alice_ticket, NetworkIdentity::of(&sim))
+                .unwrap();
+            let predicted = PredictedClient::connect(&mut sim, welcome, 1).unwrap();
+            (client, sim, predicted)
+        });
+        while !client_thread.is_finished() {
+            host.pump_once().unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (mut client, mut client_sim, mut predicted) = client_thread.join().unwrap();
+        host.step_and_pump().unwrap();
+
+        // Write invalid JSON -> watcher records error without crashing or mutating host.
+        fs::write(&scene_path, "{ broken json !!!").unwrap();
+        assert!(host.poll_hot_reload_scene().is_err());
+        assert!(host.last_hot_reload_error().is_some());
+        assert_eq!(host.network().identity().source, rev_v1);
+        // Unchanged broken file does not spam errors.
+        assert_eq!(host.poll_hot_reload_scene().unwrap(), None);
+
+        // Write valid Scene V2 -> watcher reloads host & updates bootstrap.
+        let scene_v2 = make_scene("TCP Watch V2 Reloaded", true);
+        let rev_v2 = scene_v2.revision();
+        fs::write(&scene_path, serde_json::to_string(&scene_v2).unwrap()).unwrap();
+        let reloaded_rev = host.poll_hot_reload_scene().unwrap();
+        assert_eq!(reloaded_rev.as_deref(), Some(rev_v2.as_str()));
+        assert_eq!(host.last_hot_reload_error(), None);
+        assert_eq!(host.bootstrap().identity.source, rev_v2);
+
+        let expected_hash = host.network().simulation().engine().state_hash().unwrap();
+        let ack = predicted.acknowledged_frame().unwrap();
+        let generation = predicted.generation();
+        let poll_thread = std::thread::spawn(move || {
+            let update = client
+                .poll_update("alice", alice_ticket, generation, Some(ack))
+                .unwrap();
+            let rep = predicted.receive_update(&mut client_sim, update).unwrap();
+            let boot2 = client.bootstrap().unwrap();
+            (rep, client_sim, boot2)
+        });
+        while !poll_thread.is_finished() {
+            host.pump_once().unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (rep, client_sim, boot2) = poll_thread.join().unwrap();
+        assert!(rep.reloaded_scene);
+        assert_eq!(client_sim.engine().scene_revision(), rev_v2);
+        assert_eq!(client_sim.engine().state_hash().unwrap(), expected_hash);
+        assert_eq!(boot2.identity.source, rev_v2);
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

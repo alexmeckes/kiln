@@ -513,6 +513,9 @@ pub(super) fn run(
     if let Some(udp_config) = options.udp_coop.take() {
         runtime = runtime.into_udp_coop(udp_config)?;
     }
+    if let Some(assets_dir) = options.hot_reload_assets.take() {
+        package.set_hot_reload_assets(assets_dir)?;
+    }
     let hot_reloader = match options.hot_reload.take() {
         Some(config) => {
             if !matches!(runtime, PlayerRuntime::Scene(_)) {
