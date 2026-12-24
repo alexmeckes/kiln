@@ -104,6 +104,61 @@ provides automatic probes, normal alignment and bounded capsule balance through
 a separate collider-local anchor contract. This does not add automatic ground queries, normal alignment or
 balance, nor does it carry the character's physical body.
 
+## Keyframe pruning and compact binary `.rig` v2 (`KRIG2`)
+
+External content-addressed rig clip banks (`engine.rig@1` `clips_asset`) accept
+both legacy v1 JSON (`engine-rig-clips` v1) and the compact binary v2 format
+(`KRIG2`). `parse_rig_clips_asset(bytes)` inspects the leading 5-byte magic
+(`b"KRIG2"`) and dispatches transparently so scene hydration, validation, and
+admission remain 100% backwards-compatible.
+
+### Deterministic error-bounded keyframe pruning
+
+Before binary encoding (or directly on baked 60 Hz glTF transform tracks via
+`engine_assets::reduce_baked_transform_track`), tracks can be reduced with
+`compress_rig_clips_asset` / `reduce_transform_track` and `RigCompressConfig`:
+
+- `translation_tolerance`: default `0.0005` (0.5 mm Euclidean error)
+- `rotation_tolerance_rad`: default `0.0008726646` (≈ 0.05° angular error)
+- `scale_tolerance`: default `0.0005`
+
+Tracks whose keys all remain within tolerance of tick `0` collapse to a single
+constant key at tick `0`. Animated tracks are reduced via iterative
+Ramer-Douglas-Peucker midpoint splitting using deterministic `libm`-only math
+(linear interpolation for translation/scale; shortest-arc `libm` slerp and
+runtime nlerp for rotation), preserving endpoints and guaranteeing every
+original tick reconstructs within tolerance.
+
+### `KRIG2` binary layout (little-endian)
+
+1. **Header (14 bytes):** `b"KRIG2"` magic (5 B), `version: u8 = 2`,
+   `flags: u16 = 0`, `clip_count: u16` (`1..=32`), `string_table_len: u32`.
+2. **Deduplicated string table:** `string_count: u16` followed by length-prefixed
+   UTF-8 names shared across all clips, joints, and markers.
+3. **Clips:** `name_idx: u16`, `duration_ticks: u32`, `looped: u8`, compact
+   markers (`u16` ticks when `duration_ticks <= 65535`, `u32` otherwise), and
+   `track_count: u16`.
+4. **Tracks:** `joint_name_idx: u16`, `property: u8` (`0` translation, `1`
+   rotation, `2` scale), `track_flags: u8` (`0x01` constant, `0x02` `u32`
+   ticks), `key_count: u32`, optional tick array (omitted for constant tracks;
+   `u16` ticks when clip duration fits in `u16`), and quantized values:
+   - **Rotation:** Smallest-three 48-bit quantization (6 bytes/key). Drops the
+     largest magnitude component index `k in 0..4` with canonical positive sign
+     (`q` or `-q`), quantizes the remaining three components in
+     `[-1/sqrt(2), +1/sqrt(2)]` to signed 15-bit integers (`[-16383, 16383]`),
+     and packs `(k: 2 | a: 15 | b: 15 | c: 15)` little-endian. Decoding
+     reconstructs `d = libm::sqrtf((1.0 - a*a - b*b - c*c).max(0.0))` and
+     normalizes.
+   - **Translation / Scale:** Constant tracks store raw `[f32; 3]` once (12 B).
+     Animated tracks store a `[f32; 3]` `min` + `[f32; 3]` `extent` header
+     followed by 16-bit range-quantized `[u16; 3]` keys (6 bytes/key).
+
+`encode_rig_clips_v2_with_stats` returns `(Vec<u8>, RigCompressStats)` with
+`raw_json_bytes`, `binary_v2_bytes`, `compression_ratio`, `keys_before`,
+`keys_after`, and `constant_tracks_collapsed`. Decoding enforces strict byte,
+UTF-8, index, float finiteness, and `MAX_RIG_CLIPS_ASSET_BYTES` / `MAX_RIG_KEYS`
+bounds before validating the decoded clip bank.
+
 ## Verification
 
 ```sh

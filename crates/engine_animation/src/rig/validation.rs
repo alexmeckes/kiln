@@ -157,6 +157,9 @@ pub fn validate_rig_clips(clips: &BTreeMap<String, RigClip>) -> Result<(), Strin
 }
 
 pub fn parse_rig_clips_asset(bytes: &[u8]) -> Result<RigClipsAsset, String> {
+    if bytes.starts_with(super::binary::RIG_CLIPS_BINARY_MAGIC) {
+        return super::binary::decode_rig_clips_v2(bytes);
+    }
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let value = engine_model::parse_unique_json(text, MAX_RIG_CLIPS_ASSET_BYTES)?;
     let asset: RigClipsAsset = serde_json::from_value(value).map_err(|e| e.to_string())?;

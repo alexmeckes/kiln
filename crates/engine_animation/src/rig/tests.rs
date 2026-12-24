@@ -732,3 +732,563 @@ fn shared_rig_clips_cow_caching_and_transparent_wire_json() {
     let rebuilt: SharedRigClips = rig_b.clips.clone().into_iter().collect();
     assert_eq!(rebuilt, rig_b.clips);
 }
+
+#[test]
+fn smallest_three_quat48_roundtrip_accuracy_unit_length_and_antipodal_invariance() {
+    let rad_to_deg = 180.0 / std::f32::consts::PI;
+
+    let mut samples: Vec<[f32; 4]> = vec![
+        [0.0, 0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.5, 0.5, 0.5, 0.5],
+        [-0.5, 0.5, -0.5, 0.5],
+        [
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+        ],
+        [
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ],
+    ];
+
+    // Axis rotations across X, Y, Z and a tilted axis.
+    for step in 0..180 {
+        let angle = (step as f32 / 180.0) * std::f32::consts::TAU;
+        let s = libm::sinf(angle * 0.5);
+        let c = libm::cosf(angle * 0.5);
+        samples.push([s, 0.0, 0.0, c]);
+        samples.push([0.0, s, 0.0, c]);
+        samples.push([0.0, 0.0, s, c]);
+        let inv = 1.0 / libm::sqrtf(3.0);
+        samples.push([s * inv, s * inv, s * inv, c]);
+    }
+
+    // Deterministic LCG pseudo-random quaternions spanning all octants.
+    let mut seed: u64 = 0x5EED_CAFE_BABE_1234;
+    let mut next_signed = || -> f32 {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let bits = ((seed >> 40) as u32) as f32 / ((1u32 << 24) as f32);
+        bits * 2.0 - 1.0
+    };
+    for _ in 0..2000 {
+        let raw = [next_signed(), next_signed(), next_signed(), next_signed()];
+        let len_sq = raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2] + raw[3] * raw[3];
+        if len_sq > 1e-4 {
+            let inv = 1.0 / libm::sqrtf(len_sq);
+            samples.push([raw[0] * inv, raw[1] * inv, raw[2] * inv, raw[3] * inv]);
+        }
+    }
+
+    let mut max_half_angle_deg = 0.0f32;
+    let mut max_full_angle_deg = 0.0f32;
+    let mut sum_full_angle_deg = 0.0f32;
+
+    for q in &samples {
+        let packed = pack_quat48(*q);
+        let neg = [-q[0], -q[1], -q[2], -q[3]];
+        let packed_neg = pack_quat48(neg);
+        assert_eq!(
+            packed, packed_neg,
+            "antipodal quaternion must pack identically"
+        );
+
+        let unpacked = unpack_quat48(packed).unwrap();
+        let len = libm::sqrtf(
+            unpacked[0] * unpacked[0]
+                + unpacked[1] * unpacked[1]
+                + unpacked[2] * unpacked[2]
+                + unpacked[3] * unpacked[3],
+        );
+        assert!(
+            (len - 1.0).abs() < 1e-6,
+            "unpacked quaternion must be unit length, got {len}"
+        );
+
+        let full_angle_rad = super::binary::quat_angle_rad(*q, unpacked);
+        let full_deg = full_angle_rad * rad_to_deg;
+        let half_deg = full_deg * 0.5;
+        max_full_angle_deg = max_full_angle_deg.max(full_deg);
+        max_half_angle_deg = max_half_angle_deg.max(half_deg);
+        sum_full_angle_deg += full_deg;
+    }
+
+    let mean_full_deg = sum_full_angle_deg / samples.len() as f32;
+    assert!(
+        max_half_angle_deg < 0.003,
+        "max quaternion half-angle {max_half_angle_deg:.6} deg exceeded 0.003 deg"
+    );
+    assert!(
+        mean_full_deg < 0.003,
+        "mean full 3D rotation error {mean_full_deg:.6} deg exceeded 0.003 deg"
+    );
+    assert!(
+        max_full_angle_deg < 0.005,
+        "max full 3D rotation error {max_full_angle_deg:.6} deg exceeded 0.005 deg"
+    );
+}
+
+#[test]
+fn humanoid_64_joint_60hz_clip_compresses_over_10x_within_error_bounds() {
+    let duration_ticks = 120u32;
+    let mut tracks = Vec::with_capacity(64 * 3);
+
+    for joint_idx in 0..64usize {
+        let joint = format!("bone_{joint_idx:02}");
+        // Translation: hips/feet/hands move smoothly; most bones remain static.
+        let mut t_keys = Vec::with_capacity(duration_ticks as usize + 1);
+        // Rotation: 24 animated limb/spine bones; 40 static finger/twist bones.
+        let mut r_keys = Vec::with_capacity(duration_ticks as usize + 1);
+        // Scale: uniform rest scale on all bones except 2 subtle squash/stretch bones.
+        let mut s_keys = Vec::with_capacity(duration_ticks as usize + 1);
+
+        for tick in 0..=duration_ticks {
+            let phase = (tick as f32 / duration_ticks as f32) * std::f32::consts::TAU;
+            let trans = if joint_idx == 0 {
+                // Hips locomotion root arc.
+                [
+                    libm::sinf(phase) * 0.12,
+                    0.95 + libm::cosf(phase * 2.0) * 0.045,
+                    (tick as f32 / duration_ticks as f32) * 1.8,
+                ]
+            } else if joint_idx < 6 {
+                let offset = joint_idx as f32 * 0.35;
+                [
+                    libm::sinf(phase + offset) * 0.06,
+                    0.2 + libm::cosf(phase + offset) * 0.03,
+                    libm::sinf(phase * 2.0 + offset) * 0.04,
+                ]
+            } else {
+                [0.0, 0.15 + (joint_idx as f32) * 0.002, 0.0]
+            };
+            t_keys.push(Keyframe {
+                tick,
+                value: trans.to_vec(),
+            });
+
+            let rot = if joint_idx < 24 {
+                let offset = joint_idx as f32 * 0.27;
+                let angle = libm::sinf(phase + offset) * (0.35 + (joint_idx % 5) as f32 * 0.12);
+                let axis_x = ((joint_idx % 3) == 0) as u8 as f32;
+                let axis_y = ((joint_idx % 3) == 1) as u8 as f32;
+                let axis_z = ((joint_idx % 3) == 2) as u8 as f32;
+                let s = libm::sinf(angle * 0.5);
+                let c = libm::cosf(angle * 0.5);
+                [axis_x * s, axis_y * s, axis_z * s, c]
+            } else {
+                // Static bone with tiny sub-tolerance numerical drift (0.0001 rad).
+                let eps = (tick as f32) * 1e-6;
+                let len = libm::sqrtf(1.0 + eps * eps);
+                [0.0, eps / len, 0.0, 1.0 / len]
+            };
+            r_keys.push(Keyframe {
+                tick,
+                value: rot.to_vec(),
+            });
+
+            let scale = if joint_idx == 1 || joint_idx == 2 {
+                let s = 1.0 + libm::sinf(phase) * 0.03;
+                [s, 1.0 / s, s]
+            } else {
+                [1.0, 1.0, 1.0]
+            };
+            s_keys.push(Keyframe {
+                tick,
+                value: scale.to_vec(),
+            });
+        }
+
+        tracks.push(JointTrack {
+            joint: joint.clone(),
+            property: AnimationProperty::Translation,
+            keys: t_keys,
+        });
+        tracks.push(JointTrack {
+            joint: joint.clone(),
+            property: AnimationProperty::Rotation,
+            keys: r_keys,
+        });
+        tracks.push(JointTrack {
+            joint,
+            property: AnimationProperty::Scale,
+            keys: s_keys,
+        });
+    }
+
+    let raw_asset = RigClipsAsset {
+        format: RIG_CLIPS_FORMAT.into(),
+        version: RIG_CLIPS_VERSION,
+        clips: BTreeMap::from([(
+            "locomotion_walk".into(),
+            RigClip {
+                duration_ticks,
+                looped: true,
+                markers: vec![
+                    AnimationMarker {
+                        name: "left_foot".into(),
+                        tick: 30,
+                    },
+                    AnimationMarker {
+                        name: "right_foot".into(),
+                        tick: 90,
+                    },
+                ],
+                tracks,
+            },
+        )]),
+    };
+
+    let config = RigCompressConfig::default();
+    let (v2_bytes, stats) = encode_rig_clips_v2_with_stats(&raw_asset, config).unwrap();
+    assert!(v2_bytes.starts_with(RIG_CLIPS_BINARY_MAGIC));
+    assert!(
+        stats.compression_ratio >= 10.0,
+        "expected >= 10x compression ratio vs v1 JSON, got {:.2}x (json={} B, v2={} B, keys {} -> {}, const={})",
+        stats.compression_ratio,
+        stats.raw_json_bytes,
+        stats.binary_v2_bytes,
+        stats.keys_before,
+        stats.keys_after,
+        stats.constant_tracks_collapsed
+    );
+    assert!(stats.keys_after < stats.keys_before / 5);
+    assert!(stats.constant_tracks_collapsed >= 150);
+
+    // Transparent parse via parse_rig_clips_asset handles binary v2 seamlessly.
+    let decoded = parse_rig_clips_asset(&v2_bytes).unwrap();
+    assert_eq!(decoded.format, RIG_CLIPS_FORMAT);
+    assert_eq!(decoded.version, u32::from(RIG_CLIPS_BINARY_VERSION));
+
+    let raw_clip = &raw_asset.clips["locomotion_walk"];
+    let dec_clip = &decoded.clips["locomotion_walk"];
+    assert_eq!(dec_clip.duration_ticks, raw_clip.duration_ticks);
+    assert_eq!(dec_clip.looped, raw_clip.looped);
+    assert_eq!(dec_clip.markers, raw_clip.markers);
+    assert_eq!(dec_clip.tracks.len(), raw_clip.tracks.len());
+
+    let mut max_trans_err = 0.0f32;
+    let mut max_rot_err_deg = 0.0f32;
+    let mut max_scale_err = 0.0f32;
+
+    for (raw_track, dec_track) in raw_clip.tracks.iter().zip(&dec_clip.tracks) {
+        assert_eq!(raw_track.joint, dec_track.joint);
+        assert_eq!(raw_track.property, dec_track.property);
+        for tick in 0..=duration_ticks {
+            let mut raw_pose = Transform::default();
+            let mut dec_pose = Transform::default();
+            crate::animation::sample_keyframes_into_transform(
+                raw_track.property,
+                &raw_track.keys,
+                tick,
+                &mut raw_pose,
+            )
+            .unwrap();
+            crate::animation::sample_keyframes_into_transform(
+                dec_track.property,
+                &dec_track.keys,
+                tick,
+                &mut dec_pose,
+            )
+            .unwrap();
+
+            match raw_track.property {
+                AnimationProperty::Translation => {
+                    let dx = raw_pose.translation[0] - dec_pose.translation[0];
+                    let dy = raw_pose.translation[1] - dec_pose.translation[1];
+                    let dz = raw_pose.translation[2] - dec_pose.translation[2];
+                    let err = libm::sqrtf(dx * dx + dy * dy + dz * dz);
+                    max_trans_err = max_trans_err.max(err);
+                }
+                AnimationProperty::Rotation => {
+                    let err_deg =
+                        super::binary::quat_angle_rad(raw_pose.rotation, dec_pose.rotation)
+                            * (180.0 / std::f32::consts::PI);
+                    max_rot_err_deg = max_rot_err_deg.max(err_deg);
+                }
+                AnimationProperty::Scale => {
+                    let dx = raw_pose.scale[0] - dec_pose.scale[0];
+                    let dy = raw_pose.scale[1] - dec_pose.scale[1];
+                    let dz = raw_pose.scale[2] - dec_pose.scale[2];
+                    let err = libm::sqrtf(dx * dx + dy * dy + dz * dz);
+                    max_scale_err = max_scale_err.max(err);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    assert!(
+        max_trans_err < 0.001,
+        "max translation reconstruction error {max_trans_err:.6} m >= 0.001 m"
+    );
+    assert!(
+        max_rot_err_deg < 0.06,
+        "max rotation reconstruction error {max_rot_err_deg:.6} deg >= 0.06 deg"
+    );
+    assert!(
+        max_scale_err < 0.001,
+        "max scale reconstruction error {max_scale_err:.6} >= 0.001"
+    );
+    println!(
+        "KRIG2 64-joint 120-tick stats: json={} B -> v2={} B ({:.2}x), keys {} -> {}, const_collapsed={}, max_trans_err={:.6}m, max_rot_err={:.5}deg, max_scale_err={:.6}",
+        stats.raw_json_bytes,
+        stats.binary_v2_bytes,
+        stats.compression_ratio,
+        stats.keys_before,
+        stats.keys_after,
+        stats.constant_tracks_collapsed,
+        max_trans_err,
+        max_rot_err_deg,
+        max_scale_err
+    );
+}
+
+#[test]
+fn parse_rig_clips_asset_supports_v1_json_and_v2_krig2_and_rejects_corrupt_binary() {
+    use sha2::{Digest, Sha256};
+
+    // Include a long clip (> u16::MAX ticks) to exercise TRACK_FLAG_U32_TICKS + u32 marker ticks.
+    let asset = RigClipsAsset {
+        format: RIG_CLIPS_FORMAT.into(),
+        version: RIG_CLIPS_VERSION,
+        clips: BTreeMap::from([
+            (
+                "short".into(),
+                RigClip {
+                    duration_ticks: 20,
+                    looped: true,
+                    markers: vec![AnimationMarker {
+                        name: "beat".into(),
+                        tick: 10,
+                    }],
+                    tracks: vec![
+                        JointTrack {
+                            joint: "root".into(),
+                            property: AnimationProperty::Translation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: vec![0.0, 0.0, 0.0],
+                                },
+                                Keyframe {
+                                    tick: 20,
+                                    value: vec![2.0, -1.0, 0.5],
+                                },
+                            ],
+                        },
+                        JointTrack {
+                            joint: "root".into(),
+                            property: AnimationProperty::Rotation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: vec![0.0, 0.0, 0.0, 1.0],
+                                },
+                                Keyframe {
+                                    tick: 20,
+                                    value: vec![
+                                        0.0,
+                                        std::f32::consts::FRAC_1_SQRT_2,
+                                        0.0,
+                                        std::f32::consts::FRAC_1_SQRT_2,
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ),
+            (
+                "long_cutscene".into(),
+                RigClip {
+                    duration_ticks: 70_000,
+                    looped: false,
+                    markers: vec![AnimationMarker {
+                        name: "finale".into(),
+                        tick: 69_000,
+                    }],
+                    tracks: vec![JointTrack {
+                        joint: "root".into(),
+                        property: AnimationProperty::Translation,
+                        keys: vec![
+                            Keyframe {
+                                tick: 0,
+                                value: vec![0.0, 0.0, 0.0],
+                            },
+                            Keyframe {
+                                tick: 70_000,
+                                value: vec![10.0, 0.0, 0.0],
+                            },
+                        ],
+                    }],
+                },
+            ),
+        ]),
+    };
+
+    // 1. Both v1 JSON and v2 KRIG2 parse cleanly through parse_rig_clips_asset.
+    let v1_json = serde_json::to_vec(&asset).unwrap();
+    let v2_bin = encode_rig_clips_v2(&asset, RigCompressConfig::default()).unwrap();
+    let parsed_v1 = parse_rig_clips_asset(&v1_json).unwrap();
+    let parsed_v2 = parse_rig_clips_asset(&v2_bin).unwrap();
+    assert_eq!(parsed_v1.version, 1);
+    assert_eq!(parsed_v2.version, 2);
+    assert_eq!(parsed_v2.clips["long_cutscene"].duration_ticks, 70_000);
+    assert_eq!(parsed_v2.clips["long_cutscene"].markers[0].tick, 69_000);
+
+    // 2. Scene hydration works transparently with content-addressed KRIG2 binary bytes.
+    let rig_id = "00000000-0000-4000-8000-00000000c001";
+    let joint_id = "00000000-0000-4000-8000-00000000c002";
+    let asset_id = format!("{:x}", Sha256::digest(&v2_bin));
+    let mut scene = engine_model::Scene {
+        schema_version: 1,
+        id: "11000000-0000-4000-8000-00000000c000".into(),
+        label: "krig2 hydration".into(),
+        entities: BTreeMap::from([
+            (
+                rig_id.into(),
+                engine_model::EntityDef {
+                    label: "Rig".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            serde_json::to_value(Transform::default()).unwrap(),
+                        ),
+                        (
+                            RIG.into(),
+                            json!({
+                                "autoplay": "short",
+                                "clips_asset": asset_id,
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                joint_id.into(),
+                engine_model::EntityDef {
+                    label: "Root".into(),
+                    parent: Some(rig_id.into()),
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            serde_json::to_value(Transform::default()).unwrap(),
+                        ),
+                        (
+                            JOINT.into(),
+                            serde_json::to_value(Joint {
+                                rig: rig_id.into(),
+                                name: "root".into(),
+                                rest: Transform::default(),
+                            })
+                            .unwrap(),
+                        ),
+                    ]),
+                },
+            ),
+        ]),
+    };
+    assert!(hydrate_scene_rig_clips(&mut scene, |_| Ok::<_, String>(v2_bin.clone())).unwrap());
+
+    // 3. Exhaustive truncation rejection (every prefix must fail cleanly without panicking).
+    for cut in 0..v2_bin.len() {
+        assert!(
+            parse_rig_clips_asset(&v2_bin[..cut]).is_err(),
+            "truncated KRIG2 of length {cut} should be rejected"
+        );
+    }
+
+    // 4. Trailing byte rejected.
+    let mut with_trailing = v2_bin.clone();
+    with_trailing.push(0);
+    assert!(parse_rig_clips_asset(&with_trailing).is_err());
+
+    // 5. Wrong version / non-zero flags / zero clips / huge string_table_len rejected.
+    let mut bad_ver = v2_bin.clone();
+    bad_ver[5] = 3;
+    assert!(parse_rig_clips_asset(&bad_ver).is_err());
+
+    let mut bad_flags = v2_bin.clone();
+    bad_flags[6] = 1;
+    assert!(parse_rig_clips_asset(&bad_flags).is_err());
+
+    let mut bad_clips = v2_bin.clone();
+    bad_clips[8] = 0;
+    bad_clips[9] = 0;
+    assert!(parse_rig_clips_asset(&bad_clips).is_err());
+
+    let mut bad_st_len = v2_bin.clone();
+    bad_st_len[10..14].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    assert!(parse_rig_clips_asset(&bad_st_len).is_err());
+
+    // 6. Invalid UTF-8 in string table rejected.
+    let mut bad_utf8 = v2_bin.clone();
+    // Byte 18 is inside the first string payload ("beat" -> index 14..16 count, 16..18 len, 18.. bytes).
+    bad_utf8[18] = 0xFF;
+    assert!(parse_rig_clips_asset(&bad_utf8).is_err());
+
+    // 7. Reserved quaternion bit / out-of-range quantized quaternion component rejected.
+    assert!(unpack_quat48([0, 0, 0, 0, 0, 0x80]).is_err());
+    let bad_comp = (0x7FFFu64 << 2).to_le_bytes();
+    assert!(
+        unpack_quat48([
+            bad_comp[0],
+            bad_comp[1],
+            bad_comp[2],
+            bad_comp[3],
+            bad_comp[4],
+            bad_comp[5]
+        ])
+        .is_err()
+    );
+
+    // 8. NaN / Inf in constant translation track rejected cleanly.
+    let const_asset = RigClipsAsset {
+        format: RIG_CLIPS_FORMAT.into(),
+        version: RIG_CLIPS_VERSION,
+        clips: BTreeMap::from([(
+            "idle".into(),
+            RigClip {
+                duration_ticks: 10,
+                looped: false,
+                markers: vec![],
+                tracks: vec![JointTrack {
+                    joint: "root".into(),
+                    property: AnimationProperty::Translation,
+                    keys: vec![Keyframe {
+                        tick: 0,
+                        value: vec![1.0, 2.0, 3.0],
+                    }],
+                }],
+            },
+        )]),
+    };
+    let mut nan_bin = encode_rig_clips_v2(&const_asset, RigCompressConfig::default()).unwrap();
+    let tail_start = nan_bin.len() - 4;
+    nan_bin[tail_start..].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert!(parse_rig_clips_asset(&nan_bin).is_err());
+
+    let mut inf_bin = encode_rig_clips_v2(&const_asset, RigCompressConfig::default()).unwrap();
+    inf_bin[tail_start..].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    assert!(parse_rig_clips_asset(&inf_bin).is_err());
+
+    // 9. Deterministic single-bit flip fuzz over payload: must never panic, and either
+    // rejects invalid structure or returns a fully validated RigClipsAsset.
+    let mut fuzzed = v2_bin.clone();
+    for byte_idx in 0..fuzzed.len() {
+        fuzzed[byte_idx] ^= 0x5A;
+        if let Ok(decoded) = parse_rig_clips_asset(&fuzzed) {
+            validate_rig_clips(&decoded.clips).unwrap();
+        }
+        fuzzed[byte_idx] ^= 0x5A;
+    }
+}
