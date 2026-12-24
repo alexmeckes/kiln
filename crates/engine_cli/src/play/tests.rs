@@ -77,6 +77,9 @@ fn command_defaults_and_explicit_project_entry_selection() {
         coop_peer: None,
         coop_ticket_file: None,
         coop_lead: None,
+        coop_camera: None,
+        coop_camera_distance: None,
+        coop_camera_follow_platform_yaw: false,
         hot_reload: false,
         present_mode: None,
         fps_overlay: false,
@@ -117,6 +120,9 @@ fn scene_only_selection_requires_explicit_confined_scene() {
         coop_peer: None,
         coop_ticket_file: None,
         coop_lead: None,
+        coop_camera: None,
+        coop_camera_distance: None,
+        coop_camera_follow_platform_yaw: false,
         hot_reload: false,
         present_mode: None,
         fps_overlay: false,
@@ -763,4 +769,93 @@ fn mobile_play_flags_parse_and_reject_incompatible_combinations() {
             "invalid_play_options"
         );
     }
+}
+
+#[test]
+fn coop_camera_flags_parse_validate_and_forward_to_native_player() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = tempfile::tempdir().unwrap();
+    let ticket_file = dir.path().join("alice.ticket");
+    fs::write(
+        &ticket_file,
+        "coop-camera-test-ticket-0123456789abcdef0123456789\n",
+    )
+    .unwrap();
+
+    // Camera flags without co-op fail closed.
+    let solo_err = Cli::try_parse_from([
+        "engine",
+        "play",
+        "--project",
+        sdk.to_str().unwrap(),
+        "--scene",
+        "examples/physics.scene.json",
+        "--coop-camera",
+        "first-person",
+    ])
+    .unwrap();
+    assert_eq!(
+        crate::execute(solo_err).unwrap_err().code,
+        "invalid_play_options"
+    );
+
+    // Out-of-range distance fails closed.
+    let bad_dist = Cli::try_parse_from([
+        "engine",
+        "play",
+        "--project",
+        sdk.to_str().unwrap(),
+        "--scene",
+        "examples/physics.scene.json",
+        "--coop-join",
+        "127.0.0.1:7777",
+        "--coop-peer",
+        "alice",
+        "--coop-ticket-file",
+        ticket_file.to_str().unwrap(),
+        "--coop-camera-distance",
+        "0.1",
+    ])
+    .unwrap();
+    assert_eq!(
+        crate::execute(bad_dist).unwrap_err().code,
+        "invalid_play_options"
+    );
+
+    // Valid camera options forward cleanly to `engine-native`.
+    let cli = Cli::try_parse_from([
+        "engine",
+        "play",
+        "--coop-join",
+        "127.0.0.1:7777",
+        "--coop-peer",
+        "alice",
+        "--coop-ticket-file",
+        ticket_file.to_str().unwrap(),
+        "--coop-camera",
+        "third-person",
+        "--coop-camera-distance",
+        "8.5",
+        "--coop-camera-follow-platform-yaw",
+    ])
+    .unwrap();
+    let crate::Command::Play(options) = cli.command else {
+        panic!("Play command");
+    };
+    let mut cmd = Command::new("engine-native");
+    native::append_coop_camera_args(&mut cmd, &options);
+    let forwarded: Vec<&str> = cmd
+        .get_args()
+        .map(|arg| arg.to_str().expect("utf-8 arg"))
+        .collect();
+    assert_eq!(
+        forwarded,
+        vec![
+            "--coop-camera",
+            "third-person",
+            "--coop-camera-distance",
+            "8.5",
+            "--coop-camera-follow-platform-yaw",
+        ]
+    );
 }

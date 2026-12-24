@@ -117,7 +117,7 @@ target/debug/kiln play --project . --scene examples/physics.scene.json
 target/debug/kiln play --project ../my-game --target web --profile dev --no-open --port 0
 ```
 
-Controls: **Escape** pause/resume · **F3** diagnostics/co-op/hot-reload HUD · **F5** save · **F6** live scene hot-reload (`--hot-reload`) · **F9** load paused. See [native player](docs/guides/native-player.md), [desktop hot-reload](docs/guides/desktop-exports.md#live-scene-hot-reload-development), and [multiplayer](docs/architecture/multiplayer.md).
+Controls: **Escape** pause/resume · **F3** diagnostics/co-op/hot-reload HUD · **F4** cycle per-player co-op camera (`3P`/`1P`/`Scene`) · **F5** save · **F6** live scene hot-reload (`--hot-reload`) · **F9** load paused. See [native player](docs/guides/native-player.md), [desktop hot-reload](docs/guides/desktop-exports.md#live-scene-hot-reload-development), and [multiplayer](docs/architecture/multiplayer.md).
 
 To open browser **Kiln Studio** on the same project (`Ctrl+K` quick-search, gizmos, sky/post-FX presets, live script dry-runs, animation scrubbing):
 
@@ -133,30 +133,18 @@ target/debug/kiln serve --project . --port 4180 --web web
 Co-develop a `runtime = "scripted"` game in near-realtime with a friend and both of your AI agents over LAN, Tailscale, or a **zero-port-forwarding internet room-code relay** (`kiln collab relay` or the one-command Cloudflare Workers Durable Object in [`deploy/collab-relay-worker/`](deploy/collab-relay-worker/README.md)). Non-overlapping scene edits auto-rebase cleanly on the host, soft entity claims keep agents from stepping on each other, and newly generated SHA-256 assets hot-swap live into solo or **synchronized native TCP co-op** (`--coop-join --hot-reload`) windows without restarting:
 
 ```sh
-# 1. Host (your machine): start the collab hub (add `--relay <URL> --room-code <CODE>` for internet play)
-target/debug/kiln collab host --project ../my-scripted-game --actor alex --allow-lan
-target/debug/kiln play --project ../my-scripted-game --hot-reload
+# 1-command Co-op Jam (host: collab hub + optional relay + live hot-reload co-op server + window)
+target/debug/kiln collab jam --project examples/coop-arena --actor host --guests guest --allow-lan
 
-# 2. Friend's machine: copy .engine/collab.ticket out-of-band, join & mirror live
-#    (or use `--relay <URL> --room-code <CODE>` instead of `--url`)
-target/debug/kiln collab join \
-  --url http://<host-ip>:<port> \
-  --ticket-file collab.ticket \
-  --project ./mirror \
-  --actor sam
-target/debug/kiln play --project ./mirror --hot-reload
+# Friend joins with one command using the shared .engine/collab.ticket (per-peer co-op tickets auto-derived)
+target/debug/kiln collab play --url http://<host-ip>:<hub-port> --coop-join <host-ip>:<coop-port> \
+  --ticket-file collab.ticket --project ./mirror --actor guest
 
-# 3. Live co-op while editing: watch the hosted scene and hot-reload both players in lockstep
-target/debug/kiln network-serve --project ../my-scripted-game --scene scenes/main.scene.json \
-  --tickets coop-tickets.json --native-bind 0.0.0.0:7777 --hot-reload
-target/debug/kiln play --project ./mirror --coop-join <host-ip>:7777 --coop-peer sam \
-  --coop-ticket-file sam.ticket --hot-reload
-
-# 4. Agents on either side coordinate via CLI or MCP (`kiln_collab_*` tools):
+# Or run the individual collab & agent coordination commands (CLI or MCP `kiln_collab_*` tools):
 target/debug/kiln collab status --project .
-target/debug/kiln collab claim --project . --scene scenes/main.scene.json --entities <id> --intent "tuning boss AI"
-target/debug/kiln collab apply --project . --path scenes/main.scene.json --request patch.json --summary "tune dash"
-target/debug/kiln collab asset-job --project . --job-id crystal-1 --scene scenes/main.scene.json \
+target/debug/kiln collab claim --project . --scene scenes/arena.scene.json --entities <id> --intent "tuning boss AI"
+target/debug/kiln collab apply --project . --path scenes/arena.scene.json --request patch.json --summary "tune dash"
+target/debug/kiln collab asset-job --project . --job-id crystal-1 --scene scenes/arena.scene.json \
   --entity <id> --component engine.mesh@1 --pointer /asset --kind mesh --label "Crystal Pillar" \
   --status ready --asset-file crystal.glb --auto-swap
 ```
@@ -171,6 +159,7 @@ All example projects live under `examples/` and keep gameplay policy cleanly sep
 
 | Project | Dim | Highlights |
 | --- | --- | --- |
+| [**Co-op Arena**](examples/coop-arena/README.md) | 3D | **2-player zero-compile scripted co-op starter** (`runtime = "scripted"`): dual `engine.network_owner@1` players (`host`/`guest`), moving center bridge, 6 crystal beacons, per-player cameras, and 1-command `kiln collab jam` / `play` live hot-reload. |
 | [**Ember Vault**](examples/ember-vault/README.md) | 3D | **Zero-compile 3D scripted flagship** (`runtime = "scripted"`, zero `.rs` / `Cargo.toml`): obsidian vault relic-heist with dash i-frames, 3 hazard archetypes (Sentinel, Pulse Beacon, Stalker), combo scoring, 7 procedural WAV SFX cues + Freeverb mixer, AgX + SSAO + bloom, and standalone web/native export. |
 | [**Prism Dash**](examples/scripted-arcade/README.md) | 3D | Compact zero-compile scripted arcade starter (`runtime = "scripted"`, zero `.rs` / `Cargo.toml`): dash-and-collect, patrolling hazards, spark spawns, HUD, instant `feedback`/`see`/`playtest`/`why`. |
 | [**Neon Swarm**](examples/neon-swarm/README.md) | 2D | 2,048-unit `SpriteBatches2d` horde-survival showcase with `SpatialHash2d`, 4-wide parallel ECS waves, custom WGSL sprite shaders, camera shake & Freeverb SFX. |
