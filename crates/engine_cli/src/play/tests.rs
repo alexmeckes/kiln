@@ -352,8 +352,8 @@ fn hot_reload_parses_resolves_scene_and_rejects_web_or_coop_combinations() {
         vec!["--target", "web", "--hot-reload"],
         vec![
             "--hot-reload",
-            "--coop-join",
-            "127.0.0.1:7777",
+            "--udp-join",
+            "127.0.0.1:7778",
             "--coop-peer",
             "alice",
             "--coop-ticket-file",
@@ -375,6 +375,25 @@ fn hot_reload_parses_resolves_scene_and_rejects_web_or_coop_combinations() {
             "invalid_play_options"
         );
     }
+
+    // TCP co-op `--coop-join` + `--hot-reload` is allowed (forwards `--hot-reload-assets` only).
+    let coop_reload_cli = Cli::try_parse_from([
+        "engine",
+        "play",
+        "--hot-reload",
+        "--coop-join",
+        "127.0.0.1:7777",
+        "--coop-peer",
+        "alice",
+        "--coop-ticket-file",
+        ticket_file.to_str().unwrap(),
+    ])
+    .unwrap();
+    let crate::Command::Play(coop_opts) = coop_reload_cli.command else {
+        panic!("Play command");
+    };
+    assert!(coop_opts.hot_reload);
+    assert_eq!(coop_opts.coop_join.as_deref(), Some("127.0.0.1:7777"));
 
     let project = Project::open(&sdk).unwrap();
     let resolved =
@@ -417,6 +436,18 @@ fn hot_reload_assets_resolution_and_cli_forwarding_rejects_symlinks_and_files() 
             "--hot-reload-assets",
             resolved_assets.to_str().unwrap(),
         ]
+    );
+
+    // Co-op live hot-reload forwards `--hot-reload-assets` without `--hot-reload <scene>`.
+    let mut coop_cmd = Command::new("engine-native");
+    native::append_hot_reload_args(&mut coop_cmd, None, Some(&resolved_assets));
+    let coop_forwarded: Vec<&str> = coop_cmd
+        .get_args()
+        .map(|arg| arg.to_str().expect("utf-8 arg"))
+        .collect();
+    assert_eq!(
+        coop_forwarded,
+        vec!["--hot-reload-assets", resolved_assets.to_str().unwrap(),]
     );
 
     // Manifest project creates assets/ automatically when absent so first generated asset hot-swaps.

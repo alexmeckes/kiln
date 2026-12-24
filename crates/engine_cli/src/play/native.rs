@@ -297,9 +297,9 @@ pub(super) fn append_hot_reload_args(
 ) {
     if let Some(path) = scene {
         command.arg("--hot-reload").arg(path);
-        if let Some(assets_dir) = assets {
-            command.arg("--hot-reload-assets").arg(assets_dir);
-        }
+    }
+    if let Some(assets_dir) = assets {
+        command.arg("--hot-reload-assets").arg(assets_dir);
     }
 }
 
@@ -354,7 +354,7 @@ pub(super) fn run(
         ..Default::default()
     };
     let project = Project::open(root)?;
-    let hot_reload_scene = if options.hot_reload {
+    let hot_reload_scene = if options.hot_reload && coop.is_none() {
         Some(resolve_hot_reload_scene(&project, scene)?)
     } else {
         None

@@ -46,18 +46,94 @@ kiln collab join \
 - Keep `--ticket-file` out of version control and never pass raw ticket secrets
   as positional arguments.
 
+## Zero-port-forwarding internet relay (room-code sessions)
+
+When you and a friend are on different home networks behind NAT or firewalls,
+neither of you needs to open router ports or configure a VPN. Connect both ends
+through a room-code relay:
+
+- **Self-hosted binary relay (`kiln collab relay`)**: runs on any VPS or shared
+  machine (`kiln collab relay --bind 0.0.0.0:7790 --allow-lan`, behind TLS for
+  public internet traffic).
+- **Cloudflare Workers + Durable Object relay
+  ([deploy/collab-relay-worker/README.md](../../deploy/collab-relay-worker/README.md))**:
+  one-command `npx wrangler deploy` onto a global `https://...workers.dev` URL
+  with zero servers to maintain.
+
+The relay is **opaque to your session secret**: peer `Authorization: Bearer`
+tickets are forwarded end-to-end to the host and validated only by the host's
+`CollabServer`.
+
+```sh
+# 1. Start a local or remote relay (or deploy deploy/collab-relay-worker/)
+kiln collab relay --bind 127.0.0.1:7790
+
+# 2. Host connects outbound to the relay with a memorable room code
+kiln collab host \
+  --project . \
+  --relay http://127.0.0.1:7790 \
+  --room-code SKY-COOP-1 \
+  --actor alex
+
+# 3. Friend joins by room code (no inbound port on the host needed!)
+kiln collab join \
+  --relay http://127.0.0.1:7790 \
+  --room-code SKY-COOP-1 \
+  --ticket-file ./collab.ticket \
+  --project ./mirror \
+  --actor sam
+```
+
 ### 3. Run live hot-reload alongside collaboration
 
 On both the host and each collaborator machine, launch the native desktop player
 with `--hot-reload`:
 
 ```sh
-# Host
+# Solo mirror preview (host or collaborator)
 kiln play --project . --hot-reload
-
-# Collaborator
 kiln play --project ./mirror --hot-reload
 ```
+
+### 4. Synchronized live co-op hot-reload (play together while editing)
+
+Pair `kiln collab` with authoritative native TCP co-op so both friends stay in
+the **same multiplayer world** while agents and humans edit scenes and swap in
+newly generated SHA-256 assets—no disconnect or restart required:
+
+```sh
+# Host: serve authoritative TCP co-op with live scene watching enabled
+kiln network-serve \
+  --project . \
+  --scene scenes/main.scene.json \
+  --tickets ./coop-tickets.json \
+  --native-bind 0.0.0.0:7777 \
+  --hot-reload
+
+# Host & friend: join the live co-op session with `--hot-reload`
+# (automatically forwards `--hot-reload-assets <project>/assets` for live SHA-256 swaps)
+kiln play \
+  --project . \
+  --coop-join 127.0.0.1:7777 \
+  --coop-peer alex \
+  --coop-ticket-file ./alex.ticket \
+  --hot-reload
+
+kiln play \
+  --project ./mirror \
+  --coop-join <host-ip>:7777 \
+  --coop-peer sam \
+  --coop-ticket-file ./sam.ticket \
+  --hot-reload
+```
+
+When the host scene file changes (from a local edit or a rebased `kiln collab`
+commit), the authoritative co-op host validates the new scene, atomically bumps
+`ownership_epoch`, and broadcasts the new scene revision to every connected peer.
+Each peer's `engine-native` client snaps presentation cleanly, admits any newly
+synced SHA-256 meshes/textures/audio from `--hot-reload-assets`, and increments
+`reloads=<N>` in the **F3** diagnostics HUD. If an edit is broken or invalid,
+the host rejects it and keeps the live co-op match running untouched.
 
 See [Native desktop player](native-player.md) for window controls (`F3`
 performance HUD, `F5`/`F9` saves, `Alt+Enter` fullscreen). While `--hot-reload`
@@ -112,11 +188,15 @@ flight:
 # View connected actors (human/agent), current revision, claims, and asset jobs
 kiln collab status --project ./mirror
 
-# Declare a soft claim before editing an entity or component scope
-kiln collab claim --project ./mirror --scope entity:hero-boss --reason "tuning attack phase"
+# Declare a soft claim before editing entities in a scene
+kiln collab claim \
+  --project ./mirror \
+  --scene scenes/main.scene.json \
+  --entities hero-boss \
+  --intent "tuning attack phase"
 
 # Release the claim when finished
-kiln collab release --project ./mirror --scope entity:hero-boss
+kiln collab release --project ./mirror --claim-id <claim-id>
 ```
 
 Soft claims are advisory coordination signals with bounded TTLs—they inform
@@ -185,7 +265,7 @@ When invoking `engine-native` directly outside `kiln play`:
 | Flag | Default | Validation |
 | --- | --- | --- |
 | `--hot-reload <SCENE>` | off | Existing ordinary scene JSON file (`<= 8 MiB`); incompatible with `--offscreen`, `--coop-join`, and `--udp-join`. |
-| `--hot-reload-assets <DIR>` | none | Requires `--hot-reload`; must be an existing ordinary non-symlink directory. |
+| `--hot-reload-assets <DIR>` | none | Requires `--hot-reload` or `--coop-join`; must be an existing ordinary non-symlink directory. |
 | `--hot-reload-poll-ms <MS>` | `250` | Requires `--hot-reload`; integer in `1..=60000` milliseconds. |
 
 ## Networking: LAN, Tailscale, and relay

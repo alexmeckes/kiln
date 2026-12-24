@@ -6,10 +6,11 @@ use crate::cli::read_request_bytes_for_project;
 use engine_cli_core::{confined_path, digest, read_bounded};
 use engine_cli_network::collab::{
     ActorIdentity, ActorKind, ApplyCollabRequest, ApplyCollabResponse, AssetJobStatus,
-    ClaimRequest, CollabClient, CollabClientConfig, CollabEvent, CollabServer, CollabServerConfig,
-    CollabTicket, DEFAULT_CLAIM_TTL_SECS, MAX_ASSET_BYTES, MAX_OP_REQUEST_BYTES,
-    PresenceUpdateRequest, ReleaseClaimRequest, UpsertAssetJobRequest, apply_event_to_mirror,
-    sync_snapshot_to_mirror, validate_scene_relative_path,
+    ClaimRequest, CollabClient, CollabClientConfig, CollabEvent, CollabRelayBridge,
+    CollabRelayServer, CollabServer, CollabServerConfig, CollabTicket, DEFAULT_CLAIM_TTL_SECS,
+    DEFAULT_RELAY_BRIDGE_WORKERS, MAX_ASSET_BYTES, MAX_OP_REQUEST_BYTES, PresenceUpdateRequest,
+    ReleaseClaimRequest, UpsertAssetJobRequest, apply_event_to_mirror, collab_relay_join_url,
+    sync_snapshot_to_mirror, validate_relay_room_code, validate_scene_relative_path,
 };
 use engine_cli_sim::pending_assets::{
     PendingAssetJob, PendingAssetStatus, build_asset_swap_operation,
@@ -39,6 +40,8 @@ pub struct CollabArgs {
 pub enum CollabCommand {
     /// Start an authoritative collaborative editing hub for a project.
     Host(CollabHostArgs),
+    /// Start a self-hostable NAT-friendly room-code HTTP relay for remote collab sessions.
+    Relay(CollabRelayArgs),
     /// Join a collaborative hub and mirror scenes and SHA-256 assets locally.
     Join(CollabJoinArgs),
     /// Fetch live collaborative hub status (connected actors, claims, asset jobs, scenes, head seq).
@@ -51,6 +54,16 @@ pub enum CollabCommand {
     Apply(CollabApplyArgs),
     /// Register/update an async placeholder asset job, optionally uploading and auto-swapping it.
     AssetJob(CollabAssetJobArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct CollabRelayArgs {
+    /// Socket address to bind (`IP:PORT`). Non-loopback binds require `--allow-lan`.
+    #[arg(long, default_value = "127.0.0.1:7790")]
+    pub bind: String,
+    /// Allow binding to a non-loopback interface (e.g. `0.0.0.0:7790` behind TLS or on a LAN).
+    #[arg(long)]
+    pub allow_lan: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -73,12 +86,25 @@ pub struct CollabHostArgs {
     pub entry_scene: Option<String>,
     #[arg(long)]
     pub print_ticket: bool,
+    /// Optional internet relay base URL (`kiln collab relay` or Cloudflare Worker URL) for zero-port-forwarding sessions.
+    #[arg(long)]
+    pub relay: Option<String>,
+    /// Number of concurrent outbound relay puller workers (`1..=8`, default `4`).
+    #[arg(long, default_value_t = DEFAULT_RELAY_BRIDGE_WORKERS)]
+    pub relay_workers: usize,
 }
 
 #[derive(Debug, clap::Args)]
 pub struct CollabJoinArgs {
-    #[arg(long)]
-    pub url: String,
+    /// Direct hub URL (e.g. `http://192.168.1.42:4190`). Mutually exclusive with `--relay`.
+    #[arg(long, conflicts_with = "relay")]
+    pub url: Option<String>,
+    /// Relay base URL (e.g. `https://relay.example.workers.dev`). Requires `--room-code`.
+    #[arg(long, conflicts_with = "url", requires = "room_code")]
+    pub relay: Option<String>,
+    /// Room code registered on `--relay`.
+    #[arg(long, requires = "relay")]
+    pub room_code: Option<String>,
     #[arg(long)]
     pub ticket_file: PathBuf,
     #[arg(long)]
@@ -219,9 +245,18 @@ pub struct CollabAssetJobInput {
     pub confine_asset_file_to_project: bool,
 }
 
+/// Running collaborative relay handle returned by [`start_relay`].
+pub struct StartedCollabRelay {
+    pub server: CollabRelayServer,
+    pub url: String,
+    pub ready_event: Value,
+}
+
 /// Running collaborative host handle returned by [`start_host`].
 pub struct StartedCollabHost {
-    pub server: CollabServer,
+    pub server: Arc<CollabServer>,
+    pub relay_bridge: Option<CollabRelayBridge>,
+    pub relay_join_url: Option<String>,
     pub url: String,
     pub local_client_url: String,
     pub room_code: String,
@@ -236,6 +271,9 @@ pub fn run(args: CollabArgs) -> Result<Value, CliError> {
     match args.command {
         CollabCommand::Host(host_args) => {
             run_host_until(host_args, Arc::new(AtomicBool::new(false)))
+        }
+        CollabCommand::Relay(relay_args) => {
+            run_relay_until(relay_args, Arc::new(AtomicBool::new(false)))
         }
         CollabCommand::Join(join_args) => {
             run_join_until(join_args, Arc::new(AtomicBool::new(false)))
@@ -301,8 +339,59 @@ pub fn run(args: CollabArgs) -> Result<Value, CliError> {
     }
 }
 
+/// Start a self-hostable collaborative room-code HTTP relay server.
+pub fn start_relay(args: &CollabRelayArgs) -> Result<StartedCollabRelay, CliError> {
+    let bind: SocketAddr = args.bind.parse().map_err(|error| {
+        CliError::new(
+            "invalid_bind_address",
+            format!("Invalid --bind socket address '{}': {error}", args.bind),
+            json!({ "bind": args.bind }),
+        )
+    })?;
+    if !bind.ip().is_loopback() && !args.allow_lan {
+        return Err(CliError::new(
+            "invalid_bind_address",
+            "Refusing to bind collab relay to a non-loopback address without --allow-lan",
+            json!({ "bind": args.bind }),
+        ));
+    }
+    let server = CollabRelayServer::start(bind)?;
+    let url = server.url();
+    let ready_event = json!({
+        "event": "collab_relay_ready",
+        "url": url,
+        "bind": server.addr().to_string(),
+        "hint": format!(
+            "kiln collab host --project <DIR> --relay {url} --room-code <ROOM>"
+        ),
+    });
+    Ok(StartedCollabRelay {
+        server,
+        url,
+        ready_event,
+    })
+}
+
+pub fn run_relay_until(args: CollabRelayArgs, stop: Arc<AtomicBool>) -> Result<Value, CliError> {
+    let started = start_relay(&args)?;
+    eprintln!(
+        "{}",
+        serde_json::to_string(&started.ready_event).map_err(crate::serialization_error)?
+    );
+    while !stop.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    let result = json!({
+        "event": "collab_relay_stopped",
+        "url": started.url,
+    });
+    started.server.shutdown();
+    Ok(result)
+}
+
 /// Start a collaborative host hub, persist `.engine/collab.ticket` (with `0600` perms on Unix)
-/// and `.engine/collab-client.json`, and build the structured `collab_host_ready` startup event.
+/// and `.engine/collab-client.json`, optionally attach an outbound internet relay bridge, and
+/// build the structured `collab_host_ready` startup event.
 pub fn start_host(args: &CollabHostArgs) -> Result<StartedCollabHost, CliError> {
     let project_root = canonical_existing_dir(&args.project)?;
     let bind: SocketAddr = args.bind.parse().map_err(|error| {
@@ -328,18 +417,41 @@ pub fn start_host(args: &CollabHostArgs) -> Result<StartedCollabHost, CliError> 
         .room_code
         .clone()
         .unwrap_or_else(|| format!("kiln-{}", &Uuid::new_v4().simple().to_string()[..8]));
+    if args.relay.is_some() {
+        validate_relay_room_code(&room_code)?;
+    }
 
     let (ticket_file, ticket) =
         resolve_or_create_host_ticket(&project_root, args.ticket_file.as_deref())?;
 
-    let server = CollabServer::start(CollabServerConfig {
+    let server = Arc::new(CollabServer::start(CollabServerConfig {
         project_root: project_root.clone(),
         bind,
         ticket: ticket.clone(),
         room_code: room_code.clone(),
         entry_scene: args.entry_scene.clone(),
         allow_non_loopback: args.allow_lan,
-    })?;
+    })?);
+
+    let (relay_bridge, relay_join_url) = if let Some(relay_url) = args.relay.as_deref() {
+        match CollabRelayBridge::connect(
+            relay_url,
+            &room_code,
+            Arc::clone(&server),
+            args.relay_workers,
+        ) {
+            Ok(bridge) => {
+                let join_url = bridge.join_url();
+                (Some(bridge), Some(join_url))
+            }
+            Err(error) => {
+                server.shutdown();
+                return Err(error);
+            }
+        }
+    } else {
+        (None, None)
+    };
 
     let url = server.url();
     let local_client_url = local_connect_url(server.addr());
@@ -362,10 +474,17 @@ pub fn start_host(args: &CollabHostArgs) -> Result<StartedCollabHost, CliError> 
         engine_cli_network::collab::now_ms(),
     );
 
-    let join_hint = format!(
-        "kiln collab join --url {url} --ticket-file {} --project <MIRROR_DIR> --actor <NAME>",
-        ticket_file.display()
-    );
+    let join_hint = if let Some(relay_url) = args.relay.as_deref() {
+        format!(
+            "kiln collab join --relay {relay_url} --room-code {room_code} --ticket-file {} --project <MIRROR_DIR> --actor <NAME>",
+            ticket_file.display()
+        )
+    } else {
+        format!(
+            "kiln collab join --url {url} --ticket-file {} --project <MIRROR_DIR> --actor <NAME>",
+            ticket_file.display()
+        )
+    };
     let mut ready_event = json!({
         "event": "collab_host_ready",
         "url": url,
@@ -373,6 +492,12 @@ pub fn start_host(args: &CollabHostArgs) -> Result<StartedCollabHost, CliError> 
         "ticket_file": ticket_file,
         "join_hint": join_hint,
     });
+    if let (Some(relay_url), Some(join_url)) = (args.relay.as_deref(), relay_join_url.as_deref())
+        && let Some(obj) = ready_event.as_object_mut()
+    {
+        obj.insert("relay_url".to_owned(), Value::String(relay_url.to_owned()));
+        obj.insert("join_url".to_owned(), Value::String(join_url.to_owned()));
+    }
     if args.print_ticket
         && let Some(obj) = ready_event.as_object_mut()
     {
@@ -384,6 +509,8 @@ pub fn start_host(args: &CollabHostArgs) -> Result<StartedCollabHost, CliError> 
 
     Ok(StartedCollabHost {
         server,
+        relay_bridge,
+        relay_join_url,
         url,
         local_client_url,
         room_code,
@@ -423,16 +550,35 @@ pub fn run_host_until(args: CollabHostArgs, stop: Arc<AtomicBool>) -> Result<Val
     let result = json!({
         "event": "collab_host_stopped",
         "url": started.url,
+        "relay_join_url": started.relay_join_url,
         "room_code": started.room_code,
         "ticket_file": started.ticket_file,
         "config_path": started.config_path,
         "seq": final_seq,
     });
+    if let Some(bridge) = started.relay_bridge {
+        bridge.shutdown();
+    }
     started.server.shutdown();
     Ok(result)
 }
 
+fn resolve_join_hub_url(args: &CollabJoinArgs) -> Result<String, CliError> {
+    if let Some(url) = args.url.as_deref() {
+        return Ok(url.to_owned());
+    }
+    if let (Some(relay), Some(room_code)) = (args.relay.as_deref(), args.room_code.as_deref()) {
+        return collab_relay_join_url(relay, room_code);
+    }
+    Err(CliError::new(
+        "invalid_arguments",
+        "Pass either --url <HUB_URL> or both --relay <RELAY_URL> and --room-code <CODE>",
+        json!({}),
+    ))
+}
+
 pub fn run_join_until(args: CollabJoinArgs, stop: Arc<AtomicBool>) -> Result<Value, CliError> {
+    let hub_url = resolve_join_hub_url(&args)?;
     let ticket_file = resolve_existing_file_path(&args.ticket_file)?;
     let ticket = CollabTicket::from_file(&ticket_file)?;
     let mirror_root = ensure_mirror_directory(&args.project)?;
@@ -458,7 +604,7 @@ pub fn run_join_until(args: CollabJoinArgs, stop: Arc<AtomicBool>) -> Result<Val
         .map(validate_scene_relative_path)
         .transpose()?;
 
-    let client = CollabClient::new(&args.url, ticket)?;
+    let client = CollabClient::new(&hub_url, ticket)?;
     let status = client.status()?;
 
     let config = CollabClientConfig {
@@ -1298,6 +1444,8 @@ mod tests {
             allow_lan: false,
             entry_scene: Some("scenes/main.scene.json".to_owned()),
             print_ticket: false,
+            relay: None,
+            relay_workers: DEFAULT_RELAY_BRIDGE_WORKERS,
         })
         .unwrap();
 
@@ -1372,6 +1520,8 @@ mod tests {
             allow_lan: false,
             entry_scene: Some("scenes/main.scene.json".to_owned()),
             print_ticket: false,
+            relay: None,
+            relay_workers: DEFAULT_RELAY_BRIDGE_WORKERS,
         })
         .unwrap();
 
@@ -1645,5 +1795,240 @@ mod tests {
         let _ = std::mem::size_of::<AuthoringOperation>();
 
         started.server.shutdown();
+    }
+
+    #[test]
+    fn cli_parses_relay_flags_and_validates_bind_and_join_args() {
+        let relay_cli = Cli::try_parse_from([
+            "kiln",
+            "collab",
+            "relay",
+            "--bind",
+            "127.0.0.1:0",
+            "--allow-lan",
+        ])
+        .unwrap();
+        match relay_cli.command {
+            Command::Collab(args) => match args.command {
+                CollabCommand::Relay(r) => {
+                    assert_eq!(r.bind, "127.0.0.1:0");
+                    assert!(r.allow_lan);
+                }
+                other => panic!("expected relay, got {other:?}"),
+            },
+            other => panic!("expected collab, got {other:?}"),
+        }
+
+        // Non-loopback relay bind without --allow-lan fails closed.
+        let err = start_relay(&CollabRelayArgs {
+            bind: "0.0.0.0:7790".to_owned(),
+            allow_lan: false,
+        })
+        .err()
+        .expect("non-loopback without --allow-lan must fail");
+        assert_eq!(err.code, "invalid_bind_address");
+
+        let host_cli = Cli::try_parse_from([
+            "kiln",
+            "collab",
+            "host",
+            "--project",
+            "proj",
+            "--relay",
+            "https://relay.example.workers.dev",
+            "--room-code",
+            "SKY-ROOM-1",
+            "--relay-workers",
+            "6",
+        ])
+        .unwrap();
+        match host_cli.command {
+            Command::Collab(args) => match args.command {
+                CollabCommand::Host(h) => {
+                    assert_eq!(
+                        h.relay.as_deref(),
+                        Some("https://relay.example.workers.dev")
+                    );
+                    assert_eq!(h.room_code.as_deref(), Some("SKY-ROOM-1"));
+                    assert_eq!(h.relay_workers, 6);
+                }
+                other => panic!("expected host, got {other:?}"),
+            },
+            other => panic!("expected collab, got {other:?}"),
+        }
+
+        let join_relay_cli = Cli::try_parse_from([
+            "kiln",
+            "collab",
+            "join",
+            "--relay",
+            "https://relay.example.workers.dev",
+            "--room-code",
+            "SKY-ROOM-1",
+            "--ticket-file",
+            "collab.ticket",
+            "--project",
+            "mirror",
+            "--actor",
+            "sam",
+        ])
+        .unwrap();
+        match join_relay_cli.command {
+            Command::Collab(args) => match args.command {
+                CollabCommand::Join(j) => {
+                    assert_eq!(j.url, None);
+                    assert_eq!(
+                        j.relay.as_deref(),
+                        Some("https://relay.example.workers.dev")
+                    );
+                    assert_eq!(j.room_code.as_deref(), Some("SKY-ROOM-1"));
+                    assert_eq!(
+                        resolve_join_hub_url(&j).unwrap(),
+                        "https://relay.example.workers.dev/r/SKY-ROOM-1"
+                    );
+                }
+                other => panic!("expected join, got {other:?}"),
+            },
+            other => panic!("expected collab, got {other:?}"),
+        }
+
+        // Neither --url nor --relay fails closed in resolve_join_hub_url.
+        let missing_cli = Cli::try_parse_from([
+            "kiln",
+            "collab",
+            "join",
+            "--ticket-file",
+            "collab.ticket",
+            "--project",
+            "mirror",
+            "--actor",
+            "sam",
+        ])
+        .unwrap();
+        assert_eq!(execute(missing_cli).unwrap_err().code, "invalid_arguments");
+    }
+
+    #[test]
+    fn end_to_end_cli_collab_through_room_code_relay() {
+        let relay = start_relay(&CollabRelayArgs {
+            bind: "127.0.0.1:0".to_owned(),
+            allow_lan: false,
+        })
+        .unwrap();
+        assert_eq!(relay.ready_event["event"], "collab_relay_ready");
+
+        let host_dir = tempfile::tempdir().unwrap();
+        let mirror_parent = tempfile::tempdir().unwrap();
+        let mirror_dir = mirror_parent.path().join("sam-mirror");
+
+        let scene_id = Uuid::new_v4().to_string();
+        let entity_a = Uuid::new_v4().to_string();
+        let entity_b = Uuid::new_v4().to_string();
+        let placeholder_bytes = b"relay-placeholder-texture";
+        let placeholder_sha = digest(placeholder_bytes);
+        fs::create_dir_all(host_dir.path().join("assets")).unwrap();
+        fs::write(
+            host_dir.path().join("assets").join(&placeholder_sha),
+            placeholder_bytes,
+        )
+        .unwrap();
+        write_two_entity_scene(
+            host_dir.path(),
+            "scenes/main.scene.json",
+            &scene_id,
+            &entity_a,
+            &entity_b,
+            &placeholder_sha,
+        );
+
+        let started = start_host(&CollabHostArgs {
+            project: host_dir.path().to_path_buf(),
+            bind: "127.0.0.1:0".to_owned(),
+            room_code: Some("RELAY-CLI-01".to_owned()),
+            ticket_file: None,
+            actor: "alex-host".to_owned(),
+            agent: false,
+            allow_lan: false,
+            entry_scene: Some("scenes/main.scene.json".to_owned()),
+            print_ticket: false,
+            relay: Some(relay.url.clone()),
+            relay_workers: 2,
+        })
+        .unwrap();
+        assert_eq!(started.ready_event["relay_url"], relay.url);
+        assert_eq!(
+            started.ready_event["join_url"],
+            format!("{}/r/RELAY-CLI-01", relay.url)
+        );
+        assert!(
+            started.ready_event["join_hint"]
+                .as_str()
+                .unwrap()
+                .contains("--relay")
+        );
+
+        // Join through the relay via `--relay` + `--room-code` (no direct host URL!).
+        let join_cli = Cli::try_parse_from([
+            "kiln",
+            "collab",
+            "join",
+            "--relay",
+            &relay.url,
+            "--room-code",
+            "RELAY-CLI-01",
+            "--ticket-file",
+            started.ticket_file.to_str().unwrap(),
+            "--project",
+            mirror_dir.to_str().unwrap(),
+            "--actor",
+            "sam-agent",
+            "--agent",
+            "--once",
+        ])
+        .unwrap();
+        let join_out = execute(join_cli).unwrap();
+        assert_eq!(join_out["mode"], "once");
+        assert_eq!(join_out["room_code"], "RELAY-CLI-01");
+        assert_eq!(join_out["hub_url"], format!("{}/r/RELAY-CLI-01", relay.url));
+        assert_eq!(
+            fs::read(mirror_dir.join("assets").join(&placeholder_sha)).unwrap(),
+            placeholder_bytes
+        );
+
+        // Status & claim work through the persisted relay hub_url in `.engine/collab-client.json`.
+        let status_cli = Cli::try_parse_from([
+            "kiln",
+            "collab",
+            "status",
+            "--project",
+            mirror_dir.to_str().unwrap(),
+        ])
+        .unwrap();
+        let status_out = execute(status_cli).unwrap();
+        assert_eq!(status_out["room_code"], "RELAY-CLI-01");
+        assert_eq!(status_out["presence"].as_array().unwrap().len(), 2);
+
+        let claim_cli = Cli::try_parse_from([
+            "kiln",
+            "collab",
+            "claim",
+            "--project",
+            mirror_dir.to_str().unwrap(),
+            "--scene",
+            "scenes/main.scene.json",
+            "--entities",
+            &entity_b,
+            "--intent",
+            "Relayed tower tuning",
+        ])
+        .unwrap();
+        let claim_out = execute(claim_cli).unwrap();
+        assert!(claim_out["claim"]["claim_id"].is_string());
+
+        if let Some(bridge) = started.relay_bridge {
+            bridge.shutdown();
+        }
+        started.server.shutdown();
+        relay.server.shutdown();
     }
 }

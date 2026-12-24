@@ -493,10 +493,10 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
             )?;
             (tcp, None)
         };
-        if options.hot_reload && (coop.is_some() || udp_coop.is_some()) {
+        if options.hot_reload && udp_coop.is_some() {
             return Err(CliError::new(
                 "invalid_play_options",
-                "--hot-reload cannot be combined with native co-op flags (--coop-join/--udp-join/--udp-relay)",
+                "--hot-reload cannot be combined with UDP rollback flags (--udp-join/--udp-relay)",
                 json!({}),
             ));
         }

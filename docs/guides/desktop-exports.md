@@ -312,9 +312,10 @@ player via `engine play --project ROOT --hot-reload` (which forwards
   bounded error in the window title bar and F3 diagnostics HUD
   (`HOTRELOAD OK:<ok> ERR:<err>`), and recover automatically on the next valid
   save.
-- **Mode restrictions**: `--hot-reload` is development-only for single-scene
-  native windows; it is rejected with `--target web`, `--coop-join`, and
-  `--offscreen`.
+- **Mode restrictions**: `--hot-reload` is development-only for native windows
+  (standalone single-scene play or synchronized TCP `--coop-join` with
+  `--hot-reload-assets`); it is rejected with `--target web`,
+  `--udp-join`/`--udp-relay`, and `--offscreen`.
 
 ## Linux native Vulkan target & package verification
 

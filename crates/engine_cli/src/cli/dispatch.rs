@@ -540,6 +540,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 native_bind: args.native_bind.as_deref(),
                 udp_bind: args.udp_bind.as_deref(),
                 ws_bind: args.ws_bind.as_deref(),
+                hot_reload: args.hot_reload,
+                hot_reload_poll_ms: args.hot_reload_poll_ms,
             })
         }
         Command::Collab(args) => collab::run(*args),

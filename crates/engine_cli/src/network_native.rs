@@ -104,12 +104,52 @@ mod cli_flag_tests {
             ticket_file.to_str().unwrap(),
             "--native-bind",
             "127.0.0.1:7777",
+            "--hot-reload",
+            "--hot-reload-poll-ms",
+            "150",
         ])
         .unwrap();
         let Command::NetworkServe(args) = cli.command else {
             panic!("expected NetworkServe command");
         };
         assert_eq!(args.native_bind.as_deref(), Some("127.0.0.1:7777"));
+        assert!(args.hot_reload);
+        assert_eq!(args.hot_reload_poll_ms, 150);
+
+        let bad_reload_without_native = Cli::try_parse_from([
+            "engine",
+            "network-serve",
+            "--project",
+            sdk.to_str().unwrap(),
+            "--scene",
+            "examples/physics.scene.json",
+            "--tickets",
+            ticket_file.to_str().unwrap(),
+            "--hot-reload",
+        ])
+        .unwrap();
+        assert_eq!(
+            crate::execute(bad_reload_without_native).unwrap_err().code,
+            "network"
+        );
+
+        let bad_reload_poll = Cli::try_parse_from([
+            "engine",
+            "network-serve",
+            "--project",
+            sdk.to_str().unwrap(),
+            "--scene",
+            "examples/physics.scene.json",
+            "--tickets",
+            ticket_file.to_str().unwrap(),
+            "--native-bind",
+            "127.0.0.1:7777",
+            "--hot-reload",
+            "--hot-reload-poll-ms",
+            "0",
+        ])
+        .unwrap();
+        assert_eq!(crate::execute(bad_reload_poll).unwrap_err().code, "network");
 
         let bad_serve = Cli::try_parse_from([
             "engine",
