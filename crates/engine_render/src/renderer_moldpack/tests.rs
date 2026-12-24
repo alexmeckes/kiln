@@ -1543,3 +1543,125 @@ fn moldpack_full_world_splatmap_wind_sway_lod_and_skinned_capture() {
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn moldpack_voronoi_cobble_splatmap_has_mortar_contrast_and_is_deterministic() {
+    use engine_assets::moldpack::PackTexture;
+    use std::io::Cursor;
+
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([160, 160]))
+    else {
+        return;
+    };
+    renderer
+        .configure_moldpack_capture(&MoldPackCaptureConfig {
+            target: [0.0, 0.0, 0.0],
+            yaw: 0.2,
+            pitch: 0.95,
+            distance: 4.2,
+            fov_y: 0.72,
+            shadows: false,
+        })
+        .unwrap();
+
+    // Pure road_cobble (A=255) splatmap across the entire flat quad.
+    let mut splat_rgba = vec![0u8; 8 * 8 * 4];
+    for px in splat_rgba.chunks_exact_mut(4) {
+        px.copy_from_slice(&[0, 0, 0, 255]);
+    }
+    let mut splat_png = Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut splat_png,
+        &splat_rgba,
+        8,
+        8,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+
+    let road_asset = PackAsset {
+        name: "cobble_road_test".into(),
+        materials: vec![PackMaterial {
+            name: Some("road_splat".into()),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            roughness: 0.85,
+            metallic: 0.0,
+            base_color_texture: Some(TextureReference {
+                uri: "road_terrain_splatmap.png".into(),
+                tex_coord: 0,
+            }),
+            ..PackMaterial::default()
+        }],
+        textures: vec![PackTexture {
+            uri: "road_terrain_splatmap.png".into(),
+            png_bytes: splat_png.into_inner(),
+        }],
+        lods: vec![PackMesh {
+            name: "road_lod0".into(),
+            lod_level: 0,
+            positions: vec![
+                [-3.0, 0.0, -3.0],
+                [3.0, 0.0, -3.0],
+                [3.0, 0.0, 3.0],
+                [-3.0, 0.0, 3.0],
+            ],
+            normals: vec![[0.0, 1.0, 0.0]; 4],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            tangents: vec![[1.0, 0.0, 0.0, 1.0]; 4],
+            colors: Vec::new(),
+            indices: vec![0, 2, 1, 0, 3, 2],
+            submeshes: vec![PackSubMesh {
+                material_index: 0,
+                material_slot: 0,
+                index_offset: 0,
+                index_count: 6,
+            }],
+            bounds: ([-3.0, 0.0, -3.0], [3.0, 0.0, 3.0]),
+            max_distance_error: 0.0,
+            max_normal_error_deg: 0.0,
+        }],
+        colliders: Vec::new(),
+        skin: None,
+    };
+
+    let road_id = format!("{:064x}", 0x7200_u64);
+    renderer
+        .import_moldpack_asset(&road_id, &road_asset, 0, &[])
+        .unwrap();
+    let id_tf = engine_assets::NodeTransform {
+        translation: [0.0, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0, 1.0, 1.0],
+    };
+    let entities = vec![base_moldpack_render_entity("road", &road_id, &id_tf, None)];
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+    let cap1 = renderer.capture_moldpack_frame(&entities).unwrap();
+    let cap2 = renderer.capture_moldpack_frame(&entities).unwrap();
+    assert_eq!(
+        cap1.pixel_sha256, cap2.pixel_sha256,
+        "procedural Voronoi cobble shading must be bit-identical across frames"
+    );
+
+    // Inspect central 64x64 patch for genuine Voronoi stone-vs-mortar luminance contrast.
+    let mut min_lum = 255u8;
+    let mut max_lum = 0u8;
+    for y in 48..112usize {
+        for x in 48..112usize {
+            let idx = (y * 160 + x) * 4;
+            let r = cap1.frame.rgba[idx];
+            let g = cap1.frame.rgba[idx + 1];
+            let b = cap1.frame.rgba[idx + 2];
+            let lum = ((u16::from(r) * 77 + u16::from(g) * 150 + u16::from(b) * 29) >> 8) as u8;
+            min_lum = min_lum.min(lum);
+            max_lum = max_lum.max(lum);
+        }
+    }
+    assert!(
+        max_lum.saturating_sub(min_lum) >= 35,
+        "Voronoi cobblestones with mortar seams + bump must produce strong contrast (min_lum={min_lum}, max_lum={max_lum})"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
