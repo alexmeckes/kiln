@@ -4,7 +4,7 @@
 
 > *(Primary CLI binary: `kiln`, with canonical `kiln_*` MCP tools. The legacy `engine` binary and `engine_*` MCP aliases remain supported alongside stable `engine.toml` and `engine.*@1` schema identifiers.)*
 
-**Jump to:** [What Kiln Is](#what-kiln-is) · [5-Minute Quickstart](#5-minute-zero-compile-quickstart) · [Core Agent & Human Loop](#core-agent--human-loop) · [Play & Studio](#play-without-the-editor) · [Reference Games](#reference-games) · [Capabilities](#capabilities) · [Architecture](ARCHITECTURE.md) · [Benchmarks](docs/reference/benchmarks.md) · [Docs Index](docs/README.md) · [Constitution](CONSTITUTION.md)
+**Jump to:** [What Kiln Is](#what-kiln-is) · [5-Minute Quickstart](#5-minute-zero-compile-quickstart) · [Core Agent & Human Loop](#core-agent--human-loop) · [Play & Studio](#play-without-the-editor) · [Collaborative Authoring](#collaborative-authoring-2-humans--2-agents) · [Reference Games](#reference-games) · [Capabilities](#capabilities) · [Architecture](ARCHITECTURE.md) · [Benchmarks](docs/reference/benchmarks.md) · [Docs Index](docs/README.md) · [Constitution](CONSTITUTION.md)
 
 ---
 
@@ -125,6 +125,36 @@ To open browser **Kiln Studio** on the same project (`Ctrl+K` quick-search, gizm
 ./scripts/build-web.sh
 target/debug/kiln serve --project . --port 4180 --web web
 ```
+
+---
+
+## Collaborative Authoring (2 Humans + 2 Agents)
+
+Co-develop a `runtime = "scripted"` game in near-realtime with a friend and both of your AI agents over LAN or Tailscale. Non-overlapping scene edits auto-rebase cleanly on the host, soft entity claims keep agents from stepping on each other, and newly generated SHA-256 assets hot-swap live into running `kiln play --hot-reload` windows without restarting:
+
+```sh
+# 1. Host (your machine): start the authoritative collab hub + live player
+target/debug/kiln collab host --project ../my-scripted-game --actor alex --allow-lan
+target/debug/kiln play --project ../my-scripted-game --hot-reload
+
+# 2. Friend's machine: copy .engine/collab.ticket out-of-band, join & mirror live
+target/debug/kiln collab join \
+  --url http://<host-ip>:<port> \
+  --ticket-file collab.ticket \
+  --project ./mirror \
+  --actor sam
+target/debug/kiln play --project ./mirror --hot-reload
+
+# 3. Agents on either side coordinate via CLI or MCP (`kiln_collab_*` tools):
+target/debug/kiln collab status --project .
+target/debug/kiln collab claim --project . --scene scenes/main.scene.json --entities <id> --intent "tuning boss AI"
+target/debug/kiln collab apply --project . --path scenes/main.scene.json --request patch.json --summary "tune dash"
+target/debug/kiln collab asset-job --project . --job-id crystal-1 --scene scenes/main.scene.json \
+  --entity <id> --component engine.mesh@1 --pointer /asset --kind mesh --label "Crystal Pillar" \
+  --status ready --asset-file crystal.glb --auto-swap
+```
+
+See the full [Collaborative Authoring Guide](docs/guides/collaborative-authoring.md) for MCP setup, conflict resolution, placeholder-first async asset swaps, and the ticket/path-confinement security model.
 
 ---
 
