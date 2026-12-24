@@ -219,6 +219,97 @@ fn measure_peer_correction_distance(
     best
 }
 
+struct CapturedEntityPose {
+    entity_id: String,
+    world_pos: [f32; 3],
+    ride_platform: Option<(String, [f32; 3])>,
+    parent_local: Option<(String, [f32; 3])>,
+}
+
+fn capture_peer_poses(world: &EngineWorld, peer: &str) -> Vec<CapturedEntityPose> {
+    let mut out = Vec::new();
+    for (id, owner) in world.iter::<NetworkOwner>() {
+        if owner.peer != peer {
+            continue;
+        }
+        let Some(world_pos) = world_position(world, id) else {
+            continue;
+        };
+        #[cfg(feature = "physics3d")]
+        let ride_platform = world
+            .get::<engine_physics::CharacterRide>(id)
+            .and_then(|r| r.attachment.as_ref())
+            .map(|att| (att.platform.entity_id.clone(), att.foot));
+        #[cfg(not(feature = "physics3d"))]
+        let ride_platform = None;
+
+        let parent_local = world.parent(id).and_then(|pid| {
+            world
+                .world_transform(pid)
+                .ok()
+                .map(|pt| (pid.to_owned(), inverse_rigid_point(&pt, world_pos)))
+        });
+        out.push(CapturedEntityPose {
+            entity_id: id.to_owned(),
+            world_pos,
+            ride_platform,
+            parent_local,
+        });
+    }
+    out
+}
+
+fn measure_peer_correction_from_poses(
+    before: &[CapturedEntityPose],
+    after: &EngineWorld,
+    peer: &str,
+) -> CorrectionDistance {
+    let mut best = CorrectionDistance::ZERO;
+    for prev in before {
+        if after
+            .get::<NetworkOwner>(&prev.entity_id)
+            .is_none_or(|o| o.peer != peer)
+        {
+            continue;
+        }
+        let Some(after_pos) = world_position(after, &prev.entity_id) else {
+            continue;
+        };
+        let world_d = vec3_distance(prev.world_pos, after_pos);
+        let mut plat_d = world_d;
+        #[cfg(feature = "physics3d")]
+        if let Some(after_att) = after
+            .get::<engine_physics::CharacterRide>(&prev.entity_id)
+            .and_then(|r| r.attachment.as_ref())
+        {
+            if let Some((ref before_pid, before_foot)) = prev.ride_platform
+                && before_pid == &after_att.platform.entity_id
+            {
+                plat_d = vec3_distance(before_foot, after_att.foot);
+            }
+        } else if let Some((ref before_parent, before_local)) = prev.parent_local
+            && after.parent(&prev.entity_id) == Some(before_parent.as_str())
+            && let Ok(after_plat) = after.world_transform(before_parent)
+        {
+            plat_d = vec3_distance(before_local, inverse_rigid_point(&after_plat, after_pos));
+        }
+        #[cfg(not(feature = "physics3d"))]
+        if let Some((ref before_parent, before_local)) = prev.parent_local
+            && after.parent(&prev.entity_id) == Some(before_parent.as_str())
+            && let Ok(after_plat) = after.world_transform(before_parent)
+        {
+            plat_d = vec3_distance(before_local, inverse_rigid_point(&after_plat, after_pos));
+        }
+        if world_d > best.world_m {
+            best.world_m = world_d;
+        }
+        if plat_d > best.platform_m {
+            best.platform_m = plat_d;
+        }
+    }
+    best
+}
+
 fn filter_remote_actions(
     local_peer: &str,
     peer_last_actions: &BTreeMap<String, Actions>,
@@ -246,6 +337,8 @@ pub struct PredictedClient {
     smoothed_jitter_ms: Option<f32>,
     last_tick: u64,
     last_checksum: String,
+    last_compact_hash_prefix: Option<[u8; 8]>,
+    snapshots: engine_core::FastSnapshotRing,
     pending: BTreeMap<u64, InputPacket>,
     recent_inputs: VecDeque<InputPacket>,
     peer_last_actions: BTreeMap<String, Actions>,
@@ -270,6 +363,9 @@ impl PredictedClient {
             registered_actions(sim, actions)?;
         }
         let candidate = sim.engine().restored_candidate(frame.checkpoint.clone())?;
+        let mut snapshots =
+            engine_core::FastSnapshotRing::new((MAX_CONFIGURABLE_FUTURE_TICKS as usize) * 2 + 8);
+        let _ = snapshots.capture(&candidate);
         let peer_last_actions = filter_remote_actions(&frame.peer, &frame.peer_last_actions);
         let client = Self {
             session: frame.session.clone(),
@@ -285,6 +381,8 @@ impl PredictedClient {
             smoothed_jitter_ms: None,
             last_tick: frame.checkpoint.tick,
             last_checksum: frame.checkpoint.checksum.clone(),
+            last_compact_hash_prefix: None,
+            snapshots,
             pending: BTreeMap::new(),
             recent_inputs: VecDeque::new(),
             peer_last_actions,
@@ -294,6 +392,9 @@ impl PredictedClient {
         };
         *sim.engine_mut() = candidate;
         Ok(client)
+    }
+    pub fn snapshot_ring(&self) -> &engine_core::FastSnapshotRing {
+        &self.snapshots
     }
     pub fn peer(&self) -> &str {
         &self.peer
@@ -449,14 +550,19 @@ impl PredictedClient {
             tick: target,
             actions,
         };
-        // Capture a fast in-memory rollback guard instead of round-tripping JSON
-        // checkpoint/restore on every predicted tick.
+        // Capture a fast in-memory rollback guard and record per-tick FastSnapshots
+        // for zero-JSON compact binary reconciliation.
         let guard = sim.engine().fast_snapshot()?;
+        let mut captured = Vec::new();
         let stepped = (|| -> Result<(), String> {
+            if self.snapshots.get(sim.engine().tick()).is_none() {
+                captured.push(sim.engine().fast_snapshot()?);
+            }
             while sim.engine().tick() < target {
                 let tick = sim.engine().tick();
                 let peers = self.build_predicted_peers(&self.peer_last_actions, None);
                 step_inputs(sim, NetworkInputs { tick, peers })?;
+                captured.push(sim.engine().fast_snapshot()?);
             }
             let peers = self.build_predicted_peers(&self.peer_last_actions, Some(&packet.actions));
             step_inputs(
@@ -465,11 +571,16 @@ impl PredictedClient {
                     tick: target,
                     peers,
                 },
-            )
+            )?;
+            captured.push(sim.engine().fast_snapshot()?);
+            Ok(())
         })();
         if let Err(error) = stepped {
             let _ = sim.engine_mut().fast_restore(&guard);
             return Err(error);
+        }
+        for snap in captured {
+            self.snapshots.push(snap);
         }
         self.sequence = sequence;
         self.pending.insert(target, packet.clone());
@@ -572,6 +683,9 @@ impl PredictedClient {
                 .max(1);
             self.last_tick = frame.checkpoint.tick;
             self.last_checksum = frame.checkpoint.checksum.clone();
+            self.last_compact_hash_prefix = None;
+            self.snapshots.clear();
+            let _ = self.snapshots.capture(sim.engine());
             self.pending.clear();
             self.recent_inputs.clear();
             self.peer_last_actions = next_remote_actions;
@@ -599,10 +713,12 @@ impl PredictedClient {
         }
         let restored = sim.engine().restored_candidate(frame.checkpoint.clone())?;
         if frame.checkpoint.tick == self.last_tick && frame.ownership_epoch == self.epoch {
-            if frame.checkpoint.checksum != self.last_checksum {
+            if !self.last_checksum.is_empty() && frame.checkpoint.checksum != self.last_checksum {
                 return Err("Conflicting authoritative checkpoint for the same tick/epoch".into());
             }
-            return Ok(self.report(sim, true, 0, false, false, CorrectionDistance::ZERO));
+            if !self.last_checksum.is_empty() {
+                return Ok(self.report(sim, true, 0, false, false, CorrectionDistance::ZERO));
+            }
         }
         let same_source_reload =
             frame.ownership_epoch > self.epoch && frame.checkpoint.tick < self.last_tick;
@@ -630,11 +746,14 @@ impl PredictedClient {
         {
             observe(candidate.engine());
         }
+        let mut rebuilt_snaps = Vec::with_capacity((replayed as usize) + 1);
+        rebuilt_snaps.push(candidate.engine().fast_snapshot()?);
         while candidate.engine().tick() < end {
             let tick = candidate.engine().tick();
             let local_actions = pending.get(&tick).map(|p| &p.actions);
             let peers = self.build_predicted_peers(&next_remote_actions, local_actions);
             step_inputs(&mut candidate, NetworkInputs { tick, peers })?;
+            rebuilt_snaps.push(candidate.engine().fast_snapshot()?);
         }
         // Local reconciliation equality check between the predicted engine and the
         // authoritative replayed candidate in the same process: use the O(dirty)
@@ -672,6 +791,11 @@ impl PredictedClient {
         self.peer_last_actions = next_remote_actions;
         self.last_tick = frame.checkpoint.tick;
         self.last_checksum = frame.checkpoint.checksum.clone();
+        self.last_compact_hash_prefix = None;
+        self.snapshots.clear();
+        for snap in rebuilt_snaps {
+            self.snapshots.push(snap);
+        }
         self.epoch = frame.ownership_epoch;
         if corrected {
             self.corrections = self
@@ -688,6 +812,159 @@ impl PredictedClient {
             distance,
         ))
     }
+    /// Reconciles an authoritative MTU-safe binary [`CompactWorldState`] packet against
+    /// this client's local [`engine_core::FastSnapshotRing`], patching platform/rider/nearby
+    /// entity state and replaying pending local + predicted remote inputs to the current
+    /// predicted tick without JSON checkpoint deserialization.
+    ///
+    /// Returns an `Err` signaling that a full checkpoint resync is required if
+    /// `ownership_epoch` / `scene_revision` changed or `state.tick` is absent from the
+    /// local snapshot ring.
+    pub fn receive_compact_state(
+        &mut self,
+        sim: &mut Simulation,
+        bytes: &[u8],
+        layout: &CompactLayoutTable,
+    ) -> Result<PredictionReport, String> {
+        layout.validate()?;
+        if NetworkIdentity::of(sim) != self.identity {
+            return Err("Prediction simulation changed".into());
+        }
+        if layout.scene_revision != self.identity.source || layout.ownership_epoch != self.epoch {
+            return Err(
+                "Compact layout scene_revision or ownership_epoch mismatch; request full checkpoint resync"
+                    .into(),
+            );
+        }
+        let state = CompactWorldState::decode_binary(bytes)?;
+        if state.ownership_epoch != self.epoch {
+            return Err(
+                "Compact state ownership_epoch changed; request full checkpoint resync".into(),
+            );
+        }
+        let decoded_actions = state.decode_peer_last_actions(layout)?;
+        for actions in decoded_actions.values() {
+            registered_actions(sim, actions)?;
+        }
+        let next_remote_actions = filter_remote_actions(&self.peer, &decoded_actions);
+
+        if state.tick < self.last_tick {
+            return Ok(self.report(sim, true, 0, false, false, CorrectionDistance::ZERO));
+        }
+        if state.tick == self.last_tick
+            && self.last_compact_hash_prefix == Some(state.state_hash_prefix)
+        {
+            return Ok(self.report(sim, true, 0, false, false, CorrectionDistance::ZERO));
+        }
+
+        if self.snapshots.get(state.tick).is_none() {
+            return Err(format!(
+                "Compact state tick {} not in local FastSnapshot ring; request full checkpoint resync",
+                state.tick
+            ));
+        }
+
+        let before_tick = sim.engine().tick();
+        let before_hash = sim.engine().fast_state_hash()?;
+        let before_poses = capture_peer_poses(sim.engine().world(), &self.peer);
+        let guard = sim.engine().fast_snapshot()?;
+
+        // Restore the local predicted snapshot at `state.tick` in place.
+        if let Err(error) = self.snapshots.restore_tick(sim.engine_mut(), state.tick) {
+            let _ = sim.engine_mut().fast_restore(&guard);
+            return Err(error);
+        }
+
+        // Fast zero-work path: if the predicted world at `state.tick` already matches
+        // the server's 64-bit Merkle hash prefix and held remote actions are unchanged,
+        // skip patching and replay completely.
+        let restored_hash = match sim.engine().fast_state_hash() {
+            Ok(h) => h,
+            Err(error) => {
+                let _ = sim.engine_mut().fast_restore(&guard);
+                return Err(error);
+            }
+        };
+        if restored_hash[..8] == state.state_hash_prefix
+            && next_remote_actions == self.peer_last_actions
+        {
+            sim.engine_mut().fast_restore(&guard)?;
+            self.pending.retain(|tick, _| *tick >= state.tick);
+            self.recent_inputs.retain(|pkt| pkt.tick >= state.tick);
+            self.snapshots.retain_since(state.tick);
+            self.last_tick = state.tick;
+            self.last_compact_hash_prefix = Some(state.state_hash_prefix);
+            self.last_checksum.clear();
+            return Ok(self.report(sim, false, 0, false, false, CorrectionDistance::ZERO));
+        }
+
+        let mut pending = self.pending.clone();
+        pending.retain(|tick, _| *tick >= state.tick);
+        let end = pending
+            .last_key_value()
+            .map_or(state.tick, |(tick, _)| tick.saturating_add(1));
+        let replay_limit = self.max_future_ticks + 1;
+        if end.saturating_sub(state.tick) > replay_limit {
+            let _ = sim.engine_mut().fast_restore(&guard);
+            return Err("Compact snapshot replay exceeds bounded prediction window".into());
+        }
+
+        let replayed = end - state.tick;
+        let mut rebuilt_snaps = Vec::with_capacity((replayed as usize) + 1);
+        let replay_res: Result<(), String> = (|| {
+            let patched = sim
+                .engine()
+                .edited_candidate(|w| compact::apply_compact_state_to_world(w, &state, layout))?;
+            *sim.engine_mut() = patched;
+            rebuilt_snaps.push(sim.engine().fast_snapshot()?);
+            while sim.engine().tick() < end {
+                let tick = sim.engine().tick();
+                let local_actions = pending.get(&tick).map(|p| &p.actions);
+                let peers = self.build_predicted_peers(&next_remote_actions, local_actions);
+                step_inputs(sim, NetworkInputs { tick, peers })?;
+                rebuilt_snaps.push(sim.engine().fast_snapshot()?);
+            }
+            Ok(())
+        })();
+        if let Err(error) = replay_res {
+            let _ = sim.engine_mut().fast_restore(&guard);
+            return Err(error);
+        }
+
+        let after_hash = match sim.engine().fast_state_hash() {
+            Ok(h) => h,
+            Err(error) => {
+                let _ = sim.engine_mut().fast_restore(&guard);
+                return Err(error);
+            }
+        };
+        let corrected = sim.engine().tick() != before_tick || after_hash != before_hash;
+        let distance = if corrected {
+            measure_peer_correction_from_poses(&before_poses, sim.engine().world(), &self.peer)
+        } else {
+            CorrectionDistance::ZERO
+        };
+
+        self.snapshots.truncate_after(state.tick);
+        for snap in rebuilt_snaps {
+            self.snapshots.push(snap);
+        }
+        self.snapshots.retain_since(state.tick);
+        self.pending = pending;
+        self.recent_inputs.retain(|pkt| pkt.tick >= state.tick);
+        self.peer_last_actions = next_remote_actions;
+        self.last_tick = state.tick;
+        self.last_compact_hash_prefix = Some(state.state_hash_prefix);
+        self.last_checksum.clear();
+        if corrected {
+            self.corrections = self
+                .corrections
+                .saturating_add(1)
+                .min(engine_core::MAX_TICK);
+        }
+        Ok(self.report(sim, false, replayed, corrected, false, distance))
+    }
+
     fn report(
         &self,
         sim: &Simulation,

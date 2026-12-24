@@ -1747,3 +1747,250 @@ fn tilting_platform_riders_match_sequential_order_exactly() {
         );
     }
 }
+
+#[test]
+fn fast_restore_and_sync_patched_physics_preserves_tilting_ride_and_determinism() {
+    const DECK: &str = "55300000-0000-4000-8000-000000000001";
+    const RIDER: &str = "55300000-0000-4000-8000-000000000002";
+    const PROP: &str = "55300000-0000-4000-8000-000000000003";
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "55300000-0000-4000-8000-0000000000ff".into(),
+        label: "FastSnapshot compact patch physics consistency".into(),
+        entities: BTreeMap::from([
+            (
+                DECK.into(),
+                EntityDef {
+                    label: "TiltingDeck".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [0., -0.25, 0.],
+                                scale: [16., 0.5, 16.],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY.into(),
+                            json!(RigidBody {
+                                kind: "kinematic".into(),
+                                ..Default::default()
+                            }),
+                        ),
+                        (COLLIDER.into(), json!({"shape": "box", "sensor": false})),
+                        (
+                            CHARACTER_PLATFORM.into(),
+                            json!({"rotating": true, "tilting": true}),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                RIDER.into(),
+                EntityDef {
+                    label: "Rider".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [1.5, 0.92, -0.5],
+                                scale: [0.8, 1.8, 0.8],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY.into(),
+                            json!(RigidBody {
+                                kind: "kinematic".into(),
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            COLLIDER.into(),
+                            json!({"shape": "capsule", "sensor": false}),
+                        ),
+                        (
+                            CHARACTER_CONTROLLER.into(),
+                            json!(CharacterController::default()),
+                        ),
+                        (CHARACTER_MOTOR.into(), json!(CharacterMotor::default())),
+                        (CHARACTER_RIDE.into(), json!(CharacterRide::default())),
+                    ]),
+                },
+            ),
+            (
+                PROP.into(),
+                EntityDef {
+                    label: "DynamicCrate".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [-2.0, 2.5, 1.0],
+                                scale: [0.8, 0.8, 0.8],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY.into(),
+                            json!(RigidBody {
+                                kind: "dynamic".into(),
+                                mass: 2.0,
+                                ..Default::default()
+                            }),
+                        ),
+                        (COLLIDER.into(), json!({"shape": "box", "sensor": false})),
+                    ]),
+                },
+            ),
+        ]),
+    };
+
+    fn drive_deck_full(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+        drive_deck_scaled(world, context, 1.0)
+    }
+
+    fn drive_deck_predicted(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+        drive_deck_scaled(world, context, 0.75)
+    }
+
+    fn drive_deck_scaled(
+        world: &mut EngineWorld,
+        context: &TickContext,
+        pitch_scale: f32,
+    ) -> Result<(), String> {
+        use engine_core::kinematic_commands::*;
+        let done: Vec<_> = world
+            .resource::<KinematicCommands<3>>()
+            .unwrap()
+            .records
+            .iter()
+            .filter(|record| record.outcome.is_some())
+            .map(|record| record.id)
+            .collect();
+        for id in done {
+            acknowledge_kinematic_command::<3>(world, id)?;
+        }
+        if context.tick < 8 {
+            return Ok(());
+        }
+        let sign = if (context.tick / 25).is_multiple_of(2) {
+            1.
+        } else {
+            -1.
+        };
+        let deck = world.entity_lifetime(DECK).unwrap();
+        queue_platform_move(
+            world,
+            &deck,
+            engine_core::rotation_move::RotationMove {
+                displacement: [0.05 * pitch_scale, 0.0, 0.02 * pitch_scale],
+                pivot: [0.; 3],
+                axis: [0.0, 0.6 * sign, 0.8 * sign],
+                angle: 0.004 * pitch_scale,
+                max_pair_tests: 1024,
+                max_samples: 1024,
+            },
+        )
+        .map(|_| ())
+    }
+
+    let build_engine = |driver: fn(&mut EngineWorld, &TickContext) -> Result<(), String>| {
+        let mut b = EngineBuilder::new();
+        b.add_plugin(PhysicsPlugin).unwrap();
+        b.add_system(
+            engine_core::SystemDescriptor::new("test.patch_tilt").before("physics.step"),
+            driver,
+        )
+        .unwrap();
+        b.build(scene.clone(), 42).unwrap()
+    };
+
+    let mut auth = build_engine(drive_deck_full);
+    let mut pred_a = build_engine(drive_deck_predicted);
+    let mut pred_b = build_engine(drive_deck_predicted);
+
+    for _ in 0..20 {
+        auth.step(InputState::default()).unwrap();
+        pred_a.step(InputState::default()).unwrap();
+        pred_b.step(InputState::default()).unwrap();
+    }
+
+    // Capture snapshots at tick 20, then advance predictions further before rewinding.
+    let snap_a = pred_a.fast_snapshot().unwrap();
+    let snap_b = pred_b.fast_snapshot().unwrap();
+    let auth_deck = auth.world().get::<Transform>(DECK).unwrap().clone();
+    let auth_rider_t = auth.world().get::<Transform>(RIDER).unwrap().clone();
+    let auth_rider_ride = auth.world().get::<CharacterRide>(RIDER).unwrap().clone();
+    let auth_rider_motor = auth.world().get::<CharacterMotor>(RIDER).unwrap().clone();
+    let auth_prop_t = auth.world().get::<Transform>(PROP).unwrap().clone();
+    let auth_prop_vel = auth.world().get::<RigidBody>(PROP).unwrap().velocity;
+    let auth_prop_angvel = body_angular_velocity(auth.world(), PROP).unwrap();
+    assert!(
+        auth_rider_ride.attachment.is_some(),
+        "rider must be attached to the tilting deck at snapshot tick"
+    );
+
+    for _ in 0..8 {
+        pred_a.step(InputState::default()).unwrap();
+        pred_b.step(InputState::default()).unwrap();
+    }
+
+    let apply_patch = |engine: &mut engine_core::Engine, snap: &engine_core::FastSnapshot| {
+        engine.fast_restore(snap).unwrap();
+        let patched = engine
+            .edited_candidate(|w| {
+                *w.get_mut::<Transform>(DECK).unwrap() = auth_deck.clone();
+                *w.get_mut::<Transform>(RIDER).unwrap() = auth_rider_t.clone();
+                *w.get_mut::<CharacterRide>(RIDER).unwrap() = auth_rider_ride.clone();
+                let motor = w.get_mut::<CharacterMotor>(RIDER).unwrap();
+                motor.grounded = auth_rider_motor.grounded;
+                motor.vertical_velocity = auth_rider_motor.vertical_velocity;
+                motor.support = auth_rider_motor.support.clone();
+                motor.ground_normal = auth_rider_motor.ground_normal;
+                *w.get_mut::<Transform>(PROP).unwrap() = auth_prop_t.clone();
+                w.get_mut::<RigidBody>(PROP).unwrap().velocity = auth_prop_vel;
+                sync_patched_physics(w, &[(PROP, auth_prop_angvel)])
+            })
+            .unwrap();
+        *engine = patched;
+        // Checkpoint serialization/validation must succeed immediately after patching.
+        let _ = engine.checkpoint().unwrap();
+    };
+
+    apply_patch(&mut pred_a, &snap_a);
+    apply_patch(&mut pred_b, &snap_b);
+    assert_eq!(pred_a.state_hash().unwrap(), pred_b.state_hash().unwrap());
+
+    // Step 30 more ticks on the rotating/pitching deck: zero NaN, zero rider fall-through,
+    // and bit-exact determinism across independent runs.
+    for _ in 0..30 {
+        pred_a.step(InputState::default()).unwrap();
+        pred_b.step(InputState::default()).unwrap();
+        let rt = pred_a.world().get::<Transform>(RIDER).unwrap();
+        let dt = pred_a.world().get::<Transform>(DECK).unwrap();
+        assert!(rt.translation.iter().all(|v| v.is_finite()));
+        assert!(rt.rotation.iter().all(|v| v.is_finite()));
+        assert!(
+            rt.translation[1] > dt.translation[1],
+            "rider must not fall through tilting deck (rider_y={}, deck_y={})",
+            rt.translation[1],
+            dt.translation[1]
+        );
+        assert!(
+            pred_a
+                .world()
+                .get::<CharacterRide>(RIDER)
+                .unwrap()
+                .attachment
+                .is_some(),
+            "rider must remain attached to tilting deck after compact patch"
+        );
+        assert_eq!(pred_a.state_hash().unwrap(), pred_b.state_hash().unwrap());
+    }
+}
