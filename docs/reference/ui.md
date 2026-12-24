@@ -502,9 +502,27 @@ as its opaque or tinted plate without adding a second entity. Because
 HP or XP bar with both a nine-slice image and a progress component on the same
 element displays its fill cleanly on top of the frame plate.
 
+> **Upgrade note (intra-element paint order):** `engine.ui_progress@1` fills
+> paint **above** `engine.ui_image@1` and **below** style borders and
+> `engine.ui_style@1` `face_image`. Projects that previously placed a bar's
+> outer border frame in `engine.ui_image@1` on the same element as
+> `engine.ui_progress@1` will see the progress fill cover that frame unless they
+> either:
+>
+> - set `fill_inset: [top, right, bottom, left]` on `engine.ui_progress@1` to
+>   keep the fill inside the frame's border pixels, or
+> - move the frame nine-slice to `engine.ui_style@1`'s `face_image`, which
+>   paints over the progress fill and beneath text.
+
 `value`, `min` and `max` are finite numbers bounded to ±1e12, with `max > min`.
 The shared solver clamps the displayed fraction to 0..1; it does not change the
 underlying value. `direction` is `right` (default), `left`, `up` or `down`.
+
+An optional `fill_inset: [top, right, bottom, left]` (default `[0, 0, 0, 0]`,
+finite values in `0..=32768` logical pixels; omitted from serialization when all
+zero) shrinks the progress fill region inward before applying `fraction` and
+`direction`. If an element's width or height is smaller than the matching inset
+sum, the resolved fill extent clamps cleanly to `0`.
 
 An optional `binding: {"resource":"game.stats@1","pointer":"/health"}`
 reads a numeric resource scalar during live layout observation. The resource

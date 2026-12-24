@@ -56,9 +56,11 @@ measured content. These are shared layout operations, not CSS-only adjustments.
 The runtime produces at most nine local rectangles, and both adapters apply
 ancestor clipping. Intra-element draw order is consistent across desktop and
 browser adapters: `background` → `engine.ui_image@1` → `engine.ui_progress@1`
-fill → border → text. Setting `background` on the element therefore acts as an
+fill → style border & `engine.ui_style@1` `face_image` → text. Setting `background` on the element therefore acts as an
 opaque or tinted interior plate behind a transparent-center nine-slice frame,
-while progress fills paint cleanly over a nine-slice bar plate and beneath text.
+while progress fills paint over `engine.ui_image@1` and beneath `face_image` and text
+(use `engine.ui_progress@1` `fill_inset` to keep an `engine.ui_image@1` border
+visible around the fill, or place the bar frame in `face_image`).
 Typed form widgets use a separate image element
 behind them; an image attached directly to a form widget is rejected. Virtual collections instead support bounded per-item images through [cell presentation](ui-collections.md#reusable-cell-presentation). Source rectangles must be inside
 the image and retain a nonempty center. Dimensions are 1–4096 with at most 4,194,304 pixels per texture, at most 128

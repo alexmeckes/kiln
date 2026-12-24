@@ -463,7 +463,9 @@ pub(super) fn execute_cases_observed_with_workers(
                 let handle = std::thread::Builder::new()
                     .name("feedback-batch-case".into())
                     .spawn_scoped(scope, move || -> Result<Vec<CaseOutcome>, CliError> {
-                        if let Some(factory) = app_factory {
+                        if let Some(factory) = app_factory
+                            && !engine_runtime::has_application()
+                        {
                             engine_runtime::install_application(factory).map_err(|error| {
                                 CliError::new("application_install", error, json!({}))
                             })?;

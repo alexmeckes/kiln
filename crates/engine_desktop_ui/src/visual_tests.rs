@@ -526,3 +526,77 @@ fn ui_image_overlays_paint_in_order_over_base_and_under_progress_and_text() {
     // (95, 15) is outside progress and overlays: base blue frame paints over background.
     assert_eq!(pixel(95, 15), [20, 20, 200, 255]);
 }
+
+#[test]
+fn ui_progress_fill_inset_preserves_underlying_nine_slice_frame() {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let texture = "f".repeat(64);
+    let scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "d4000000-0000-4000-8000-000000000002",
+        "label": "Progress fill_inset fixture (#220)",
+        "entities": {
+            ID: {
+                "label": "FramedBar",
+                "parent": null,
+                "components": {
+                    UI: {
+                        "text": "",
+                        "rect": [10, 10, 100, 30],
+                        "background": [0, 0, 1, 1]
+                    },
+                    UI_IMAGE: {
+                        "texture": texture,
+                        "size": [6, 6],
+                        "source": [0, 0, 6, 6],
+                        "insets": [2, 2, 2, 2],
+                        "tint": [1, 1, 1, 1]
+                    },
+                    "engine.ui_progress@1": {
+                        "value": 0.5,
+                        "color": [1, 0, 0, 1],
+                        "fill_inset": [2, 2, 2, 2]
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    // 6x6 nine-slice with a 2px opaque green border and transparent 2x2 center.
+    let mut rgba = vec![0u8; 6 * 6 * 4];
+    for y in 0..6 {
+        for x in 0..6 {
+            let i = (y * 6 + x) * 4;
+            if x < 2 || y < 2 || x >= 4 || y >= 4 {
+                rgba[i..i + 4].copy_from_slice(&[0, 200, 0, 255]);
+            }
+        }
+    }
+    let images = BTreeMap::from([(
+        texture,
+        std::sync::Arc::new(NativeUiImage {
+            width: 6,
+            height: 6,
+            rgba,
+        }),
+    )]);
+    let mut ui = NativeUi::new();
+    let frame = ui
+        .render_with_images(engine.world(), 160, 60, &images)
+        .unwrap();
+    let pixel = |x: usize, y: usize| &frame.rgba[(y * 160 + x) * 4..(y * 160 + x) * 4 + 4];
+    // Element rect is [10..110, 10..40]; with fill_inset=[2,2,2,2], inner rect is [12..108, 12..38]
+    // (width 96, height 26) so 50% fill covers [12..60, 12..38].
+    // Top, bottom, and left edges on the filled half stay green because fill_inset leaves the frame uncovered.
+    assert_eq!(pixel(20, 10), [0, 200, 0, 255]);
+    assert_eq!(pixel(20, 39), [0, 200, 0, 255]);
+    assert_eq!(pixel(10, 25), [0, 200, 0, 255]);
+    // Inside the filled half: red progress fill.
+    assert_eq!(pixel(30, 25), [255, 0, 0, 255]);
+    // Inside the unfilled half: blue background plate behind transparent nine-slice center.
+    assert_eq!(pixel(80, 25), [0, 0, 255, 255]);
+    // Right frame border remains green.
+    assert_eq!(pixel(109, 25), [0, 200, 0, 255]);
+}

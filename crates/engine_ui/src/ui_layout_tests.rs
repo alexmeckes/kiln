@@ -751,6 +751,7 @@ mod cached_layout_and_typed_binding_tests {
                                 resource: HUD_RES.into(),
                                 pointer: "/health".into(),
                             }),
+                            ..Default::default()
                         })
                         .unwrap(),
                     ),
