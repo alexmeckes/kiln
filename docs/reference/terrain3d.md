@@ -21,8 +21,8 @@ be used without physics. A physical terrain uses the same component plus a fixed
 `samples` is `[columns, rows]`, each within 3..129 with a power-of-two cell count.
 Heights are row-major; columns advance+X and rows+Z. `size` is the local XZ extent,
 within 0.1..1000. The grid is centered at the transform origin; heights are local Y
-metres in [-1000,1000]. Complete scenes admit 16 terrain owners and 65536 samples,
-including inactive terrain. Existing transform hierarchy validation applies;
+metres in [-1000,1000]. Complete scenes admit 16 terrain owners, each at full
+resolution (266256 samples in all), including inactive terrain. Existing transform hierarchy validation applies;
 physical world dimensions cannot exceed 100000. A physical terrain is fixed and
 nonsensor. Meshes, shapes, sprites, tilemaps, skins, morphs and `engine.lod@1`
 cannot share its geometry owner. Attach other geometry to separate entities.

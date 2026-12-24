@@ -17,7 +17,7 @@ impl SceneRenderer {
         const _: () =
             assert!(engine_core::procedural_geometry::MAX_PROCEDURAL_SCENE_INDICES == 786_432);
         const _: () = assert!(engine_model::MAX_TERRAINS == 16);
-        const _: () = assert!(engine_model::MAX_TERRAIN_SAMPLES == 65_536);
+        const _: () = assert!(engine_model::MAX_TERRAIN_SAMPLES == 266_256);
         const _: () = assert!(lighting::MAX_LIGHTS == 16);
         const _: () = assert!(engine_features::MAX_WORLD_PARTICLES == 8192);
         const _: () = assert!(trails::MAX_EMITTERS == 32);
@@ -47,7 +47,7 @@ impl SceneRenderer {
             "effects_expansion":{"decal_input_triangles":0,"receiver_lookup_entity_visits":0,"decal_output_triangles":0,"mesh_particle_triangles":0,"soft_depth":"opaque prepass, view-space metres","decals":"explicit receiver clipping, read-only"},
             "gpu_particles":{"supported":false,"compute":true,"max_emitters":32,"max_particles":65536,"instance_stride":48,"max_output_bytes":3145728,"draws":null,"soft_distance_max":100,"transparency":"legacy owner/slot alpha or shared weighted accumulation; additive after resolve","weighted_triangle_limit":4096,"fallback":"none; WebGL2 explicitly unsupported"},
             "procedural_geometry":{"max_meshes":128,"max_vertices_per_mesh":65536,"max_indices_per_mesh":196608,"max_scene_vertices":262144,"max_scene_indices":786432,"cached_content_count":0,"cached_vertices":0,"cached_indices":0,"cached_gpu_buffer_bytes":0,"bounds":"current component vertices; composed world matrices","picking":"current indexed triangles before or after GPU drawing","cache":"transient content-addressed geometry shared across color and shadow passes"},
-            "terrain":{"max_owners":16,"max_samples":65536,"cache_sources":0,"draws":null,"materials":"four weighted PBR layers with optional local XZ/triplanar color textures","lod":"edge-preserving distance tiers and opt-in continuous geometric transitions; holes retain full detail"},
+            "terrain":{"max_owners":16,"max_samples":266256,"cache_sources":0,"draws":null,"materials":"four weighted PBR layers with optional local XZ/triplanar color textures","lod":"edge-preserving distance tiers and opt-in continuous geometric transitions; holes retain full detail"},
             "mesh_lod":{"draws":null,"transition":"complementary 4x4 screen dithering","picking":"dominant resident representation","streaming":"immutable static GLBs; base mesh remains resident"},
             "mesh_batches":{"instances":0,"draw_batches":0,"lod_culled_entities":0,"sharing":"opaque/masked geometry + material + skin palette; transforms and colors instanced","transparent":"stable depth-sorted primitive draws","picking":"stable entity UUID, same selected LOD"},
             "materials":{"shading":["pbr","unlit","toon"],"unlit":"linear base-color factors and decoded color textures plus emission, followed by fog and shared post; ignores 3D lighting","maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb","occlusion_linear_r"],"uv_sets":[0,1],"uv_transforms":"per-map offset + rotation * (UV * scale)","alpha":["opaque","mask","blend"],"transparent_order":"sorted center depth by default; opt-in weighted OIT with additive effects after resolve","normal_basis":"authored tangent or world/UV derivatives","active_bindings":0,"max_bindings":2048,"active_punctual_lights":0,"max_punctual_lights":16},

@@ -643,6 +643,7 @@ pub struct SceneRenderer {
     gpu_particles_population: String,
     terrain_active: BTreeSet<String>,
     terrain_receipts: Vec<TerrainReceipt>,
+    terrain_hashes: terrain::SourceHashes,
     morph_pool: Vec<(usize, wgpu::Buffer, UploadCache<Vertex>)>,
     morph_uploads: usize,
     morph_vertices: usize,

@@ -1162,6 +1162,7 @@ impl SceneRenderer {
             gpu_particles_population: String::new(),
             terrain_active: BTreeSet::new(),
             terrain_receipts: Vec::new(),
+            terrain_hashes: Default::default(),
             morph_pool: Vec::new(),
             morph_uploads: 0,
             morph_vertices: 0,

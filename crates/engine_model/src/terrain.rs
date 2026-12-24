@@ -12,7 +12,10 @@ use sha2::{Digest, Sha256};
 
 pub const TERRAIN: &str = "engine.terrain@1";
 pub const MAX_TERRAINS: usize = 16;
-pub const MAX_TERRAIN_SAMPLES: usize = 65_536;
+/// Samples along one axis of one terrain.
+pub const MAX_TERRAIN_AXIS: usize = 129;
+/// Every admitted owner may use its full resolution.
+pub const MAX_TERRAIN_SAMPLES: usize = MAX_TERRAINS * MAX_TERRAIN_AXIS * MAX_TERRAIN_AXIS;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -71,7 +74,7 @@ impl TerrainDefinition {
         if self
             .samples
             .iter()
-            .any(|n| !(3..=129).contains(n) || !(n - 1).is_power_of_two())
+            .any(|n| !(3..=MAX_TERRAIN_AXIS as u32).contains(n) || !(n - 1).is_power_of_two())
             || self.size.iter().any(|v| !range(*v, 0.1, 1000.))
             || self.heights.len() != self.samples[0] as usize * self.samples[1] as usize
             || self.heights.iter().any(|v| !range(*v, -1000., 1000.))
@@ -263,7 +266,7 @@ impl TerrainDefinition {
     }
 }
 pub(crate) fn register(registry: &mut ComponentRegistry) {
-    registry.register::<TerrainDefinition>(TERRAIN,json!({"requires":[TRANSFORM],"description":"Bounded centered XZ heightfield; rows advance+Z. Shared render/fixed collision source. Up to 4 PBR vertex blends and 3 edge-preserving distance tiers.","fields":{"samples":{"type":"uint2","min":3,"max":129,"cell_count":"power_of_two"},"size":{"type":"float2","minimum":0.1,"maximum":1000},"heights":{"type":"array","items":"number","minimum":-1000,"maximum":1000,"length":"samples.x*samples.y"},"layers":{"type":"array","min_length":1,"max_length":4,"items":{"color":"linear_rgb","roughness":"0.04..1","metallic":"0..1","texture":{"optional":true,"asset":"SHA256 texture","meters_per_repeat":"0.001..10000","projection":"xz|triplanar"}}},"weights":{"type":"array","items":"normalized_float4","default":[]},"holes":{"type":"array","items":"boolean","length":"empty or (samples.x-1)*(samples.y-1)","default":[]},"lod_transition":{"type":"number","minimum":0,"maximum":0.5,"default":0},"lod_distances":{"type":"array","items":"increasing_positive_world_distance","max_length":2,"default":[]}},"scene_budget":{"terrains":MAX_TERRAINS,"samples":MAX_TERRAIN_SAMPLES}}),TerrainDefinition::validate).expect("terrain contract");
+    registry.register::<TerrainDefinition>(TERRAIN,json!({"requires":[TRANSFORM],"description":"Bounded centered XZ heightfield; rows advance+Z. Shared render/fixed collision source. Up to 4 PBR vertex blends and 3 edge-preserving distance tiers.","fields":{"samples":{"type":"uint2","min":3,"max":MAX_TERRAIN_AXIS,"cell_count":"power_of_two"},"size":{"type":"float2","minimum":0.1,"maximum":1000},"heights":{"type":"array","items":"number","minimum":-1000,"maximum":1000,"length":"samples.x*samples.y"},"layers":{"type":"array","min_length":1,"max_length":4,"items":{"color":"linear_rgb","roughness":"0.04..1","metallic":"0..1","texture":{"optional":true,"asset":"SHA256 texture","meters_per_repeat":"0.001..10000","projection":"xz|triplanar"}}},"weights":{"type":"array","items":"normalized_float4","default":[]},"holes":{"type":"array","items":"boolean","length":"empty or (samples.x-1)*(samples.y-1)","default":[]},"lod_transition":{"type":"number","minimum":0,"maximum":0.5,"default":0},"lod_distances":{"type":"array","items":"increasing_positive_world_distance","max_length":2,"default":[]}},"scene_budget":{"terrains":MAX_TERRAINS,"samples":MAX_TERRAIN_SAMPLES}}),TerrainDefinition::validate).expect("terrain contract");
     registry
         .register_component_asset_references(
             TERRAIN,
@@ -331,7 +334,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
                 errors.push(Diagnostic::new(
                     "terrain_capacity",
                     "/entities",
-                    "Terrain exceeds 16 owners or 65536 samples",
+                    format!("Terrain exceeds {MAX_TERRAINS} owners or {MAX_TERRAIN_SAMPLES} samples"),
                 ));
             }
             errors
