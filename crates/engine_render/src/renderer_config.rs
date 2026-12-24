@@ -497,7 +497,7 @@ impl SceneRenderer {
         debug::extract(entities).map_err(error)?;
         lighting2d::extract_if_active(entities).map_err(error)?;
         sprites::validate(entities).map_err(error)?;
-        terrain::sources(entities).map_err(error)?;
+        terrain::sources(entities, &mut self.terrain_hashes).map_err(error)?;
         self.validate_environment(entities)?;
         let config = self.selected_render_config(entities)?;
         let accumulation = self.allocation_key(&config).map_err(error)?.accumulation;

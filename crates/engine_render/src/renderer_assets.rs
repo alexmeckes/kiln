@@ -1790,7 +1790,7 @@ impl SceneRenderer {
         &mut self,
         entities: &[RenderEntity],
     ) -> Result<BTreeSet<String>, RenderError> {
-        let sources = terrain::sources(entities).map_err(error)?;
+        let sources = terrain::sources(entities, &mut self.terrain_hashes).map_err(error)?;
         // Prepare every CPU candidate before touching GPU/cache state. Preserve the
         // last admitted scene plus at most one bounded speculative candidate.
         let mut pending = Vec::new();
@@ -1850,10 +1850,10 @@ impl SceneRenderer {
             .raster_observer_camera()
             .eye()
             .distance(entity_matrix(entity).transform_point3(Vec3::ZERO));
-        let hash = source.source_hash()?;
         let id = self
-            .terrain_meshes
-            .get_id(&hash)
+            .terrain_hashes
+            .get(source)
+            .and_then(|hash| self.terrain_meshes.get_id(hash))
             .ok_or("Terrain mesh is not prepared")?;
         Ok(Geometry::Terrain(id, source.tier(distance)))
     }

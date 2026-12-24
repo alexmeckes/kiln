@@ -408,7 +408,6 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
             if rebuild
                 || existing.is_none_or(|link| link.validated_shape.0.is_none())
                 || mesh.is_some()
-                || terrain.is_some()
                 || convex.is_some()
                 || compound.is_some()
             {
