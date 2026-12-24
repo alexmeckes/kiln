@@ -7,9 +7,7 @@ use engine_core::{Engine, RenderEntity, Skin, SpriteBatches2d, SpriteSkin2d, Tra
 use engine_features::{FollowCamera, FollowCameraView, Joint, follow_camera_view};
 use glam::{Mat4, Quat, Vec3};
 use serde::Serialize;
-#[cfg(test)]
-use std::collections::BTreeSet;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 pub type PresentationMatrices = BTreeMap<String, Mat4>;
@@ -123,6 +121,21 @@ impl FromIterator<(String, LocalPose)> for SortedPoses {
     }
 }
 
+/// Platforms within this distance (meters, beyond the platform's own bounding radius)
+/// of any locally owned entity share the local predicted presentation timeline so
+/// riders and nearby platforms draw at one synchronized moment.
+const NEARBY_PLATFORM_RADIUS_M: f32 = 64.0;
+
+#[derive(Clone, Debug, PartialEq)]
+struct RideBinding {
+    platform: String,
+    /// Capsule center-to-foot offset in world meters (`[0, 0, 0]` for non-capsule riders).
+    foot_offset: [f32; 3],
+    /// Upright world-Y physics characters pivot about their foot and inherit only the
+    /// platform's world-Y heading twist so pitching/rolling decks never tilt the capsule.
+    upright: bool,
+}
+
 #[derive(Clone, Default)]
 struct PoseFrame {
     tick: u64,
@@ -135,6 +148,8 @@ struct PoseFrame {
     sprite_skins: BTreeMap<String, SpriteSkin2d>,
     sprite_batches: Option<Arc<SpriteBatches2d>>,
     owners: BTreeMap<String, String>,
+    rides: BTreeMap<String, RideBinding>,
+    platforms: BTreeSet<String>,
     camera_id: Option<String>,
     camera_override: bool,
     camera_protected: bool,
@@ -238,6 +253,79 @@ impl PoseFrame {
         if world.has_component_type::<NetworkOwner>() {
             for (id, owner) in world.iter::<NetworkOwner>() {
                 self.owners.insert(id.to_owned(), owner.peer.clone());
+            }
+        }
+
+        if !self.rides.is_empty() {
+            self.rides.clear();
+        }
+        if !self.platforms.is_empty() {
+            self.platforms.clear();
+        }
+        #[cfg(feature = "physics3d")]
+        {
+            if world.has_component_type::<engine_physics::CharacterPlatform>() {
+                for (id, _) in world.iter::<engine_physics::CharacterPlatform>() {
+                    self.platforms.insert(id.to_owned());
+                }
+            }
+            if world.has_component_type::<engine_physics::CharacterRide>() {
+                for (id, ride) in world.iter::<engine_physics::CharacterRide>() {
+                    let Some(att) = &ride.attachment else {
+                        continue;
+                    };
+                    let pid = att.platform.entity_id.as_str();
+                    if pid == id || world.parent(id) == Some(pid) {
+                        continue;
+                    }
+                    if world.entity_lifetime(pid).as_ref() != Some(&att.platform) {
+                        continue;
+                    }
+                    let scale = if world.parent(id).is_some() {
+                        world.world_transform(id).ok().map_or([1.0; 3], |t| t.scale)
+                    } else {
+                        self.poses
+                            .get(id)
+                            .map_or([1.0; 3], |pose| pose.transform.scale)
+                    };
+                    self.platforms.insert(pid.to_owned());
+                    self.rides.insert(
+                        id.to_owned(),
+                        RideBinding {
+                            platform: pid.to_owned(),
+                            foot_offset: engine_physics::character_foot_offset(scale),
+                            upright: true,
+                        },
+                    );
+                }
+            }
+            if world.has_component_type::<engine_physics::CharacterMotor>() {
+                for (id, motor) in world.iter::<engine_physics::CharacterMotor>() {
+                    if self.rides.contains_key(id) || !motor.grounded {
+                        continue;
+                    }
+                    let Some(pid) = motor.support.as_deref() else {
+                        continue;
+                    };
+                    if pid == id || world.parent(id) == Some(pid) || !self.platforms.contains(pid) {
+                        continue;
+                    }
+                    let scale = if world.parent(id).is_some() {
+                        world.world_transform(id).ok().map_or([1.0; 3], |t| t.scale)
+                    } else {
+                        self.poses
+                            .get(id)
+                            .map_or([1.0; 3], |pose| pose.transform.scale)
+                    };
+                    self.rides.insert(
+                        id.to_owned(),
+                        RideBinding {
+                            platform: pid.to_owned(),
+                            foot_offset: engine_physics::character_foot_offset(scale),
+                            upright: true,
+                        },
+                    );
+                }
             }
         }
 
@@ -474,16 +562,127 @@ impl PoseFrame {
         }
         (blocked, any_blocked)
     }
-    fn remote_owned(&self, id: &str, local_peer: &str) -> bool {
+    fn world_rigid_pose(&self, id: &str) -> Option<(Vec3, Quat)> {
+        let pose = self.poses.get(id)?;
+        if pose.parent.is_none() {
+            let t = Vec3::from_array(pose.transform.translation);
+            if !t.is_finite() {
+                return None;
+            }
+            return Some((t, safe_quat(pose.transform.rotation)));
+        }
+        let mut chain = Vec::new();
         let mut cursor = Some(id);
         for _ in 0..=self.poses.len() {
-            let Some(id) = cursor else {
+            let Some(curr) = cursor else {
+                break;
+            };
+            let entry = self.poses.get(curr)?;
+            chain.push(&entry.transform);
+            cursor = entry.parent.as_deref();
+        }
+        if cursor.is_some() {
+            return None;
+        }
+        let mut mat = Mat4::IDENTITY;
+        for transform in chain.into_iter().rev() {
+            mat *= transform_matrix(transform);
+        }
+        rigid_pose_from_matrix(mat)
+    }
+
+    /// Collect platforms (and their scene ancestors) that must draw at the local
+    /// predicted presentation time so local riders and nearby platforms share one
+    /// synchronized moment instead of lagging behind the local player.
+    fn shared_predicted_platforms(&self, local_peer: &str) -> BTreeSet<String> {
+        let mut predicted = BTreeSet::new();
+        let mut local_positions: Vec<Vec3> = Vec::new();
+        let insert_ancestors = |frame: &PoseFrame, start: &str, out: &mut BTreeSet<String>| {
+            let mut cursor = Some(start);
+            for _ in 0..=frame.poses.len() {
+                let Some(curr) = cursor else {
+                    break;
+                };
+                if !out.insert(curr.to_owned()) {
+                    break;
+                }
+                cursor = frame.poses.get(curr).and_then(|p| p.parent.as_deref());
+            }
+        };
+
+        for (id, peer) in &self.owners {
+            if peer != local_peer {
+                continue;
+            }
+            if let Some((pos, _)) = self.world_rigid_pose(id) {
+                local_positions.push(pos);
+            }
+            if let Some(parent) = self.poses.get(id).and_then(|p| p.parent.as_deref()) {
+                insert_ancestors(self, parent, &mut predicted);
+            }
+            if let Some(ride) = self.rides.get(id) {
+                insert_ancestors(self, &ride.platform, &mut predicted);
+            }
+        }
+
+        if local_positions.is_empty() {
+            return predicted;
+        }
+
+        let candidate_platforms = self
+            .platforms
+            .iter()
+            .map(String::as_str)
+            .chain(self.rides.values().map(|r| r.platform.as_str()));
+        for pid in candidate_platforms {
+            if predicted.contains(pid) {
+                continue;
+            }
+            let Some((p_pos, _)) = self.world_rigid_pose(pid) else {
+                continue;
+            };
+            let p_radius = self
+                .poses
+                .get(pid)
+                .map(|p| {
+                    let s = Vec3::from_array(p.transform.scale);
+                    if s.is_finite() { 0.5 * s.length() } else { 0.0 }
+                })
+                .unwrap_or(0.0);
+            let max_dist = NEARBY_PLATFORM_RADIUS_M + p_radius;
+            let max_dist_sq = max_dist * max_dist;
+            if local_positions
+                .iter()
+                .any(|&l_pos| l_pos.distance_squared(p_pos) <= max_dist_sq)
+            {
+                insert_ancestors(self, pid, &mut predicted);
+            }
+        }
+
+        predicted
+    }
+
+    fn remote_delayed(
+        &self,
+        id: &str,
+        local_peer: &str,
+        shared_predicted: &BTreeSet<String>,
+    ) -> bool {
+        if shared_predicted.contains(id) {
+            return false;
+        }
+        let mut cursor = Some(id);
+        for _ in 0..=self.poses.len() {
+            let Some(curr) = cursor else {
                 return false;
             };
-            if let Some(peer) = self.owners.get(id) {
+            if let Some(peer) = self.owners.get(curr) {
+                if shared_predicted.contains(curr) {
+                    return false;
+                }
                 return peer != local_peer;
             }
-            cursor = self.poses.get(id).and_then(|pose| pose.parent.as_deref());
+            cursor = self.poses.get(curr).and_then(|pose| pose.parent.as_deref());
         }
         false
     }
@@ -685,6 +884,7 @@ impl PresentationHistory {
                     pose.transform = local_transform(&a.transform, &b.transform, alpha);
                 }
             }
+            apply_local_platform_rides(previous, current, &mut sampled, &mask, alpha);
         }
         if let Some(network) = &self.network {
             network.sample(&mut sampled);
@@ -699,6 +899,7 @@ impl PresentationHistory {
         checked_alpha(alpha)?;
         if self.network.is_none()
             && let Some((previous, current)) = self.pair(engine, alpha)
+            && (previous.rides.is_empty() || current.rides.is_empty())
         {
             let mask = previous.sampling_mask_vec(current);
             let matrices = compose_matrices_vec(previous, current, Some(&mask), alpha)?;
@@ -752,6 +953,7 @@ impl PresentationHistory {
         // unless `include_matrices` is explicitly requested.
         if self.network.is_none()
             && let Some((previous, current)) = self.pair(engine, alpha)
+            && (previous.rides.is_empty() || current.rides.is_empty())
         {
             let mask = previous.sampling_mask_vec(current);
             let matrices = compose_matrices_vec(previous, current, Some(&mask), alpha)?;
@@ -1042,6 +1244,206 @@ fn local_matrix(a: &Transform, b: &Transform, alpha: f32) -> Mat4 {
     transform_matrix(&t)
 }
 
+fn safe_quat(rotation: [f32; 4]) -> Quat {
+    let q = Quat::from_array(rotation);
+    if q.is_finite() && q.length_squared() > 1e-12 {
+        q.normalize()
+    } else {
+        Quat::IDENTITY
+    }
+}
+
+/// World-Y heading twist of a unit rotation, or identity if overturned.
+fn heading_quat(q: Quat) -> Quat {
+    let len_sq = q.y * q.y + q.w * q.w;
+    if len_sq > 1e-6 {
+        let inv = 1.0 / len_sq.sqrt();
+        Quat::from_xyzw(0.0, q.y * inv, 0.0, q.w * inv)
+    } else {
+        Quat::IDENTITY
+    }
+}
+
+fn slerp_shortest(a: Quat, b: Quat, alpha: f32) -> Quat {
+    if alpha <= 0.0 {
+        return a;
+    }
+    if alpha >= 1.0 {
+        return b;
+    }
+    a.slerp(b, alpha).normalize()
+}
+
+fn rigid_pose_from_matrix(m: Mat4) -> Option<(Vec3, Quat)> {
+    let t = m.w_axis.truncate();
+    if !t.is_finite() {
+        return None;
+    }
+    let x = m.x_axis.truncate();
+    let y = m.y_axis.truncate();
+    let z = m.z_axis.truncate();
+    let lx = x.length_squared();
+    let ly = y.length_squared();
+    let lz = z.length_squared();
+    if !lx.is_finite()
+        || !ly.is_finite()
+        || !lz.is_finite()
+        || lx <= 1e-12
+        || ly <= 1e-12
+        || lz <= 1e-12
+    {
+        return None;
+    }
+    let xn = x / lx.sqrt();
+    let yn = y / ly.sqrt();
+    let zn = z / lz.sqrt();
+    if xn.cross(yn).dot(zn) <= 1e-3 {
+        return None;
+    }
+    let y_ortho = (yn - xn * xn.dot(yn)).normalize_or_zero();
+    let z_ortho = xn.cross(y_ortho).normalize_or_zero();
+    if y_ortho.length_squared() <= 0.5 || z_ortho.length_squared() <= 0.5 {
+        return None;
+    }
+    let q = Quat::from_mat3(&glam::Mat3::from_cols(xn, y_ortho, z_ortho));
+    if q.is_finite() && q.length_squared() > 1e-12 {
+        Some((t, q.normalize()))
+    } else {
+        None
+    }
+}
+
+/// Interpolate a rider in its carrier platform's rigid local space between `from` and `to`,
+/// then compose that interpolated local pose onto the platform's drawn pose in `drawn`.
+fn interpolate_in_platform_space(
+    from: &PoseFrame,
+    to: &PoseFrame,
+    drawn: &PoseFrame,
+    rider_id: &str,
+    ride_from: &RideBinding,
+    ride_to: &RideBinding,
+    alpha: f32,
+) -> Option<Transform> {
+    if ride_from.platform != ride_to.platform {
+        return None;
+    }
+    let pid = ride_to.platform.as_str();
+    let (p_pos_a, p_rot_a) = from.world_rigid_pose(pid)?;
+    let (p_pos_b, p_rot_b) = to.world_rigid_pose(pid)?;
+    let (p_pos_d, p_rot_d) = drawn.world_rigid_pose(pid)?;
+    let r_a = from.poses.get(rider_id)?;
+    let r_b = to.poses.get(rider_id)?;
+    if r_a.parent.is_some() || r_b.parent.is_some() {
+        return None;
+    }
+
+    let foot_off_a = Vec3::from_array(ride_from.foot_offset);
+    let foot_off_b = Vec3::from_array(ride_to.foot_offset);
+    let r_pos_a = Vec3::from_array(r_a.transform.translation);
+    let r_pos_b = Vec3::from_array(r_b.transform.translation);
+    if !r_pos_a.is_finite() || !r_pos_b.is_finite() {
+        return None;
+    }
+
+    let local_foot_a = p_rot_a.conjugate() * (r_pos_a + foot_off_a - p_pos_a);
+    let local_foot_b = p_rot_b.conjugate() * (r_pos_b + foot_off_b - p_pos_b);
+    let local_foot = local_foot_a.lerp(local_foot_b, alpha);
+    let foot_off = foot_off_a.lerp(foot_off_b, alpha);
+    let drawn_pos = p_pos_d + p_rot_d * local_foot - foot_off;
+
+    let r_rot_a = safe_quat(r_a.transform.rotation);
+    let r_rot_b = safe_quat(r_b.transform.rotation);
+    let upright = ride_from.upright && ride_to.upright;
+    let (ref_a, ref_b, ref_d) = if upright {
+        (
+            heading_quat(p_rot_a),
+            heading_quat(p_rot_b),
+            heading_quat(p_rot_d),
+        )
+    } else {
+        (p_rot_a, p_rot_b, p_rot_d)
+    };
+    let local_rot_a = (ref_a.conjugate() * r_rot_a).normalize();
+    let local_rot_b = (ref_b.conjugate() * r_rot_b).normalize();
+    let local_rot = slerp_shortest(local_rot_a, local_rot_b, alpha);
+    let drawn_rot = (ref_d * local_rot).normalize();
+
+    let drawn_scale =
+        Vec3::from_array(r_a.transform.scale).lerp(Vec3::from_array(r_b.transform.scale), alpha);
+    if !drawn_pos.is_finite() || !drawn_rot.is_finite() || !drawn_scale.is_finite() {
+        return None;
+    }
+    Some(Transform {
+        translation: drawn_pos.to_array(),
+        rotation: drawn_rot.to_array(),
+        scale: drawn_scale.to_array(),
+    })
+}
+
+fn apply_local_platform_rides(
+    previous: &PoseFrame,
+    current: &PoseFrame,
+    sampled: &mut PoseFrame,
+    mask: &[u8],
+    alpha: f32,
+) {
+    if previous.rides.is_empty() || current.rides.is_empty() {
+        return;
+    }
+    let mut eligible: Vec<(usize, String, RideBinding, RideBinding)> = Vec::new();
+    for (id, curr_ride) in &current.rides {
+        let Some(prev_ride) = previous.rides.get(id) else {
+            continue;
+        };
+        if prev_ride.platform != curr_ride.platform || curr_ride.platform == *id {
+            continue;
+        }
+        let Some(r_idx) = current.poses.index_of(id) else {
+            continue;
+        };
+        if mask.get(r_idx).copied().unwrap_or(0) != 2 || current.poses.0[r_idx].1.parent.is_some() {
+            continue;
+        }
+        let Some(p_idx) = current.poses.index_of(&curr_ride.platform) else {
+            continue;
+        };
+        if mask.get(p_idx).copied().unwrap_or(0) != 2 {
+            continue;
+        }
+        eligible.push((r_idx, id.clone(), prev_ride.clone(), curr_ride.clone()));
+    }
+    if eligible.is_empty() {
+        return;
+    }
+    let mut resolved = vec![false; eligible.len()];
+    for _ in 0..eligible.len() {
+        let mut progressed = false;
+        for i in 0..eligible.len() {
+            if resolved[i] {
+                continue;
+            }
+            let (r_idx, ref id, ref prev_ride, ref curr_ride) = eligible[i];
+            let waiting_on_platform = eligible
+                .iter()
+                .enumerate()
+                .any(|(j, (_, other_id, _, _))| !resolved[j] && other_id == &curr_ride.platform);
+            if waiting_on_platform {
+                continue;
+            }
+            if let Some(composed) = interpolate_in_platform_space(
+                previous, current, sampled, id, prev_ride, curr_ride, alpha,
+            ) {
+                sampled.poses.0[r_idx].1.transform = composed;
+            }
+            resolved[i] = true;
+            progressed = true;
+        }
+        if !progressed {
+            break;
+        }
+    }
+}
+
 /// Transient authoritative pose history, never a simulation resource or save.
 /// Hold at the latest known sample on underrun; never extrapolate remote motion.
 struct NetworkPresentation {
@@ -1097,23 +1499,99 @@ impl NetworkPresentation {
         };
         let first_mask = a.sampling_mask_vec(b);
         let live_mask = b.sampling_mask_vec(live);
-        let remote_indices: Vec<usize> = live
-            .poses
-            .slice()
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, (id, _))| {
-                (live_mask[idx] == 2 && live.remote_owned(id, &self.peer)).then_some(idx)
-            })
-            .collect();
-        for live_idx in remote_indices {
+        let shared_predicted = live.shared_predicted_platforms(&self.peer);
+
+        let mut remote_world: Vec<(usize, usize)> = Vec::new();
+        let mut remote_riders: Vec<(usize, usize, String, RideBinding, RideBinding)> = Vec::new();
+        for (live_idx, (id, live_pose)) in live.poses.slice().iter().enumerate() {
+            if live_mask[live_idx] != 2 || !live.remote_delayed(id, &self.peer, &shared_predicted) {
+                continue;
+            }
+            let Some(b_idx) = b.poses.index_of_hinted(id, live_idx) else {
+                continue;
+            };
+            if first_mask[b_idx] != 2 || a.poses.get_hinted(id, b_idx).is_none() {
+                continue;
+            }
+            let ride_pair = if live_pose.parent.is_none() {
+                match (a.rides.get(id), b.rides.get(id)) {
+                    (Some(ra), Some(rb)) if ra.platform == rb.platform && ra.platform != *id => {
+                        let p_ok = b
+                            .poses
+                            .index_of(&rb.platform)
+                            .is_some_and(|bp| first_mask[bp] == 2)
+                            && live
+                                .poses
+                                .index_of(&rb.platform)
+                                .is_some_and(|lp| live_mask[lp] == 2)
+                            && a.poses.get(&rb.platform).is_some();
+                        p_ok.then(|| (ra.clone(), rb.clone()))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some((ra, rb)) = ride_pair {
+                remote_riders.push((live_idx, b_idx, id.clone(), ra, rb));
+            } else {
+                remote_world.push((live_idx, b_idx));
+            }
+        }
+
+        // Pass 1: update non-ridden remote entities (including distant remote platforms)
+        // so every platform holds its final drawn pose before composing remote riders.
+        for (live_idx, b_idx) in remote_world {
             let (id, pose) = &mut live.poses.0[live_idx];
-            if let Some(b_idx) = b.poses.index_of_hinted(id, live_idx)
-                && first_mask[b_idx] == 2
-                && let Some(a_pose) = a.poses.get_hinted(id, b_idx)
-            {
+            if let Some(a_pose) = a.poses.get_hinted(id, b_idx) {
                 pose.transform =
                     local_transform(&a_pose.transform, &b.poses.0[b_idx].1.transform, alpha);
+            }
+        }
+
+        // Pass 2: interpolate remote riders in platform-local space between `a` and `b`
+        // and compose onto each platform's drawn pose in `live` (topological for stacked rides).
+        let mut resolved = vec![false; remote_riders.len()];
+        for _ in 0..remote_riders.len() {
+            let mut progressed = false;
+            for i in 0..remote_riders.len() {
+                if resolved[i] {
+                    continue;
+                }
+                let (live_idx, b_idx, ref id, ref ra, ref rb) = remote_riders[i];
+                let waiting_on_platform = remote_riders
+                    .iter()
+                    .enumerate()
+                    .any(|(j, (_, _, other_id, _, _))| !resolved[j] && other_id == &rb.platform);
+                if waiting_on_platform {
+                    continue;
+                }
+                let fallback = || {
+                    a.poses.get_hinted(id, b_idx).map(|a_pose| {
+                        local_transform(&a_pose.transform, &b.poses.0[b_idx].1.transform, alpha)
+                    })
+                };
+                let next_transform =
+                    interpolate_in_platform_space(a, b, live, id, ra, rb, alpha).or_else(fallback);
+                if let Some(t) = next_transform {
+                    live.poses.0[live_idx].1.transform = t;
+                }
+                resolved[i] = true;
+                progressed = true;
+            }
+            if !progressed {
+                for (i, (live_idx, b_idx, id, _, _)) in remote_riders.iter().enumerate() {
+                    if !resolved[i]
+                        && let Some(a_pose) = a.poses.get_hinted(id, *b_idx)
+                    {
+                        live.poses.0[*live_idx].1.transform = local_transform(
+                            &a_pose.transform,
+                            &b.poses.0[*b_idx].1.transform,
+                            alpha,
+                        );
+                    }
+                }
+                break;
             }
         }
     }
