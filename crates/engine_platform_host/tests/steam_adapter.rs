@@ -9,7 +9,10 @@ use engine_platform::wire::{
 };
 use engine_platform_host::bindings::{Bindings, Channel, Profile};
 use engine_platform_host::steam::{
-    LobbyJoinRequest, MAX_CLOUD_SLOT_LEN, MockSteamBackend, SteamAppConfig, SteamPlatformProvider,
+    LobbyJoinRequest, MAX_CLOUD_SLOT_LEN, MAX_LOBBY_MEMBERS, MAX_RICH_PRESENCE_KEY_LEN,
+    MAX_RICH_PRESENCE_KEYS, MAX_RICH_PRESENCE_VALUE_LEN, MockSteamBackend, MockSteamFailureOp,
+    SteamAppConfig, SteamBackend, SteamBackendError, SteamLobbyId, SteamLobbyInvite,
+    SteamLobbyState, SteamLobbyType, SteamOverlayDialog, SteamPlatformProvider, SteamSessionDriver,
 };
 use engine_platform_host::{
     AppInfo, HostConfig, HostFact, HostMode, LaunchInfo, PlatformHost, PlatformProvider,
@@ -349,4 +352,320 @@ fn rich_presence_and_lobby_join_requests_flow_through_host_pump() {
         assert!(p.rich_presence().is_empty());
         assert!(p.backend().rich_presence().is_empty());
     }
+}
+
+#[test]
+fn rich_presence_enforces_steam_byte_nul_and_active_key_limits() {
+    let mut driver = SteamSessionDriver::new(steam_config(4096, true), MockSteamBackend::new())
+        .expect("driver init");
+
+    // Boundary lengths (64-byte key, 256-byte value) are accepted.
+    let max_key = "k".repeat(MAX_RICH_PRESENCE_KEY_LEN);
+    let max_val = "v".repeat(MAX_RICH_PRESENCE_VALUE_LEN);
+    driver.set_rich_presence(&max_key, &max_val).unwrap();
+    assert_eq!(driver.rich_presence().get(&max_key), Some(&max_val));
+
+    // Over-length key/value and NUL bytes are rejected with InvalidInput.
+    let over_key = "k".repeat(MAX_RICH_PRESENCE_KEY_LEN + 1);
+    let over_val = "v".repeat(MAX_RICH_PRESENCE_VALUE_LEN + 1);
+    assert!(matches!(
+        driver.set_rich_presence(&over_key, "ok"),
+        Err(SteamBackendError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        driver.set_rich_presence("status", &over_val),
+        Err(SteamBackendError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        driver.set_rich_presence("key\0nul", "ok"),
+        Err(SteamBackendError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        driver.set_rich_presence("status", "val\0nul"),
+        Err(SteamBackendError::InvalidInput(_))
+    ));
+
+    // Clear and fill up to MAX_RICH_PRESENCE_KEYS (20) distinct keys.
+    driver.clear_rich_presence().unwrap();
+    for idx in 0..MAX_RICH_PRESENCE_KEYS {
+        driver
+            .set_rich_presence(&format!("rp_key_{idx}"), &format!("value_{idx}"))
+            .unwrap();
+    }
+    assert_eq!(driver.rich_presence().len(), MAX_RICH_PRESENCE_KEYS);
+
+    // Updating an existing key at the 20-key cap succeeds.
+    driver
+        .set_rich_presence("rp_key_0", "updated_value_0")
+        .unwrap();
+    assert_eq!(
+        driver.rich_presence().get("rp_key_0").map(String::as_str),
+        Some("updated_value_0")
+    );
+
+    // Adding a 21st distinct key fails with LimitExceeded.
+    assert!(matches!(
+        driver.set_rich_presence("rp_key_overflow", "nope"),
+        Err(SteamBackendError::LimitExceeded(_))
+    ));
+
+    // Clearing resets the active key budget cleanly.
+    driver.clear_rich_presence().unwrap();
+    assert!(driver.rich_presence().is_empty());
+    driver.set_rich_presence("status", "Lobby").unwrap();
+    assert_eq!(driver.rich_presence().len(), 1);
+}
+
+#[test]
+fn overlay_dialogs_and_session_driver_edge_transitions() {
+    let mut driver = SteamSessionDriver::new(steam_config(4096, true), MockSteamBackend::new())
+        .expect("driver init");
+
+    // Initial poll sees connection state and no overlay transition.
+    let initial = driver.poll();
+    assert!(!initial.overlay_active);
+    assert!(!initial.overlay_just_opened);
+    assert!(!initial.overlay_just_closed);
+    assert!(driver.is_online());
+
+    // Invalid Store / InviteDialog zero IDs are rejected before reaching the backend.
+    assert!(matches!(
+        driver.activate_overlay(SteamOverlayDialog::Store { app_id: 0 }),
+        Err(SteamBackendError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        driver.activate_overlay(SteamOverlayDialog::InviteDialog { lobby_id: 0 }),
+        Err(SteamBackendError::InvalidInput(_))
+    ));
+    assert!(driver.backend().overlay_history().is_empty());
+
+    // Activating overlay opens it and records history; next poll reports overlay_just_opened once.
+    driver
+        .activate_overlay(SteamOverlayDialog::Achievements)
+        .unwrap();
+    driver
+        .activate_overlay(SteamOverlayDialog::Store { app_id: 480 })
+        .unwrap();
+    assert_eq!(
+        driver.backend().overlay_history(),
+        &[
+            SteamOverlayDialog::Achievements,
+            SteamOverlayDialog::Store { app_id: 480 },
+        ]
+    );
+
+    let opened = driver.poll();
+    assert!(opened.overlay_active);
+    assert!(opened.overlay_just_opened);
+    assert!(!opened.overlay_just_closed);
+    assert!(driver.overlay_just_opened());
+    assert!(driver.should_pause_for_overlay());
+
+    // Subsequent poll while overlay stays open clears the edge flag.
+    let held = driver.poll();
+    assert!(held.overlay_active);
+    assert!(!held.overlay_just_opened);
+    assert!(!held.overlay_just_closed);
+    assert!(!driver.overlay_just_opened());
+    assert!(driver.should_pause_for_overlay());
+
+    // Closing overlay emits overlay_just_closed on exactly one frame.
+    driver.backend_mut().trigger_overlay(false);
+    let closed = driver.poll();
+    assert!(!closed.overlay_active);
+    assert!(!closed.overlay_just_opened);
+    assert!(closed.overlay_just_closed);
+    assert!(driver.overlay_just_closed());
+    assert!(!driver.should_pause_for_overlay());
+
+    let idle = driver.poll();
+    assert!(!idle.overlay_active);
+    assert!(!idle.overlay_just_closed);
+    assert!(!driver.overlay_just_closed());
+}
+
+#[test]
+fn lobby_create_metadata_invite_join_and_leave_lifecycle() {
+    let mut driver = SteamSessionDriver::new(steam_config(4096, true), MockSteamBackend::new())
+        .expect("driver init");
+
+    // Invalid max_members bounds are rejected.
+    assert!(matches!(
+        driver.create_lobby(SteamLobbyType::FriendsOnly, 0),
+        Err(SteamBackendError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        driver.create_lobby(SteamLobbyType::Public, MAX_LOBBY_MEMBERS + 1),
+        Err(SteamBackendError::InvalidInput(_))
+    ));
+
+    // Create a lobby and set metadata.
+    let lobby_id = driver
+        .create_lobby(SteamLobbyType::FriendsOnly, 4)
+        .expect("create lobby");
+    assert_eq!(driver.active_lobby(), Some(lobby_id));
+    driver
+        .set_lobby_data(lobby_id, "kiln_room", "ROOM-7A2C")
+        .unwrap();
+    driver
+        .set_lobby_data(lobby_id, "mode", "coop_wave")
+        .unwrap();
+    assert!(matches!(
+        driver.set_lobby_data(lobby_id, "bad\0key", "x"),
+        Err(SteamBackendError::InvalidInput(_))
+    ));
+
+    let state = driver.lobby_state(lobby_id).expect("lobby state");
+    assert_eq!(state.id, lobby_id);
+    assert_eq!(state.lobby_type, SteamLobbyType::FriendsOnly);
+    assert_eq!(state.max_members, 4);
+    assert_eq!(state.members, vec!["76561198000000001".to_owned()]);
+    assert_eq!(
+        state.metadata.get("kiln_room").map(String::as_str),
+        Some("ROOM-7A2C")
+    );
+
+    // Leave lobby cleans up active lobby and drops empty mock lobby.
+    driver.leave_lobby(lobby_id).unwrap();
+    assert_eq!(driver.active_lobby(), None);
+    assert_eq!(driver.lobby_state(lobby_id), None);
+    assert_eq!(
+        driver.leave_lobby(lobby_id),
+        Err(SteamBackendError::LobbyNotFound(lobby_id))
+    );
+
+    // Seed a remote friend lobby and deliver both an invite and a duplicate callback event.
+    let remote_id = SteamLobbyId(200_000_000_001);
+    driver.backend_mut().seed_remote_lobby(SteamLobbyState {
+        id: remote_id,
+        lobby_type: SteamLobbyType::Private,
+        max_members: 2,
+        members: vec!["76561198000000077".into()],
+        metadata: BTreeMap::from([("kiln_room".into(), "COOP-55".into())]),
+    });
+    driver.backend_mut().queue_lobby_invite(SteamLobbyInvite {
+        lobby_id: remote_id,
+        sender_id: "76561198000000077".into(),
+        connect_hint: Some("COOP-55".into()),
+    });
+    // Same lobby + sender via SteamEvent::LobbyJoinRequested should deduplicate cleanly.
+    driver
+        .backend_mut()
+        .trigger_lobby_join(remote_id.0.to_string(), Some("76561198000000077".into()));
+
+    let frame = driver.poll();
+    assert_eq!(frame.lobby_invites.len(), 1);
+    assert_eq!(frame.lobby_invites[0].lobby_id, remote_id);
+    assert_eq!(
+        frame.lobby_invites[0].connect_hint.as_deref(),
+        Some("COOP-55")
+    );
+    assert_eq!(driver.drain_lobby_invites().len(), 1);
+    assert!(driver.pending_lobby_invites().is_empty());
+
+    let joined = driver.join_lobby(remote_id).expect("join remote lobby");
+    assert_eq!(joined.members.len(), 2);
+    assert_eq!(driver.active_lobby(), Some(remote_id));
+
+    // Full remote lobby rejects new joiner cleanly with LimitExceeded.
+    let full_id = SteamLobbyId(200_000_000_002);
+    driver.backend_mut().seed_remote_lobby(SteamLobbyState {
+        id: full_id,
+        lobby_type: SteamLobbyType::Public,
+        max_members: 1,
+        members: vec!["76561198000000088".into()],
+        metadata: BTreeMap::new(),
+    });
+    assert!(matches!(
+        driver.join_lobby(full_id),
+        Err(SteamBackendError::LimitExceeded(_))
+    ));
+}
+
+#[test]
+fn session_driver_bridges_cloud_achievements_and_mock_failure_injection() {
+    let mut driver = SteamSessionDriver::new(steam_config(1024, true), MockSteamBackend::new())
+        .expect("driver init");
+
+    // Cloud and achievement happy paths through SteamSessionDriver.
+    assert!(driver.unlock_achievement("first_win").unwrap());
+    assert!(!driver.unlock_achievement("first_win").unwrap());
+    driver.save_cloud_slot("slot_0", b"payload").unwrap();
+    assert_eq!(
+        driver.load_cloud_slot("slot_0").unwrap(),
+        Some(b"payload".to_vec())
+    );
+    let frame = driver.poll();
+    assert_eq!(frame.cloud_sync_events.len(), 1);
+    assert!(frame.cloud_sync_events[0].ok);
+
+    // Deterministic one-shot failure injection across operations.
+    driver
+        .backend_mut()
+        .inject_failure(MockSteamFailureOp::Overlay, "overlay unavailable");
+    assert_eq!(
+        driver.activate_overlay(SteamOverlayDialog::Friends),
+        Err(SteamBackendError::BackendFailure(
+            "overlay unavailable".into()
+        ))
+    );
+    // Next call succeeds after one-shot failure is consumed.
+    assert!(driver.activate_overlay(SteamOverlayDialog::Friends).is_ok());
+
+    driver
+        .backend_mut()
+        .inject_failure(MockSteamFailureOp::LobbyCreate, "matchmaking offline");
+    assert_eq!(
+        driver.create_lobby(SteamLobbyType::Public, 4),
+        Err(SteamBackendError::BackendFailure(
+            "matchmaking offline".into()
+        ))
+    );
+
+    driver
+        .backend_mut()
+        .inject_failure(MockSteamFailureOp::RichPresence, "rate limited");
+    assert!(matches!(
+        driver.set_rich_presence("status", "Retrying"),
+        Err(SteamBackendError::BackendFailure(_))
+    ));
+    assert!(driver.set_rich_presence("status", "Retrying").is_ok());
+
+    driver
+        .backend_mut()
+        .inject_failure(MockSteamFailureOp::Cloud, "cloud write timeout");
+    assert!(matches!(
+        driver.save_cloud_slot("slot_1", b"data"),
+        Err(SteamBackendError::BackendFailure(_))
+    ));
+    assert!(driver.save_cloud_slot("slot_1", b"data").is_ok());
+    driver.delete_cloud_slot("slot_1").unwrap();
+
+    // Uninitialized backend yields NotInitialized cleanly on driver helpers.
+    driver.backend_mut().set_initialized(false);
+    assert_eq!(
+        driver.activate_overlay(SteamOverlayDialog::Friends),
+        Err(SteamBackendError::NotInitialized)
+    );
+    assert_eq!(
+        driver.create_lobby(SteamLobbyType::FriendsOnly, 4),
+        Err(SteamBackendError::NotInitialized)
+    );
+    assert_eq!(
+        driver.set_rich_presence("status", "Offline"),
+        Err(SteamBackendError::NotInitialized)
+    );
+    assert_eq!(
+        driver.clear_rich_presence(),
+        Err(SteamBackendError::NotInitialized)
+    );
+    assert_eq!(
+        driver.unlock_achievement("boss_clear"),
+        Err(SteamBackendError::NotInitialized)
+    );
+    assert_eq!(
+        driver.save_cloud_slot("slot_0", b"x"),
+        Err(SteamBackendError::NotInitialized)
+    );
+    assert!(!driver.backend().overlay_active());
 }

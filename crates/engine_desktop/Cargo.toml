@@ -13,7 +13,7 @@ bundled-arena = ["engine_runtime?/bundled-arena"]
 shell = ["dep:wry", "dep:tao"]
 capabilities = ["dep:engine_model", "dep:engine_features", "dep:engine_assets", "engine_assets?/native-fs", "dep:ttf-parser"]
 native = ["dep:tao", "dep:gilrs", "player"]
-mobile = ["player", "dep:winit", "dep:engine_platform", "dep:engine_platform_host"]
+mobile = ["player", "dep:winit", "dep:engine_platform"]
 # The device lab and the D1 development report. Mobile builds without it ignore lab requests and write no report.
 lab = ["mobile"]
 capture = ["capabilities", "dep:pollster", "dep:engine_core", "dep:engine_runtime", "dep:engine_render", "dep:engine_desktop_ui", "engine_render/native"]
@@ -42,7 +42,7 @@ engine_model = { workspace = true, optional = true }
 engine_features = { workspace = true, optional = true }
 engine_assets = { workspace = true, optional = true }
 engine_platform = { workspace = true, optional = true }
-engine_platform_host = { workspace = true, optional = true }
+engine_platform_host.workspace = true
 engine_runtime = { workspace = true, optional = true, default-features = false }
 engine_render = { workspace = true, optional = true }
 engine_desktop_audio = { workspace = true, optional = true }

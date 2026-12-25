@@ -27,6 +27,7 @@ mod package;
 #[cfg(feature = "capabilities")]
 pub mod screen_report;
 mod server;
+pub mod steam_host;
 mod storage;
 
 #[cfg(feature = "player")]
@@ -36,6 +37,10 @@ pub use package::{
     UiRasterMode, VerifiedPackage, verify_package,
 };
 pub use server::{DesktopServer, serve};
+pub use steam_host::{
+    CoopLobbyHandoff, DesktopSteamHost, DesktopSteamTick, HostedCoopLobby, KILN_LOBBY_RELAY_KEY,
+    KILN_LOBBY_ROOM_KEY, SteamLaunchConfig, SteamLaunchSource,
+};
 pub use storage::{SaveStore, SlotRevisionGuard, StorageRequest};
 
 pub type Result<T> = std::result::Result<T, String>;
