@@ -110,8 +110,8 @@ web players load v1 JSON `.rig` assets.
 After rewriting references, the cooker searches the raw contents of the remaining
 project files, including import recipes, source code, and pinned prefab revisions
 under `.engine/prefabs/`, for each superseded asset ID. Media files, other hidden
-directories, and generated directories (`target`, `node_modules`, `dist`,
-`exports`, `test-results`, exported packages) are not searched. An old `.rig` stays
+directories, `target` and `node_modules`, exported packages, and top-level `dist`,
+`exports`, and `test-results` directories are not searched. An old `.rig` stays
 in `assets/` and is listed in `result.rig_compression.retained` when:
 
 - `still_referenced` — `details` lists files that still name it, such as a prefab

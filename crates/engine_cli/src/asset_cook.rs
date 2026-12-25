@@ -923,10 +923,9 @@ impl RigReferenceScan {
         for entry in entries {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            let generated = matches!(
-                name.as_ref(),
-                "target" | "node_modules" | "dist" | "exports" | "test-results"
-            );
+            // The output names are only conventional at the root; deeper, they may be authored.
+            let generated = matches!(name.as_ref(), "target" | "node_modules")
+                || (depth == 0 && matches!(name.as_ref(), "dist" | "exports" | "test-results"));
             if name.starts_with('.') || (generated && !authored) {
                 continue;
             }
@@ -2376,6 +2375,7 @@ mod tests {
         paths.push("scenes/a/b/c/d/e/f/deep.scene.json".into());
         paths.push("scenes/dist/level.scene.json".into());
         paths.push("content/world/level.scene.json".into());
+        paths.push("content/dist/level.scene.json".into());
         for path in &paths {
             let path = root.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
