@@ -789,6 +789,9 @@ mod tests {
             "0.1",
             "--lod-ratios",
             "0.5,0.25",
+            "--compress-textures",
+            "--texture-min-dim",
+            "256",
             "--compact",
         ])
         .unwrap();
@@ -799,9 +802,32 @@ mod tests {
                 ..
             } if args.profile == crate::asset_cook::CookProfile::Mobile
                 && args.dry_run
+                && args.compress_textures
+                && args.texture_min_dim == 256
                 && args.max_bundle_mb == Some(40.0)
                 && args.lod_ratios == vec![0.5, 0.25]
                 && args.compact
+        ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "export",
+            "--project",
+            ".",
+            "--scene",
+            "scenes/main.scene.json",
+            "--cook",
+            "--cook-profile",
+            "web",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Export {
+                cook: true,
+                cook_profile: Some(crate::asset_cook::CookProfile::Web),
+                ..
+            }
         ));
 
         let parsed = EntryCli::try_parse_from(["kiln", "assets", "--project", "."]).unwrap();

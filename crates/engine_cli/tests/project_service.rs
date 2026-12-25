@@ -2313,6 +2313,8 @@ fn export_default_output_and_safe_overwrite_guard_work_end_to_end() {
             scene: Some("scenes/test.scene.json".into()),
             web: Some(fixture.web.clone()),
             output: None,
+            cook: false,
+            cook_profile: None,
             options: ExportOptions::default(),
         },
     })
@@ -2327,6 +2329,8 @@ fn export_default_output_and_safe_overwrite_guard_work_end_to_end() {
             scene: Some("scenes/test.scene.json".into()),
             web: Some(fixture.web.clone()),
             output: None,
+            cook: false,
+            cook_profile: None,
             options: ExportOptions::default(),
         },
     })
@@ -2340,6 +2344,8 @@ fn export_default_output_and_safe_overwrite_guard_work_end_to_end() {
             scene: Some("scenes/test.scene.json".into()),
             web: Some(fixture.web.clone()),
             output: None,
+            cook: false,
+            cook_profile: None,
             options: ExportOptions {
                 overwrite: true,
                 ..ExportOptions::default()
@@ -2360,6 +2366,8 @@ fn export_default_output_and_safe_overwrite_guard_work_end_to_end() {
             scene: Some("scenes/test.scene.json".into()),
             web: Some(fixture.web.clone()),
             output: Some(arbitrary.clone()),
+            cook: false,
+            cook_profile: None,
             options: ExportOptions {
                 overwrite: true,
                 ..ExportOptions::default()

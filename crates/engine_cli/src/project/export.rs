@@ -1,8 +1,9 @@
-use super::{AssetValidationCache, Project, confined_path, package::Destination};
-use crate::export::WebShell;
-use crate::store::{SceneStore, catalog_revision, digest, json_digest, read_bounded};
+use super::{AssetValidationCache, Project, confined_path, is_asset_id, package::Destination};
+use crate::asset_cook::{BundleCookOutput, CookProfile, cook_export_directory};
+use crate::export::{ExportOptions, WebShell};
+use crate::store::{SceneStore, atomic_write, catalog_revision, digest, json_digest, read_bounded};
 use crate::{CliError, wire_value};
-use engine_cli_authoring::asset_format::asset_kind;
+use engine_cli_authoring::asset_format::{MAX_ASSET_BYTES, asset_kind, asset_mime};
 use engine_cli_core::MAX_EXPORT_BYTES;
 use engine_model::Scene;
 use engine_runtime::Simulation;
@@ -14,12 +15,33 @@ use std::path::{Path, PathBuf};
 impl Project {
     /// Compatibility entrypoint for the original standalone web package.
     pub fn export(&self, relative: &str, web: &Path, output: &Path) -> Result<Value, CliError> {
-        self.export_with_options(
-            relative,
-            web,
-            output,
-            crate::export::ExportOptions::default(),
-        )
+        self.export_with_options(relative, web, output, ExportOptions::default())
+    }
+
+    /// Export a scene/world and cook the exported bundle non-destructively using
+    /// `cook_profile` (`web`, `mobile`, or `desktop`), leaving source project
+    /// files untouched and keeping `export-manifest.json` + `assets.index.json`
+    /// SHA-256 hashes consistent.
+    pub fn export_with_cook(
+        &self,
+        relative: &str,
+        web: &Path,
+        output: &Path,
+        options: ExportOptions,
+        cook_profile: CookProfile,
+    ) -> Result<Value, CliError> {
+        let mut exported = self.export_with_options(relative, web, output, options)?;
+        let bundle_dir = resolve_cooked_bundle_dir(output, &exported["manifest"]);
+        let compress_textures = matches!(cook_profile, CookProfile::Web | CookProfile::Mobile);
+        let cook_out = cook_export_directory(&bundle_dir, cook_profile, compress_textures)?;
+        let updated_manifest = sync_cooked_export_manifest(&bundle_dir, &cook_out)?;
+        let canonical_output = fs::canonicalize(output).unwrap_or_else(|_| output.to_path_buf());
+        let canonical_bundle = fs::canonicalize(&bundle_dir).unwrap_or_else(|_| bundle_dir.clone());
+        if canonical_bundle == canonical_output {
+            exported["manifest"] = updated_manifest;
+        }
+        exported["cook_report"] = cook_out.report;
+        Ok(exported)
     }
 
     /// Prepare the existing web payload. Desktop packaging uses this same path,
@@ -666,4 +688,228 @@ pub(crate) fn player_payloads(
         Ok((destination.into(), file))
     })
     .collect()
+}
+
+fn resolve_cooked_bundle_dir(output: &Path, manifest: &Value) -> PathBuf {
+    if output.join("assets.index.json").is_file() || output.join("scene.json").is_file() {
+        return output.to_path_buf();
+    }
+    if let Some(content_manifest) = manifest.get("content_manifest").and_then(Value::as_str)
+        && let Some(parent) = Path::new(content_manifest).parent()
+    {
+        let candidate = output.join(parent);
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    output.to_path_buf()
+}
+
+fn sync_cooked_export_manifest(
+    bundle_dir: &Path,
+    cook_out: &BundleCookOutput,
+) -> Result<Value, CliError> {
+    let manifest_path = bundle_dir.join("export-manifest.json");
+    let mut manifest: Value =
+        serde_json::from_slice(&read_bounded(&manifest_path, 16 * 1024 * 1024)?)
+            .map_err(crate::serialization_error)?;
+
+    // Synchronize extensionless content-URL aliases (`assets/<id>`) and rebuild `assets.index.json`.
+    let assets_dir = bundle_dir.join("assets");
+    let mut index_rows: Vec<(String, Value, usize)> = Vec::new();
+    let mut live_ids: BTreeSet<String> = BTreeSet::new();
+
+    if assets_dir.is_dir() {
+        for old_id in cook_out.id_remaps.keys() {
+            let alias = assets_dir.join(old_id);
+            if alias.is_file() {
+                let _ = fs::remove_file(&alias);
+            }
+        }
+
+        let mut entries: Vec<_> = fs::read_dir(&assets_dir)
+            .map_err(|e| CliError::io(&assets_dir, e))?
+            .filter_map(Result::ok)
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+
+        for entry in &entries {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let Some((id, ext)) = name_str.rsplit_once('.') else {
+                continue;
+            };
+            if !is_asset_id(id) || ext.is_empty() {
+                continue;
+            }
+            let bytes = read_bounded(&path, MAX_ASSET_BYTES)?;
+            let actual_hash = digest(&bytes);
+            if actual_hash != id {
+                return Err(CliError::new(
+                    "asset_corrupt",
+                    "Cooked export asset bytes do not match its SHA-256 ID",
+                    json!({ "asset_id": id, "actual": actual_hash, "path": format!("assets/{name_str}") }),
+                ));
+            }
+            // Keep content-URL alias `assets/<id>` in exact byte parity with `assets/<id>.<ext>`.
+            let alias_path = assets_dir.join(id);
+            let needs_alias_write = match fs::metadata(&alias_path) {
+                Ok(alias_meta) => alias_meta.len() != bytes.len() as u64,
+                Err(_) => true,
+            };
+            if needs_alias_write {
+                atomic_write(&alias_path, &bytes)?;
+            }
+
+            let ext_lower = ext.to_ascii_lowercase();
+            let (kind, mime) = if ext_lower == "ktx2" {
+                ("texture", "image/ktx2")
+            } else if ext_lower == "rig"
+                && bytes.starts_with(engine_features::rig::RIG_CLIPS_BINARY_MAGIC)
+            {
+                ("rig_clips", "application/octet-stream")
+            } else {
+                (asset_kind(&ext_lower), asset_mime(&ext_lower))
+            };
+
+            live_ids.insert(id.to_owned());
+            index_rows.push((
+                id.to_owned(),
+                json!({
+                    "asset_id": id,
+                    "extension": ext_lower,
+                    "mime": mime,
+                    "kind": kind,
+                    "path": format!("assets/{id}.{ext_lower}"),
+                    "url": format!("./assets/{id}.{ext_lower}"),
+                    "content_url": format!("./assets/{id}"),
+                    "bytes": bytes.len(),
+                }),
+                bytes.len(),
+            ));
+        }
+
+        // Remove any stale extensionless alias whose corresponding `<id>.<ext>` was removed.
+        for entry in &entries {
+            let path = entry.path();
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !name_str.contains('.') && is_asset_id(name_str) && !live_ids.contains(name_str) {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
+    index_rows.sort_by(|a, b| a.0.cmp(&b.0));
+    let asset_bytes: usize = index_rows.iter().map(|(_, _, len)| *len).sum();
+    let asset_count = index_rows.len();
+    let sorted_ids: Vec<String> = index_rows.iter().map(|(id, _, _)| id.clone()).collect();
+    let index_json: Vec<Value> = index_rows.into_iter().map(|(_, row, _)| row).collect();
+
+    atomic_write(
+        &bundle_dir.join("assets.index.json"),
+        &serde_json::to_vec_pretty(&index_json).map_err(crate::serialization_error)?,
+    )?;
+
+    manifest["assets"] = json!(sorted_ids);
+
+    // Refresh `scene_revision` if `scene.json` was rewritten during cooking.
+    let scene_path = bundle_dir.join("scene.json");
+    let scene_file_bytes = if scene_path.is_file() {
+        let bytes = read_bounded(&scene_path, 32 * 1024 * 1024)?;
+        if cook_out.scenes_updated.contains("scene.json")
+            && let Ok(parsed_scene) = serde_json::from_slice::<Scene>(&bytes)
+        {
+            manifest["scene_revision"] = json!(parsed_scene.revision());
+        }
+        bytes.len()
+    } else {
+        0
+    };
+
+    // Refresh `world.json` payload hash/bytes and `world_revision` if present.
+    let world_path = bundle_dir.join("world.json");
+    let world_file_bytes = if world_path.is_file() {
+        let bytes = read_bounded(&world_path, 64 * 1024 * 1024)?;
+        if cook_out.scenes_updated.contains("world.json") {
+            let sha = digest(&bytes);
+            if let Some(payloads) = manifest.get_mut("payloads").and_then(Value::as_array_mut) {
+                for row in payloads.iter_mut() {
+                    if row.get("path").and_then(Value::as_str) == Some("world.json") {
+                        row["sha256"] = json!(sha);
+                        row["bytes"] = json!(bytes.len());
+                    }
+                }
+            }
+            if let Ok(bundle) =
+                serde_json::from_slice::<engine_runtime::session::WorldBundle>(&bytes)
+                && let Ok(rev) = bundle.revision()
+            {
+                manifest["world_revision"] = json!(rev);
+            }
+        }
+        bytes.len()
+    } else {
+        0
+    };
+
+    // Refresh `size_summary` if present so byte totals remain exact after cooking.
+    if let Some(summary) = manifest
+        .get_mut("size_summary")
+        .and_then(Value::as_object_mut)
+    {
+        let scene_bytes = scene_file_bytes.saturating_add(world_file_bytes);
+        let web_payload_bytes = summary
+            .get("web_payload_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let wasm_bytes = summary
+            .get("wasm_raw_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let platform_bytes = bundle_dir
+            .join("platform.json")
+            .metadata()
+            .map(|m| m.len() as usize)
+            .unwrap_or(0);
+        let logical_bytes = scene_bytes
+            .saturating_add(web_payload_bytes)
+            .saturating_add(asset_bytes)
+            .saturating_add(platform_bytes);
+        let total_bytes = scene_bytes
+            .saturating_add(web_payload_bytes)
+            .saturating_add(platform_bytes)
+            .saturating_add(asset_bytes.saturating_mul(2));
+        let wasm_share_percent = if logical_bytes > 0 {
+            ((wasm_bytes as f64 / logical_bytes as f64) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+        summary.insert("total_bytes".into(), json!(total_bytes));
+        summary.insert("logical_bytes".into(), json!(logical_bytes));
+        summary.insert("asset_bytes".into(), json!(asset_bytes));
+        summary.insert("scene_bytes".into(), json!(scene_bytes));
+        summary.insert("asset_count".into(), json!(asset_count));
+        summary.insert("wasm_share_percent".into(), json!(wasm_share_percent));
+    }
+
+    manifest["cook_report"] = cook_out.report.clone();
+
+    atomic_write(
+        &manifest_path,
+        &serde_json::to_vec_pretty(&manifest).map_err(crate::serialization_error)?,
+    )?;
+
+    Ok(manifest)
 }
