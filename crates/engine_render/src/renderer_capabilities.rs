@@ -347,6 +347,8 @@ impl SceneRenderer {
         });
         value["gpu_mipmaps"] =
             serde_json::to_value(self.gpu_mipmaps.stats()).expect("gpu mipmap stats");
+        value["gpu_pre_skinning"] =
+            serde_json::to_value(self.gpu_pre_skinning.stats()).expect("gpu pre-skinning stats");
         let material_table_stats = self.material_table.stats();
         value["material_table"] = serde_json::json!({
             "supported": material_table_stats.supported,

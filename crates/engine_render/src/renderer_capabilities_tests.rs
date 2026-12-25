@@ -9442,3 +9442,43 @@ fn bindless_textures_syncs_slots_across_lru_eviction() {
         "expected zero wgpu validation errors after LRU eviction rebuild"
     );
 }
+
+#[test]
+fn gpu_pre_skinning_capabilities_auto_enable_and_toggle_on_native_renderer() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    let stats_initial = renderer.gpu_pre_skinning_stats();
+    assert!(
+        stats_initial.supported,
+        "native desktop adapter should report gpu_pre_skinning supported"
+    );
+    assert!(
+        stats_initial.enabled,
+        "native compute-capable adapter should auto-enable gpu_pre_skinning"
+    );
+    assert_eq!(stats_initial.dispatches, 0);
+    assert_eq!(stats_initial.vertices_skinned, 0);
+    assert_eq!(stats_initial.reused_pass_draws, 0);
+    assert_eq!(stats_initial.buffer_bytes, 0);
+
+    let caps_initial: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("valid capabilities JSON");
+    assert_eq!(caps_initial["gpu_pre_skinning"]["supported"], true);
+    assert_eq!(caps_initial["gpu_pre_skinning"]["enabled"], true);
+    assert_eq!(caps_initial["gpu_pre_skinning"]["dispatches"], 0);
+    assert_eq!(caps_initial["gpu_pre_skinning"]["vertices_skinned"], 0);
+    assert_eq!(caps_initial["gpu_pre_skinning"]["reused_pass_draws"], 0);
+    assert_eq!(caps_initial["gpu_pre_skinning"]["buffer_bytes"], 0);
+
+    renderer.set_gpu_pre_skinning_enabled(false);
+    let stats_disabled = renderer.gpu_pre_skinning_stats();
+    assert!(stats_disabled.supported);
+    assert!(!stats_disabled.enabled);
+    let caps_disabled: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("valid capabilities JSON");
+    assert_eq!(caps_disabled["gpu_pre_skinning"]["enabled"], false);
+
+    renderer.set_gpu_pre_skinning_enabled(true);
+    assert!(renderer.gpu_pre_skinning_stats().enabled);
+}

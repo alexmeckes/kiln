@@ -168,7 +168,7 @@ mod terrain;
 mod transform;
 use transform::entity_matrix;
 #[path = "renderer_skin.rs"]
-mod skin;
+pub(crate) mod skin;
 #[path = "renderer_skin_pool.rs"]
 mod skin_pool;
 #[path = "renderer_sky.rs"]
@@ -201,6 +201,7 @@ mod capabilities;
 mod config;
 #[path = "renderer_containers.rs"]
 mod containers;
+pub(crate) use containers::Vertex;
 use containers::*;
 #[path = "renderer_frame.rs"]
 mod frame;
@@ -740,6 +741,7 @@ pub struct SceneRenderer {
     material_cache_retained_on_update: u64,
     shader_cache: crate::shader_cache::ShaderModuleCache,
     gpu_mipmaps: crate::gpu_mipmaps::GpuMipmapGenerator,
+    gpu_pre_skinning: crate::gpu_skinning::GpuPreSkinner,
     material_table: crate::material_table::GpuMaterialTable,
     material_table_flushed_dirty_this_frame: bool,
     bindless_textures: crate::bindless_textures::BindlessTextureTable,
@@ -1323,6 +1325,17 @@ impl SceneRenderer {
             &self.white_texture.srgb,
             &self.white_texture.sampler,
         )
+    }
+
+    /// Enable or disable the GPU pre-skinning compute pass when supported by the adapter.
+    /// Gracefully stays disabled on WebGL2 / adapters lacking compute storage buffers.
+    pub fn set_gpu_pre_skinning_enabled(&mut self, enabled: bool) {
+        self.gpu_pre_skinning.set_enabled(enabled);
+    }
+
+    /// Telemetry snapshot for the GPU pre-skinning compute pass.
+    pub fn gpu_pre_skinning_stats(&self) -> crate::gpu_skinning::GpuPreSkinningStats {
+        self.gpu_pre_skinning.stats()
     }
 
     /// Configure opt-in dynamic resolution scaling (`enabled: false` by default).

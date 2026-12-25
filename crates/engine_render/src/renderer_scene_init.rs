@@ -454,6 +454,8 @@ impl SceneRenderer {
             &downlevel,
             &limits,
         );
+        let gpu_pre_skinning =
+            crate::gpu_skinning::GpuPreSkinner::from_limits(info.backend, &downlevel, &limits);
         let mut required_features = if gpu_cull_caps.supported {
             wgpu::Features::INDIRECT_FIRST_INSTANCE
         } else {
@@ -1301,6 +1303,7 @@ impl SceneRenderer {
             material_cache_retained_on_update: 0,
             shader_cache: crate::shader_cache::ShaderModuleCache::default(),
             gpu_mipmaps: crate::gpu_mipmaps::GpuMipmapGenerator::new(),
+            gpu_pre_skinning,
             material_table,
             material_table_flushed_dirty_this_frame: false,
             bindless_textures,
