@@ -66,12 +66,13 @@ fn build_equal_color_pipeline(
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     sample_count: u32,
+    label: &'static str,
 ) -> wgpu::RenderPipeline {
     let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
     let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
     let buffers = vertex_buffer_layouts(&vertex_attributes, &instance_attributes);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Opaque Z-prepass equal-depth color pipeline"),
+        label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -122,14 +123,27 @@ pub(super) struct ZPrepassState {
     color_equal_hdr_1x: Option<wgpu::RenderPipeline>,
     color_equal_ldr_4x: Option<wgpu::RenderPipeline>,
     color_equal_hdr_4x: Option<wgpu::RenderPipeline>,
+    color_equal_tiled_layout: Option<wgpu::PipelineLayout>,
+    color_equal_tiled_ldr_1x: Option<wgpu::RenderPipeline>,
+    color_equal_tiled_hdr_1x: Option<wgpu::RenderPipeline>,
+    color_equal_tiled_ldr_4x: Option<wgpu::RenderPipeline>,
+    color_equal_tiled_hdr_4x: Option<wgpu::RenderPipeline>,
 }
 
-pub(super) struct ZPrepassPipelineInputs<'a> {
+pub(super) struct ZPrepassDepthInputs<'a> {
     pub(super) device: &'a wgpu::Device,
     pub(super) shader: &'a wgpu::ShaderModule,
     pub(super) camera_layout: &'a wgpu::BindGroupLayout,
     pub(super) skin_layout: &'a wgpu::BindGroupLayout,
-    pub(super) material_pipeline_layout: &'a wgpu::PipelineLayout,
+}
+
+pub(super) struct ZPrepassTiledInputs<'a> {
+    pub(super) device: &'a wgpu::Device,
+    pub(super) shader_cache: &'a mut crate::shader_cache::ShaderModuleCache,
+    pub(super) camera_layout: &'a wgpu::BindGroupLayout,
+    pub(super) tiled_shadow_layout: &'a wgpu::BindGroupLayout,
+    pub(super) material_layout: &'a wgpu::BindGroupLayout,
+    pub(super) skin_layout: &'a wgpu::BindGroupLayout,
 }
 
 impl ZPrepassState {
@@ -141,15 +155,13 @@ impl ZPrepassState {
         !batch.blended && batch.cull_back && batch.material.program.is_none()
     }
 
-    /// Lazily compile the depth-only and `CompareFunction::Equal` opaque color pipelines
-    /// for `(accumulation, sample_count)`. Returns the number of newly compiled pipelines.
-    pub(super) fn ensure_pipelines(
+    /// Lazily compile the fragment-less depth-only pre-pass pipeline for `sample_count`.
+    /// Returns the number of newly compiled pipelines.
+    pub(super) fn ensure_depth_pipeline(
         &mut self,
-        inputs: ZPrepassPipelineInputs<'_>,
-        accumulation: Accumulation,
+        inputs: ZPrepassDepthInputs<'_>,
         sample_count: u32,
     ) -> u32 {
-        let mut compiled = 0u32;
         let depth_layout = self.depth_pipeline_layout.get_or_insert_with(|| {
             inputs
                 .device
@@ -176,8 +188,22 @@ impl ZPrepassState {
                 depth_layout,
                 sample_count,
             ));
-            compiled += 1;
+            1
+        } else {
+            0
         }
+    }
+
+    /// Lazily compile the non-tiled `CompareFunction::Equal` opaque color pipeline for
+    /// `(accumulation, sample_count)`. Returns the number of newly compiled pipelines.
+    pub(super) fn ensure_color_equal_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        material_pipeline_layout: &wgpu::PipelineLayout,
+        accumulation: Accumulation,
+        sample_count: u32,
+    ) -> u32 {
         let format = accumulation.format();
         let color_slot = match (accumulation, sample_count == 4) {
             (Accumulation::Rgba16Float, false) => &mut self.color_equal_hdr_1x,
@@ -187,15 +213,74 @@ impl ZPrepassState {
         };
         if color_slot.is_none() {
             *color_slot = Some(build_equal_color_pipeline(
-                inputs.device,
-                inputs.shader,
-                inputs.material_pipeline_layout,
+                device,
+                shader,
+                material_pipeline_layout,
                 format,
                 sample_count,
+                "Opaque Z-prepass equal-depth color pipeline",
             ));
-            compiled += 1;
+            1
+        } else {
+            0
         }
-        compiled
+    }
+
+    /// Lazily compile the Tiled Forward+ `CompareFunction::Equal` opaque color pipeline for
+    /// `(accumulation, sample_count)` so Z-prepass and Tiled Forward+ compose simultaneously.
+    /// Returns the number of newly compiled pipelines.
+    pub(super) fn ensure_color_equal_tiled_pipeline(
+        &mut self,
+        inputs: ZPrepassTiledInputs<'_>,
+        accumulation: Accumulation,
+        sample_count: u32,
+    ) -> u32 {
+        let format = accumulation.format();
+        let has_pipeline = match (accumulation, sample_count == 4) {
+            (Accumulation::Rgba16Float, false) => self.color_equal_tiled_hdr_1x.is_some(),
+            (Accumulation::Rgba16Float, true) => self.color_equal_tiled_hdr_4x.is_some(),
+            (_, false) => self.color_equal_tiled_ldr_1x.is_some(),
+            (_, true) => self.color_equal_tiled_ldr_4x.is_some(),
+        };
+        if has_pipeline {
+            return 0;
+        }
+        let tiled_layout = self.color_equal_tiled_layout.get_or_insert_with(|| {
+            inputs
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Opaque Z-prepass tiled equal-depth pipeline layout"),
+                    bind_group_layouts: &[
+                        Some(inputs.camera_layout),
+                        Some(inputs.tiled_shadow_layout),
+                        Some(inputs.material_layout),
+                        Some(inputs.skin_layout),
+                    ],
+                    immediate_size: 0,
+                })
+        });
+        let default_program = super::program_shader::default_program();
+        let mesh_wgsl = super::program_shader::mesh_tiled(&default_program);
+        let shader = inputs.shader_cache.get_or_compile(
+            inputs.device,
+            Some("Tiled Forward+ PBR scene"),
+            &mesh_wgsl,
+        );
+        let built = build_equal_color_pipeline(
+            inputs.device,
+            &shader,
+            tiled_layout,
+            format,
+            sample_count,
+            "Opaque Z-prepass equal-depth tiled color pipeline",
+        );
+        match (accumulation, sample_count == 4) {
+            (Accumulation::Rgba16Float, false) => self.color_equal_tiled_hdr_1x = Some(built),
+            (Accumulation::Rgba16Float, true) => self.color_equal_tiled_hdr_4x = Some(built),
+            (_, false) => self.color_equal_tiled_ldr_1x = Some(built),
+            (_, true) => self.color_equal_tiled_ldr_4x = Some(built),
+        }
+        1
     }
 
     #[inline]
@@ -234,6 +319,32 @@ impl ZPrepassState {
                 .color_equal_ldr_4x
                 .as_ref()
                 .expect("Z-prepass 4x LDR color-equal pipeline initialized before drawing"),
+        }
+    }
+
+    #[inline]
+    pub(super) fn color_equal_tiled_pipeline(
+        &self,
+        accumulation: Accumulation,
+        sample_count: u32,
+    ) -> &wgpu::RenderPipeline {
+        match (accumulation, sample_count == 4) {
+            (Accumulation::Rgba16Float, false) => self
+                .color_equal_tiled_hdr_1x
+                .as_ref()
+                .expect("Z-prepass 1x HDR tiled color-equal pipeline initialized before drawing"),
+            (Accumulation::Rgba16Float, true) => self
+                .color_equal_tiled_hdr_4x
+                .as_ref()
+                .expect("Z-prepass 4x HDR tiled color-equal pipeline initialized before drawing"),
+            (_, false) => self
+                .color_equal_tiled_ldr_1x
+                .as_ref()
+                .expect("Z-prepass 1x LDR tiled color-equal pipeline initialized before drawing"),
+            (_, true) => self
+                .color_equal_tiled_ldr_4x
+                .as_ref()
+                .expect("Z-prepass 4x LDR tiled color-equal pipeline initialized before drawing"),
         }
     }
 }
