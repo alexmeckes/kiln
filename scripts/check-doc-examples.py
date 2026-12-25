@@ -464,6 +464,9 @@ def run_doc_examples(kiln_bin, doc_paths, repo_root=ROOT):
     with tempfile.TemporaryDirectory(prefix="kiln-doc-examples-") as tmp_dir:
         sandbox_dir = Path(tmp_dir)
         new_counter = [0]
+        # With wasm-bindgen available, editing an unbuilt game project starts a cold release
+        # build that outlasts any sensible timeout. Hide it so the gate matches the CI runner.
+        env = {**os.environ, "WASM_BINDGEN": str(sandbox_dir / "no-wasm-bindgen")}
         for example in all_runnable:
             args = rewrite_sandbox_args(example, sandbox_dir, repo_root, new_counter)
             argv = [str(kiln_bin)] + args
@@ -471,6 +474,7 @@ def run_doc_examples(kiln_bin, doc_paths, repo_root=ROOT):
             proc = subprocess.run(
                 argv,
                 cwd=str(repo_root),
+                env=env,
                 input=example["stdin"],
                 capture_output=True,
                 text=True,
