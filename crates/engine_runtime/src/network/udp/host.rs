@@ -471,6 +471,8 @@ impl UdpNetworkHost {
             && other_peer != peer
         {
             self.peers.remove(&other_peer);
+            self.inbound_events
+                .push_back(UdpHostEvent::PeerLeft { peer: other_peer });
         }
 
         let token = derive_peer_token(&self.session_id, &peer, self.token_nonce);

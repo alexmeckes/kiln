@@ -379,6 +379,11 @@ impl AuthoritativeUdpHost {
         let layout = self.server.compact_layout();
         let mut snapshots_sent = 0usize;
         for peer in &peer_names {
+            if self.host.peer_addr(peer).is_none() {
+                // The transport dropped this peer; losing it must not stop the others.
+                self.handle_peer_disconnected(peer, false);
+                continue;
+            }
             if let Some(st) = self.peers.get_mut(peer) {
                 let floor = server_tick.saturating_sub(64);
                 st.submitted_ticks.retain(|tick| *tick >= floor);

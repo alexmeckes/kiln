@@ -978,3 +978,66 @@ fn reliable_messages_lost_behind_the_ack_window_recover_in_both_directions() {
     assert_eq!(host.pending_reliable_len("alice"), Some(0));
     assert_eq!(client.pending_reliable_len(), 0);
 }
+
+fn shared_socket_fixture() -> (BTreeMap<String, String>, UdpTransportConfig, UdpSocket) {
+    let tickets = BTreeMap::from([
+        ("alice".to_string(), ticket("shared_alice")),
+        ("bob".to_string(), ticket("shared_bob")),
+    ]);
+    let cfg = UdpTransportConfig::new(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
+    (tickets, cfg, UdpSocket::bind("127.0.0.1:0").unwrap())
+}
+
+fn send_raw_join(socket: &UdpSocket, host: SocketAddr, peer: &str, ticket: &str, seq: u16) {
+    let payload = serde_json::to_vec(&UdpControlMessage::JoinRequest {
+        peer: peer.into(),
+        ticket: ticket.into(),
+    })
+    .unwrap();
+    let len = payload.len() as u16;
+    let header = UdpHeader::new(UdpChannel::ReliableControl, seq, 0, 0, 0, len);
+    let packet = encode_packet(header, &payload).unwrap();
+    socket.send_to(&packet, host).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+}
+
+#[test]
+fn second_join_from_one_socket_reports_the_evicted_peer_as_left() {
+    let (tickets, cfg, socket) = shared_socket_fixture();
+    let mut host = UdpNetworkHost::bind("udp-shared-addr".into(), tickets.clone(), cfg).unwrap();
+    send_raw_join(&socket, host.local_addr(), "alice", &tickets["alice"], 1);
+    send_raw_join(&socket, host.local_addr(), "bob", &tickets["bob"], 2);
+    host.pump_once(Instant::now()).unwrap();
+    let joined = |peer: &str| UdpHostEvent::PeerJoined {
+        peer: peer.into(),
+        rejoined: false,
+    };
+    let left = UdpHostEvent::PeerLeft {
+        peer: "alice".into(),
+    };
+    assert_eq!(
+        host.poll_events(),
+        vec![joined("alice"), left, joined("bob")]
+    );
+}
+
+#[test]
+fn second_join_from_one_socket_does_not_stop_the_authoritative_host() {
+    let (tickets, cfg, socket) = shared_socket_fixture();
+    let server = crate::network::NetworkServer::new(
+        authoritative_udp_fixture_sim(),
+        "udp-shared-addr".into(),
+        tickets.clone(),
+    )
+    .unwrap();
+    let mut host = AuthoritativeUdpHost::bind(server, cfg).unwrap();
+    let now = Instant::now();
+    send_raw_join(&socket, host.local_addr(), "alice", &tickets["alice"], 1);
+    host.step_and_broadcast(now).unwrap();
+    assert_eq!(host.connected_peers(), vec!["alice"]);
+    send_raw_join(&socket, host.local_addr(), "bob", &tickets["bob"], 2);
+    assert_eq!(host.step_and_broadcast(now), Ok(1));
+    assert_eq!(host.connected_peers(), vec!["bob"]);
+    assert_eq!(host.server().connected_peers(), vec!["bob"]);
+    assert_eq!(host.metrics().disconnects, 1);
+}
