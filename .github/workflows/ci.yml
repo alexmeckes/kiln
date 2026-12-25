@@ -268,7 +268,8 @@ jobs:
   sdk-browser:
     needs: [build-cli]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # The 19 conformance suites compile their own release examples, about 35 minutes alone.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -425,9 +426,9 @@ jobs:
   games:
     needs: [build-cli]
     runs-on: ubuntu-24.04
-    # Cold action-game builds plus both campaign/debugger browser passes exceed
-    # 45 minutes on hosted runners. Keep enough time for every verification step.
-    timeout-minutes: 60
+    # Building and testing action-game alone takes up to 50 minutes on hosted runners.
+    # Keep enough time for every verification step after it.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -647,7 +648,7 @@ jobs:
   action-game-browser:
     needs: [build-cli]
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
