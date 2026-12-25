@@ -1156,12 +1156,15 @@ fn _engine_shade_surface(
                 * (0.16 * wrap_nl * mix(0.4, 1.0, shadow) + 0.18 * sss_leaf) * pbr_occlusion
                 + base * canopy_bounce * pbr_occlusion;
         } else if !is_splatmap && input.material.z >= -0.5 {
-            let rim_om = 1.0 - max(dot(surf_n, v), 0.0);
-            let rim_fresnel = rim_om * rim_om * rim_om * sqrt(max(rim_om, 0.0));
-            let rim_light = max(sky, _engine_camera.ambient_exposure.rgb) * 0.85
-                + _engine_camera.light_color.rgb * (0.18 * (0.35 + 0.65 * shadow));
-            let rim_tint = mix(base, vec3<f32>(1.0), 0.45);
-            color += rim_tint * rim_light * (rim_fresnel * 0.14 * pbr_occlusion);
+            let edge_glow = _engine_camera.env_fx.w;
+            if edge_glow > 0.0 {
+                let rim_om = 1.0 - max(dot(surf_n, v), 0.0);
+                let rim_fresnel = rim_om * rim_om * rim_om * sqrt(max(rim_om, 0.0));
+                let rim_light = max(sky, _engine_camera.ambient_exposure.rgb) * 0.85
+                    + _engine_camera.light_color.rgb * (0.18 * (0.35 + 0.65 * shadow));
+                let rim_tint = mix(base, vec3<f32>(1.0), 0.45);
+                color += rim_tint * rim_light * (rim_fresnel * 0.14 * edge_glow * pbr_occlusion);
+            }
         }
         let clearcoat = clamp(_engine_surface.transforms[0].rotation_set.w, 0.0, 1.0);
         var cc_roughness = clamp(_engine_surface.transforms[1].rotation_set.w, 0.045, 1.0);

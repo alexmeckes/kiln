@@ -23,6 +23,7 @@ import {
   patchSkySettings,
   patchToneMapping,
   readContactShadow,
+  readEdgeGlow,
   readFogStartDistance,
   readFogSunScatter,
   readHemisphereAmbient,
@@ -1933,6 +1934,131 @@ for (const marker of [
   'data-effect="fxContactShadow"',
 ]) {
   assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 48 marker: ${marker}`);
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in Stylized Ambient Edge Glow (#fxEdgeGlow)
+// ---------------------------------------------------------------------------
+assert.deepEqual(POST_FX_BOUNDS.edge_glow, [0, 1]);
+assert.equal(POST_FX_DEFAULTS.edge_glow, 0);
+
+assert.equal(readEdgeGlow({}), 0);
+assert.equal(readEdgeGlow({ environment: { edge_glow: 0.65 } }), 0.65);
+assert.equal(readEdgeGlow({ environment: { edgeGlow: 0.4 } }), 0.4);
+assert.equal(readEdgeGlow({ environment: { edge_glow: 3.5 } }), 1);
+assert.equal(readEdgeGlow({ environment: { edge_glow: -0.5 } }), 0);
+assert.equal(readPostFx({ environment: { edge_glow: 0.75 } }).edge_glow, 0.75);
+
+assert.equal(validatePostFxValues({ edge_glow: 0.8 }).ok, true);
+assert.equal(validatePostFxValues({ edge_glow: -0.05 }).ok, false);
+assert.equal(validatePostFxValues({ edge_glow: 1.25 }).ok, false);
+
+assert.deepEqual(patchEnvironmentSettings({}, { edge_glow: 0 }), {});
+const edgeGlowPatched = patchEnvironmentSettings(
+  { environment: { ibl_specular: 1.2, contact_shadow: 0.5 } },
+  { edge_glow: 0.7 },
+);
+assert.equal(edgeGlowPatched.environment.ibl_specular, 1.2);
+assert.equal(edgeGlowPatched.environment.contact_shadow, 0.5);
+assert.equal(edgeGlowPatched.environment.edge_glow, 0.7);
+const edgeGlowReset = patchEnvironmentSettings(edgeGlowPatched, { edge_glow: 0 });
+assert.deepEqual(edgeGlowReset, { environment: { ibl_specular: 1.2, contact_shadow: 0.5 } });
+assert.deepEqual(
+  patchEnvironmentSettings({ environment: { edge_glow: 0.6 } }, { edge_glow: 0 }),
+  {},
+);
+
+const edgeGlowFxPatch = buildPostFxPatch({}, { edge_glow: 0.85 });
+assert.equal(edgeGlowFxPatch.environment.edge_glow, 0.85);
+const edgeGlowFxReset = buildPostFxPatch(edgeGlowFxPatch, POST_FX_DEFAULTS);
+assert.equal('edge_glow' in (edgeGlowFxReset.environment ?? {}), false);
+
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => ({
+    dataset: { effect: name },
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    addEventListener(type, fn) {
+      if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+      listeners.get(`${name}:${type}`).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+    },
+  });
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'fxEdgeGlow',
+    'fxEdgeGlowVal',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: { querySelectorAll: () => Object.values(controls) },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxEdgeGlow.value, '0');
+  assert.equal(controls.fxEdgeGlowVal.textContent, '0.00');
+
+  panel.syncPostFxFromScene(
+    {
+      entities: {
+        world: {
+          components: {
+            'engine.render_pipeline@1': {
+              environment: { edge_glow: 0.65 },
+            },
+          },
+        },
+      },
+    },
+    'world',
+  );
+  assert.equal(controls.fxEdgeGlow.value, '0.65');
+  assert.equal(controls.fxEdgeGlowVal.textContent, '0.65');
+  assert.match(controls.fxStatus.textContent, /Edge Glow 0\.65/);
+
+  controls.fxEdgeGlow.value = '0.9';
+  await controls.fxEdgeGlow.emit('input');
+  assert.equal(controls.fxEdgeGlowVal.textContent, '0.90');
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.edge_glow, 0.9);
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxEdgeGlow.value, '0');
+  assert.equal(controls.fxEdgeGlowVal.textContent, '0.00');
+}
+
+for (const marker of ['id="fxEdgeGlow"', 'id="fxEdgeGlowVal"', 'data-effect="fxEdgeGlow"']) {
+  assert.ok(indexHtml.includes(marker), `web/index.html missing edge_glow marker: ${marker}`);
 }
 
 console.log(

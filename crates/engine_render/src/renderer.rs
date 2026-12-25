@@ -698,6 +698,7 @@ pub struct SceneRenderer {
     hemisphere_ambient: f32,
     specular_aa: f32,
     contact_shadow: f32,
+    edge_glow: f32,
     moldpack_wind: moldpack::MoldPackWindParams,
     sky_settings: engine_model::SkySettings,
     sky_pass: sky::Sky,

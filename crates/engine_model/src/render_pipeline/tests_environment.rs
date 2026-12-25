@@ -814,3 +814,69 @@ fn wave17_post_dof_and_contact_shadows_defaults_roundtrip_and_bounds() {
         assert!(bad.validate().is_err());
     }
 }
+
+#[test]
+fn edge_glow_defaults_roundtrip_and_bounds() {
+    let legacy = RenderPipeline::parse_value(json!({"environment": {}})).unwrap();
+    let env = legacy.environment.as_ref().unwrap();
+    assert_eq!(env.edge_glow, 0.0);
+    assert!(env.validate().is_ok());
+    let serialized = serde_json::to_value(&legacy).unwrap();
+    assert!(
+        serialized["environment"].get("edge_glow").is_none(),
+        "zero edge_glow must be omitted when serialized"
+    );
+
+    let explicit_zero = RenderPipeline::parse_value(json!({
+        "environment": { "edge_glow": 0.0 }
+    }))
+    .unwrap();
+    assert_eq!(explicit_zero, legacy);
+    assert_eq!(serde_json::to_value(&explicit_zero).unwrap(), serialized);
+
+    let configured = RenderPipeline::parse_value(json!({
+        "environment": { "edge_glow": 0.65 }
+    }))
+    .unwrap();
+    assert_eq!(configured.environment.as_ref().unwrap().edge_glow, 0.65);
+    let cfg_json = serde_json::to_value(&configured).unwrap();
+    assert_eq!(cfg_json["environment"]["edge_glow"], json!(0.65_f32));
+    let roundtrip: RenderPipeline = serde_json::from_value(cfg_json).unwrap();
+    assert_eq!(roundtrip, configured);
+
+    for bad in [json!(-0.01), json!(1.01), json!("bright")] {
+        let err = RenderPipeline::parse_value(json!({
+            "environment": { "edge_glow": bad }
+        }))
+        .unwrap_err();
+        assert!(
+            err.contains("/environment/edge_glow"),
+            "expected /environment/edge_glow in parse_value error, got: {err}"
+        );
+    }
+
+    for bad in [
+        EnvironmentSettings {
+            edge_glow: f32::NAN,
+            ..Default::default()
+        },
+        EnvironmentSettings {
+            edge_glow: f32::INFINITY,
+            ..Default::default()
+        },
+        EnvironmentSettings {
+            edge_glow: -0.05,
+            ..Default::default()
+        },
+        EnvironmentSettings {
+            edge_glow: 1.25,
+            ..Default::default()
+        },
+    ] {
+        let err = bad.validate().unwrap_err();
+        assert!(
+            err.contains("edge_glow 0..1"),
+            "expected edge_glow 0..1 in validate error, got: {err}"
+        );
+    }
+}

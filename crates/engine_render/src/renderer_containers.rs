@@ -101,7 +101,7 @@ pub(super) struct Uniforms {
     pub(super) light_projection_far: [[f32; 4]; 4],
     /// `(cascades, cascade_blend, atlas_texel_u, atlas_texel_v)`
     pub(super) shadow_cascade: [f32; 4],
-    /// `(hemisphere_ambient, specular_aa, contact_shadow, 0.0)`
+    /// `(hemisphere_ambient, specular_aa, contact_shadow, edge_glow)`
     pub(super) env_fx: [f32; 4],
     /// `(time_sec, strength, dir_x, dir_z)` for GPU `COLOR_0` foliage wind-sway.
     pub(super) wind_params: [f32; 4],
