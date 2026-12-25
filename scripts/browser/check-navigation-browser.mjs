@@ -416,7 +416,7 @@ try {
             timeout: 60000,
           },
         );
-        await page.waitForFunction(() => Boolean(window.ready), { timeout: 60000 });
+        await page.waitForFunction(() => Boolean(window.ready), null, { timeout: 60000 });
         const initial = await withTimeout(
           page.evaluate(() => window.ready),
           120000,
