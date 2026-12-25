@@ -115,6 +115,73 @@ pub struct CloudProgressServeArgs {
     pub proxy: Option<PathBuf>,
 }
 
+#[derive(Debug, clap::Subcommand)]
+pub enum CacheAction {
+    /// Inspect disk usage across project caches, shared SDK build caches, OS build cache, and evidence runs.
+    Status {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Also include the SDK checkout's own `target/` directory.
+        #[arg(long)]
+        include_sdk_target: bool,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Surgically prune stale Cargo deps/examples, old `.engine/builds/`, and old `.engine/evidence/` while keeping active builds warm.
+    Prune {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Remove stale Cargo `deps/`/`examples/`/`incremental/` artifacts older than this many days.
+        #[arg(long, default_value_t = toolchain::cache_gc::DEFAULT_PRUNE_DAYS)]
+        days: u32,
+        /// Number of newest non-active historical builds to keep under `.engine/builds/`.
+        #[arg(long, default_value_t = toolchain::cache_gc::DEFAULT_KEEP_BUILDS)]
+        keep_builds: usize,
+        /// Number of newest runs to keep under `.engine/evidence/`.
+        #[arg(long, default_value_t = toolchain::cache_gc::DEFAULT_KEEP_EVIDENCE)]
+        keep_evidence: usize,
+        /// Optional total size cap in GiB; evicts oldest Cargo `deps/`/`examples/` files (LRU) until under budget.
+        #[arg(long)]
+        max_gb: Option<f64>,
+        /// Also prune shared SDK `.engine-cache/*` and OS build caches.
+        #[arg(long)]
+        shared: bool,
+        /// Also prune stale Cargo artifacts inside the SDK checkout's `target/` directory.
+        #[arg(long)]
+        include_sdk_target: bool,
+        /// Report what would be removed without deleting anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Remove full cache directories cleanly (`project` caches by default, or `--shared`, `--evidence`, `--all`, `--sdk-target`).
+    Clean {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Remove shared SDK `.engine-cache/*` and OS build caches.
+        #[arg(long)]
+        shared: bool,
+        /// Also remove `.engine/evidence/`.
+        #[arg(long)]
+        evidence: bool,
+        /// Remove project caches, shared SDK/OS caches, and `.engine/evidence/` (excludes `--sdk-target` unless explicitly passed).
+        #[arg(long)]
+        all: bool,
+        /// Also remove the SDK checkout's own `target/` directory.
+        #[arg(long)]
+        sdk_target: bool,
+        /// Report what would be removed without deleting anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+}
+
 #[derive(Debug, clap::Args)]
 pub struct ImageDiffArgs {
     /// Baseline PNG file path.
@@ -154,6 +221,11 @@ pub enum Command {
         project: PathBuf,
         #[command(subcommand)]
         action: Option<asset_cook::AssetsAction>,
+    },
+    /// Inspect, prune, or clean Kiln project and shared SDK/OS build caches.
+    Cache {
+        #[command(subcommand)]
+        action: CacheAction,
     },
     /// Verify a web or native macOS project; full mode exports and checks its player.
     Verify(verification::VerifyArgs),

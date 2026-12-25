@@ -20,8 +20,8 @@ pub(crate) mod web_play;
 pub(crate) use engine_cli_toolchain::fingerprint;
 pub use engine_cli_toolchain::{
     BINDGEN_VERSION, BuildProfile, BuildRequest, BuildSettings, MAX_SOURCE_BYTES, Manifest,
-    ManifestRuntime, ScaffoldOptions, ScaffoldTemplate, display_path, has_manifest, manifest,
-    scaffold, scaffold_with_options, scaffold_with_template, selected_web, status,
+    ManifestRuntime, ScaffoldOptions, ScaffoldTemplate, cache_gc, display_path, has_manifest,
+    manifest, scaffold, scaffold_with_options, scaffold_with_template, selected_web, status,
 };
 pub(crate) use engine_cli_toolchain::{
     BuildSelectionGuard, build_native_player, desktop, guard_build_selection,

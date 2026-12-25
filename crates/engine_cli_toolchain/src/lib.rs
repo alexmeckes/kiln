@@ -40,6 +40,8 @@ pub mod android;
 #[cfg(feature = "full")]
 pub mod build_ops;
 #[cfg(feature = "full")]
+pub mod cache_gc;
+#[cfg(feature = "full")]
 pub mod cache_seed;
 #[cfg(feature = "full")]
 pub mod cargo;

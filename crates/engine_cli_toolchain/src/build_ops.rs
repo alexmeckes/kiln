@@ -794,6 +794,7 @@ pub fn build_profile_with_verifier(
             ready["rebuild_plan"] = identity::rebuild_plan(&ready, &inputs);
             ready["stale_domains"] = json!([]);
             save_profile_status(&root, profile, &ready, select)?;
+            let _ = super::cache_gc::auto_prune_project_builds(&root);
             Ok(ready)
         })();
         if result.is_err() {

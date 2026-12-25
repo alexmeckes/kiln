@@ -5,7 +5,7 @@ mod replay_release;
 mod support;
 
 pub use args::{
-    Cli, CloudProgressServeArgs, Command, ImageDiffArgs, McpArgs, NetworkServeArgs,
+    CacheAction, Cli, CloudProgressServeArgs, Command, ImageDiffArgs, McpArgs, NetworkServeArgs,
     ReplayReleaseArgs, VerifyPackageArgs,
 };
 pub use dispatch::execute;
