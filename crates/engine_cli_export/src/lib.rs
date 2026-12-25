@@ -20,6 +20,7 @@ pub use engine_cli_package::export::{
     disclosures, modules, native_check, notices, platform, release_manifest,
 };
 pub mod ios;
+pub mod rig_pack;
 pub mod web_platform;
 
 pub use engine_cli_core::{

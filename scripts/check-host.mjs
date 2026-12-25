@@ -46,6 +46,7 @@ const hostChecks = [
   'check-mesh-streaming-host.mjs',
   'check-render-program-host.mjs',
   'check-instance-host.mjs',
+  'check-rig-clips-krig2-host.mjs',
   'check-browser-profiler.mjs',
   'check-performance-campaign.mjs',
   'check-performance-campaign-acceptance.mjs',

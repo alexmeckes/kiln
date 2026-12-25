@@ -595,3 +595,122 @@ fn admitting_an_animated_entity_initializes_only_its_new_playback() {
         assert_eq!(world.get::<Transform>(NEW).unwrap().translation[0], 9.);
     }
 }
+
+#[test]
+fn default_features_and_animation_plugins_register_and_run_animation_lod() {
+    for full in [false, true] {
+        let mut types = EngineBuilder::new();
+        let mut runtime = EngineBuilder::new();
+        if full {
+            types.add_plugin(FeaturesTypesPlugin).unwrap();
+            runtime.add_plugin(FeaturesPlugin).unwrap();
+        } else {
+            types.add_plugin(AnimationTypesPlugin).unwrap();
+            runtime.add_plugin(AnimationPlugin).unwrap();
+        }
+        for builder in [&types, &runtime] {
+            let catalog = builder.catalog();
+            assert!(catalog["components"][ANIMATION_LOD].is_object());
+            assert!(catalog["components"][ANIMATION_LOD_STATE].is_object());
+            assert!(
+                catalog["resources"].get(ANIMATION_LOD_FOCUS).is_some(),
+                "expected {ANIMATION_LOD_FOCUS} in catalog resources: {}",
+                catalog["resources"]
+            );
+        }
+    }
+
+    // Verify end-to-end runtime LOD decimation under default FeaturesPlugin.
+    let rig_id = "70000000-0000-4000-8000-000000000091";
+    let joint_id = "70000000-0000-4000-8000-000000000092";
+    let scene: engine_model::Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "70000000-0000-4000-8000-000000000090",
+        "label": "Default AnimationLod integration",
+        "entities": {
+            rig_id: {
+                "label": "LodRig",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {"translation": [150.0, 0.0, 0.0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                    "engine.rig@1": {
+                        "autoplay": "walk",
+                        "clips": {
+                            "walk": {
+                                "duration_ticks": 30,
+                                "looped": true,
+                                "tracks": [{
+                                    "joint": "root",
+                                    "property": "translation",
+                                    "keys": [
+                                        {"tick": 0, "value": [0.0, 0.0, 0.0]},
+                                        {"tick": 30, "value": [2.0, 0.0, 0.0]}
+                                    ]
+                                }]
+                            }
+                        }
+                    },
+                    "engine.animation_lod@1": {}
+                }
+            },
+            joint_id: {
+                "label": "RootJoint",
+                "parent": rig_id,
+                "components": {
+                    "engine.transform3d@1": {"translation": [0.0, 0.0, 0.0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                    "engine.joint@1": {
+                        "rig": rig_id,
+                        "name": "root",
+                        "rest": {"translation": [0.0, 0.0, 0.0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let engine = builder.build(scene, 7).unwrap();
+    let mut engine = engine
+        .edited_candidate(|world| {
+            *world.resource_mut::<AnimationLodFocus>().unwrap() =
+                AnimationLodFocus::single([0.0, 0.0, 0.0]);
+            Ok(())
+        })
+        .unwrap();
+    engine.advance(4, InputState::default()).unwrap();
+
+    let lod_state = engine.world().get::<AnimationLodState>(rig_id).unwrap();
+    assert_eq!(lod_state.tier, AnimationLodTier::Frozen);
+    assert!(lod_state.pose_evals_skipped > 0);
+    // Clip clock still advances every tick even while Frozen.
+    assert_eq!(
+        engine
+            .world()
+            .get::<RigState>(rig_id)
+            .unwrap()
+            .position_ticks,
+        4
+    );
+
+    // Scene validator rejects AnimationLod without Rig on the same entity.
+    let orphan_scene: engine_model::Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "70000000-0000-4000-8000-000000000099",
+        "label": "Orphan AnimationLod",
+        "entities": {
+            rig_id: {
+                "label": "NoRig",
+                "parent": null,
+                "components": {
+                    "engine.animation_lod@1": {}
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let mut check_builder = EngineBuilder::new();
+    check_builder.add_plugin(FeaturesPlugin).unwrap();
+    assert!(check_builder.build(orphan_scene, 1).is_err());
+}

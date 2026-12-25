@@ -815,6 +815,387 @@ export async function loadAssetBytes(id, url, signal, maximum = 32 * 1024 * 1024
   return bytes;
 }
 
+const KRIG2_MAGIC = [0x4b, 0x52, 0x49, 0x47, 0x32];
+const KRIG2_HEADER_BYTES = 14;
+const KRIG2_MAX_BYTES = 16 * 1024 * 1024;
+const KRIG2_MAX_CLIPS = 32;
+const KRIG2_MAX_DURATION_TICKS = 216000;
+const KRIG2_MAX_TRACK_KEYS = 4096;
+const KRIG2_MAX_CLIP_MARKERS = 128;
+const KRIG2_MAX_TRACKS_PER_CLIP = 128 * 3;
+const KRIG2_MAX_RIG_KEYS = 128 * 1024;
+const KRIG2_TRACK_FLAG_CONSTANT = 1 << 0;
+const KRIG2_TRACK_FLAG_U32_TICKS = 1 << 1;
+const KRIG2_QUAT_QUANT_MAX = 16383;
+const KRIG2_FRAC_1_SQRT_2_F32 = Math.fround(Math.SQRT1_2);
+const KRIG2_QUAT_INV_SCALE_F32 = Math.fround(KRIG2_FRAC_1_SQRT_2_F32 / KRIG2_QUAT_QUANT_MAX);
+const KRIG2_QUAT_EPS_F32 = Math.fround(1e-24);
+const KRIG2_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function asUint8Array(input) {
+  if (input instanceof Uint8Array) return input;
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  return null;
+}
+
+export function isKrig2RigBytes(input) {
+  const bytes = asUint8Array(input);
+  return (
+    bytes !== null &&
+    bytes.byteLength >= KRIG2_MAGIC.length &&
+    bytes[0] === KRIG2_MAGIC[0] &&
+    bytes[1] === KRIG2_MAGIC[1] &&
+    bytes[2] === KRIG2_MAGIC[2] &&
+    bytes[3] === KRIG2_MAGIC[3] &&
+    bytes[4] === KRIG2_MAGIC[4]
+  );
+}
+
+function validRigName(text, rawByteLength) {
+  if (rawByteLength === 0 || rawByteLength > 96) return false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return false;
+  }
+  return true;
+}
+
+function decodeKrig2Quat48(b0, b1, b2, b3, b4, b5) {
+  const packed =
+    BigInt(b0) |
+    (BigInt(b1) << 8n) |
+    (BigInt(b2) << 16n) |
+    (BigInt(b3) << 24n) |
+    (BigInt(b4) << 32n) |
+    (BigInt(b5) << 40n);
+  if (packed >> 47n !== 0n) {
+    throw new Error('Invalid KRIG2 quaternion reserved bit');
+  }
+  const k = Number(packed & 3n);
+  const rawA = Number((packed >> 2n) & 0x7fffn);
+  const rawB = Number((packed >> 17n) & 0x7fffn);
+  const rawC = Number((packed >> 32n) & 0x7fffn);
+  const maxRaw = KRIG2_QUAT_QUANT_MAX * 2;
+  if (rawA > maxRaw || rawB > maxRaw || rawC > maxRaw) {
+    throw new Error('Invalid KRIG2 quantized quaternion component out of range');
+  }
+  const fa = Math.fround((rawA - KRIG2_QUAT_QUANT_MAX) * KRIG2_QUAT_INV_SCALE_F32);
+  const fb = Math.fround((rawB - KRIG2_QUAT_QUANT_MAX) * KRIG2_QUAT_INV_SCALE_F32);
+  const fc = Math.fround((rawC - KRIG2_QUAT_QUANT_MAX) * KRIG2_QUAT_INV_SCALE_F32);
+  const remSq = Math.fround(
+    Math.fround(Math.fround(1 - Math.fround(fa * fa)) - Math.fround(fb * fb)) -
+      Math.fround(fc * fc),
+  );
+  const d = Math.fround(Math.sqrt(remSq > 0 ? remSq : 0));
+  const rem = [fa, fb, fc];
+  const out = [0, 0, 0, 0];
+  let j = 0;
+  for (let idx = 0; idx < 4; idx++) {
+    if (idx === k) {
+      out[idx] = d;
+    } else {
+      out[idx] = rem[j++];
+    }
+  }
+  const lenSq = Math.fround(
+    Math.fround(
+      Math.fround(Math.fround(out[0] * out[0]) + Math.fround(out[1] * out[1])) +
+        Math.fround(out[2] * out[2]),
+    ) + Math.fround(out[3] * out[3]),
+  );
+  if (!Number.isFinite(lenSq) || lenSq <= KRIG2_QUAT_EPS_F32) {
+    return [0, 0, 0, 1];
+  }
+  const invLen = Math.fround(1 / Math.fround(Math.sqrt(lenSq)));
+  return [
+    Math.fround(out[0] * invLen),
+    Math.fround(out[1] * invLen),
+    Math.fround(out[2] * invLen),
+    Math.fround(out[3] * invLen),
+  ];
+}
+
+export function decodeKrig2RigClips(input) {
+  const bytes = asUint8Array(input);
+  if (!bytes) {
+    throw new Error('KRIG2 rig clips input must be a Uint8Array or ArrayBuffer');
+  }
+  if (bytes.byteLength > KRIG2_MAX_BYTES) {
+    throw new Error('KRIG2 rig clips asset exceeds 16 MiB limit');
+  }
+  if (bytes.byteLength < KRIG2_HEADER_BYTES) {
+    throw new Error('KRIG2 rig clips asset is truncated before header end');
+  }
+  if (!isKrig2RigBytes(bytes)) {
+    throw new Error('Invalid KRIG2 magic header');
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 5;
+  const remaining = () => bytes.byteLength - pos;
+  const ensure = (len) => {
+    if (len < 0 || pos + len > bytes.byteLength) {
+      throw new Error('Unexpected EOF while reading KRIG2 rig clips asset');
+    }
+  };
+  const readU8 = () => {
+    ensure(1);
+    return bytes[pos++];
+  };
+  const readU16 = () => {
+    ensure(2);
+    const v = view.getUint16(pos, true);
+    pos += 2;
+    return v;
+  };
+  const readU32 = () => {
+    ensure(4);
+    const v = view.getUint32(pos, true);
+    pos += 4;
+    return v;
+  };
+  const readF32 = () => {
+    ensure(4);
+    const v = view.getFloat32(pos, true);
+    pos += 4;
+    if (!Number.isFinite(v)) {
+      throw new Error('Non-finite float encountered in KRIG2 rig clips asset');
+    }
+    return v;
+  };
+
+  const version = readU8();
+  if (version !== 2) {
+    throw new Error(`Unsupported KRIG2 binary version ${version}`);
+  }
+  const flags = readU16();
+  if (flags !== 0) {
+    throw new Error(`Unsupported KRIG2 header flags 0x${flags.toString(16).padStart(4, '0')}`);
+  }
+  const clipCount = readU16();
+  if (clipCount === 0 || clipCount > KRIG2_MAX_CLIPS) {
+    throw new Error('KRIG2 rig clips asset requires 1..32 named clips');
+  }
+  const stringTableLen = readU32();
+  if (stringTableLen > remaining()) {
+    throw new Error('KRIG2 string table length exceeds input buffer');
+  }
+
+  const stEnd = pos + stringTableLen;
+  if (stringTableLen < 2) {
+    throw new Error('Unexpected EOF while reading KRIG2 rig clips asset');
+  }
+  const stringCount = readU16();
+  if (stringCount * 2 > stEnd - pos) {
+    throw new Error('KRIG2 string table entry count exceeds section size');
+  }
+  const strings = new Array(stringCount);
+  for (let i = 0; i < stringCount; i++) {
+    if (pos + 2 > stEnd) {
+      throw new Error('Unexpected EOF while reading KRIG2 rig clips asset');
+    }
+    const len = readU16();
+    if (pos + len > stEnd) {
+      throw new Error('Unexpected EOF while reading KRIG2 rig clips asset');
+    }
+    const raw = bytes.subarray(pos, pos + len);
+    pos += len;
+    let text;
+    try {
+      text = KRIG2_UTF8_DECODER.decode(raw);
+    } catch {
+      throw new Error('KRIG2 string table contains invalid UTF-8');
+    }
+    if (!validRigName(text, len)) {
+      throw new Error('KRIG2 string table contains invalid or unbounded name');
+    }
+    strings[i] = text;
+  }
+  if (pos !== stEnd) {
+    throw new Error('KRIG2 string table contains trailing bytes');
+  }
+
+  const getString = (idx) => {
+    if (idx >= strings.length) {
+      throw new Error(`KRIG2 string index ${idx} out of bounds`);
+    }
+    return strings[idx];
+  };
+
+  let totalKeys = 0;
+  const clips = Object.create(null);
+  for (let c = 0; c < clipCount; c++) {
+    const clipName = getString(readU16());
+    if (Object.prototype.hasOwnProperty.call(clips, clipName)) {
+      throw new Error(`KRIG2 duplicate clip name '${clipName}'`);
+    }
+    const durationTicks = readU32();
+    if (durationTicks === 0 || durationTicks > KRIG2_MAX_DURATION_TICKS) {
+      throw new Error('KRIG2 clip duration outside 1..216000 ticks');
+    }
+    const loopedByte = readU8();
+    if (loopedByte !== 0 && loopedByte !== 1) {
+      throw new Error(`Invalid KRIG2 looped flag ${loopedByte}`);
+    }
+    const looped = loopedByte === 1;
+    const useU32ClipTicks = durationTicks > 0xffff;
+
+    const markerCount = readU16();
+    if (markerCount > KRIG2_MAX_CLIP_MARKERS) {
+      throw new Error('KRIG2 clip exceeds 128 markers');
+    }
+    const markerBytes = useU32ClipTicks ? 6 : 4;
+    if (markerCount * markerBytes > remaining()) {
+      throw new Error('KRIG2 marker table truncated');
+    }
+    const markers = new Array(markerCount);
+    for (let m = 0; m < markerCount; m++) {
+      const name = getString(readU16());
+      const tick = useU32ClipTicks ? readU32() : readU16();
+      if (tick > durationTicks) {
+        throw new Error('KRIG2 marker tick exceeds clip duration');
+      }
+      markers[m] = { name, tick };
+    }
+
+    const trackCount = readU16();
+    if (trackCount === 0 || trackCount > KRIG2_MAX_TRACKS_PER_CLIP) {
+      throw new Error('KRIG2 clip requires 1..384 tracks');
+    }
+    if (trackCount * 8 > remaining()) {
+      throw new Error('KRIG2 track headers truncated');
+    }
+    const seenTargets = new Set();
+    const tracks = new Array(trackCount);
+    for (let t = 0; t < trackCount; t++) {
+      const joint = getString(readU16());
+      const propTag = readU8();
+      let property;
+      if (propTag === 0) property = 'translation';
+      else if (propTag === 1) property = 'rotation';
+      else if (propTag === 2) property = 'scale';
+      else throw new Error(`Invalid KRIG2 animation property tag ${propTag}`);
+
+      const targetKey = `${joint}\0${propTag}`;
+      if (seenTargets.has(targetKey)) {
+        throw new Error('KRIG2 duplicate joint/property track target');
+      }
+      seenTargets.add(targetKey);
+
+      const trackFlags = readU8();
+      if ((trackFlags & ~(KRIG2_TRACK_FLAG_CONSTANT | KRIG2_TRACK_FLAG_U32_TICKS)) !== 0) {
+        throw new Error(`Invalid KRIG2 track flags 0x${trackFlags.toString(16).padStart(2, '0')}`);
+      }
+      const isConstant = (trackFlags & KRIG2_TRACK_FLAG_CONSTANT) !== 0;
+      const useU32Ticks = (trackFlags & KRIG2_TRACK_FLAG_U32_TICKS) !== 0;
+      if (isConstant && useU32Ticks) {
+        throw new Error('KRIG2 constant track cannot set u32 tick flag');
+      }
+
+      const keyCount = readU32();
+      if (keyCount === 0 || keyCount > KRIG2_MAX_TRACK_KEYS) {
+        throw new Error('KRIG2 track requires 1..4096 keyframes');
+      }
+      if (isConstant && keyCount !== 1) {
+        throw new Error('KRIG2 constant track must store exactly 1 keyframe');
+      }
+      totalKeys += keyCount;
+      if (totalKeys > KRIG2_MAX_RIG_KEYS) {
+        throw new Error('KRIG2 asset exceeds 131072 total keyframes');
+      }
+
+      const tickSectionBytes = isConstant ? 0 : useU32Ticks ? keyCount * 4 : keyCount * 2;
+      const valueSectionBytes = propTag === 1 ? keyCount * 6 : isConstant ? 12 : 24 + keyCount * 6;
+      if (tickSectionBytes + valueSectionBytes > remaining()) {
+        throw new Error('KRIG2 track payload truncated');
+      }
+
+      const ticks = new Array(keyCount);
+      if (isConstant) {
+        ticks[0] = 0;
+      } else {
+        let prev = -1;
+        for (let k = 0; k < keyCount; k++) {
+          const tick = useU32Ticks ? readU32() : readU16();
+          if (k === 0 && tick !== 0) {
+            throw new Error('KRIG2 track must begin at tick 0');
+          }
+          if (tick > durationTicks || (prev >= 0 && tick <= prev)) {
+            throw new Error('KRIG2 key ticks must be strictly increasing within clip duration');
+          }
+          prev = tick;
+          ticks[k] = tick;
+        }
+      }
+
+      const keys = new Array(keyCount);
+      if (propTag === 1) {
+        for (let k = 0; k < keyCount; k++) {
+          ensure(6);
+          const q = decodeKrig2Quat48(
+            bytes[pos],
+            bytes[pos + 1],
+            bytes[pos + 2],
+            bytes[pos + 3],
+            bytes[pos + 4],
+            bytes[pos + 5],
+          );
+          pos += 6;
+          keys[k] = { tick: ticks[k], value: q };
+        }
+      } else if (isConstant) {
+        const x = readF32();
+        const y = readF32();
+        const z = readF32();
+        keys[0] = { tick: 0, value: [x, y, z] };
+      } else {
+        const minX = readF32();
+        const minY = readF32();
+        const minZ = readF32();
+        const extX = readF32();
+        const extY = readF32();
+        const extZ = readF32();
+        if (extX < 0 || extY < 0 || extZ < 0) {
+          throw new Error('KRIG2 track range extent must be non-negative');
+        }
+        for (let k = 0; k < keyCount; k++) {
+          const qx = readU16();
+          const qy = readU16();
+          const qz = readU16();
+          const dx =
+            extX === 0 ? minX : Math.fround(minX + Math.fround(Math.fround(qx / 65535) * extX));
+          const dy =
+            extY === 0 ? minY : Math.fround(minY + Math.fround(Math.fround(qy / 65535) * extY));
+          const dz =
+            extZ === 0 ? minZ : Math.fround(minZ + Math.fround(Math.fround(qz / 65535) * extZ));
+          keys[k] = { tick: ticks[k], value: [dx, dy, dz] };
+        }
+      }
+
+      tracks[t] = { joint, keys, property };
+    }
+
+    clips[clipName] = {
+      duration_ticks: durationTicks,
+      looped,
+      markers,
+      tracks,
+    };
+  }
+
+  if (remaining() !== 0) {
+    throw new Error('KRIG2 rig clips asset contains trailing bytes');
+  }
+
+  return {
+    format: 'engine-rig-clips',
+    version: 2,
+    clips: Object.assign({}, clips),
+  };
+}
+
 export async function hydrateRigClips(parsed, assetUrl, signal) {
   const sceneList =
     parsed && parsed.format === 'engine-world' && parsed.scenes && typeof parsed.scenes === 'object'
@@ -843,9 +1224,19 @@ export async function hydrateRigClips(parsed, assetUrl, signal) {
   const cache = new Map();
   await Promise.all(
     [...ids].map(async (id) => {
-      const bytes = await loadAssetBytes(id, assetUrl(id), signal, 16 * 1024 * 1024);
-      const asset = JSON.parse(new TextDecoder().decode(bytes));
-      if (!asset || asset.format !== 'engine-rig-clips' || asset.version !== 1 || !asset.clips) {
+      const bytes = new Uint8Array(
+        await loadAssetBytes(id, assetUrl(id), signal, 16 * 1024 * 1024),
+      );
+      const asset = isKrig2RigBytes(bytes)
+        ? decodeKrig2RigClips(bytes)
+        : JSON.parse(new TextDecoder().decode(bytes));
+      if (
+        !asset ||
+        asset.format !== 'engine-rig-clips' ||
+        (asset.version !== 1 && asset.version !== 2) ||
+        !asset.clips ||
+        typeof asset.clips !== 'object'
+      ) {
         throw new Error(`Invalid rig clips asset ${id}`);
       }
       cache.set(id, asset.clips);

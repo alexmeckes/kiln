@@ -1,8 +1,9 @@
 //! Composition of the authored keyframe player for independent applications.
 use super::schema::descriptor;
 use crate::{
-    ANIMATION, ANIMATION_STATE, AnimationClip, AnimationPlugin, AnimationProperty, AnimationState,
-    AnimationTypesPlugin, validate_animation, validate_animation_state,
+    ANIMATION, ANIMATION_LOD, ANIMATION_LOD_STATE, ANIMATION_STATE, AnimationClip, AnimationPlugin,
+    AnimationProperty, AnimationState, AnimationTypesPlugin, validate_animation,
+    validate_animation_state,
 };
 use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
 use engine_model::{Diagnostic, EntityDef, ValidationContext};
@@ -14,10 +15,20 @@ impl Plugin for AnimationTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         if builder.model_registry().contains(ANIMATION)
             || builder.model_registry().contains(ANIMATION_STATE)
+            || builder.model_registry().contains(ANIMATION_LOD)
         {
             return Err("Animation clips already provided; install the full bundle or focused animation once".into());
         }
         register_types(builder)?;
+        engine_animation::__animation_internal::animation_lod_register(builder)?;
+        builder
+            .model_registry_mut()
+            .declare_builtin_scene_validator_reads(
+                "engine.animation_lod.scene@1",
+                &[],
+                &[],
+                Some(&[ANIMATION_LOD]),
+            )?;
         let before = builder
             .model_registry()
             .capture_scene_validator_registrations();
@@ -49,7 +60,7 @@ impl Plugin for AnimationTypesPlugin {
         builder.register_extension(
             "engine.animation.composition@1",
             json!({
-                "provides":[ANIMATION, ANIMATION_STATE],
+                "provides":[ANIMATION, ANIMATION_STATE, ANIMATION_LOD, ANIMATION_LOD_STATE],
                 "runtime_plugin":"AnimationPlugin",
             }),
             AnimationSelection,
@@ -79,6 +90,9 @@ impl Plugin for AnimationPlugin {
         )?;
         builder.add_restore_validator(
             engine_animation::__animation_internal::animation_validate_world,
+        );
+        builder.add_restore_validator(
+            engine_animation::__animation_internal::animation_lod_validate_world,
         );
         Ok(())
     }
