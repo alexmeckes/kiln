@@ -206,7 +206,9 @@ impl SceneRenderer {
         let previous = self.assets.remove(asset_id);
         match self.import_prepared_mesh(asset_id, prepared) {
             Ok(_) => {
-                drop(previous);
+                if let Some(mut prev) = previous {
+                    self.free_asset_mega_allocations(&mut prev);
+                }
                 let invalidated_batches =
                     batch_cache.map_or(0, |cache| cache.invalidate_asset(&asset.name));
                 Ok(MoldPackReloadReport {
@@ -285,9 +287,13 @@ impl SceneRenderer {
                     }
                     for (prev_id, prev_asset) in stashed.into_iter().rev() {
                         if let Some(prev) = prev_asset {
-                            self.assets.insert(prev_id, prev);
-                        } else {
-                            self.assets.remove(&prev_id);
+                            if let (_, Some(mut newly_imported)) =
+                                self.assets.insert_replace(prev_id, prev)
+                            {
+                                self.free_asset_mega_allocations(&mut newly_imported);
+                            }
+                        } else if let Some(mut newly_imported) = self.assets.remove(&prev_id) {
+                            self.free_asset_mega_allocations(&mut newly_imported);
                         }
                     }
                     return Err(err);
@@ -295,7 +301,11 @@ impl SceneRenderer {
             }
         }
 
-        drop(stashed);
+        for (_, prev_asset) in stashed {
+            if let Some(mut prev) = prev_asset {
+                self.free_asset_mega_allocations(&mut prev);
+            }
+        }
         Ok(MoldPackReloadReport {
             reloaded_assets,
             geometry_generation: self.geometry_generation,

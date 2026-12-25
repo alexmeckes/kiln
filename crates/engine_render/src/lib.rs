@@ -13,6 +13,7 @@ pub mod gpu_skinning;
 #[path = "renderer_ibl.rs"]
 pub mod ibl;
 pub mod material_table;
+pub mod mega_buffer;
 #[path = "renderer_morph_gpu.rs"]
 pub mod morph_gpu;
 pub mod parallel;
@@ -37,6 +38,10 @@ pub use gpu_skinning::{
 };
 pub use material_table::{
     GpuMaterialEntry, GpuMaterialTable, GpuMaterialTableStats, MAX_MATERIAL_TABLE_ENTRIES,
+};
+pub use mega_buffer::{
+    DEFAULT_INDEX_CAPACITY_BYTES, DEFAULT_VERTEX_CAPACITY_BYTES, DEFAULT_VERTEX_STRIDE,
+    GeometryMegaBuffer, MegaBufferStats, MegaMeshAllocation, RangeAllocator,
 };
 pub use morph_gpu::{
     GpuMorphBinding, GpuMorphTable, GpuMorphUniforms, MAX_MORPH_TARGETS, PackedMorphAtlas,

@@ -747,6 +747,7 @@ pub struct SceneRenderer {
     material_table: crate::material_table::GpuMaterialTable,
     material_table_flushed_dirty_this_frame: bool,
     bindless_textures: crate::bindless_textures::BindlessTextureTable,
+    mega_buffer: crate::mega_buffer::GeometryMegaBuffer,
 }
 
 pub(super) struct LoadedVatAtlas {
@@ -1293,6 +1294,29 @@ impl SceneRenderer {
     /// Telemetry snapshot for the deduplicated GPU material storage buffer table.
     pub fn material_table_stats(&self) -> crate::GpuMaterialTableStats {
         self.material_table.stats()
+    }
+
+    /// Enable or disable admission of newly imported static meshes into the shared
+    /// static geometry mega-buffer (no-op on adapters without `BASE_VERTEX`, e.g. WebGL2).
+    pub fn set_mega_buffer_enabled(&mut self, enabled: bool) {
+        if self.mega_buffer.set_enabled(enabled) {
+            self.opaque_bundles.invalidate();
+            self.shadow_cache.invalidate_all();
+        }
+    }
+
+    /// Telemetry snapshot for the shared static geometry mega-buffer.
+    pub fn mega_buffer_stats(&self) -> crate::mega_buffer::MegaBufferStats {
+        self.mega_buffer.stats()
+    }
+
+    /// Free any mega-buffer sub-allocations owned by `asset`'s parts.
+    fn free_asset_mega_allocations(&mut self, asset: &mut Asset) {
+        for part in &mut asset.parts {
+            if let Some(alloc) = part.mega_alloc.take() {
+                self.mega_buffer.free(alloc);
+            }
+        }
     }
 
     /// Telemetry snapshot for portable GPU mipmap pyramid generation.

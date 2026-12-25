@@ -456,6 +456,13 @@ impl SceneRenderer {
         );
         let gpu_pre_skinning =
             crate::gpu_skinning::GpuPreSkinner::from_limits(info.backend, &downlevel, &limits);
+        let mega_buffer_supported = info.backend != wgpu::Backend::Gl
+            && downlevel.flags.contains(wgpu::DownlevelFlags::BASE_VERTEX)
+            && limits.max_buffer_size >= crate::mega_buffer::DEFAULT_VERTEX_STRIDE as u64;
+        let mega_vertex_cap = crate::mega_buffer::DEFAULT_VERTEX_CAPACITY_BYTES
+            .min(usize::try_from(limits.max_buffer_size).unwrap_or(usize::MAX));
+        let mega_index_cap = crate::mega_buffer::DEFAULT_INDEX_CAPACITY_BYTES
+            .min(usize::try_from(limits.max_buffer_size).unwrap_or(usize::MAX));
         let mut required_features = if gpu_cull_caps.supported {
             wgpu::Features::INDIRECT_FIRST_INSTANCE
         } else {
@@ -986,6 +993,13 @@ impl SceneRenderer {
             crate::gpu_profiler::GpuProfiler::new(&device, timestamp_queries_supported);
         let dynamic_resolution = crate::dynamic_resolution::DynamicResolutionController::default();
         let material_table = crate::material_table::GpuMaterialTable::new(&device);
+        let mega_buffer = crate::mega_buffer::GeometryMegaBuffer::with_capacity(
+            mega_buffer_supported,
+            mega_buffer_supported,
+            mega_vertex_cap,
+            mega_index_cap,
+            crate::mega_buffer::DEFAULT_VERTEX_STRIDE,
+        );
         let pipeline_failure = pipeline_validation.pop().await;
         let allocation_failure = pipeline_oom.pop().await;
         if let Some(failure) = pipeline_failure.or(allocation_failure) {
@@ -1307,6 +1321,7 @@ impl SceneRenderer {
             material_table,
             material_table_flushed_dirty_this_frame: false,
             bindless_textures,
+            mega_buffer,
         };
         result.update_camera();
         Ok(result)

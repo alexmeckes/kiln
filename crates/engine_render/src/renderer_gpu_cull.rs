@@ -16,8 +16,8 @@ pub(super) const GPU_CULL_MIN_BATCH_INSTANCES: u32 = 512;
 /// Compute workgroup width matching `@workgroup_size(64)` in `gpu_cull.wgsl`.
 pub(super) const WORKGROUP_SIZE: u32 = 64;
 
-/// Words per `BatchDesc` entry in `metadata` (matching `BATCH_DESC_STRIDE = 20u` in `gpu_cull.wgsl`).
-pub(super) const BATCH_DESC_WORDS: usize = 20;
+/// Words per `BatchDesc` entry in `metadata` (matching `BATCH_DESC_STRIDE = 28u` in `gpu_cull.wgsl`).
+pub(super) const BATCH_DESC_WORDS: usize = 28;
 
 /// Initial uniform slot capacity for a single-frustum camera view (1 dynamic + up to 32 static sets).
 const CAMERA_INITIAL_UNIFORM_SLOTS: usize = 33;
@@ -184,7 +184,7 @@ pub(super) struct DrawIndexedIndirectArgs {
 const _: () = assert!(std::mem::size_of::<DrawIndexedIndirectArgs>() == 20);
 const _: () = assert!(std::mem::size_of::<Instance>() == 144);
 
-/// 20-word (`80`-byte) batch descriptor packed into the metadata storage buffer.
+/// 28-word (`112`-byte) batch descriptor packed into the metadata storage buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct BatchDesc {
     pub(super) src_start: u32,
@@ -198,6 +198,8 @@ pub(super) struct BatchDesc {
     pub(super) indirect_slots: [u32; MAX_BATCH_LODS],
     pub(super) index_counts: [u32; MAX_BATCH_LODS],
     pub(super) lod_thresholds_bits: [u32; MAX_BATCH_LODS],
+    pub(super) first_indices: [u32; MAX_BATCH_LODS],
+    pub(super) base_vertices: [u32; MAX_BATCH_LODS],
 }
 
 impl BatchDesc {
@@ -224,6 +226,14 @@ impl BatchDesc {
             self.lod_thresholds_bits[1],
             self.lod_thresholds_bits[2],
             self.lod_thresholds_bits[3],
+            self.first_indices[0],
+            self.first_indices[1],
+            self.first_indices[2],
+            self.first_indices[3],
+            self.base_vertices[0],
+            self.base_vertices[1],
+            self.base_vertices[2],
+            self.base_vertices[3],
         ]
     }
 }
@@ -256,6 +266,8 @@ struct PendingBatch {
     indirect_slots: [u32; MAX_BATCH_LODS],
     index_counts: [u32; MAX_BATCH_LODS],
     lod_thresholds_bits: [u32; MAX_BATCH_LODS],
+    first_indices: [u32; MAX_BATCH_LODS],
+    base_vertices: [u32; MAX_BATCH_LODS],
 }
 
 struct DispatchGroup {
@@ -1205,9 +1217,9 @@ impl GpuCuller {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         input: ViewCullInput<'_>,
-        index_count_for: F,
+        draw_range_for: F,
     ) where
-        F: Fn(Geometry) -> u32,
+        F: Fn(Geometry) -> (u32, u32, i32),
     {
         let ViewCullInput {
             batches,
@@ -1279,30 +1291,41 @@ impl GpuCuller {
                 }
                 max_dynamic_end = max_dynamic_end.max(batch.end as usize);
             }
-            let (lod_count, index_counts, lod_thresholds_bits) =
+            let (lod_count, index_counts, lod_thresholds_bits, first_indices, base_vertices) =
                 if let Some(chain) = batch.lod_chain {
                     let mut counts = [0u32; MAX_BATCH_LODS];
+                    let mut firsts = [0u32; MAX_BATCH_LODS];
+                    let mut bases = [0u32; MAX_BATCH_LODS];
                     let mut valid = true;
-                    for (slot, geom) in counts
-                        .iter_mut()
-                        .zip(chain.geometries.iter())
+                    for (slot_idx, geom) in chain
+                        .geometries
+                        .iter()
                         .take(chain.count as usize)
+                        .enumerate()
                     {
-                        let idx_count = index_count_for(*geom);
+                        let (idx_count, first_index, base_vertex) = draw_range_for(*geom);
                         if idx_count == 0 {
                             valid = false;
                             break;
                         }
-                        *slot = idx_count;
+                        counts[slot_idx] = idx_count;
+                        firsts[slot_idx] = first_index;
+                        bases[slot_idx] = base_vertex as u32;
                     }
                     if !valid {
                         continue;
                     }
                     lod_batches = lod_batches.saturating_add(1);
                     lod_instances = lod_instances.saturating_add(count);
-                    (chain.count, counts, chain.thresholds.map(f32::to_bits))
+                    (
+                        chain.count,
+                        counts,
+                        chain.thresholds.map(f32::to_bits),
+                        firsts,
+                        bases,
+                    )
                 } else {
-                    let idx_count = index_count_for(batch.geometry);
+                    let (idx_count, first_index, base_vertex) = draw_range_for(batch.geometry);
                     if idx_count == 0 {
                         continue;
                     }
@@ -1310,6 +1333,8 @@ impl GpuCuller {
                         1u8,
                         [idx_count, 0, 0, 0],
                         [f32::MAX.to_bits(); MAX_BATCH_LODS],
+                        [first_index, 0, 0, 0],
+                        [base_vertex as u32, 0, 0, 0],
                     )
                 };
             total_compacted_needed = total_compacted_needed.saturating_add(count as usize);
@@ -1325,6 +1350,8 @@ impl GpuCuller {
                 indirect_slots: [0; MAX_BATCH_LODS],
                 index_counts,
                 lod_thresholds_bits,
+                first_indices,
+                base_vertices,
             });
         }
 
@@ -1442,6 +1469,8 @@ impl GpuCuller {
                     indirect_slots: item.indirect_slots,
                     index_counts: item.index_counts,
                     lod_thresholds_bits: item.lod_thresholds_bits,
+                    first_indices: item.first_indices,
+                    base_vertices: item.base_vertices,
                 };
                 self.camera
                     .metadata_scratch
@@ -1556,9 +1585,9 @@ impl GpuCuller {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         input: ShadowCullInput<'_>,
-        index_count_for: F,
+        draw_range_for: F,
     ) where
-        F: Fn(Geometry) -> u32,
+        F: Fn(Geometry) -> (u32, u32, i32),
     {
         let ShadowCullInput {
             batches,
@@ -1618,30 +1647,41 @@ impl GpuCuller {
                     }
                     max_dynamic_end = max_dynamic_end.max(batch.end as usize);
                 }
-                let (lod_count, index_counts, lod_thresholds_bits) =
+                let (lod_count, index_counts, lod_thresholds_bits, first_indices, base_vertices) =
                     if let Some(chain) = batch.lod_chain {
                         let mut counts = [0u32; MAX_BATCH_LODS];
+                        let mut firsts = [0u32; MAX_BATCH_LODS];
+                        let mut bases = [0u32; MAX_BATCH_LODS];
                         let mut valid = true;
-                        for (slot, geom) in counts
-                            .iter_mut()
-                            .zip(chain.geometries.iter())
+                        for (slot_idx, geom) in chain
+                            .geometries
+                            .iter()
                             .take(chain.count as usize)
+                            .enumerate()
                         {
-                            let idx_count = index_count_for(*geom);
+                            let (idx_count, first_index, base_vertex) = draw_range_for(*geom);
                             if idx_count == 0 {
                                 valid = false;
                                 break;
                             }
-                            *slot = idx_count;
+                            counts[slot_idx] = idx_count;
+                            firsts[slot_idx] = first_index;
+                            bases[slot_idx] = base_vertex as u32;
                         }
                         if !valid {
                             continue;
                         }
                         lod_batches = lod_batches.saturating_add(1);
                         lod_instances = lod_instances.saturating_add(count);
-                        (chain.count, counts, chain.thresholds.map(f32::to_bits))
+                        (
+                            chain.count,
+                            counts,
+                            chain.thresholds.map(f32::to_bits),
+                            firsts,
+                            bases,
+                        )
                     } else {
-                        let idx_count = index_count_for(batch.geometry);
+                        let (idx_count, first_index, base_vertex) = draw_range_for(batch.geometry);
                         if idx_count == 0 {
                             continue;
                         }
@@ -1649,6 +1689,8 @@ impl GpuCuller {
                             1u8,
                             [idx_count, 0, 0, 0],
                             [f32::MAX.to_bits(); MAX_BATCH_LODS],
+                            [first_index, 0, 0, 0],
+                            [base_vertex as u32, 0, 0, 0],
                         )
                     };
                 total_compacted_needed = total_compacted_needed.saturating_add(count as usize);
@@ -1664,6 +1706,8 @@ impl GpuCuller {
                     indirect_slots: [0; MAX_BATCH_LODS],
                     index_counts,
                     lod_thresholds_bits,
+                    first_indices,
+                    base_vertices,
                 });
             }
         }
@@ -1750,6 +1794,8 @@ impl GpuCuller {
                     indirect_slots: item.indirect_slots,
                     index_counts: item.index_counts,
                     lod_thresholds_bits: item.lod_thresholds_bits,
+                    first_indices: item.first_indices,
+                    base_vertices: item.base_vertices,
                 };
                 self.shadow
                     .metadata_scratch
@@ -2019,6 +2065,8 @@ mod tests {
                 f32::MAX.to_bits(),
                 f32::MAX.to_bits(),
             ],
+            first_indices: [12, 48, 96, 0],
+            base_vertices: [4, 20, 40, 0],
         };
         let packed = desc.to_words();
         assert_eq!(packed.len(), BATCH_DESC_WORDS);
@@ -2027,6 +2075,8 @@ mod tests {
         assert_eq!(&packed[12..16], &[360, 120, 36, 0]);
         assert_eq!(f32::from_bits(packed[16]), 20.0);
         assert_eq!(f32::from_bits(packed[17]), 50.0);
+        assert_eq!(&packed[20..24], &[12, 48, 96, 0]);
+        assert_eq!(&packed[24..28], &[4, 20, 40, 0]);
     }
 
     #[test]
