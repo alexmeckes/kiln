@@ -217,10 +217,18 @@ pub(in super::super) fn convert_pack_asset(
             let morphs = skin
                 .morph_targets
                 .iter()
-                .map(|mt| engine_assets::MorphTarget {
-                    positions: mt.position_deltas.clone(),
-                    normals: mt.normal_deltas.clone(),
-                    tangents: Vec::new(),
+                .map(|mt| {
+                    let count = mt.position_deltas.len();
+                    let normals = if mt.normal_deltas.is_empty() {
+                        vec![[0.0; 3]; count]
+                    } else {
+                        mt.normal_deltas.clone()
+                    };
+                    engine_assets::MorphTarget {
+                        positions: mt.position_deltas.clone(),
+                        normals,
+                        tangents: vec![[0.0; 3]; count],
+                    }
                 })
                 .collect();
             (

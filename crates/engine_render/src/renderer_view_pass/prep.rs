@@ -572,24 +572,58 @@ impl SceneRenderer {
                     }
                     admitted_instances =
                         material::admit_instances(admitted_instances, 1).map_err(error)?;
-                    let (morphed_verts, draw_center, features, material, instance) = {
+                    let (
+                        morphed_verts,
+                        gpu_morph_binding,
+                        draw_center,
+                        features,
+                        material,
+                        instance,
+                    ) = {
                         let part = &self.assets.by_id(mesh_id).parts[index];
-                        let sampled_vertices = morph::vertices(
-                            &part.cpu_vertices,
+                        let active_weights = morph::resolve_weights(
                             &part.morph_targets,
                             &part.morph_weights,
                             e.morph_weights.as_deref(),
                         )
                         .map_err(error)?;
-                        let morphed = matches!(sampled_vertices, std::borrow::Cow::Owned(_));
-                        if morphed {
-                            self.morph_vertices += sampled_vertices.len();
-                            if self.morph_vertices > skin::MAX_DEFORMED_VERTICES {
-                                return Err(error(
-                                    "Morphed vertex budget exceeds 2,000,000 per frame",
-                                ));
+                        let mut gpu_morph_binding = None;
+                        let sampled_vertices = if let Some(weights) = active_weights {
+                            if let Some(table) = &part.gpu_morph {
+                                gpu_morph_binding = Some(
+                                    self.morph_gpu.acquire_slot(table, weights).map_err(error)?,
+                                );
+                                self.morph_vertices += part.cpu_vertices.len();
+                                if self.morph_vertices > skin::MAX_DEFORMED_VERTICES {
+                                    return Err(error(
+                                        "Morphed vertex budget exceeds 2,000,000 per frame",
+                                    ));
+                                }
+                                std::borrow::Cow::Borrowed(part.cpu_vertices.as_slice())
+                            } else {
+                                let sampled = morph::vertices(
+                                    &part.cpu_vertices,
+                                    &part.morph_targets,
+                                    &part.morph_weights,
+                                    e.morph_weights.as_deref(),
+                                )
+                                .map_err(error)?;
+                                if matches!(sampled, std::borrow::Cow::Owned(_)) {
+                                    self.morph_vertices += sampled.len();
+                                    self.cpu_morph_vertices += sampled.len();
+                                    if self.morph_vertices > skin::MAX_DEFORMED_VERTICES {
+                                        return Err(error(
+                                            "Morphed vertex budget exceeds 2,000,000 per frame",
+                                        ));
+                                    }
+                                }
+                                sampled
                             }
-                        }
+                        } else {
+                            std::borrow::Cow::Borrowed(part.cpu_vertices.as_slice())
+                        };
+                        let morphed = gpu_morph_binding.is_some()
+                            || matches!(sampled_vertices, std::borrow::Cow::Owned(_));
                         let model = self.part_model(e, part);
                         let blended = if e.material_override {
                             e.material_features
@@ -658,6 +692,13 @@ impl SceneRenderer {
                                             |(lo, hi)| (lo + hi) * 0.5,
                                         );
                                     }
+                                } else if gpu_morph_binding.is_some() {
+                                    if !model.is_finite() {
+                                        return Err(error("Deformed mesh position is nonfinite"));
+                                    }
+                                    draw_center = model.transform_point3(
+                                        (part.local_bounds.0 + part.local_bounds.1) * 0.5,
+                                    );
                                 } else {
                                     draw_center =
                                         skin::positions_bounds(&sampled_vertices, None, model)
@@ -680,6 +721,10 @@ impl SceneRenderer {
                                         model,
                                     )
                                     .map_err(error)?;
+                                }
+                            } else if gpu_morph_binding.is_some() {
+                                if !model.is_finite() {
+                                    return Err(error("Deformed mesh position is nonfinite"));
                                 }
                             } else if !model.is_finite()
                                 || sampled_vertices
@@ -803,7 +848,14 @@ impl SceneRenderer {
                             std::borrow::Cow::Owned(verts) => Some(verts),
                             std::borrow::Cow::Borrowed(_) => None,
                         };
-                        (morphed_verts, draw_center, features, material, instance)
+                        (
+                            morphed_verts,
+                            gpu_morph_binding,
+                            draw_center,
+                            features,
+                            material,
+                            instance,
+                        )
                     };
                     let geometry = if let Some(verts) = morphed_verts {
                         let slot = self.upload_morph(morph_uploads, &verts);
@@ -819,6 +871,7 @@ impl SceneRenderer {
                                 geometry,
                                 material,
                                 palette_index,
+                                gpu_morph_binding,
                                 instance,
                                 e.id.as_str(),
                                 index,
@@ -832,13 +885,14 @@ impl SceneRenderer {
                                 geometry,
                                 material,
                                 skin: palette_index,
+                                morph: gpu_morph_binding,
                                 instance,
                                 entity_index: entity_idx,
                                 part_index: index,
                             });
                         }
                     } else {
-                        let group_key = (geometry, material, palette_index);
+                        let group_key = (geometry, material, palette_index, gpu_morph_binding);
                         let slot = if let Some(prev_slot) = last_group_slot
                             && buffers.group_keys[prev_slot] == group_key
                         {
@@ -1000,7 +1054,7 @@ impl SceneRenderer {
                     let material = scratch_material;
                     buffers.transparent.push((
                         (world_origin - cam_eye).dot(view_direction),
-                        (key, material, None, instance, e.id.as_str(), 0),
+                        (key, material, None, None, instance, e.id.as_str(), 0),
                     ));
                     if let Some(shared) = buffers.shared_transparent.as_deref_mut()
                         && entity_idx != usize::MAX
@@ -1010,6 +1064,7 @@ impl SceneRenderer {
                             geometry: key,
                             material,
                             skin: None,
+                            morph: None,
                             instance,
                             entity_index: entity_idx,
                             part_index: 0,
@@ -1019,11 +1074,12 @@ impl SceneRenderer {
                     let slot = if let Some(prev_slot) = last_group_slot
                         && buffers.group_keys[prev_slot].0 == key
                         && buffers.group_keys[prev_slot].2.is_none()
+                        && buffers.group_keys[prev_slot].3.is_none()
                         && buffers.group_keys[prev_slot].1 == scratch_material
                     {
                         prev_slot
                     } else {
-                        let group_key = (key, scratch_material, None);
+                        let group_key = (key, scratch_material, None, None);
                         let slot = if let Some(&slot) = buffers.group_map.get(&group_key) {
                             slot
                         } else {
@@ -1081,8 +1137,8 @@ impl SceneRenderer {
         if buffers.group_order.len() > 1 {
             let material_ids = buffers.group_material_ids;
             buffers.group_order.sort_unstable_by(|&a, &b| {
-                let (ga, ma, sa) = &buffers.group_keys[a];
-                let (gb, mb, sb) = &buffers.group_keys[b];
+                let (ga, ma, sa, mpa) = &buffers.group_keys[a];
+                let (gb, mb, sb, mpb) = &buffers.group_keys[b];
                 let prog_ord = match (ma.program, mb.program) {
                     (Some(pa), Some(pb)) => programs
                         .programs
@@ -1100,6 +1156,10 @@ impl SceneRenderer {
                         }
                     })
                     .then_with(|| sa.cmp(sb))
+                    .then_with(|| {
+                        mpa.map(|m| (m.table_id, m.slot))
+                            .cmp(&mpb.map(|m| (m.table_id, m.slot)))
+                    })
             });
         }
         buffers.batches.reserve(buffers.group_order.len());
@@ -1107,13 +1167,14 @@ impl SceneRenderer {
         let mut total_bounded_instances = 0usize;
         let mut max_bounded_end = 0usize;
         for &slot in buffers.group_order.iter() {
-            let (geometry, material, skin) = buffers.group_keys[slot];
+            let (geometry, material, skin, morph) = buffers.group_keys[slot];
             let start = buffers.instances.len() as u32;
             let has_vertex_program = material
                 .program
                 .is_some_and(|id| programs.programs.by_id(id).source.vertex.is_some());
             let batch_idx = buffers.batches.len();
-            let unbounded = matches!(geometry, Geometry::Morphed(..)) || has_vertex_program;
+            let unbounded =
+                matches!(geometry, Geometry::Morphed(..)) || morph.is_some() || has_vertex_program;
             let bounds_len_before = buffers.instance_world_bounds.len();
             if !unbounded && bounds_len_before < start as usize {
                 buffers
@@ -1159,6 +1220,7 @@ impl SceneRenderer {
                 casts_shadow: true,
                 world_bounds,
                 skin,
+                morph,
                 material,
                 material_slot: 0,
                 blended: false,
@@ -1258,7 +1320,7 @@ impl SceneRenderer {
         open_encoder: &mut Option<wgpu::CommandEncoder>,
         prior_view_in_encoder: &mut bool,
     ) -> Result<(), RenderError> {
-        for (pending_idx, &(depth, (_, _, _, _, entity, index))) in
+        for (pending_idx, &(depth, (_, _, _, _, _, entity, index))) in
             buffers.transparent.iter().enumerate()
         {
             buffers.transparent_order.push(particles::TransparentEntry {
@@ -1309,24 +1371,26 @@ impl SceneRenderer {
                         .push(TransparentDraw::Trail(trails::Batch::new(chunk)));
                 }
                 particles::TransparentItem::Mesh(pending_idx) => {
-                    let (_, (geometry, material, skin, instance, _, _)) =
+                    let (_, (geometry, material, skin, morph, instance, _, _)) =
                         buffers.transparent[pending_idx];
                     let has_vertex_program = material
                         .program
                         .is_some_and(|id| programs.programs.by_id(id).source.vertex.is_some());
-                    let inst_bounds =
-                        if matches!(geometry, Geometry::Morphed(..)) || has_vertex_program {
-                            None
-                        } else if let Some(slot_id) = skin {
-                            self.skin_pool.slot_world_bounds(slot_id)
-                        } else {
-                            let (lmin, lmax) = self.geometry(&geometry).local_bounds;
-                            Some(gpu_bounds::transform_aabb(
-                                lmin,
-                                lmax,
-                                Mat4::from_cols_array_2d(&instance.model),
-                            ))
-                        };
+                    let inst_bounds = if matches!(geometry, Geometry::Morphed(..))
+                        || morph.is_some()
+                        || has_vertex_program
+                    {
+                        None
+                    } else if let Some(slot_id) = skin {
+                        self.skin_pool.slot_world_bounds(slot_id)
+                    } else {
+                        let (lmin, lmax) = self.geometry(&geometry).local_bounds;
+                        Some(gpu_bounds::transform_aabb(
+                            lmin,
+                            lmax,
+                            Mat4::from_cols_array_2d(&instance.model),
+                        ))
+                    };
                     let pos = buffers.instances.len() as u32;
                     buffers.instances.push(instance);
                     if let Some(&TransparentDraw::Mesh(prev_idx)) = buffers.transparent_draws.last()
@@ -1336,6 +1400,7 @@ impl SceneRenderer {
                             && prev.geometry == geometry
                             && prev.material == material
                             && prev.skin == skin
+                            && prev.morph == morph
                             && prev.end == pos
                             && prev.world_bounds.is_some() == inst_bounds.is_some()
                         {
@@ -1371,6 +1436,7 @@ impl SceneRenderer {
                         material,
                         material_slot: 0,
                         skin,
+                        morph,
                         blended: true,
                         cull_back: false,
                         start: pos,

@@ -672,6 +672,7 @@ impl SceneRenderer {
                         if can_gpu_lod {
                             batches.push(Batch {
                                 skin: None,
+                                morph: None,
                                 material: attached_material,
                                 material_slot: 0,
                                 blended: false,
@@ -731,6 +732,7 @@ impl SceneRenderer {
                                 let dst_end = instances.len() as u32;
                                 batches.push(Batch {
                                     skin: None,
+                                    morph: None,
                                     material: attached_material,
                                     material_slot: 0,
                                     blended: false,
@@ -750,6 +752,7 @@ impl SceneRenderer {
                     } else {
                         batches.push(Batch {
                             skin: None,
+                            morph: None,
                             material: attached_material,
                             material_slot: 0,
                             blended: false,

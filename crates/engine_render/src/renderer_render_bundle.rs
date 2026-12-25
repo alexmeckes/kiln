@@ -109,6 +109,7 @@ pub(super) enum BundleDrawOp {
         cull_back: bool,
         material_slot: usize,
         skin: Option<usize>,
+        morph: Option<crate::morph_gpu::GpuMorphBinding>,
         /// `0` selects dynamic `instance_buffer`; non-zero uniquely identifies a static
         /// `InstanceSet` vertex buffer.
         static_buf_id: u64,
@@ -401,6 +402,7 @@ mod tests {
             cull_back: true,
             material_slot: 0,
             skin: None,
+            morph: None,
             static_buf_id: 0,
             geometry: Geometry::Cube,
             index_count: 36,

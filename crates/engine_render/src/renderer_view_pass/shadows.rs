@@ -394,6 +394,7 @@ impl SceneRenderer {
                     camera_eye_bits: eye_bits,
                     skin_slot,
                     skin_pose_revision,
+                    morph: batch.morph,
                     alpha_mode_bits,
                     alpha_cutoff_bits,
                     base_color_texture,

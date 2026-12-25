@@ -130,6 +130,7 @@ impl SceneRenderer {
                         casts_shadow: true,
                         world_bounds,
                         skin: None,
+                        morph: None,
                         material,
                         material_slot: 0,
                         blended: false,

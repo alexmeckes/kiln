@@ -144,12 +144,13 @@ macro_rules! record_opaque_ops_impl {
         $enc.set_bind_group(1, &$renderer.shadow_group, &[]);
         let mut state = BatchPassState::default();
         for (&op, &batch_index) in $ops.iter().zip($op_batches.iter()) {
-            let (program, cull_back, material_slot, skin, geometry, source) = match op {
+            let (program, cull_back, material_slot, skin, morph, geometry, source) = match op {
                 render_bundle::BundleDrawOp::Direct {
                     program,
                     cull_back,
                     material_slot,
                     skin,
+                    morph,
                     static_buf_id,
                     geometry,
                     ..
@@ -158,6 +159,7 @@ macro_rules! record_opaque_ops_impl {
                     cull_back,
                     material_slot,
                     skin,
+                    morph,
                     geometry,
                     if static_buf_id == 0 {
                         InstanceBufferSource::Dynamic
@@ -177,6 +179,7 @@ macro_rules! record_opaque_ops_impl {
                     cull_back,
                     material_slot,
                     skin,
+                    None,
                     geometry,
                     InstanceBufferSource::GpuCulled,
                 ),
@@ -243,10 +246,19 @@ macro_rules! record_opaque_ops_impl {
                 $enc.set_bind_group(2, &$renderer.materials.binding(material_slot).group, &[]);
                 state.material_slot = Some(material_slot);
             }
-            if state.skin != Some(skin) {
-                let offset = skin.map_or(0u32, |i| $renderer.skin_pool.dynamic_offset(i));
-                $enc.set_bind_group(3, $renderer.skin_pool.bind_group(), &[offset]);
+            if state.skin != Some(skin) || state.morph != Some(morph) {
+                let skin_offset = skin.map_or(0u32, |i| $renderer.skin_pool.dynamic_offset(i));
+                let (morph_table, morph_offset) = match morph {
+                    Some(b) => (Some(b.table_id), $renderer.morph_gpu.dynamic_offset(b.slot)),
+                    None => (None, 0u32),
+                };
+                $enc.set_bind_group(
+                    3,
+                    $renderer.morph_gpu.bind_group(morph_table),
+                    &[skin_offset, morph_offset],
+                );
                 state.skin = Some(skin);
+                state.morph = Some(morph);
             }
             if state.instance_source != Some(source) {
                 match source {
@@ -316,11 +328,12 @@ macro_rules! record_shadow_ops_impl {
         $enc.set_bind_group(0, $renderer.shadow_camera_group($slot), &[]);
         let mut state = BatchPassState::default();
         for (&op, &batch_index) in $ops.iter().zip($op_batches.iter()) {
-            let (program, material_slot, skin, geometry, source) = match op {
+            let (program, material_slot, skin, morph, geometry, source) = match op {
                 render_bundle::BundleDrawOp::Direct {
                     program,
                     material_slot,
                     skin,
+                    morph,
                     static_buf_id,
                     geometry,
                     ..
@@ -328,6 +341,7 @@ macro_rules! record_shadow_ops_impl {
                     program,
                     material_slot,
                     skin,
+                    morph,
                     geometry,
                     if static_buf_id == 0 {
                         InstanceBufferSource::Dynamic
@@ -345,6 +359,7 @@ macro_rules! record_shadow_ops_impl {
                     program,
                     material_slot,
                     skin,
+                    None,
                     geometry,
                     InstanceBufferSource::GpuCulled,
                 ),
@@ -361,10 +376,19 @@ macro_rules! record_shadow_ops_impl {
                 $enc.set_bind_group(2, &$renderer.materials.binding(material_slot).group, &[]);
                 state.material_slot = Some(material_slot);
             }
-            if state.skin != Some(skin) {
-                let offset = skin.map_or(0u32, |i| $renderer.skin_pool.dynamic_offset(i));
-                $enc.set_bind_group(3, $renderer.skin_pool.bind_group(), &[offset]);
+            if state.skin != Some(skin) || state.morph != Some(morph) {
+                let skin_offset = skin.map_or(0u32, |i| $renderer.skin_pool.dynamic_offset(i));
+                let (morph_table, morph_offset) = match morph {
+                    Some(b) => (Some(b.table_id), $renderer.morph_gpu.dynamic_offset(b.slot)),
+                    None => (None, 0u32),
+                };
+                $enc.set_bind_group(
+                    3,
+                    $renderer.morph_gpu.bind_group(morph_table),
+                    &[skin_offset, morph_offset],
+                );
                 state.skin = Some(skin);
+                state.morph = Some(morph);
             }
             if state.instance_source != Some(source) {
                 match source {
@@ -750,6 +774,7 @@ impl SceneRenderer {
                     cull_back: batch.cull_back,
                     material_slot: batch.material_slot,
                     skin: batch.skin,
+                    morph: batch.morph,
                     static_buf_id: batch.static_buffer_id,
                     geometry: batch.geometry,
                     index_count,
@@ -1038,12 +1063,21 @@ impl SceneRenderer {
             pass.set_bind_group(2, &self.materials.binding(batch.material_slot).group, &[]);
             state.material_slot = Some(batch.material_slot);
         }
-        if state.skin != Some(batch.skin) {
-            let offset = batch
+        if state.skin != Some(batch.skin) || state.morph != Some(batch.morph) {
+            let skin_offset = batch
                 .skin
                 .map_or(0u32, |i| self.skin_pool.dynamic_offset(i));
-            pass.set_bind_group(3, self.skin_pool.bind_group(), &[offset]);
+            let (morph_table, morph_offset) = match batch.morph {
+                Some(b) => (Some(b.table_id), self.morph_gpu.dynamic_offset(b.slot)),
+                None => (None, 0u32),
+            };
+            pass.set_bind_group(
+                3,
+                self.morph_gpu.bind_group(morph_table),
+                &[skin_offset, morph_offset],
+            );
             state.skin = Some(batch.skin);
+            state.morph = Some(batch.morph);
         }
         if let Some(static_buf) = batch.static_instances.as_ref() {
             let source = InstanceBufferSource::Static(batch.static_buffer_id);
@@ -1195,6 +1229,7 @@ impl SceneRenderer {
                     cull_back: false,
                     material_slot: batch.material_slot,
                     skin: batch.skin,
+                    morph: batch.morph,
                     static_buf_id: batch.static_buffer_id,
                     geometry: batch.geometry,
                     index_count,

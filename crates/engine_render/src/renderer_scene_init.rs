@@ -644,19 +644,20 @@ impl SceneRenderer {
             ],
         });
         let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Per-draw skin palette"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: wgpu::BufferSize::new(skin::MAX_PALETTE_BYTES as u64),
-                },
-                count: None,
-            }],
+            label: Some("Per-draw skin palette and GPU morph"),
+            entries: &crate::morph_gpu::GpuMorphPool::group3_layout_entries(
+                skin::MAX_PALETTE_BYTES as u64,
+            ),
         });
-        let skin_pool = skin_pool::SkinPool::new(&device, &skin_layout);
+        let skin_pool = skin_pool::SkinPool::new(&device);
+        let morph_gpu = crate::morph_gpu::GpuMorphPool::new(
+            &device,
+            &queue,
+            &skin_layout,
+            skin_pool.buffer(),
+            skin_pool.buffer_generation(),
+            skin::MAX_PALETTE_BYTES as u64,
+        );
         let texture_layout = texture_gpu::layout(&device);
         let soft_layout = soft_particles::layout(&device);
         let white_image = texture::from_rgba(1, 1, vec![255; 4]);
@@ -1079,6 +1080,7 @@ impl SceneRenderer {
             mesh_lod_receipts: Vec::new(),
             skin_layout,
             skin_pool,
+            morph_gpu,
             skin_draws: 0,
             toon_row_clamped: std::cell::Cell::new(0),
             skin_vertices: 0,
@@ -1166,6 +1168,7 @@ impl SceneRenderer {
             morph_pool: Vec::new(),
             morph_uploads: 0,
             morph_vertices: 0,
+            cpu_morph_vertices: 0,
             camera: Camera::default(),
             camera_revision: 1,
             last_camera_bits: camera_bits(&Camera::default()),

@@ -124,6 +124,7 @@ pub(super) fn mesh(
         cpu_vertices: vertices,
         morph_targets: Vec::new(),
         morph_weights: Vec::new(),
+        gpu_morph: None,
         node: None,
         source_world: Mat4::IDENTITY,
         triangles: indices,

@@ -126,7 +126,74 @@ fn _engine_lightmap_uv(uv0:vec2<f32>,uv1:vec2<f32>)->vec2<f32> {
     return t.offset_scale.xy+vec2<f32>(t.rotation_set.x*uv.x-t.rotation_set.y*uv.y,t.rotation_set.y*uv.x+t.rotation_set.x*uv.y);
 }
 struct _engine_SkinPalette { matrices: array<mat4x4<f32>, 256> };
+struct _engine_MorphUniforms {
+    weights: array<vec4<f32>, 8>,
+    info: vec4<u32>, // (target_count, vertex_count, atlas_width, texels_per_delta)
+};
 @group(3) @binding(0) var<uniform> _engine_skin_palette: _engine_SkinPalette;
+@group(3) @binding(1) var<uniform> _engine_morph: _engine_MorphUniforms;
+@group(3) @binding(2) var _engine_morph_deltas: texture_2d<f32>;
+fn _engine_morph_weight(t: u32) -> f32 {
+    let vec_idx = t >> 2u;
+    let lane = t & 3u;
+    let v = _engine_morph.weights[vec_idx];
+    if lane == 0u { return v.x; }
+    if lane == 1u { return v.y; }
+    if lane == 2u { return v.z; }
+    return v.w;
+}
+fn _engine_morph_texel(idx: u32, width: u32) -> vec4<f32> {
+    let x = i32(idx % width);
+    let y = i32(idx / width);
+    return textureLoad(_engine_morph_deltas, vec2<i32>(x, y), 0);
+}
+struct _engine_MorphedVertex {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    tangent: vec4<f32>,
+};
+fn _engine_apply_morph(
+    vertex_index: u32,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    tangent: vec4<f32>,
+) -> _engine_MorphedVertex {
+    let target_count = _engine_morph.info.x;
+    if target_count == 0u {
+        return _engine_MorphedVertex(position, normal, tangent);
+    }
+    let width = max(_engine_morph.info.z, 1u);
+    let stride = max(_engine_morph.info.w, 2u);
+    let base = vertex_index * target_count * stride;
+    var pos = position;
+    var nrm = normal;
+    var tan = tangent.xyz;
+    for (var t = 0u; t < 32u; t += 1u) {
+        if t >= target_count {
+            break;
+        }
+        let w = _engine_morph_weight(t);
+        if w == 0.0 {
+            continue;
+        }
+        let idx = base + t * stride;
+        pos += _engine_morph_texel(idx, width).xyz * w;
+        nrm += _engine_morph_texel(idx + 1u, width).xyz * w;
+        if stride >= 3u {
+            tan += _engine_morph_texel(idx + 2u, width).xyz * w;
+        }
+    }
+    let n_len2 = dot(nrm, nrm);
+    if n_len2 > 1e-12 {
+        nrm = normalize(nrm);
+    }
+    var out_tan = tangent;
+    let t_len2 = dot(tan, tan);
+    if stride >= 3u && t_len2 > 1e-12 {
+        out_tan = vec4<f32>(normalize(tan), tangent.w);
+    }
+    return _engine_MorphedVertex(pos, nrm, out_tan);
+}
 struct _engine_VertexInput {
     @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>,
     @location(2) model0: vec4<f32>, @location(3) model1: vec4<f32>,
@@ -222,19 +289,25 @@ fn _engine_foliage_wind_offset(
     let drop_y = -abs(primary) * 0.08 * trunk_sway;
     return vec3<f32>(disp_xz.x, drop_y, disp_xz.y);
 }
-@vertex fn _engine_vertex_main(input: _engine_VertexInput, @builtin(instance_index) instance_index: u32) -> _engine_VertexOutput {
+@vertex fn _engine_vertex_main(
+    input: _engine_VertexInput,
+    @builtin(vertex_index) vertex_index: u32,
+    @builtin(instance_index) instance_index: u32,
+) -> _engine_VertexOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
     let skinned = input.material.z >= 0.5;
     let is_terrain = input.material.z < -0.5;
     let inst_flags = u32(round(input.material.w));
     let foliage_wind = !skinned && !is_terrain && (inst_flags & 8u) != 0u;
-    var local_pos = input.position;
-    var local_normal = input.normal;
+    let morphed = _engine_apply_morph(vertex_index, input.position, input.normal, input.tangent);
+    var local_pos = morphed.position;
+    var local_normal = morphed.normal;
+    let local_tangent = morphed.tangent;
     var linear = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
     if skinned {
         let skin = _engine_skin_matrix(input);
-        local_pos = (skin * vec4<f32>(input.position, 1.0)).xyz;
-        local_normal = _engine_skin_normal(skin, input.normal);
+        local_pos = (skin * vec4<f32>(local_pos, 1.0)).xyz;
+        local_normal = _engine_skin_normal(skin, local_normal);
         linear = linear * mat3x3<f32>(skin[0].xyz, skin[1].xyz, skin[2].xyz);
     } else if is_terrain {
         local_pos.y += input.tangent.w * clamp(-input.material.z - 1., 0., 1.);
@@ -280,9 +353,9 @@ fn _engine_foliage_wind_offset(
         }
         output.normal = normalize(normal_matrix * deformed.normal);
         let orientation = select(-1.0, 1.0, determinant(linear) >= 0.0);
-        output.tangent = vec4<f32>(linear * input.tangent.xyz, input.tangent.w * orientation);
+        output.tangent = vec4<f32>(linear * local_tangent.xyz, local_tangent.w * orientation);
         output.terrain_weights = vec4<f32>(0.);
-        output.terrain_normal = input.normal;
+        output.terrain_normal = local_normal;
     }
     output.shadow_position = _engine_camera.light_projection * world;
     return output;
@@ -298,18 +371,22 @@ struct _engine_ShadowOutput {
     @location(6) color: vec3<f32>,
     @location(7) lod_fade: f32,
 };
-@vertex fn _engine_vertex_shadow(input: _engine_VertexInput) -> _engine_ShadowOutput {
+@vertex fn _engine_vertex_shadow(
+    input: _engine_VertexInput,
+    @builtin(vertex_index) vertex_index: u32,
+) -> _engine_ShadowOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
     let inst_flags = u32(round(input.material.w));
     let skinned = input.material.z >= 0.5;
     let is_terrain = input.material.z < -0.5;
     let foliage_wind = !skinned && !is_terrain && (inst_flags & 8u) != 0u;
-    var local_pos = input.position;
-    var local_normal = input.normal;
+    let morphed = _engine_apply_morph(vertex_index, input.position, input.normal, input.tangent);
+    var local_pos = morphed.position;
+    var local_normal = morphed.normal;
     if skinned {
         let skin = _engine_skin_matrix(input);
-        local_pos = (skin * vec4<f32>(input.position, 1.0)).xyz;
-        local_normal = _engine_skin_normal(skin, input.normal);
+        local_pos = (skin * vec4<f32>(local_pos, 1.0)).xyz;
+        local_normal = _engine_skin_normal(skin, local_normal);
     } else if is_terrain {
         local_pos.y += input.tangent.w * clamp(-input.material.z - 1., 0., 1.);
     }

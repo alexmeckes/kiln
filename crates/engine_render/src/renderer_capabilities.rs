@@ -41,7 +41,7 @@ impl SceneRenderer {
         const CAPABILITIES_STATIC_JSON: &str = r#"{
             "debug_draw":{"component":"engine.debug_draw@1","max_segments":4096,"circle_segments":32,"lifetime":"explicit replacement/clear/destruction","picking":false,"depth_test":true},
             "skinning":{"gpu":true,"influences":4,"joints_per_skin":256,"passes":["color","shadow"],"palette":"compact dynamic-offset shared uniform buffer","normal_transform":"inverse-transpose of blended skin linear transform, then mesh inverse-transpose","minimum_absolute_blend_determinant":1e-12,"max_palette_bindings":512,"max_deformed_vertices":2000000,"last_draws":0,"last_vertices":0,"skin_palettes_uploaded":0,"skin_palettes_skipped_unchanged":0,"skin_palettes_skipped_culled":0,"skin_bytes_uploaded":0,"picking":"CPU deformed triangles","bounds":"CPU deformed vertices"},
-            "morphs":{"max_targets":32,"last_vertices":0,"last_uploads":0,"last_upload_bytes":0,"max_deformed_vertices":2000000,"order":"mesh-local morph before skinning","passes":["color","directional_shadow","local_shadow","bounds","picking"],"upload":"immutable per-actor CPU-deformed vertices"},
+            "morphs":{"gpu":true,"max_targets":32,"last_vertices":0,"last_uploads":0,"last_upload_bytes":0,"gpu_morph_draws":0,"gpu_morph_textures":0,"gpu_morph_bytes":0,"gpu_weight_upload_bytes":0,"max_deformed_vertices":2000000,"order":"mesh-local morph before skinning","passes":["color","directional_shadow","local_shadow","bounds","picking"],"upload":"immutable per-mesh GPU delta texture with compact dynamic-offset weight uniforms; lazy CPU picking/bounds"},
             "local_shadows":{"supported":true,"max_faces":12,"active_faces":0,"point_faces":6,"spot_faces":1,"rect_faces":4,"rect_samples":4,"atlas_size":0,"face_size":0,"filter":"four-tap comparison PCF; clamped per-face","caster_alpha":"opaque and mask only"},
             "environment_lighting":{"draws":null,"max_probes":8,"diffuse":"nine image-derived SH coefficients","reflection":"16 GGX importance samples with mip filtering","probes":"static sphere selected at owner origin by priority/distance/UUID","lightmaps":"explicit sRGB irradiance replaces diffuse ambient"},
             "effects_expansion":{"decal_input_triangles":0,"receiver_lookup_entity_visits":0,"decal_output_triangles":0,"mesh_particle_triangles":0,"soft_depth":"opaque prepass, view-space metres","decals":"explicit receiver clipping, read-only"},
@@ -106,7 +106,23 @@ impl SceneRenderer {
         value["morphs"]["last_vertices"] = self.morph_vertices.into();
         value["morphs"]["last_uploads"] = self.morph_uploads.into();
         value["morphs"]["last_upload_bytes"] =
-            (self.morph_vertices * std::mem::size_of::<Vertex>()).into();
+            (self.cpu_morph_vertices * std::mem::size_of::<Vertex>()).into();
+        value["morphs"]["gpu_morph_draws"] = self.morph_gpu.last_draws().into();
+        let (gpu_morph_textures, gpu_morph_bytes) =
+            self.assets
+                .values()
+                .fold((0usize, 0usize), |(textures, bytes), asset| {
+                    asset.parts.iter().fold((textures, bytes), |(t, b), part| {
+                        if let Some(table) = &part.gpu_morph {
+                            (t + 1, b + table.gpu_bytes())
+                        } else {
+                            (t, b)
+                        }
+                    })
+                });
+        value["morphs"]["gpu_morph_textures"] = gpu_morph_textures.into();
+        value["morphs"]["gpu_morph_bytes"] = gpu_morph_bytes.into();
+        value["morphs"]["gpu_weight_upload_bytes"] = self.morph_gpu.last_upload_bytes().into();
         value["cached_meshes"] = self.assets.len().into();
         value["cached_textures"] = self.textures.len().into();
         value["texture_resident_bytes"] = (self

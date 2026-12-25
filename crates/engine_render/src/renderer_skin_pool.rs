@@ -84,8 +84,8 @@ pub(super) struct SkinPoseKey<'a> {
 
 pub(super) struct SkinPool {
     buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
     buffer_size: usize,
+    buffer_generation: u64,
     alignment: usize,
     slots: Vec<SkinSlot>,
     entity_to_slot: FastMap<String, usize>,
@@ -97,16 +97,16 @@ pub(super) struct SkinPool {
 }
 
 impl SkinPool {
-    pub(super) fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> Self {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
         let alignment = (device.limits().min_uniform_buffer_offset_alignment as usize)
             .max(MATRIX_BYTES)
             .next_power_of_two();
         let buffer_size = align_up(IDENTITY_BYTES, alignment);
-        let (buffer, bind_group) = Self::create_gpu_resources(device, layout, buffer_size, true);
+        let buffer = Self::create_gpu_buffer(device, buffer_size, true);
         Self {
             buffer,
-            bind_group,
             buffer_size,
+            buffer_generation: 1,
             alignment,
             slots: Vec::new(),
             entity_to_slot: FastMap::default(),
@@ -117,13 +117,12 @@ impl SkinPool {
         }
     }
 
-    fn create_gpu_resources(
+    fn create_gpu_buffer(
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
         buffer_size: usize,
         init_identity: bool,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
-        let buffer = if init_identity {
+    ) -> wgpu::Buffer {
+        if init_identity {
             // Only initialized once on renderer creation (16 KiB identity palette on heap).
             let mut initial = vec![Mat4::IDENTITY.to_cols_array_2d(); buffer_size / MATRIX_BYTES];
             for slot in initial.iter_mut().skip(IDENTITY_MATRICES) {
@@ -142,25 +141,17 @@ impl SkinPool {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
-        };
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Shared compact skin palette binding"),
-            layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &buffer,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(IDENTITY_BYTES as u64),
-                }),
-            }],
-        });
-        (buffer, bind_group)
+        }
     }
 
     #[inline]
-    pub(super) fn bind_group(&self) -> &wgpu::BindGroup {
-        &self.bind_group
+    pub(super) fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+
+    #[inline]
+    pub(super) fn buffer_generation(&self) -> u64 {
+        self.buffer_generation
     }
 
     #[inline]
@@ -433,7 +424,6 @@ impl SkinPool {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        layout: &wgpu::BindGroupLayout,
     ) -> (u64, bool) {
         if self.dirty_slots.is_empty() {
             return (0, false);
@@ -453,10 +443,9 @@ impl SkinPool {
         let mut resized = false;
         if required_size > self.buffer_size {
             let new_size = required_size.next_power_of_two();
-            let (buffer, bind_group) = Self::create_gpu_resources(device, layout, new_size, false);
-            self.buffer = buffer;
-            self.bind_group = bind_group;
+            self.buffer = Self::create_gpu_buffer(device, new_size, false);
             self.buffer_size = new_size;
+            self.buffer_generation = self.buffer_generation.wrapping_add(1);
             resized = true;
             // Populate identity slot `[0 .. IDENTITY_BYTES)` on the freshly allocated buffer.
             let identity = vec![Mat4::IDENTITY.to_cols_array_2d(); IDENTITY_MATRICES];

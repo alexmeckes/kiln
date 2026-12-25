@@ -29,6 +29,7 @@ struct MeshWork {
     source: Option<glb::ImportedPrimitive>,
     mesh: Option<Mesh>,
     bounds: (Vec3, Vec3),
+    max_dimension: u32,
     offset: usize,
     indices: bool,
 }
@@ -63,6 +64,7 @@ pub(super) struct MeshUploadMeta {
     pub(super) aliased: bool,
     pub(super) bc_textures_supported: bool,
     pub(super) etc2_textures_supported: bool,
+    pub(super) max_dimension: u32,
 }
 
 impl PendingUpload {
@@ -164,6 +166,7 @@ impl PendingUpload {
             aliased,
             bc_textures_supported,
             etc2_textures_supported,
+            max_dimension,
         } = meta;
         let mut work = VecDeque::with_capacity(
             (parsed.images.len() + parsed.compressed_images.len()) * if aliased { 1 } else { 2 }
@@ -203,6 +206,7 @@ impl PendingUpload {
                 source: Some(source),
                 mesh: None,
                 bounds,
+                max_dimension,
                 offset: 0,
                 indices: false,
             })));
@@ -534,6 +538,18 @@ impl MeshWork {
                     mapped_at_creation: false,
                 })
             };
+            let gpu_morph = if !p.morph_targets.is_empty() && !p.vertices.is_empty() {
+                crate::morph_gpu::GpuMorphTable::from_targets(
+                    device,
+                    queue,
+                    p.vertices.len(),
+                    &p.morph_targets,
+                    self.max_dimension,
+                )
+                .ok()
+            } else {
+                None
+            };
             self.mesh = Some(Mesh {
                 vertices: buffer(
                     "Staged vertices",
@@ -551,6 +567,7 @@ impl MeshWork {
                 local_bounds: self.bounds,
                 morph_targets: p.morph_targets,
                 morph_weights: p.morph_weights,
+                gpu_morph,
                 node: Some(p.node),
                 source_world: p.source_world,
                 color: p.color,
