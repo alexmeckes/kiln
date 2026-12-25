@@ -109,12 +109,15 @@ window.ready = (async () => {
     }
     componentChecks++;
   };
-  const draw = (target=sim) => {
+  // Software rendering queues draws far slower than ticks run, until a later screenshot or
+  // page wait times out. Submit only the frames that are observed there.
+  const sparseDraws = ${JSON.stringify(options.has('software'))};
+  const draw = (target=sim, submit=true) => {
     configureGameCamera(renderer,target);
     host.update(JSON.parse(target.game_host_state_json()), {
       simulation:target, running:true, playing:true, camera:JSON.parse(renderer.camera_json()),
     });
-    renderer.draw(target);
+    if (submit) renderer.draw(target);
   };
   const observation = () => {
     const before = state(), checkpoint = sim.checkpoint_json();
@@ -126,7 +129,7 @@ window.ready = (async () => {
   };
   const frameWorkMs = [];
   const phases = { input: [], simulation: [], presentation: [] };
-  const advance = async (ticks) => {
+  const advance = async (ticks, observe=true) => {
     const mapped=[];
     for(let tick=0;tick<ticks;tick++) {
       await new Promise(requestAnimationFrame);
@@ -136,16 +139,20 @@ window.ready = (async () => {
       const mappedAt = performance.now();
       sim.action_step(1,JSON.stringify(input));
       const steppedAt = performance.now();
-      draw();
+      draw(sim, !sparseDraws);
       const submittedAt = performance.now();
       phases.input.push(mappedAt - start);
       phases.simulation.push(steppedAt - mappedAt);
       phases.presentation.push(submittedAt - steppedAt);
       frameWorkMs.push(submittedAt - start);
     }
-    return { ...observation(), mapped };
+    if (observe) return { ...observation(), mapped };
+    // Complete snapshots are megabytes; polling needs only the two inspected entities.
+    const { tick, scene } = state();
+    const entities = { [player]:scene.entities[player], [rig]:scene.entities[rig] };
+    return { state:{ tick, scene:{ entities } }, mapped };
   };
-  const savedContinuation = (frames) => {
+  const savedContinuation = async (frames) => {
     const saved = sim.save_game('Controller interrupted transition');
     const before = state(), checkpoint = sim.checkpoint_json();
     const candidate = sim.saved_candidate(saved);
@@ -159,6 +166,8 @@ window.ready = (async () => {
       const trace=[];
       let continued=before;
       for(let tick=0;tick<frames.length;tick++) {
+        // Yield so that a slow machine never blocks the page for the whole continuation.
+        await new Promise(requestAnimationFrame);
         const frame=JSON.stringify({actions:frames[tick]});
         sim.action_step(1,frame); candidate.action_step(1,frame);
         continued=state();
@@ -242,14 +251,18 @@ async function capture(page, run, label, observation) {
     state_hash: observation.state.state_hash,
   });
 }
-async function advance(page, ticks = 1) {
-  return page.evaluate((ticks) => controllerProbe.advance(ticks), ticks);
+async function advance(page, ticks = 1, observe = true) {
+  return page.evaluate(
+    ([ticks, observe]) => controllerProbe.advance(ticks, observe),
+    [ticks, observe],
+  );
 }
 async function until(page, predicate, label, limit = 180) {
   let observed;
   for (let tick = 0; tick < limit; tick++) {
-    observed = await advance(page);
-    if (predicate(observed)) return observed;
+    observed = await advance(page, 1, false);
+    if (predicate(observed))
+      return { ...observed, ...(await page.evaluate(() => controllerProbe.observation())) };
   }
   throw new Error(
     `Timed out awaiting ${label}: ${JSON.stringify({ tick: observed.state.tick, motor: motor(observed), controller: controller(observed) })}`,
@@ -624,7 +637,8 @@ console.log(
     {
       passed: report.passed,
       report: resolve(output, 'report.json'),
-      runs: report.runs.map(({ backend, passed }) => ({ backend, passed })),
+      failure: report.failure,
+      runs: report.runs.map(({ backend, passed, failure }) => ({ backend, passed, failure })),
     },
     null,
     2,

@@ -842,7 +842,12 @@ console.log(
     {
       passed: report.passed,
       report: join(output, 'report.json'),
-      runs: report.runs.map(({ name, passed }) => ({ name, passed })),
+      error: report.error,
+      runs: report.runs.map(({ name, passed, checks }) => ({
+        name,
+        passed,
+        failed_checks: checks.filter((entry) => !entry.passed),
+      })),
     },
     null,
     2,
