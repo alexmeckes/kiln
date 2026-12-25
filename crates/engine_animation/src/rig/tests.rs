@@ -1333,3 +1333,81 @@ fn krig2_preserves_names_that_are_special_in_javascript() {
     let decoded = decode_rig_clips_v2(&bytes).unwrap();
     assert_eq!(decoded.clips, asset.clips);
 }
+
+#[test]
+fn krig2_encoder_rejects_tracks_whose_quantization_error_exceeds_tolerance() {
+    let bank = |property, values: [f32; 3]| RigClipsAsset {
+        format: RIG_CLIPS_FORMAT.into(),
+        version: RIG_CLIPS_VERSION,
+        clips: BTreeMap::from([(
+            "drive".into(),
+            RigClip {
+                duration_ticks: 60,
+                looped: false,
+                markers: Vec::new(),
+                tracks: vec![JointTrack {
+                    joint: "root".into(),
+                    property,
+                    keys: values
+                        .into_iter()
+                        .zip([0, 30, 60])
+                        .map(|(x, tick)| Keyframe {
+                            tick,
+                            value: vec![x, 1.0, 1.0],
+                        })
+                        .collect(),
+                }],
+            },
+        )]),
+    };
+    let config = |tolerance| RigCompressConfig {
+        translation_tolerance: tolerance,
+        scale_tolerance: tolerance,
+        ..RigCompressConfig::default()
+    };
+    let default = RigCompressConfig::default();
+
+    for property in [AnimationProperty::Translation, AnimationProperty::Scale] {
+        // 1000 units / 65535 steps: the middle key lands between two quantization steps.
+        let wide = bank(property, [0.001, 333.337, 1000.0]);
+        let error = encode_rig_clips_v2(&wide, default).unwrap_err();
+        assert_eq!(
+            encode_rig_clips_v2_with_stats(&wide, default).unwrap_err(),
+            error
+        );
+        let RigEncodeError::QuantizationTolerance {
+            clip,
+            joint,
+            property: reported,
+            tick,
+            error,
+            tolerance,
+        } = error
+        else {
+            panic!("expected a quantization error, got {error}");
+        };
+        assert_eq!((clip.as_str(), joint.as_str()), ("drive", "root"));
+        assert_eq!((reported, tick, tolerance), (property, 30, 0.0005));
+        assert!(error > tolerance && error < 1000.0 / 131_070.0 + 1e-4);
+
+        // A looser configured tolerance accepts the same bank.
+        encode_rig_clips_v2(&wide, config(0.05)).unwrap();
+
+        // Zero is a pruning tolerance: ordinary ranges still encode, wide ones still do not.
+        let ordinary = bank(property, [0.1, 1.2345, 3.0]);
+        let bytes = encode_rig_clips_v2(&ordinary, config(0.0)).unwrap();
+        assert_ne!(decode_rig_clips_v2(&bytes).unwrap().clips, ordinary.clips);
+        assert!(matches!(
+            encode_rig_clips_v2(&wide, config(0.0)),
+            Err(RigEncodeError::QuantizationTolerance { .. })
+        ));
+    }
+
+    // Invalid banks stay a separate error.
+    let mut invalid = bank(AnimationProperty::Translation, [0.0, 1.0, 2.0]);
+    invalid.clips.clear();
+    assert!(matches!(
+        encode_rig_clips_v2(&invalid, default),
+        Err(RigEncodeError::Invalid(_))
+    ));
+}

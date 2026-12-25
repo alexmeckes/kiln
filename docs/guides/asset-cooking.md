@@ -8,9 +8,11 @@ pipeline over a Kiln project:
    error-bounded keyframe pruning, constant-track collapsing, and 48-bit
    smallest-three quaternion quantization, then updates `clips_asset` references
    in every project scene and in discovered `prefabs/` documents while preserving
-   canonical JSON formatting. Already-`KRIG2` rigs are skipped cleanly. The
-   superseded v1 file is removed only when no project file still names it (see
-   [Retained rigs](#retained-rigs)).
+   canonical JSON formatting. Already-`KRIG2` rigs are skipped cleanly, and rigs
+   whose motion range is too wide for `KRIG2`'s 16-bit translation/scale
+   quantization keep their v1 JSON asset (see
+   [Quantization bound](#quantization-bound)). The superseded v1 file is removed
+   only when no project file still names it (see [Retained rigs](#retained-rigs)).
 2. **Static mesh LOD chain generation (`LOD1`/`LOD2`)** — runs Kiln's bounded
    deterministic mesh simplifier over static opaque/masked single-primitive GLB
    meshes exceeding the target profile's triangle threshold, generating
@@ -75,12 +77,31 @@ kiln assets cook \
 - `--lod-max-error <F>` — Max mesh-local vertex displacement for simplification (default `2.0`).
 - `--compact` — Emit single-line compact JSON output.
 
+## Quantization bound
+
+`--rig-translation-tol` bounds keyframe *pruning*. Retained animated translation
+and scale keys are additionally stored in 16 bits per axis over the track's
+range, an error of up to `extent / 131070` per axis. The cook reconstructs every
+retained key and accepts the rig only if that extra Euclidean error is at most
+the configured tolerance or the default `0.0005`, whichever is larger. The floor
+keeps ordinary rigs compressible at `--rig-translation-tol 0`, which means "prune
+only exactly reproducible keys". Total error on a cooked track is therefore at
+most the pruning tolerance plus the quantization bound.
+
+Tracks can exceed the bound once they span roughly 65 units on one axis (about
+38 on all three), or sit so far from the origin (thousands of units) that `f32`
+rounding alone exceeds it. Such a rig keeps its original v1 JSON asset and scene
+references, is not an error, and is listed in `rig_compression.skipped`. Pass a
+larger `--rig-translation-tol` to accept the extra error and compress it anyway.
+`kiln export` applies the same rule with default tolerances; both the native and
+web players load v1 JSON `.rig` assets.
+
 ## Output Schema
 
 `kiln assets cook` returns Kiln's standard JSON envelope (`{"ok": true, "result": ...}`):
 
 - `result.ok` / `result.budget_audit.passed` — `true` when zero budget violations occurred.
-- `result.rig_compression` — counts, `scenes_updated`, total byte savings, and per-rig entries (`old_id`, `new_id`, `raw_bytes`, `cooked_bytes`, `compression_ratio`, `keys_before`, `keys_after`, `constant_tracks_collapsed`), plus `retained_count` and `retained` (`old_id`, `path`, `bytes`, `reason`, `details`).
+- `result.rig_compression` — counts, `scenes_updated`, total byte savings, and per-rig entries (`old_id`, `new_id`, `raw_bytes`, `cooked_bytes`, `compression_ratio`, `keys_before`, `keys_after`, `constant_tracks_collapsed`). `skipped` lists rigs left untouched with a `reason`: `already_krig2` (counted by `skipped_already_v2_count`) or `quantization_tolerance_exceeded` (counted by `kept_v1_count`, with the offending clip, joint, and error in `detail`). `retained_count` and `retained` (`old_id`, `path`, `bytes`, `reason`, `details`) list superseded rigs left on disk.
 - `result.mesh_lods` — generated LOD chains with per-tier `asset_id`, `triangles`, `triangles_saved`, `reduction_percent`, and `bytes_saved_vs_lod0`, plus `skipped` diagnostics.
 - `result.budget_audit` — `passed`, `total_bytes_before`, `total_bytes_after`, `bytes_saved`, `violations`, `warnings`, and actionable `remediation_tips`. Totals count each file in `assets/` once, including retained rigs and cooked output that already existed or that several source rigs share.
 

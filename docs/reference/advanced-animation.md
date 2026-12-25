@@ -151,7 +151,10 @@ original tick reconstructs within tolerance.
      normalizes.
    - **Translation / Scale:** Constant tracks store raw `[f32; 3]` once (12 B).
      Animated tracks store a `[f32; 3]` `min` + `[f32; 3]` `extent` header
-     followed by 16-bit range-quantized `[u16; 3]` keys (6 bytes/key).
+     followed by 16-bit range-quantized `[u16; 3]` keys (6 bytes/key). The
+     encoder returns `RigEncodeError::QuantizationTolerance` if any key would
+     reconstruct with a Euclidean error above the larger of the configured and
+     default tolerance; there is no raw-float animated track.
 
 `encode_rig_clips_v2_with_stats` returns `(Vec<u8>, RigCompressStats)` with
 `raw_json_bytes`, `binary_v2_bytes`, `compression_ratio`, `keys_before`,
@@ -166,7 +169,8 @@ bounds before validating the decoded clip bank.
   `KRIG2` binary `.rig` assets, rewrite `engine.rig@1.clips_asset` references in
   the exported `scene.json` / `world.json`, and update `assets.index.json` and
   `export-manifest.json` SHA-256 hashes while leaving source scenes on disk
-  untouched. Assets that already begin with `KRIG2` pass through unchanged.
+  untouched. Assets that already begin with `KRIG2` pass through unchanged, as
+  do v1 banks that exceed the `KRIG2` quantization tolerance.
 - **Browser & Wasm hydration (`web/player-runtime.js`, `engine_web`):**
   `hydrateRigClips` inspects the leading 5-byte `KRIG2` magic on fetched
   content-addressed `.rig` bytes and decodes `KRIG2` directly in pure JavaScript

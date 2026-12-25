@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{AnimationMarker, AnimationProperty, Keyframe};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::io::Write;
 
 /// 5-byte magic header identifying a compact binary `.rig` v2 (`KRIG2`) clip bank.
@@ -58,6 +59,22 @@ impl Default for RigCompressConfig {
 }
 
 impl RigCompressConfig {
+    /// Maximum Euclidean error that 16-bit range quantization may add to any retained
+    /// translation or scale key.
+    ///
+    /// The configured tolerance bounds *pruning*, where `0` legitimately means "drop only
+    /// exactly reproducible keys"; almost no animated track quantizes with zero error, so
+    /// quantization is held to the looser of the configured and the default tolerance.
+    fn quantization_tolerance(&self, property: AnimationProperty) -> f32 {
+        let default = Self::default();
+        match property {
+            AnimationProperty::Scale => self.scale_tolerance.max(default.scale_tolerance),
+            _ => self
+                .translation_tolerance
+                .max(default.translation_tolerance),
+        }
+    }
+
     fn validate(&self) -> Result<(), String> {
         if !self.translation_tolerance.is_finite()
             || self.translation_tolerance < 0.0
@@ -81,6 +98,58 @@ pub struct RigCompressStats {
     pub keys_before: usize,
     pub keys_after: usize,
     pub constant_tracks_collapsed: usize,
+}
+
+/// Why a clip bank could not be encoded as `KRIG2`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RigEncodeError {
+    /// The bank is valid, but 16-bit range quantization would move a translation or scale key
+    /// further than the allowed error. The format has no raw-float animated tracks, so callers
+    /// should keep the v1 JSON asset.
+    QuantizationTolerance {
+        clip: String,
+        joint: String,
+        property: AnimationProperty,
+        tick: u32,
+        /// Euclidean error at `tick`, the first offending key.
+        error: f32,
+        tolerance: f32,
+    },
+    /// The bank or configuration is invalid, or exceeds a format limit.
+    Invalid(String),
+}
+
+impl fmt::Display for RigEncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::QuantizationTolerance {
+                clip,
+                joint,
+                property,
+                tick,
+                error,
+                tolerance,
+            } => write!(
+                f,
+                "KRIG2 16-bit quantization of clip '{clip}' joint '{joint}' {property:?} track has error {error} at tick {tick}, exceeding tolerance {tolerance}"
+            ),
+            Self::Invalid(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for RigEncodeError {}
+
+impl From<String> for RigEncodeError {
+    fn from(message: String) -> Self {
+        Self::Invalid(message)
+    }
+}
+
+impl From<&str> for RigEncodeError {
+    fn from(message: &str) -> Self {
+        Self::Invalid(message.to_owned())
+    }
 }
 
 #[inline]
@@ -552,7 +621,20 @@ fn property_max_bound(property: AnimationProperty) -> f32 {
     }
 }
 
-fn encode_compressed_clips_v2(clips: &BTreeMap<String, RigClip>) -> Result<Vec<u8>, String> {
+/// Reconstruct one range-quantized translation/scale component exactly as the decoder does.
+#[inline]
+fn dequantize_component(min: f32, extent: f32, q: u16) -> f32 {
+    if extent == 0.0 {
+        min
+    } else {
+        min + (q as f32 / 65535.0) * extent
+    }
+}
+
+fn encode_compressed_clips_v2(
+    clips: &BTreeMap<String, RigClip>,
+    config: RigCompressConfig,
+) -> Result<Vec<u8>, RigEncodeError> {
     validate_rig_clips(clips)?;
 
     // Build deduplicated sorted string table across all clip, joint, and marker names.
@@ -682,7 +764,9 @@ fn encode_compressed_clips_v2(clips: &BTreeMap<String, RigClip>) -> Result<Vec<u
                         for &e in &extent {
                             out.extend_from_slice(&e.to_le_bytes());
                         }
+                        let tolerance = config.quantization_tolerance(track.property);
                         for key in &track.keys {
+                            let mut decoded = [0.0f32; 3];
                             for axis in 0..3 {
                                 let q = if extent[axis] <= 0.0 {
                                     0u16
@@ -692,6 +776,18 @@ fn encode_compressed_clips_v2(clips: &BTreeMap<String, RigClip>) -> Result<Vec<u
                                     libm::roundf(norm * 65535.0) as u16
                                 };
                                 out.extend_from_slice(&q.to_le_bytes());
+                                decoded[axis] = dequantize_component(min[axis], extent[axis], q);
+                            }
+                            let error = value_error(track.property, &key.value, &decoded);
+                            if error > tolerance {
+                                return Err(RigEncodeError::QuantizationTolerance {
+                                    clip: clip_name.clone(),
+                                    joint: track.joint.clone(),
+                                    property: track.property,
+                                    tick: key.tick,
+                                    error,
+                                    tolerance,
+                                });
                             }
                         }
                     }
@@ -712,26 +808,31 @@ fn encode_compressed_clips_v2(clips: &BTreeMap<String, RigClip>) -> Result<Vec<u
 }
 
 /// Compress and encode a [`RigClipsAsset`] into the compact binary `.rig` v2 (`KRIG2`) format.
+///
+/// Fails with [`RigEncodeError::QuantizationTolerance`] when a wide-ranging translation or
+/// scale track cannot be stored in 16 bits per axis within the larger of the configured and
+/// default tolerance.
 pub fn encode_rig_clips_v2(
     asset: &RigClipsAsset,
     config: RigCompressConfig,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, RigEncodeError> {
     let (compressed, _, _, _) = compress_rig_clips_internal(asset, config)?;
-    encode_compressed_clips_v2(&compressed.clips)
+    encode_compressed_clips_v2(&compressed.clips, config)
 }
 
 /// Compress and encode a [`RigClipsAsset`] into `KRIG2` binary bytes while returning
-/// exact byte and keyframe reduction statistics relative to v1 JSON.
+/// exact byte and keyframe reduction statistics relative to v1 JSON. Fails like
+/// [`encode_rig_clips_v2`].
 pub fn encode_rig_clips_v2_with_stats(
     asset: &RigClipsAsset,
     config: RigCompressConfig,
-) -> Result<(Vec<u8>, RigCompressStats), String> {
+) -> Result<(Vec<u8>, RigCompressStats), RigEncodeError> {
     let (compressed, keys_before, keys_after, constant_tracks_collapsed) =
         compress_rig_clips_internal(asset, config)?;
     let mut counter = CountingWriter { bytes: 0 };
     serde_json::to_writer(&mut counter, asset).map_err(|e| e.to_string())?;
     let raw_json_bytes = counter.bytes;
-    let bytes = encode_compressed_clips_v2(&compressed.clips)?;
+    let bytes = encode_compressed_clips_v2(&compressed.clips, config)?;
     let binary_v2_bytes = bytes.len();
     let compression_ratio = if binary_v2_bytes == 0 {
         0.0
@@ -1020,21 +1121,9 @@ pub fn decode_rig_clips_v2(bytes: &[u8]) -> Result<RigClipsAsset, String> {
                             let qx = reader.read_u16()?;
                             let qy = reader.read_u16()?;
                             let qz = reader.read_u16()?;
-                            let dx = if extent[0] == 0.0 {
-                                min[0]
-                            } else {
-                                min[0] + (qx as f32 / 65535.0) * extent[0]
-                            };
-                            let dy = if extent[1] == 0.0 {
-                                min[1]
-                            } else {
-                                min[1] + (qy as f32 / 65535.0) * extent[1]
-                            };
-                            let dz = if extent[2] == 0.0 {
-                                min[2]
-                            } else {
-                                min[2] + (qz as f32 / 65535.0) * extent[2]
-                            };
+                            let dx = dequantize_component(min[0], extent[0], qx);
+                            let dy = dequantize_component(min[1], extent[1], qy);
+                            let dz = dequantize_component(min[2], extent[2], qz);
                             keys.push(Keyframe {
                                 tick,
                                 value: vec![dx, dy, dz],

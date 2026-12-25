@@ -27,8 +27,8 @@ pub use animation_lod_focus::{
 pub mod rig_clips {
     pub use engine_features::rig::{
         RIG_CLIPS_BINARY_MAGIC, RIG_CLIPS_BINARY_VERSION, RigClipsAsset, RigCompressConfig,
-        RigCompressStats, compress_rig_clips_asset, decode_rig_clips_v2, encode_rig_clips_v2,
-        encode_rig_clips_v2_with_stats, parse_rig_clips_asset,
+        RigCompressStats, RigEncodeError, compress_rig_clips_asset, decode_rig_clips_v2,
+        encode_rig_clips_v2, encode_rig_clips_v2_with_stats, parse_rig_clips_asset,
     };
 }
 pub mod frame_pacer;

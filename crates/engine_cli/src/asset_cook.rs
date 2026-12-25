@@ -3,8 +3,9 @@
 //! Runs a deterministic, symlink-safe, bounded 3-stage pipeline over a Kiln project:
 //! 1. **Rig compression**: converts v1 JSON `.rig` clip banks into compact binary
 //!    v2 (`KRIG2`) content-addressed assets and rewrites `clips_asset` references
-//!    in project scenes (skipping rigs that are already `KRIG2`). A superseded v1
-//!    file is removed only once no project file names it.
+//!    in project scenes (skipping rigs that are already `KRIG2` and keeping v1 for
+//!    rigs too wide-ranging for its 16-bit quantization). A superseded v1 file is
+//!    removed only once no project file names it.
 //! 2. **Mesh LOD generation**: generates deterministic simplified `LOD1`/`LOD2`...
 //!    GLB tiers via `engine_assets::simplify` for static opaque/masked meshes above
 //!    the target platform's triangle threshold.
@@ -24,7 +25,7 @@ use engine_assets::{
     simplify::{SimplifyOptions, prepare as simplify_mesh_prepare},
 };
 use engine_features::rig::{
-    MAX_RIG_CLIPS_ASSET_BYTES, RIG, RIG_CLIPS_BINARY_MAGIC, RigCompressConfig,
+    MAX_RIG_CLIPS_ASSET_BYTES, RIG, RIG_CLIPS_BINARY_MAGIC, RigCompressConfig, RigEncodeError,
     encode_rig_clips_v2_with_stats, parse_rig_clips_asset,
 };
 use engine_model::Scene;
@@ -100,6 +101,8 @@ pub struct AssetCookArgs {
     #[arg(long)]
     pub max_bundle_mb: Option<f64>,
     /// Maximum allowed Euclidean translation error in rig units for KRIG2 keyframe pruning.
+    /// Quantization of retained keys may add up to this or 0.0005, whichever is larger; rigs
+    /// that would exceed it stay v1 JSON.
     #[arg(long, default_value_t = 0.0005)]
     pub rig_translation_tol: f32,
     /// Maximum allowed rotation angular error in degrees for KRIG2 keyframe pruning.
@@ -188,12 +191,17 @@ struct RigCookedEntry {
     constant_tracks_collapsed: usize,
 }
 
+const RIG_SKIP_ALREADY_KRIG2: &str = "already_krig2";
+const RIG_SKIP_QUANTIZATION_TOLERANCE: &str = "quantization_tolerance_exceeded";
+
 #[derive(Clone, Debug, Serialize)]
 struct RigSkippedEntry {
     asset_id: Option<String>,
     path: String,
     bytes: u64,
     reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
 }
 
 /// A superseded v1 `.rig` left on disk because removing it could dangle a reference.
@@ -286,6 +294,12 @@ struct RigStageOutcome {
     /// Total asset bytes once compressed rigs are written and superseded ones removed.
     asset_bytes_after: u64,
     rig_joint_counts: Vec<(String, usize)>,
+}
+
+impl RigStageOutcome {
+    fn skipped_count(&self, reason: &str) -> usize {
+        self.skipped.iter().filter(|s| s.reason == reason).count()
+    }
 }
 
 struct MeshLodStageOutcome {
@@ -401,7 +415,8 @@ pub fn cook_project(args: &AssetCookArgs) -> Result<Value, CliError> {
         "rig_compression": {
             "scanned": rig_stage.scanned,
             "compressed_count": rig_stage.compressed.len(),
-            "skipped_already_v2_count": rig_stage.skipped.len(),
+            "skipped_already_v2_count": rig_stage.skipped_count(RIG_SKIP_ALREADY_KRIG2),
+            "kept_v1_count": rig_stage.skipped_count(RIG_SKIP_QUANTIZATION_TOLERANCE),
             "error_count": rig_stage.errors.len(),
             "retained_count": rig_stage.retained.len(),
             "scenes_updated": rig_stage.scenes_updated,
@@ -580,7 +595,8 @@ fn run_rig_compression_stage(
                 asset_id: asset.asset_id.clone(),
                 path: asset.rel_path.clone(),
                 bytes: asset.bytes,
-                reason: "already_krig2".to_owned(),
+                reason: RIG_SKIP_ALREADY_KRIG2.to_owned(),
+                detail: None,
             });
             continue;
         }
@@ -598,6 +614,18 @@ fn run_rig_compression_stage(
 
         let (v2_bytes, stats) = match encode_rig_clips_v2_with_stats(&parsed, rig_config) {
             Ok(encoded) => encoded,
+            // Valid motion that KRIG2 cannot represent accurately: keep the v1 asset.
+            Err(err @ RigEncodeError::QuantizationTolerance { .. }) => {
+                rig_joint_counts.push((asset.rel_path.clone(), count_unique_rig_joints(&parsed)));
+                skipped.push(RigSkippedEntry {
+                    asset_id: asset.asset_id.clone(),
+                    path: asset.rel_path.clone(),
+                    bytes: asset.bytes,
+                    reason: RIG_SKIP_QUANTIZATION_TOLERANCE.to_owned(),
+                    detail: Some(err.to_string()),
+                });
+                continue;
+            }
             Err(err) => {
                 errors.push(RigErrorEntry {
                     path: asset.rel_path.clone(),
@@ -2548,6 +2576,57 @@ mod tests {
             dry["budget_audit"]["total_bytes_after"],
             live["budget_audit"]["total_bytes_after"]
         );
+    }
+
+    #[test]
+    fn live_cook_keeps_v1_rig_when_quantization_would_exceed_tolerance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("assets")).unwrap();
+
+        // A 1000-unit travel quantizes in ~0.015-unit steps.
+        let mut bank: RigClipsAsset =
+            serde_json::from_slice(&build_large_v1_rig_json(4, 60)).unwrap();
+        bank.clips.get_mut("run").unwrap().tracks[0].keys = [0.0, 333.337, 1000.0]
+            .into_iter()
+            .zip([0, 30, 60])
+            .map(|(x, tick)| Keyframe {
+                tick,
+                value: vec![x, 0.0, 0.0],
+            })
+            .collect();
+        let rig_bytes = serde_json::to_vec(&bank).unwrap();
+        let rig_id = digest(&rig_bytes);
+        fs::write(root.join(format!("assets/{rig_id}.rig")), &rig_bytes).unwrap();
+        write_scene_with_rig(root, &rig_id, 4);
+
+        let before = snapshot_tree(root);
+        let report = cook_project(&make_default_args(root, CookProfile::Web, false)).unwrap();
+        assert_eq!(before, snapshot_tree(root), "kept rig must not be touched");
+
+        let rigs = &report["rig_compression"];
+        assert_eq!(report["ok"], true);
+        assert_eq!(rigs["compressed_count"], 0);
+        assert_eq!(rigs["error_count"], 0);
+        assert_eq!(rigs["skipped_already_v2_count"], 0);
+        assert_eq!(rigs["kept_v1_count"], 1);
+        assert_eq!(rigs["scenes_updated"], json!([]));
+        assert_eq!(
+            rigs["skipped"][0]["reason"],
+            "quantization_tolerance_exceeded"
+        );
+        let detail = rigs["skipped"][0]["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("'run'") && detail.contains("joint_000"),
+            "{detail}"
+        );
+
+        // Explicitly accepting a looser translation error compresses the same bank.
+        let mut loose = make_default_args(root, CookProfile::Web, true);
+        loose.rig_translation_tol = 0.05;
+        let report = cook_project(&loose).unwrap();
+        assert_eq!(report["rig_compression"]["compressed_count"], 1);
+        assert_eq!(report["rig_compression"]["kept_v1_count"], 0);
     }
 
     #[test]

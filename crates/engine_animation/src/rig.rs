@@ -18,7 +18,7 @@ mod tests;
 
 pub use binary::{
     RIG_CLIPS_BINARY_MAGIC, RIG_CLIPS_BINARY_VERSION, RigCompressConfig, RigCompressStats,
-    compress_rig_clips_asset, decode_rig_clips_v2, encode_rig_clips_v2,
+    RigEncodeError, compress_rig_clips_asset, decode_rig_clips_v2, encode_rig_clips_v2,
     encode_rig_clips_v2_with_stats, pack_quat48, reduce_transform_track, unpack_quat48,
 };
 pub use shared_clips::SharedRigClips;
