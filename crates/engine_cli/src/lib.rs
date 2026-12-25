@@ -13,6 +13,8 @@ mod terrain_assets;
 mod tile_assets;
 #[cfg(feature = "full-cli")]
 pub use engine_cli_inspect::asset_audit;
+#[cfg(feature = "full-cli")]
+pub mod asset_cook;
 pub use entry::feedback_entry_with_application;
 #[cfg(feature = "full-cli")]
 pub use entry::{authoring_entry_with_application, main_entry, main_entry_with_application};

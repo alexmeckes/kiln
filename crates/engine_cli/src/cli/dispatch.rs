@@ -5,14 +5,15 @@ use super::support::{
     read_request_bytes, read_request_bytes_for_project, request_deserialization_error,
 };
 use crate::{
-    CliError, asset_audit, asset_pipeline, bitmap_font, budget, changes, cloud_progress, collab,
-    context, debug, discovery, export, find, health, image_diff, mcp, network, perf_fix, platform,
-    play, profile, progress, project, query, scenario, scene_diff, scene_tree, schema,
-    script_check, serialization_error, service,
+    CliError, asset_audit, asset_cook, asset_pipeline, bitmap_font, budget, changes,
+    cloud_progress, collab, context, debug, discovery, export, find, health, image_diff, mcp,
+    network, perf_fix, platform, play, profile, progress, project, query, scenario, scene_diff,
+    scene_tree, schema, script_check, serialization_error, service,
     store::{self, MAX_DOCUMENT_BYTES, catalog_revision},
     toolchain, transaction, validate_scenes, verification, verify_package, world,
 };
 use serde_json::{Value, json};
+use std::path::Path;
 
 pub fn execute(cli: Cli) -> Result<Value, CliError> {
     if let Some(result) = toolchain::dispatch_cli(&cli) {
@@ -23,9 +24,15 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::AssetImport { project, path } => {
             project::Project::open(&project)?.import_asset_path(&path)
         }
-        Command::Assets { project } => {
-            Ok(json!({"assets": project::Project::open(&project)?.assets()?}))
-        }
+        Command::Assets { project, action } => match action {
+            None => Ok(json!({"assets": project::Project::open(&project)?.assets()?})),
+            Some(asset_cook::AssetsAction::Cook(mut args)) => {
+                if args.project == Path::new(".") && project != Path::new(".") {
+                    args.project = project;
+                }
+                asset_cook::cook_project(&args)
+            }
+        },
         Command::Verify(args) => verification::run(args),
         Command::ReplayRelease(args) => run_replay_release(
             &args.project,

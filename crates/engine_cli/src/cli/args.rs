@@ -1,6 +1,7 @@
 use crate::{
-    asset_audit, bitmap_font, collab, context, doctor, export, find, health, play, playtest,
-    scene_diff, scene_tree, scripted_runtime, see, self_teach, set, toolchain, verification, why,
+    asset_audit, asset_cook, bitmap_font, collab, context, doctor, export, find, health, play,
+    playtest, scene_diff, scene_tree, scripted_runtime, see, self_teach, set, toolchain,
+    verification, why,
 };
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -147,10 +148,12 @@ pub enum Command {
         #[arg(long)]
         path: String,
     },
-    /// List imported assets with their asset_id and content paths.
+    /// List imported assets with their asset_id and content paths, or run `kiln assets cook`.
     Assets {
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        #[command(subcommand)]
+        action: Option<asset_cook::AssetsAction>,
     },
     /// Verify a web or native macOS project; full mode exports and checks its player.
     Verify(verification::VerifyArgs),
