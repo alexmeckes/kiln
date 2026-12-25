@@ -42,6 +42,7 @@ pub(super) fn analyze(image: &Image) -> ImageLighting {
         .iter()
         .find(|m| m.width <= 64 && m.height <= 32)
         .unwrap_or(image.levels.last().unwrap());
+    let box_filter = mip.width > 64 || mip.height > 32;
     let mut coefficients = [[0.; 4]; 9];
     for y in 0..32 {
         let t0 = y as f32 / 32. * std::f32::consts::PI;
@@ -55,10 +56,34 @@ pub(super) fn analyze(image: &Image) -> ImageLighting {
                 theta.cos(),
                 theta.sin() * phi.sin(),
             );
-            let pixel = (((y * mip.height / 32) * mip.width + x * mip.width / 64) * 4) as usize;
-            let color = Vec3::from_array(std::array::from_fn(|c| {
-                super::texture::srgb_to_linear(mip.rgba[pixel + c])
-            }));
+            let color = if box_filter {
+                let w = mip.width as usize;
+                let h = mip.height as usize;
+                let sy0 = y as usize * h / 32;
+                let sy1 = ((y as usize + 1) * h / 32).max(sy0 + 1).min(h);
+                let sx0 = x as usize * w / 64;
+                let sx1 = ((x as usize + 1) * w / 64).max(sx0 + 1).min(w);
+                let mut sum = Vec3::ZERO;
+                let mut count = 0u32;
+                for sy in sy0..sy1 {
+                    let row_off = sy * w;
+                    for sx in sx0..sx1 {
+                        let pixel = (row_off + sx) * 4;
+                        sum += Vec3::new(
+                            super::texture::srgb_to_linear(mip.rgba[pixel]),
+                            super::texture::srgb_to_linear(mip.rgba[pixel + 1]),
+                            super::texture::srgb_to_linear(mip.rgba[pixel + 2]),
+                        );
+                        count += 1;
+                    }
+                }
+                sum / count.max(1) as f32
+            } else {
+                let pixel = (((y * mip.height / 32) * mip.width + x * mip.width / 64) * 4) as usize;
+                Vec3::from_array(std::array::from_fn(|c| {
+                    super::texture::srgb_to_linear(mip.rgba[pixel + c])
+                }))
+            };
             for (i, weight) in basis(n).into_iter().enumerate() {
                 let convolution = if i == 0 {
                     1.
@@ -299,6 +324,39 @@ mod tests {
                 let color = irradiance(&analyzed, direction);
                 assert!((color.x - 0.21586).abs() < 0.001, "{w}x{h} {color:?}");
             }
+        }
+    }
+    #[test]
+    fn base_only_equirectangular_analysis_matches_cpu_mip_chain() {
+        let (w, h) = (128u32, 64u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                // Put a bright sun patch in one small region so point-sampling would alias.
+                let sun = (20..24).contains(&x) && (10..14).contains(&y);
+                let px = if sun {
+                    [255, 240, 200, 255]
+                } else {
+                    [40, 80, 140, 255]
+                };
+                rgba[idx..idx + 4].copy_from_slice(&px);
+            }
+        }
+        let cpu_mips = super::super::texture::from_rgba(w, h, rgba.clone());
+        let base_only = super::super::texture::from_rgba_base_only(w, h, rgba);
+        assert!(base_only.needs_gpu_mipmaps());
+        let a = analyze(&cpu_mips);
+        let b = analyze(&base_only);
+        assert!(a.equirectangular && b.equirectangular);
+        assert_eq!(a.max_mip, b.max_mip);
+        for direction in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z] {
+            let ca = irradiance(&a, direction);
+            let cb = irradiance(&b, direction);
+            assert!(
+                (ca - cb).abs().max_element() < 0.005,
+                "base-only SH irradiance diverged for {direction:?}: cpu={ca:?}, base_only={cb:?}"
+            );
         }
     }
     fn entity(id: &str, components: serde_json::Value) -> RenderEntity {

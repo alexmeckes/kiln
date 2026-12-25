@@ -503,7 +503,7 @@ fn admit_assets(
             let bytes = read(asset)?;
             match kind {
                 "texture" => {
-                    let texture = PreparedTexture::decode(&bytes)?;
+                    let texture = PreparedTexture::decode_base_only(&bytes)?;
                     if ui_ids.contains(&asset.asset_id) {
                         let (width, height, rgba) = texture.rgba();
                         ui_bytes = ui_bytes

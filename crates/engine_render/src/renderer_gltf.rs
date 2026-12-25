@@ -100,6 +100,13 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
         engine_assets::Wrap::Mirror => texture::Wrap::Mirror,
         engine_assets::Wrap::Clamp => texture::Wrap::Clamp,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let images: BTreeMap<usize, texture::Image> = asset
+        .images
+        .into_iter()
+        .map(|(id, i)| (id, texture::from_rgba_base_only(i.width, i.height, i.rgba)))
+        .collect();
+    #[cfg(target_arch = "wasm32")]
     let images: BTreeMap<usize, texture::Image> = if asset.images.len() >= 2
         && crate::parallel::worker_count() > 1
     {
