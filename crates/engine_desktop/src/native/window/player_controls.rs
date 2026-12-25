@@ -714,51 +714,77 @@ impl Player {
             }
         }
         self.input.set_keyboard_captured(self.ui.input_captured());
-        self.renderer.set_presentation_tick(
-            engine.tick().saturating_sub(1),
-            if engine.tick() == 0 {
-                0.
-            } else {
-                self.presentation_alpha
-            },
-        )?;
-        self.renderer.set_presentation_time(
-            (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
-        )?;
-        match presentation.sprite_batches_bracket(engine, self.presentation_alpha)? {
-            Some(engine_runtime::presentation::SpriteBatchesBracket::Shared(batches)) => {
-                self.renderer.set_sprite_batches_shared(batches)?;
-            }
-            Some(engine_runtime::presentation::SpriteBatchesBracket::Interpolate {
-                previous,
-                current,
-                alpha,
-            }) => {
-                self.renderer
-                    .set_interpolated_sprite_batches_shared(previous, current, alpha)?;
-            }
-            None => {
-                self.renderer.clear_sprite_batches();
-            }
-        }
-        if !self
-            .renderer
-            .render_pipeline_ready(engine.presentation_ref())
-        {
-            pollster::block_on(
-                self.renderer
-                    .prepare_scene_render_pipeline(engine.presentation_ref())?,
-            )?;
-            self.pixel_fit_stale = true;
-        }
         self.particle_trail_cache
             .sync(engine.world(), ui_world_key)?;
-        let presented = self.renderer.frame_count();
-        let result = self.renderer.draw_entities_with_trails(
+        let presentation_tick = engine.tick().saturating_sub(1);
+        let presentation_alpha = if engine.tick() == 0 {
+            0.
+        } else {
+            self.presentation_alpha
+        };
+        let presentation_time = (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32;
+        let mut frame_buf = self
+            .pipelined_frames
+            .try_acquire_write()
+            .unwrap_or_default();
+        frame_buf.populate_from_slices(
             entities,
             self.particle_trail_cache.particles(),
             self.particle_trail_cache.trails(),
+            presentation_tick,
+            presentation_alpha,
+            presentation_time,
+            0,
         );
+        self.pipelined_frames.publish(frame_buf);
+        let frame_snapshot = self
+            .pipelined_frames
+            .try_take()
+            .ok_or("Pipelined frame channel missing published snapshot")?;
+        let setup_result = (|| -> Result<()> {
+            self.renderer
+                .set_presentation_tick(frame_snapshot.tick, frame_snapshot.presentation_alpha)?;
+            self.renderer
+                .set_presentation_time(frame_snapshot.presentation_time)?;
+            match presentation.sprite_batches_bracket(engine, self.presentation_alpha)? {
+                Some(engine_runtime::presentation::SpriteBatchesBracket::Shared(batches)) => {
+                    self.renderer.set_sprite_batches_shared(batches)?;
+                }
+                Some(engine_runtime::presentation::SpriteBatchesBracket::Interpolate {
+                    previous,
+                    current,
+                    alpha,
+                }) => {
+                    self.renderer
+                        .set_interpolated_sprite_batches_shared(previous, current, alpha)?;
+                }
+                None => {
+                    self.renderer.clear_sprite_batches();
+                }
+            }
+            if !self
+                .renderer
+                .render_pipeline_ready(engine.presentation_ref())
+            {
+                pollster::block_on(
+                    self.renderer
+                        .prepare_scene_render_pipeline(engine.presentation_ref())?,
+                )?;
+                self.pixel_fit_stale = true;
+            }
+            Ok(())
+        })();
+        if let Err(err) = setup_result {
+            self.pipelined_frames.recycle(frame_snapshot);
+            return Err(err);
+        }
+        let presented = self.renderer.frame_count();
+        let result = self.renderer.draw_entities_with_trails(
+            &frame_snapshot.entities,
+            &frame_snapshot.particles,
+            &frame_snapshot.trails,
+        );
+        self.pipelined_frames.recycle(frame_snapshot);
         if pixel_fit_refresh_due(
             self.pixel_fit_stale,
             result.is_ok(),
