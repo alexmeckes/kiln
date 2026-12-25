@@ -1,21 +1,27 @@
-//! Bloom, exposure/tone mapping, LUT grading and FXAA. Each target owns one persistent
+//! Bloom, exposure/tone mapping, fused LUT grading and FXAA. Each target owns one persistent
 //! settings buffer and the bind groups for its textures, created with the
 //! target; a frame only rewrites the buffer and records the passes.
 //!
 //! The two display textures of a target are `tone` and `antialiased`, and a frame's
 //! result is always `tone` without FXAA and `antialiased` with it (`Target::output`).
-//! With a grade the passes alternate between them: tone mapping writes `antialiased`,
-//! the LUT pass reads it and writes `tone`, and FXAA then reads `tone`, as before.
+//! LUT grading is fused directly into the tone pass (`tone_graded_fragment`), eliminating
+//! a full-resolution color write/read pass whenever a LUT or preset is active. When a
+//! single-view 1:1 non-pixel frame is eligible, the final post pass renders directly into
+//! the swapchain/offscreen output target, eliminating the final compose blit pass.
 use super::lut::{self, Grade};
 use super::post::{
     DISPLAY_FORMAT, fullscreen_pass_groups_with_timestamps, fullscreen_pass_with_timestamps,
-    fullscreen_pipeline, settings_buffer, texture_layout, uniform_layout,
+    fullscreen_pipeline, linear_sampler_layout, settings_buffer, texture_layout,
+    texture_layout_filterable, uniform_layout,
 };
 use super::program_shader;
 use crate::gpu_profiler::{GpuProfiler, PassCategory};
 use bytemuck::{Pod, Zeroable};
 use engine_model::{PostProcessSettings, ToneMapping};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// Mirrors `ToneSettings` in `tone.wgsl`.
 #[repr(C)]
@@ -234,11 +240,18 @@ impl ToneSettings {
 
 pub(super) struct Tone {
     layout: wgpu::BindGroupLayout,
+    linear_sampler: Option<wgpu::Sampler>,
     ssao: [wgpu::RenderPipeline; 3],
     tone: wgpu::RenderPipeline,
+    tone_surface: Option<wgpu::RenderPipeline>,
     fxaa: wgpu::RenderPipeline,
+    fxaa_surface: Option<wgpu::RenderPipeline>,
     bloom_hdr: Option<[wgpu::RenderPipeline; 3]>,
     pub lut: lut::Pipeline,
+    encode_surface: bool,
+    linear_filtering: bool,
+    direct_output: RefCell<Option<wgpu::TextureView>>,
+    direct_output_used: Cell<bool>,
 }
 
 /// The textures of one target that the tone passes read and write.
@@ -266,32 +279,64 @@ pub(super) struct Bindings {
     ssao: [Stage; 3],
     bloom: [Stage; 3],
     tone: Stage,
-    /// Tone mapping into `antialiased`, for a frame with a grade.
-    graded_tone: Stage,
-    /// The LUT pass: `antialiased` into `tone`.
-    lut: Stage,
     fxaa: Stage,
 }
 
 impl Tone {
     pub fn new(
         device: &wgpu::Device,
+        surface_format: wgpu::TextureFormat,
         hdr_supported: bool,
+        linear_filtering: bool,
         pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Tone source/bloom/settings/depth/ssao"),
-            entries: &[
-                texture_layout(0),
-                texture_layout(1),
-                uniform_layout(2, std::mem::size_of::<ToneSettings>()),
-                texture_layout(3),
-                texture_layout(4),
-            ],
-        });
+        let (layout, linear_sampler, shader_source) = if linear_filtering {
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Tone source/bloom/settings/depth/ssao/sampler"),
+                entries: &[
+                    texture_layout_filterable(0),
+                    texture_layout_filterable(1),
+                    uniform_layout(2, std::mem::size_of::<ToneSettings>()),
+                    texture_layout(3),
+                    texture_layout(4),
+                    linear_sampler_layout(5),
+                ],
+            });
+            let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Post linear clamp sampler"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                ..Default::default()
+            });
+            (
+                layout,
+                Some(sampler),
+                std::borrow::Cow::Owned(program_shader::tone_filtered()),
+            )
+        } else {
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Tone source/bloom/settings/depth/ssao"),
+                entries: &[
+                    texture_layout(0),
+                    texture_layout(1),
+                    uniform_layout(2, std::mem::size_of::<ToneSettings>()),
+                    texture_layout(3),
+                    texture_layout(4),
+                ],
+            });
+            (
+                layout,
+                None,
+                std::borrow::Cow::Borrowed(program_shader::TONE),
+            )
+        };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Bloom, SSAO, tone mapping and FXAA"),
-            source: wgpu::ShaderSource::Wgsl(program_shader::TONE.into()),
+            source: wgpu::ShaderSource::Wgsl(shader_source),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Tone pipeline"),
@@ -321,14 +366,39 @@ impl Tone {
             make("ssao_blur_horizontal", wgpu::TextureFormat::Rgba8Unorm),
             make("ssao_blur_vertical", wgpu::TextureFormat::Rgba8Unorm),
         ];
+        let needs_surface_pipelines = surface_format != DISPLAY_FORMAT;
         Self {
             ssao,
             tone: make("tone_fragment", DISPLAY_FORMAT),
+            tone_surface: needs_surface_pipelines.then(|| make("tone_fragment", surface_format)),
             fxaa: make("fxaa_fragment", DISPLAY_FORMAT),
+            fxaa_surface: needs_surface_pipelines.then(|| make("fxaa_fragment", surface_format)),
             bloom_hdr: hdr_supported.then(|| bloom(wgpu::TextureFormat::Rgba16Float)),
-            lut: lut::Pipeline::new(device, &layout, &shader, pipeline_cache),
+            lut: lut::Pipeline::new(device, &layout, &shader, surface_format, pipeline_cache),
             layout,
+            linear_sampler,
+            encode_surface: !surface_format.is_srgb(),
+            linear_filtering,
+            direct_output: RefCell::new(None),
+            direct_output_used: Cell::new(false),
         }
+    }
+
+    pub fn linear_filtering(&self) -> bool {
+        self.linear_filtering
+    }
+
+    /// Arm a direct swapchain/offscreen output target for the upcoming final post pass
+    /// (single-view 1:1 non-pixel frames only). Consumed by `process_with_lighting_profiled`.
+    pub fn set_direct_output(&self, output: Option<wgpu::TextureView>) {
+        *self.direct_output.borrow_mut() = output;
+        self.direct_output_used.set(false);
+    }
+
+    /// Clear any unconsumed direct output view and report whether direct output was used.
+    pub fn take_direct_output_used(&self) -> bool {
+        *self.direct_output.borrow_mut() = None;
+        self.direct_output_used.replace(false)
     }
 
     pub fn bind(&self, device: &wgpu::Device, textures: Textures) -> Bindings {
@@ -340,34 +410,70 @@ impl Tone {
         let stage = |source: &wgpu::TextureView,
                      bloom: &wgpu::TextureView,
                      ssao: &wgpu::TextureView,
-                     output: &wgpu::TextureView| Stage {
-            group: device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Tone source binding"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(source),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(bloom),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: settings.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(textures.depth),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(ssao),
-                    },
-                ],
-            }),
-            output: output.clone(),
+                     output: &wgpu::TextureView| {
+            let group = if let Some(sampler) = &self.linear_sampler {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Tone source binding (linear)"),
+                    layout: &self.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(source),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(bloom),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: settings.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(textures.depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(ssao),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::Sampler(sampler),
+                        },
+                    ],
+                })
+            } else {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Tone source binding"),
+                    layout: &self.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(source),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(bloom),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: settings.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(textures.depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(ssao),
+                        },
+                    ],
+                })
+            };
+            Stage {
+                group,
+                output: output.clone(),
+            }
         };
         Bindings {
             ssao: [
@@ -416,18 +522,6 @@ impl Tone {
                 textures.ssao_a,
                 textures.tone,
             ),
-            graded_tone: stage(
-                textures.scene,
-                textures.bloom_a,
-                textures.ssao_a,
-                textures.antialiased,
-            ),
-            lut: stage(
-                textures.antialiased,
-                textures.antialiased,
-                textures.ssao_a,
-                textures.tone,
-            ),
             fxaa: stage(
                 textures.tone,
                 textures.tone,
@@ -439,9 +533,9 @@ impl Tone {
         }
     }
 
-    /// Record SSAO/contact shadows, bloom, DoF, tone mapping, game-feel post FX, the optional LUT
-    /// grade and FXAA for one target with an explicit world-space sun direction (pointing toward
-    /// the sun) and optional view-projection matrix; returns the pass count.
+    /// Record SSAO/contact shadows, bloom, DoF, fused tone mapping + LUT grade, game-feel
+    /// post FX and FXAA for one target with an explicit world-space sun direction (pointing
+    /// toward the sun) and optional view-projection matrix; returns the pass count.
     #[allow(dead_code)]
     pub(super) fn process_with_lighting(
         &self,
@@ -467,7 +561,12 @@ impl Tone {
         mut profiler: Option<&mut GpuProfiler>,
     ) -> usize {
         let post = params.post;
-        let settings_value = ToneSettings::new_with_lighting(params, sun_dir, vp);
+        let direct_view = self.direct_output.borrow_mut().take();
+        let direct_active = direct_view.is_some();
+        let mut settings_value = ToneSettings::new_with_lighting(params, sun_dir, vp);
+        if direct_active && self.encode_surface {
+            settings_value.contact_sun[3] = if post.fxaa { 2.0 } else { 1.0 };
+        }
         let settings_bits: [u32; TONE_SETTINGS_WORDS] = bytemuck::cast(settings_value);
         if bindings.last_settings.get() != Some(settings_bits) {
             bindings.last_settings.set(Some(settings_bits));
@@ -518,49 +617,65 @@ impl Tone {
             }
             count += 3;
         }
-        let stage = if params.grade.is_some() {
-            &bindings.graded_tone
+        let tone_direct = !post.fxaa && direct_active;
+        let tone_output = if tone_direct {
+            direct_view.as_ref().unwrap()
         } else {
-            &bindings.tone
+            &bindings.tone.output
         };
         let ts = profiler
             .as_deref_mut()
             .and_then(|p| p.begin_pass(PassCategory::Post));
-        fullscreen_pass_with_timestamps(
-            encoder,
-            &self.tone,
-            &stage.group,
-            &stage.output,
-            "Final exposure and tone mapping",
-            ts,
-        );
         if let Some(grade) = params.grade {
-            let stage = &bindings.lut;
-            let ts = profiler
-                .as_deref_mut()
-                .and_then(|p| p.begin_pass(PassCategory::Post));
+            let pipeline = if tone_direct {
+                self.lut.pipeline_for_direct()
+            } else {
+                &self.lut.pipeline
+            };
             fullscreen_pass_groups_with_timestamps(
                 encoder,
-                &self.lut.pipeline,
-                &[&stage.group, &grade.group],
-                &stage.output,
-                "LUT grade",
+                pipeline,
+                &[&bindings.tone.group, &grade.group],
+                tone_output,
+                "Final exposure, tone mapping and LUT grade",
                 ts,
             );
-            count += 1;
+        } else {
+            let pipeline = if tone_direct {
+                self.tone_surface.as_ref().unwrap_or(&self.tone)
+            } else {
+                &self.tone
+            };
+            fullscreen_pass_with_timestamps(
+                encoder,
+                pipeline,
+                &bindings.tone.group,
+                tone_output,
+                "Final exposure and tone mapping",
+                ts,
+            );
         }
         if post.fxaa {
             let stage = &bindings.fxaa;
+            let fxaa_output = direct_view.as_ref().unwrap_or(&stage.output);
+            let pipeline = if direct_active {
+                self.fxaa_surface.as_ref().unwrap_or(&self.fxaa)
+            } else {
+                &self.fxaa
+            };
             let ts = profiler.and_then(|p| p.begin_pass(PassCategory::Post));
             fullscreen_pass_with_timestamps(
                 encoder,
-                &self.fxaa,
+                pipeline,
                 &stage.group,
-                &stage.output,
+                fxaa_output,
                 "FXAA",
                 ts,
             );
             count += 1;
+        }
+        if direct_active {
+            self.direct_output_used.set(true);
         }
         count
     }

@@ -10,6 +10,55 @@ pub(super) const TONE: &str = concat!(
     "\n",
     include_str!("tone.wgsl")
 );
+
+/// Hardware-bilinear variant of `TONE` used whenever the adapter supports linear
+/// filtering on half-float targets (`hdr_filterable`). Replaces manual 4-tap
+/// `textureLoad` bilinear reconstruction with hardware `textureSampleLevel` and
+/// compresses the 9-tap separable bloom blur to 5 hardware-bilinear taps (10 total
+/// vs 72 manual loads).
+pub(super) fn tone_filtered() -> String {
+    let with_sampler = TONE.replacen(
+        "// ENGINE_POST_SAMPLER_BINDING",
+        "@group(0) @binding(5) var linear_sampler: sampler;",
+        1,
+    );
+    debug_assert!(
+        with_sampler.contains("@group(0) @binding(5) var linear_sampler: sampler;"),
+        "tone.wgsl sampler binding anchor must match"
+    );
+    let with_sample_post = with_sampler.replacen(
+        "fn sample_post(image: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {\n    return sample_image(image, uv);\n}",
+        "fn sample_post(image: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {\n    return finite_texel(textureSampleLevel(image, linear_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0));\n}",
+        1,
+    );
+    debug_assert!(
+        with_sample_post.contains("textureSampleLevel(image, linear_sampler,"),
+        "tone.wgsl sample_post anchor must match"
+    );
+    let with_blur = with_sample_post.replacen(TONE_BLUR_9TAP_ANCHOR, TONE_BLUR_5TAP_REPLACEMENT, 1);
+    debug_assert!(
+        with_blur.contains("1.38461538"),
+        "tone.wgsl 9-tap bloom blur anchor must match"
+    );
+    with_blur
+}
+
+const TONE_BLUR_9TAP_ANCHOR: &str = r#"fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
+    let texel = direction * settings.bloom.z / vec2<f32>(textureDimensions(source_image,0));
+    var color = source(uv)*0.227027;
+    color += (source(uv+texel)+source(uv-texel))*0.194595;
+    color += (source(uv+texel*2.)+source(uv-texel*2.))*0.121622;
+    color += (source(uv+texel*3.)+source(uv-texel*3.))*0.054054;
+    color += (source(uv+texel*4.)+source(uv-texel*4.))*0.016216;
+    return vec4(color,1.);
+}"#;
+const TONE_BLUR_5TAP_REPLACEMENT: &str = r#"fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
+    let texel = direction * settings.bloom.z / vec2<f32>(textureDimensions(source_image,0));
+    var color = source(uv)*0.22702703;
+    color += (source(uv+texel*1.38461538)+source(uv-texel*1.38461538))*0.31621622;
+    color += (source(uv+texel*3.23076923)+source(uv-texel*3.23076923))*0.07027027;
+    return vec4(color,1.);
+}"#;
 pub(super) const COMPOSE: &str = concat!(
     include_str!("fullscreen.wgsl"),
     "\n",

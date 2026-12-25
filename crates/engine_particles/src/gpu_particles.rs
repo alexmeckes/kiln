@@ -2,7 +2,10 @@
 use engine_core::{EngineBuilder, EngineWorld, TickContext};
 pub use engine_core::{GpuParticleEmitter, GpuParticleState};
 pub use engine_model::gpu_particles::*;
-use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration, Diagnostic, Scene};
+use engine_model::{
+    AssetKind, AssetPathSegment, AssetReferenceDeclaration, Diagnostic, ParticleBillboard,
+    ParticleShape, ParticleVelocityShape, Scene,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -56,13 +59,333 @@ impl GpuParticleControl {
     }
 }
 
-pub fn gpu_particle_source_hash(
+static GPU_SOURCE_HASH_CACHE: crate::SourceHashCache<(
+    u64,
+    engine_model::gpu_particles::GpuParticleEmitter,
+)> = crate::SourceHashCache::new();
+
+#[cfg(test)]
+static GPU_SOURCE_HASH_COMPUTATIONS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+#[inline]
+fn fnv1a_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[inline]
+fn fnv1a_u32(h: u64, v: u32) -> u64 {
+    fnv1a_bytes(h, &v.to_le_bytes())
+}
+
+#[inline]
+fn fnv1a_f32(h: u64, v: f32) -> u64 {
+    fnv1a_u32(h, v.to_bits())
+}
+
+#[inline]
+fn fnv1a_f32_slice(mut h: u64, slice: &[f32]) -> u64 {
+    for &v in slice {
+        h = fnv1a_f32(h, v);
+    }
+    h
+}
+
+/// Bit-exact structural fingerprint of every analytical field in `GpuParticleEmitter`
+/// (excluding `playing`, which does not affect `gpu_particle_source_hash`).
+fn emitter_source_fingerprint(source: &engine_model::gpu_particles::GpuParticleEmitter) -> u64 {
+    let engine_model::gpu_particles::GpuParticleEmitter {
+        count,
+        lifetime_ticks,
+        seed,
+        shape,
+        velocity_shape,
+        position_extent,
+        velocity_min,
+        velocity_max,
+        acceleration,
+        size,
+        billboard,
+        color,
+        additive,
+        playing: _,
+        texture,
+        size_curve,
+        color_curve,
+        rotation_curve,
+        emission,
+        soft_distance,
+    } = source;
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv1a_u32(h, *count);
+    h = fnv1a_u32(h, *lifetime_ticks);
+    h = fnv1a_u32(h, *seed);
+    match shape {
+        ParticleShape::Box => h = fnv1a_u32(h, 0),
+        ParticleShape::Disk {
+            inner_radius,
+            outer_radius,
+        } => {
+            h = fnv1a_u32(h, 1);
+            h = fnv1a_f32(h, *inner_radius);
+            h = fnv1a_f32(h, *outer_radius);
+        }
+        ParticleShape::Sphere {
+            inner_radius,
+            outer_radius,
+        } => {
+            h = fnv1a_u32(h, 2);
+            h = fnv1a_f32(h, *inner_radius);
+            h = fnv1a_f32(h, *outer_radius);
+        }
+    }
+    match velocity_shape {
+        ParticleVelocityShape::Box => h = fnv1a_u32(h, 0),
+        ParticleVelocityShape::Cone {
+            axis,
+            half_angle_radians,
+            speed,
+        } => {
+            h = fnv1a_u32(h, 1);
+            h = fnv1a_f32_slice(h, axis);
+            h = fnv1a_f32(h, *half_angle_radians);
+            h = fnv1a_f32_slice(h, speed);
+        }
+    }
+    h = fnv1a_f32_slice(h, position_extent);
+    h = fnv1a_f32_slice(h, velocity_min);
+    h = fnv1a_f32_slice(h, velocity_max);
+    h = fnv1a_f32_slice(h, acceleration);
+    h = fnv1a_f32(h, *size);
+    match billboard {
+        None => h = fnv1a_u32(h, 0),
+        Some(ParticleBillboard {
+            aspect_ratio,
+            velocity_aligned,
+            stretch_seconds,
+            max_length,
+        }) => {
+            h = fnv1a_u32(h, 1);
+            h = fnv1a_f32(h, *aspect_ratio);
+            h = fnv1a_u32(h, u32::from(*velocity_aligned));
+            h = fnv1a_f32(h, *stretch_seconds);
+            h = fnv1a_f32(h, *max_length);
+        }
+    }
+    h = fnv1a_f32_slice(h, color);
+    h = fnv1a_u32(h, u32::from(*additive));
+    match texture {
+        None => h = fnv1a_u32(h, 0),
+        Some(GpuParticleTexture {
+            asset,
+            columns,
+            rows,
+            frame_ticks,
+            looped,
+        }) => {
+            h = fnv1a_u32(h, 1);
+            h = fnv1a_u32(h, asset.len() as u32);
+            h = fnv1a_bytes(h, asset.as_bytes());
+            h = fnv1a_u32(h, *columns);
+            h = fnv1a_u32(h, *rows);
+            h = fnv1a_u32(h, *frame_ticks);
+            h = fnv1a_u32(h, u32::from(*looped));
+        }
+    }
+    h = fnv1a_u32(h, size_curve.len() as u32);
+    for GpuParticleScalarKey { time, value } in size_curve {
+        h = fnv1a_f32(h, *time);
+        h = fnv1a_f32(h, *value);
+    }
+    h = fnv1a_u32(h, color_curve.len() as u32);
+    for GpuParticleColorKey { time, value } in color_curve {
+        h = fnv1a_f32(h, *time);
+        h = fnv1a_f32_slice(h, value);
+    }
+    h = fnv1a_u32(h, rotation_curve.len() as u32);
+    for GpuParticleScalarKey { time, value } in rotation_curve {
+        h = fnv1a_f32(h, *time);
+        h = fnv1a_f32(h, *value);
+    }
+    match emission {
+        None => h = fnv1a_u32(h, 0),
+        Some(GpuParticleEmission {
+            space,
+            burst,
+            rate_per_second,
+            autoplay,
+        }) => {
+            h = fnv1a_u32(h, 1);
+            h = fnv1a_u32(
+                h,
+                match space {
+                    GpuParticleSpace::Local => 0,
+                    GpuParticleSpace::World => 1,
+                },
+            );
+            h = fnv1a_u32(h, *burst);
+            h = fnv1a_u32(h, *rate_per_second);
+            h = fnv1a_u32(h, u32::from(*autoplay));
+        }
+    }
+    fnv1a_f32(h, *soft_distance)
+}
+
+#[inline]
+fn f32_bits_eq(a: f32, b: f32) -> bool {
+    a.to_bits() == b.to_bits()
+}
+
+#[inline]
+fn f32_slice_bits_eq(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| f32_bits_eq(x, y))
+}
+
+/// Exact bit-for-bit equality of all analytical fields (excluding `playing`),
+/// distinguishing `-0.0` from `+0.0` so JSON serialization is always bit-identical.
+fn emitter_source_bits_eq(
+    a: &engine_model::gpu_particles::GpuParticleEmitter,
+    b: &engine_model::gpu_particles::GpuParticleEmitter,
+) -> bool {
+    let engine_model::gpu_particles::GpuParticleEmitter {
+        count: a_count,
+        lifetime_ticks: a_lifetime_ticks,
+        seed: a_seed,
+        shape: a_shape,
+        velocity_shape: a_velocity_shape,
+        position_extent: a_position_extent,
+        velocity_min: a_velocity_min,
+        velocity_max: a_velocity_max,
+        acceleration: a_acceleration,
+        size: a_size,
+        billboard: a_billboard,
+        color: a_color,
+        additive: a_additive,
+        playing: _,
+        texture: a_texture,
+        size_curve: a_size_curve,
+        color_curve: a_color_curve,
+        rotation_curve: a_rotation_curve,
+        emission: a_emission,
+        soft_distance: a_soft_distance,
+    } = a;
+    let engine_model::gpu_particles::GpuParticleEmitter {
+        count: b_count,
+        lifetime_ticks: b_lifetime_ticks,
+        seed: b_seed,
+        shape: b_shape,
+        velocity_shape: b_velocity_shape,
+        position_extent: b_position_extent,
+        velocity_min: b_velocity_min,
+        velocity_max: b_velocity_max,
+        acceleration: b_acceleration,
+        size: b_size,
+        billboard: b_billboard,
+        color: b_color,
+        additive: b_additive,
+        playing: _,
+        texture: b_texture,
+        size_curve: b_size_curve,
+        color_curve: b_color_curve,
+        rotation_curve: b_rotation_curve,
+        emission: b_emission,
+        soft_distance: b_soft_distance,
+    } = b;
+    let shape_eq = match (a_shape, b_shape) {
+        (ParticleShape::Box, ParticleShape::Box) => true,
+        (
+            ParticleShape::Disk {
+                inner_radius: ai,
+                outer_radius: ao,
+            },
+            ParticleShape::Disk {
+                inner_radius: bi,
+                outer_radius: bo,
+            },
+        )
+        | (
+            ParticleShape::Sphere {
+                inner_radius: ai,
+                outer_radius: ao,
+            },
+            ParticleShape::Sphere {
+                inner_radius: bi,
+                outer_radius: bo,
+            },
+        ) => f32_bits_eq(*ai, *bi) && f32_bits_eq(*ao, *bo),
+        _ => false,
+    };
+    let velocity_shape_eq = match (a_velocity_shape, b_velocity_shape) {
+        (ParticleVelocityShape::Box, ParticleVelocityShape::Box) => true,
+        (
+            ParticleVelocityShape::Cone {
+                axis: aa,
+                half_angle_radians: ah,
+                speed: as_,
+            },
+            ParticleVelocityShape::Cone {
+                axis: ba,
+                half_angle_radians: bh,
+                speed: bs,
+            },
+        ) => f32_slice_bits_eq(aa, ba) && f32_bits_eq(*ah, *bh) && f32_slice_bits_eq(as_, bs),
+        _ => false,
+    };
+    let billboard_eq = match (a_billboard, b_billboard) {
+        (None, None) => true,
+        (Some(ab), Some(bb)) => {
+            f32_bits_eq(ab.aspect_ratio, bb.aspect_ratio)
+                && ab.velocity_aligned == bb.velocity_aligned
+                && f32_bits_eq(ab.stretch_seconds, bb.stretch_seconds)
+                && f32_bits_eq(ab.max_length, bb.max_length)
+        }
+        _ => false,
+    };
+    let scalar_curve_eq = |x: &[GpuParticleScalarKey], y: &[GpuParticleScalarKey]| {
+        x.len() == y.len()
+            && x.iter()
+                .zip(y)
+                .all(|(ak, bk)| f32_bits_eq(ak.time, bk.time) && f32_bits_eq(ak.value, bk.value))
+    };
+    let color_curve_eq = |x: &[GpuParticleColorKey], y: &[GpuParticleColorKey]| {
+        x.len() == y.len()
+            && x.iter().zip(y).all(|(ak, bk)| {
+                f32_bits_eq(ak.time, bk.time) && f32_slice_bits_eq(&ak.value, &bk.value)
+            })
+    };
+    a_count == b_count
+        && a_lifetime_ticks == b_lifetime_ticks
+        && a_seed == b_seed
+        && shape_eq
+        && velocity_shape_eq
+        && f32_slice_bits_eq(a_position_extent, b_position_extent)
+        && f32_slice_bits_eq(a_velocity_min, b_velocity_min)
+        && f32_slice_bits_eq(a_velocity_max, b_velocity_max)
+        && f32_slice_bits_eq(a_acceleration, b_acceleration)
+        && f32_bits_eq(*a_size, *b_size)
+        && billboard_eq
+        && f32_slice_bits_eq(a_color, b_color)
+        && a_additive == b_additive
+        && a_texture == b_texture
+        && scalar_curve_eq(a_size_curve, b_size_curve)
+        && color_curve_eq(a_color_curve, b_color_curve)
+        && scalar_curve_eq(a_rotation_curve, b_rotation_curve)
+        && a_emission == b_emission
+        && f32_bits_eq(*a_soft_distance, *b_soft_distance)
+}
+
+fn compute_source_hash_uncached(
     source: &engine_model::gpu_particles::GpuParticleEmitter,
 ) -> Result<String, String> {
-    source.validate()?;
+    #[cfg(test)]
+    GPU_SOURCE_HASH_COMPUTATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // Playback control does not change the analytical source or require restart.
-    let mut source = source.clone();
-    source.playing = true;
+    let mut normalized = source.clone();
+    normalized.playing = true;
     struct HashWriter(Sha256);
     impl std::io::Write for HashWriter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -74,8 +397,51 @@ pub fn gpu_particle_source_hash(
         }
     }
     let mut writer = HashWriter(Sha256::new());
-    serde_json::to_writer(&mut writer, &source).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut writer, &normalized).map_err(|e| e.to_string())?;
     Ok(format!("{:x}", writer.0.finalize()))
+}
+
+fn cache_entry_matches(
+    entry: &(u64, engine_model::gpu_particles::GpuParticleEmitter),
+    query: &(u64, &engine_model::gpu_particles::GpuParticleEmitter),
+) -> bool {
+    entry.0 == query.0 && emitter_source_bits_eq(&entry.1, query.1)
+}
+
+fn cache_entry_owned(
+    query: &(u64, &engine_model::gpu_particles::GpuParticleEmitter),
+) -> (u64, engine_model::gpu_particles::GpuParticleEmitter) {
+    let mut stored = query.1.clone();
+    stored.playing = true;
+    (query.0, stored)
+}
+
+fn gpu_particle_source_hash_matches(
+    source: &engine_model::gpu_particles::GpuParticleEmitter,
+    expected_hash: &str,
+) -> Result<bool, String> {
+    source.validate()?;
+    let query = (emitter_source_fingerprint(source), source);
+    GPU_SOURCE_HASH_CACHE.matches_hash(
+        &query,
+        expected_hash,
+        cache_entry_matches,
+        cache_entry_owned,
+        |(_, s)| compute_source_hash_uncached(s),
+    )
+}
+
+pub fn gpu_particle_source_hash(
+    source: &engine_model::gpu_particles::GpuParticleEmitter,
+) -> Result<String, String> {
+    source.validate()?;
+    let query = (emitter_source_fingerprint(source), source);
+    GPU_SOURCE_HASH_CACHE.get_or_compute(
+        &query,
+        cache_entry_matches,
+        cache_entry_owned,
+        |(_, s)| compute_source_hash_uncached(s),
+    )
 }
 fn validate_state(state: &GpuParticleState) -> Result<(), String> {
     state.0.validate()
@@ -166,7 +532,7 @@ pub(crate) fn apply_control(
         return Ok(());
     }
     state.validate_for(source)?;
-    if state.source_hash != gpu_particle_source_hash(source)? {
+    if !gpu_particle_source_hash_matches(source, &state.source_hash)? {
         return Err("GPU source changed without restart".into());
     }
     let stream = state.stream.as_mut().unwrap();
@@ -231,7 +597,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .ok_or("GPU particle state missing")?
             .0;
         state.validate_for(source)?;
-        if state.source_hash != gpu_particle_source_hash(source)?
+        if !gpu_particle_source_hash_matches(source, &state.source_hash)?
             || state.phase_tick >= source.lifetime_ticks
         {
             return Err(
@@ -272,7 +638,7 @@ pub fn gpu_particles_finished(world: &EngineWorld, id: &str) -> Result<bool, Str
         .0;
     source.validate()?;
     state.validate_for(source)?;
-    if state.source_hash != gpu_particle_source_hash(source)? {
+    if !gpu_particle_source_hash_matches(source, &state.source_hash)? {
         return Err("GPU source changed without restart".into());
     }
     Ok(match (&source.emission, &state.stream) {
@@ -367,16 +733,16 @@ pub(crate) fn update_parallel(
         let source = &world.get::<GpuParticleEmitter>(id)?.unwrap().0;
         source.validate()?;
         count += u64::from(source.count);
-        let state = match world.get::<GpuParticleState>(id)? {
-            Some(existing) => &existing.0,
+        let (state, freshly_initialized) = match world.get::<GpuParticleState>(id)? {
+            Some(existing) => (&existing.0, false),
             None => {
                 let init = initial_state(source)?;
                 initialized.insert(id.clone(), init);
-                &initialized[id]
+                (&initialized[id], true)
             }
         };
         state.validate_for(source)?;
-        if state.source_hash != gpu_particle_source_hash(source)?
+        if (!freshly_initialized && !gpu_particle_source_hash_matches(source, &state.source_hash)?)
             || state.phase_tick >= source.lifetime_ticks
         {
             return Err(
@@ -452,4 +818,113 @@ pub(crate) fn update_owner(world: &mut EngineWorld, id: &str) -> Result<(), Stri
     state.validate_for(source)?;
     world.get_mut::<GpuParticleState>(id).unwrap().0 = state;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::InputState;
+    use engine_model::{EntityDef, Scene};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::Ordering;
+
+    fn sample_emitter(seed: u32) -> engine_model::gpu_particles::GpuParticleEmitter {
+        serde_json::from_value(json!({
+            "count": 64,
+            "lifetime_ticks": 60,
+            "seed": seed,
+            "position_extent": [0.5, 0.5, 0.5],
+            "velocity_min": [-1.0, 1.0, -1.0],
+            "velocity_max": [1.0, 2.0, 1.0],
+            "acceleration": [0.0, -9.8, 0.0],
+            "size": 0.25,
+            "color": [1.0, 0.8, 0.4, 1.0],
+            "playing": true
+        }))
+        .expect("valid sample emitter")
+    }
+
+    #[test]
+    fn gpu_particle_source_hash_cache_skips_steady_state_ticks_and_rehashes_on_edit() {
+        let mut emitter = sample_emitter(98_765_432);
+        let expected_initial = compute_source_hash_uncached(&emitter).unwrap();
+        let scene = Scene {
+            schema_version: 1,
+            id: "f1000000-0000-4000-8000-000000000000".into(),
+            label: "GpuParticleCacheTest".into(),
+            entities: BTreeMap::from([(
+                "f1000000-0000-4000-8000-000000000001".into(),
+                EntityDef {
+                    label: "Emitter".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            engine_model::TRANSFORM.into(),
+                            json!({"translation":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0,1.0],"scale":[1.0,1.0,1.0]}),
+                        ),
+                        (
+                            GPU_PARTICLE_EMITTER.into(),
+                            serde_json::to_value(&emitter).unwrap(),
+                        ),
+                    ]),
+                },
+            )]),
+        };
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(crate::ParticlesPlugin).unwrap();
+        let mut engine = builder.build(scene, 77).unwrap();
+        let after_init = GPU_SOURCE_HASH_COMPUTATIONS.load(Ordering::Relaxed);
+
+        // 50 steady-state ticks must perform 0 additional JSON + SHA-256 computations.
+        for _ in 0..50 {
+            engine.step(InputState::default()).unwrap();
+        }
+        assert_eq!(
+            GPU_SOURCE_HASH_COMPUTATIONS.load(Ordering::Relaxed),
+            after_init,
+            "steady-state ticks must hit the source hash cache with 0 SHA-256 computations"
+        );
+        let state = engine
+            .world()
+            .get::<GpuParticleState>("f1000000-0000-4000-8000-000000000001")
+            .unwrap();
+        assert_eq!(state.0.source_hash, expected_initial);
+        assert_eq!(state.0.phase_tick, 50);
+
+        // Toggling `playing` does not change analytical source and still hits the cache.
+        emitter.playing = false;
+        assert_eq!(
+            gpu_particle_source_hash(&emitter).unwrap(),
+            expected_initial
+        );
+        assert_eq!(
+            GPU_SOURCE_HASH_COMPUTATIONS.load(Ordering::Relaxed),
+            after_init
+        );
+
+        // Editing an analytical field misses the cache and matches uncached SHA-256 bit-for-bit.
+        emitter.size = 0.5;
+        let edited_hash = gpu_particle_source_hash(&emitter).unwrap();
+        assert_eq!(
+            GPU_SOURCE_HASH_COMPUTATIONS.load(Ordering::Relaxed),
+            after_init + 1
+        );
+        let direct_edited = compute_source_hash_uncached(&emitter).unwrap();
+        assert_eq!(edited_hash, direct_edited);
+        assert_ne!(edited_hash, expected_initial);
+
+        // Signed-zero distinction (-0.0 vs +0.0) also misses the cache and preserves exact JSON hash.
+        let before_neg_zero = GPU_SOURCE_HASH_COMPUTATIONS.load(Ordering::Relaxed);
+        let mut neg_zero = emitter.clone();
+        neg_zero.acceleration[0] = -0.0;
+        let neg_zero_hash = gpu_particle_source_hash(&neg_zero).unwrap();
+        assert_eq!(
+            GPU_SOURCE_HASH_COMPUTATIONS.load(Ordering::Relaxed),
+            before_neg_zero + 1
+        );
+        assert_eq!(
+            neg_zero_hash,
+            compute_source_hash_uncached(&neg_zero).unwrap()
+        );
+    }
 }

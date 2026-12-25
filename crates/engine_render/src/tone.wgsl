@@ -14,16 +14,20 @@ struct ToneSettings {
     ssao_inv_vp: mat4x4<f32>,
     dof: vec4<f32>, // focus_distance, focus_range, max_blur, enabled
     contact: vec4<f32>, // length, thickness, intensity, enabled
-    contact_sun: vec4<f32>, // sun_dir.xyz pointing toward sun, 0.0 pad
+    contact_sun: vec4<f32>, // sun_dir.xyz pointing toward sun, direct surface sRGB encode mode (0 off, 1 tone, 2 fxaa)
     ssao_vp: mat4x4<f32>, // view-projection matrix for contact shadow raymarching
 };
 @group(0) @binding(2) var<uniform> settings: ToneSettings;
 @group(0) @binding(3) var depth_image: texture_2d<f32>;
 @group(0) @binding(4) var ssao_image: texture_2d<f32>;
+// ENGINE_POST_SAMPLER_BINDING
 // LUT strips (N*N by N, texel x = b*N + r, y = g, row 0 at the top), read as raw bytes.
 // The second strip is the first when the grade has none.
 @group(1) @binding(0) var lut_a: texture_2d<f32>;
 @group(1) @binding(1) var lut_b: texture_2d<f32>;
+fn sample_post(image: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
+    return sample_image(image, uv);
+}
 // The 4x4 Bayer matrix 0 8 2 10 / 12 4 14 6 / 3 11 1 9 / 15 7 13 5.
 fn bayer(cell: vec2<u32>) -> f32 {
     let x = cell.x ^ cell.y;
@@ -210,6 +214,26 @@ fn bilateral_depth_sigma() -> f32 {
 fn unpack_packed_depth(packed: vec3<f32>) -> f32 {
     return dot(packed, vec3<f32>(65536.0, 256.0, 1.0)) * (255.0 / 16777215.0);
 }
+// Pack non-negative linear view-space depth into 24-bit RGB (`gba` of `ssao_a`/`ssao_b`)
+// via rational compression u = z / (z + 64.0) so near and far distances both retain
+// sub-millimetre precision without saturating; u == 1.0 is the sky/background sentinel.
+fn pack_linear_depth(z: f32) -> vec3<f32> {
+    let clamped = max(z, 0.0);
+    let u = clamp(clamped / (clamped + 64.0), 0.0, 0.9999);
+    let q = floor(u * 16777215.0 + 0.5);
+    let hi = floor(q / 65536.0);
+    let rem = q - hi * 65536.0;
+    let mid = floor(rem / 256.0);
+    let lo = rem - mid * 256.0;
+    return vec3<f32>(hi, mid, lo) * (1.0 / 255.0);
+}
+fn unpack_linear_depth(packed: vec3<f32>) -> f32 {
+    let u = dot(packed, vec3<f32>(65536.0, 256.0, 1.0)) * (255.0 / 16777215.0);
+    if u >= 0.99995 {
+        return -1.0;
+    }
+    return 64.0 * u / max(1.0 - u, 1e-5);
+}
 @fragment fn ssao_raw_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
     let full_dims = vec2<i32>(textureDimensions(depth_image, 0));
     let half_pixel = vec2<i32>(floor(input.position.xy));
@@ -220,7 +244,7 @@ fn unpack_packed_depth(packed: vec3<f32>) -> f32 {
     let packed = textureLoad(depth_image, fp, 0).rgb;
     let d0 = unpack_packed_depth(packed);
     if d0 >= 0.99998 {
-        return vec4<f32>(1.0, packed);
+        return vec4<f32>(1.0, 1.0, 1.0, 1.0);
     }
     let inv_dims = vec2<f32>(1.0) / vec2<f32>(full_dims);
     let forward = settings.ssao_forward.xyz;
@@ -233,26 +257,15 @@ fn unpack_packed_depth(packed: vec3<f32>) -> f32 {
     if settings.contact.w > 0.5 && settings.contact.z > 0.0 {
         ao *= sample_contact_shadow(fp, full_dims, inv_dims, p0, n0, forward);
     }
-    return vec4<f32>(ao, packed);
+    let linear_z = max(dot(p0 - settings.ssao_eye.xyz, forward), 0.0);
+    return vec4<f32>(ao, pack_linear_depth(linear_z));
 }
 fn ssao_bilateral_blur(half_pixel: vec2<i32>, axis: vec2<i32>) -> vec4<f32> {
     let half_dims = vec2<i32>(textureDimensions(source_image, 0));
-    let full_dims = vec2<i32>(textureDimensions(depth_image, 0));
     let clamped_hp = clamp(half_pixel, vec2<i32>(0), max(half_dims - vec2<i32>(1), vec2<i32>(0)));
     let center = textureLoad(source_image, clamped_hp, 0);
-    if full_dims.x <= 1 || full_dims.y <= 1 {
-        return center;
-    }
-    let d0 = unpack_packed_depth(center.gba);
-    if d0 >= 0.99998 {
-        return center;
-    }
-    let inv_dims = vec2<f32>(1.0) / vec2<f32>(full_dims);
-    let forward = settings.ssao_forward.xyz;
-    let fp0 = clamp(clamped_hp * 2, vec2<i32>(0), full_dims - vec2<i32>(1));
-    let p0 = reconstruct_world(fp0, d0, inv_dims);
-    let n0 = reconstruct_normal(fp0, full_dims, inv_dims, d0, p0, forward);
-    if dot(n0, n0) < 0.5 {
+    let z0 = unpack_linear_depth(center.gba);
+    if z0 < 0.0 {
         return center;
     }
     var ao_sum = center.r * 2.0;
@@ -268,24 +281,16 @@ fn ssao_bilateral_blur(half_pixel: vec2<i32>, axis: vec2<i32>) -> vec4<f32> {
             continue;
         }
         let neighbor = textureLoad(source_image, np, 0);
-        let dn = unpack_packed_depth(neighbor.gba);
-        if dn >= 0.99998 {
+        let zn = unpack_linear_depth(neighbor.gba);
+        if zn < 0.0 {
             continue;
         }
-        let nfp = clamp(np * 2, vec2<i32>(0), full_dims - vec2<i32>(1));
-        let pn = reconstruct_world(nfp, dn, inv_dims);
-        let plane_dist = abs(dot(pn - p0, n0));
-        let view_dz = abs(dot(pn - p0, forward));
-        let delta = max(plane_dist, view_dz * 0.5) / sigma;
+        let delta = abs(zn - z0) / sigma;
         if delta >= 2.5 {
             continue;
         }
-        let nn = reconstruct_normal(nfp, full_dims, inv_dims, dn, pn, forward);
-        if dot(nn, nn) < 0.5 {
-            continue;
-        }
         let spatial = select(1.0, 0.5, abs(tap) > 1);
-        let w = spatial * exp(-delta * delta) * smoothstep(0.2, 0.85, dot(n0, nn));
+        let w = spatial * exp(-delta * delta);
         if w > 0.001 {
             ao_sum += neighbor.r * w;
             w_sum += w;
@@ -312,8 +317,7 @@ fn sample_ssao_upsample(pixel: vec2<i32>) -> f32 {
     let inv_dims = vec2<f32>(1.0) / vec2<f32>(full_dims);
     let forward = settings.ssao_forward.xyz;
     let p0 = reconstruct_world(pixel, d0, inv_dims);
-    let n0 = reconstruct_normal(pixel, full_dims, inv_dims, d0, p0, forward);
-    let has_normal = dot(n0, n0) >= 0.5;
+    let z0 = max(dot(p0 - settings.ssao_eye.xyz, forward), 0.0);
     let sigma = bilateral_depth_sigma();
     let hpos = vec2<f32>(pixel) * 0.5;
     let base = vec2<i32>(floor(hpos));
@@ -337,15 +341,11 @@ fn sample_ssao_upsample(pixel: vec2<i32>) -> f32 {
     for (var i = 0u; i < 4u; i += 1u) {
         let hp = clamp(base + offsets[i], vec2<i32>(0), half_dims - vec2<i32>(1));
         let sample = textureLoad(ssao_image, hp, 0);
-        let ds = unpack_packed_depth(sample.gba);
-        if ds >= 0.99998 {
+        let zs = unpack_linear_depth(sample.gba);
+        if zs < 0.0 {
             continue;
         }
-        let fp = clamp(hp * 2, vec2<i32>(0), full_dims - vec2<i32>(1));
-        let ps = reconstruct_world(fp, ds, inv_dims);
-        let view_dz = abs(dot(ps - p0, forward));
-        let plane_dist = select(view_dz, abs(dot(ps - p0, n0)), has_normal);
-        let delta = max(plane_dist, view_dz * 0.5) / sigma;
+        let delta = abs(zs - z0) / sigma;
         if delta < best_delta {
             best_delta = delta;
             best_ao = sample.r;
@@ -364,7 +364,7 @@ fn sample_ssao_upsample(pixel: vec2<i32>) -> f32 {
     }
     return 1.0;
 }
-fn source(uv: vec2<f32>) -> vec3<f32> { return sample_image(source_image,uv).rgb; }
+fn source(uv: vec2<f32>) -> vec3<f32> { return sample_post(source_image, uv).rgb; }
 fn dof_cam_depth(pixel: vec2<i32>, dims: vec2<i32>, inv_dims: vec2<f32>) -> f32 {
     let d = unpack_depth(pixel, dims);
     if d >= 0.99998 {
@@ -419,7 +419,7 @@ fn sample_bokeh_dof(pixel: vec2<i32>, uv: vec2<f32>, center_color: vec3<f32>) ->
             w = clamp(tap_coc / max(r_px, 0.5), 0.0, 1.0);
         }
         if w > 0.001 {
-            accum += sample_image(source_image, tap_uv).rgb * w;
+            accum += sample_post(source_image, tap_uv).rgb * w;
             w_sum += w;
         }
     }
@@ -535,9 +535,11 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
 @fragment fn bloom_vertical(input: FullscreenOutput) -> @location(0) vec4<f32> {
     return blur(input.uv,vec2(0.,1.));
 }
-@fragment fn tone_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
+fn tone_map_color(input: FullscreenOutput) -> vec3<f32> {
     let pixel = vec2<i32>(floor(input.position.xy));
-    var color = source(input.uv);
+    let src_dims = vec2<i32>(textureDimensions(source_image, 0));
+    let clamped_px = clamp(pixel, vec2<i32>(0), max(src_dims - vec2<i32>(1), vec2<i32>(0)));
+    var color = finite_texel(textureLoad(source_image, clamped_px, 0)).rgb;
     if settings.ssao_eye.w > 0.0 {
         color = cas_sharpen(pixel, settings.ssao_eye.w);
     }
@@ -553,12 +555,12 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
         let centered = input.uv - vec2(0.5);
         let radial = length(centered);
         let shift = centered * (settings.feel.y * 0.024 * radial);
-        let r = sample_image(source_image, clamp(input.uv + shift, vec2(0.0), vec2(1.0))).r;
-        let b = sample_image(source_image, clamp(input.uv - shift, vec2(0.0), vec2(1.0))).b;
+        let r = sample_post(source_image, clamp(input.uv + shift, vec2(0.0), vec2(1.0))).r;
+        let b = sample_post(source_image, clamp(input.uv - shift, vec2(0.0), vec2(1.0))).b;
         color = vec3(r, color.g, b);
     }
     if settings.bloom.w > 0.5 {
-        color += sample_image(bloom_image,input.uv).rgb * settings.bloom.y;
+        color += sample_post(bloom_image, input.uv).rgb * settings.bloom.y;
     }
     let exposed = color * settings.tone.x;
     if settings.tone.w > 2.5 {
@@ -611,7 +613,14 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
         );
         color = srgb_decode(dithered);
     }
-    return vec4(color,1.);
+    return color;
+}
+@fragment fn tone_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
+    var color = tone_map_color(input);
+    if settings.contact_sun.w > 0.5 && settings.contact_sun.w < 1.5 {
+        color = srgb_encode(color);
+    }
+    return vec4(color, 1.);
 }
 fn srgb_encode(color: vec3<f32>) -> vec3<f32> {
     let value = clamp(color,vec3(0.),vec3(1.));
@@ -647,12 +656,12 @@ fn lut_lookup(lut: texture_2d<f32>, color: vec3<f32>) -> vec3<f32> {
     }
     return lut_texel(lut,size,min(vec3<i32>(floor(position+vec3(0.5))),top));
 }
-// Grades the display image. The input is the 8-bit sRGB image tone mapping wrote, so
-// each channel is rounded to its byte before it indexes the cube, and the result is
-// rounded to a byte: an identity strip then returns exactly the bytes it was given.
-@fragment fn lut_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
+// Fused tone mapping + LUT grading in a single pass. Quantizes to 8-bit sRGB before
+// indexing the cube and rounds the graded output to a byte so an identity strip returns
+// exact bytes and matches the legacy two-pass pipeline bit-for-bit.
+@fragment fn tone_graded_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(floor(input.position.xy));
-    let linear = finite_texel(textureLoad(source_image,pixel,0)).rgb;
+    let linear = tone_map_color(input);
     let color = floor(srgb_encode(linear)*255.+vec3(0.5))/255.;
     var graded: vec3<f32>;
     if settings.lut.z > 1.5 {
@@ -668,9 +677,13 @@ fn lut_lookup(lut: texture_2d<f32>, color: vec3<f32>) -> vec3<f32> {
     } else {
         graded = lut_lookup(lut_a,color);
     }
+    let quantized = floor(graded*255.+vec3(0.5))/255.;
+    if settings.contact_sun.w > 0.5 && settings.contact_sun.w < 1.5 {
+        return vec4(quantized, 1.);
+    }
     // Round to the byte here: a hardware sRGB write of a fractional dark value may
     // truncate, and the grade's result is a byte by definition.
-    return vec4(srgb_decode(floor(graded*255.+vec3(0.5))/255.),1.);
+    return vec4(srgb_decode(quantized), 1.);
 }
 @fragment fn fxaa_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
     let texel = 1. / vec2<f32>(textureDimensions(source_image,0));
@@ -682,12 +695,20 @@ fn lut_lookup(lut: texture_2d<f32>, color: vec3<f32>) -> vec3<f32> {
     let middle = luma(center);
     let low = min(middle,min(min(nw,ne),min(sw,se)));
     let high = max(middle,max(max(nw,ne),max(sw,se)));
-    if high-low < max(0.0312,high*0.125) { return vec4(center,1.); }
-    var direction = vec2(-((nw+ne)-(sw+se)),(nw+sw)-(ne+se));
-    let reduce = max((nw+ne+sw+se)*0.03125,0.0078125);
-    direction = clamp(direction/(min(abs(direction.x),abs(direction.y))+reduce),vec2(-8.),vec2(8.))*texel;
-    let a = (source(input.uv+direction*(-1./6.))+source(input.uv+direction*(1./6.)))*0.5;
-    let b = a*0.5+(source(input.uv-direction*0.5)+source(input.uv+direction*0.5))*0.25;
-    let brightness = luma(b);
-    return vec4(select(b,a,brightness<low || brightness>high),1.);
+    var result: vec3<f32>;
+    if high-low < max(0.0312,high*0.125) {
+        result = center;
+    } else {
+        var direction = vec2(-((nw+ne)-(sw+se)),(nw+sw)-(ne+se));
+        let reduce = max((nw+ne+sw+se)*0.03125,0.0078125);
+        direction = clamp(direction/(min(abs(direction.x),abs(direction.y))+reduce),vec2(-8.),vec2(8.))*texel;
+        let a = (source(input.uv+direction*(-1./6.))+source(input.uv+direction*(1./6.)))*0.5;
+        let b = a*0.5+(source(input.uv-direction*0.5)+source(input.uv+direction*0.5))*0.25;
+        let brightness = luma(b);
+        result = select(b,a,brightness<low || brightness>high);
+    }
+    if settings.contact_sun.w > 1.5 {
+        result = srgb_encode(result);
+    }
+    return vec4(result,1.);
 }

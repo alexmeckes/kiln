@@ -1,7 +1,57 @@
 //! Per-frame multi-view scene drawing, composition, and frame presentation.
 use super::*;
 
+enum AcquiredOutput {
+    Ready {
+        frame: Option<wgpu::SurfaceTexture>,
+        view: wgpu::TextureView,
+    },
+    SkipFrame,
+}
+
 impl SceneRenderer {
+    fn acquire_output_target(&self) -> Result<AcquiredOutput, RenderError> {
+        let frame = if let Some(surface) = &self.surface {
+            Some(match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    surface.configure(&self.device, &self.config);
+                    return Ok(AcquiredOutput::SkipFrame);
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Ok(AcquiredOutput::SkipFrame);
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    return Err(self.surface_lost());
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    return Err(error("GPU surface validation failed"));
+                }
+            })
+        } else {
+            None
+        };
+        let view = if let Some(frame) = &frame {
+            frame.texture.create_view(&Default::default())
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                match self.offscreen_output.as_ref() {
+                    Some(output) => output.clone(),
+                    None => {
+                        return Err(error("Missing offscreen output"));
+                    }
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                return Err(error("Browser renderer requires a surface"));
+            }
+        };
+        Ok(AcquiredOutput::Ready { frame, view })
+    }
+
     pub fn draw_entities(
         &mut self,
         entities: &[RenderEntity],
@@ -355,7 +405,15 @@ impl SceneRenderer {
         self.material_table_flushed_dirty_this_frame = false;
         self.gpu_profiler.begin_frame(&self.device, &self.queue);
         let mut view_receipt_count = 0usize;
-        let result: Result<wgpu::CommandEncoder, RenderError> = (|| {
+        let mut acquired_frame: Option<wgpu::SurfaceTexture> = None;
+        let mut acquired_view: Option<wgpu::TextureView> = None;
+        let mut direct_composed = false;
+        let surface = [self.config.width, self.config.height];
+        let resolved_primary = config
+            .pixel
+            .is_none()
+            .then(|| self.apply_dynamic_resolution(&config, post::resolved(&config, surface)));
+        let result: Result<Option<wgpu::CommandEncoder>, RenderError> = (|| {
             // Secondary views share one command encoder with the primary view whenever
             // no shared GPU buffer is overwritten; any shared-buffer write flushes the
             // open encoder first so prior views never alias updated uniforms/instances.
@@ -469,7 +527,33 @@ impl SceneRenderer {
             let primary_debug = (matches!(primary_entities, std::borrow::Cow::Borrowed(_))
                 || (frame_debug.depth.is_empty() && frame_debug.overlay.is_empty()))
             .then_some(&frame_debug);
-            self.draw_view(
+            // Single-view 1:1 non-pixel frames with no post-tone editor/debug lines render
+            // the final post pass (Tone/LUT or FXAA) directly into the swapchain/offscreen
+            // target, eliminating the redundant full-resolution Compose blit pass.
+            let direct_swapchain_eligible = config.views.is_empty()
+                && config.pixel.is_none()
+                && self.selected.is_empty()
+                && !presence.debug_draw
+                && self.primary_compensation() == [0., 0.]
+                && resolved_primary.is_some_and(|r| {
+                    r.viewport == [0, 0, surface[0], surface[1]]
+                        && r.internal == surface
+                        && r.target == surface
+                        && r.overscan == 0
+                });
+            if direct_swapchain_eligible {
+                match self.acquire_output_target()? {
+                    AcquiredOutput::Ready { frame, view } => {
+                        self.post_passes.tone.set_direct_output(Some(view.clone()));
+                        acquired_frame = frame;
+                        acquired_view = Some(view);
+                    }
+                    AcquiredOutput::SkipFrame => {
+                        return Ok(None);
+                    }
+                }
+            }
+            let draw_result = self.draw_view(
                 view_pass::ViewDrawRequest {
                     entities: &primary_entities,
                     particle_instances: particles,
@@ -483,8 +567,12 @@ impl SceneRenderer {
                     preserve_for_next_view: false,
                 },
                 &mut open_encoder,
-            )?;
-            Ok(open_encoder.expect("primary view returns open command encoder"))
+            );
+            direct_composed = self.post_passes.tone.take_direct_output_used();
+            draw_result?;
+            Ok(Some(
+                open_encoder.expect("primary view returns open command encoder"),
+            ))
         })();
         (
             self.light_direction,
@@ -528,58 +616,34 @@ impl SceneRenderer {
         }
         self.grade = None;
         let mut encoder = match result {
-            Ok(encoder) => encoder,
+            Ok(Some(encoder)) => encoder,
+            Ok(None) => {
+                self.gpu_profiler.abort_frame();
+                return Ok(());
+            }
             Err(err) => {
                 self.gpu_profiler.abort_frame();
                 return Err(err);
             }
         };
-        let frame = if let Some(surface) = &self.surface {
-            Some(match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(frame)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-                wgpu::CurrentSurfaceTexture::Outdated => {
-                    self.gpu_profiler.abort_frame();
-                    surface.configure(&self.device, &self.config);
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+        let (frame, view) = match acquired_view {
+            Some(view) => (acquired_frame, view),
+            None => match self.acquire_output_target() {
+                Ok(AcquiredOutput::Ready { frame, view }) => (frame, view),
+                Ok(AcquiredOutput::SkipFrame) => {
                     self.gpu_profiler.abort_frame();
                     return Ok(());
                 }
-                wgpu::CurrentSurfaceTexture::Lost => {
+                Err(err) => {
                     self.gpu_profiler.abort_frame();
-                    return Err(self.surface_lost());
+                    return Err(err);
                 }
-                wgpu::CurrentSurfaceTexture::Validation => {
-                    self.gpu_profiler.abort_frame();
-                    return Err(error("GPU surface validation failed"));
-                }
-            })
-        } else {
-            None
+            },
         };
-        let view = if let Some(frame) = &frame {
-            frame.texture.create_view(&Default::default())
-        } else {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                match self.offscreen_output.as_ref() {
-                    Some(output) => output.clone(),
-                    None => {
-                        self.gpu_profiler.abort_frame();
-                        return Err(error("Missing offscreen output"));
-                    }
-                }
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                self.gpu_profiler.abort_frame();
-                return Err(error("Browser renderer requires a surface"));
-            }
-        };
-        let surface = [self.config.width, self.config.height];
-        if let Some(pixel) = &config.pixel {
+        if direct_composed {
+            self.direct_swapchain_composed = true;
+        } else if let Some(pixel) = &config.pixel {
+            self.direct_swapchain_composed = false;
             let linear_view = frame
                 .as_ref()
                 .and_then(|frame| self.post_passes.compose.linear_view(&frame.texture));
@@ -602,8 +666,10 @@ impl SceneRenderer {
                 Some(&mut self.gpu_profiler),
             );
         } else {
-            let resolved_primary =
-                self.apply_dynamic_resolution(&config, post::resolved(&config, surface));
+            self.direct_swapchain_composed = false;
+            let resolved_primary = resolved_primary.unwrap_or_else(|| {
+                self.apply_dynamic_resolution(&config, post::resolved(&config, surface))
+            });
             self.post_passes.compose.draw(
                 &self.queue,
                 &mut encoder,

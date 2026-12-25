@@ -61,8 +61,11 @@ fn canonical_f32(n: f32) -> f32 {
     if n == 0.0 { 0.0 } else { n }
 }
 
-fn rule_state_key(entity_id: &str, rule_id: &str) -> String {
-    format!("{entity_id}:{rule_id}")
+fn write_rule_state_key(buf: &mut String, entity_id: &str, rule_id: &str) {
+    buf.clear();
+    buf.push_str(entity_id);
+    buf.push(':');
+    buf.push_str(rule_id);
 }
 
 /// Comparison operator for [`RuleCondition::StatCompare`].
@@ -623,35 +626,49 @@ fn conditions_match(conditions: &[RuleCondition], state: &RulesState, cooldown: 
     })
 }
 
+fn step_idle_rules_state(world: &mut EngineWorld) -> Result<(), String> {
+    let needs_update = {
+        let state = world
+            .resource::<RulesState>()
+            .ok_or("RulesState resource missing")?;
+        !state.last_fired.is_empty()
+            || !state.signals.is_empty()
+            || !state.next_tick_signals.is_empty()
+            || !state.rule_cooldowns.is_empty()
+    };
+    if !needs_update {
+        return Ok(());
+    }
+    let state = world
+        .resource_mut::<RulesState>()
+        .ok_or("RulesState resource missing")?;
+    if state.signals.len() + state.next_tick_signals.len() > MAX_RULE_SIGNALS {
+        return Err(format!(
+            "RulesState signals capacity ({MAX_RULE_SIGNALS}) exceeded"
+        ));
+    }
+    state.last_fired.clear();
+    state.next_tick_signals.clear();
+    state.signals.clear();
+    for cooldown in state.rule_cooldowns.values_mut() {
+        *cooldown = cooldown.saturating_sub(1);
+    }
+    state.rule_cooldowns.retain(|_, remaining| *remaining > 0);
+    validate_rules_state(state)?;
+    Ok(())
+}
+
 fn step_rules(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String> {
     if !world.has_component_type::<RuleSet>() {
-        let mut state = world
-            .resource::<RulesState>()
-            .ok_or("RulesState resource missing")?
-            .clone();
-        state.last_fired.clear();
-        let promoted = std::mem::take(&mut state.next_tick_signals);
-        if state.signals.len() + promoted.len() > MAX_RULE_SIGNALS {
-            return Err(format!(
-                "RulesState signals capacity ({MAX_RULE_SIGNALS}) exceeded"
-            ));
-        }
-        state.signals.extend(promoted);
-        for cooldown in state.rule_cooldowns.values_mut() {
-            *cooldown = cooldown.saturating_sub(1);
-        }
-        state.rule_cooldowns.retain(|_, remaining| *remaining > 0);
-        state.signals.clear();
-        validate_rules_state(&state)?;
-        *world
-            .resource_mut::<RulesState>()
-            .ok_or("RulesState resource missing")? = state;
-        return Ok(());
+        return step_idle_rules_state(world);
     }
     let entity_entries: Vec<(engine_core::EntityHandle, String)> = world
         .iter_handles::<RuleSet>()
         .map(|(h, _)| (h, world.entity_id(h).unwrap().to_owned()))
         .collect();
+    if entity_entries.is_empty() {
+        return step_idle_rules_state(world);
+    }
     if entity_entries.len() > MAX_RULE_ENTITIES {
         return Err(format!(
             "Scene exceeds maximum of {MAX_RULE_ENTITIES} entities with {RULES}"
@@ -670,10 +687,11 @@ fn step_rules(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String>
             "RulesState signals capacity ({MAX_RULE_SIGNALS}) exceeded"
         ));
     }
-    state.signals.extend(promoted);
-    let active_signals = state.signals.clone();
+    let mut active_signals = std::mem::take(&mut state.signals);
+    active_signals.extend(promoted);
 
-    let mut fired_keys_this_tick: BTreeSet<String> = BTreeSet::new();
+    let mut fired_cooldown_keys_this_tick: BTreeSet<String> = BTreeSet::new();
+    let mut key_buf = String::with_capacity(64);
 
     for (handle, entity_id) in entity_entries {
         let Some(view) = world
@@ -697,14 +715,22 @@ fn step_rules(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String>
             if !rule.enabled {
                 continue;
             }
-            let key = rule_state_key(&entity_id, &rule.id);
-            let fired_count = state.rule_fired_counts.get(&key).copied().unwrap_or(0);
+            write_rule_state_key(&mut key_buf, &entity_id, &rule.id);
+            let fired_count = state
+                .rule_fired_counts
+                .get(key_buf.as_str())
+                .copied()
+                .unwrap_or(0);
             if let Some(limit) = rule.max_fires
                 && fired_count >= limit
             {
                 continue;
             }
-            let remaining_cooldown = state.rule_cooldowns.get(&key).copied().unwrap_or(0);
+            let remaining_cooldown = state
+                .rule_cooldowns
+                .get(key_buf.as_str())
+                .copied()
+                .unwrap_or(0);
             if !trigger_matches(&rule.trigger, tick, &active_signals, fired_count) {
                 continue;
             }
@@ -715,29 +741,33 @@ fn step_rules(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String>
                 continue;
             }
 
-            // Record firing metadata (bounded capacity checks).
+            // Record firing metadata (bounded capacity checks; reuse existing map keys in place).
             let next_count = fired_count.saturating_add(1);
-            if !state.rule_fired_counts.contains_key(&key)
-                && state.rule_fired_counts.len() >= MAX_RULE_TRACKED_KEYS
-            {
-                return Err(format!(
-                    "RulesState rule_fired_counts capacity ({MAX_RULE_TRACKED_KEYS}) exceeded"
-                ));
-            }
-            state.rule_fired_counts.insert(key.clone(), next_count);
-            if rule.cooldown_ticks > 0 {
-                if !state.rule_cooldowns.contains_key(&key)
-                    && state.rule_cooldowns.len() >= MAX_RULE_TRACKED_KEYS
-                {
+            if let Some(slot) = state.rule_fired_counts.get_mut(key_buf.as_str()) {
+                *slot = next_count;
+            } else {
+                if state.rule_fired_counts.len() >= MAX_RULE_TRACKED_KEYS {
                     return Err(format!(
-                        "RulesState rule_cooldowns capacity ({MAX_RULE_TRACKED_KEYS}) exceeded"
+                        "RulesState rule_fired_counts capacity ({MAX_RULE_TRACKED_KEYS}) exceeded"
                     ));
                 }
-                state
-                    .rule_cooldowns
-                    .insert(key.clone(), rule.cooldown_ticks);
+                state.rule_fired_counts.insert(key_buf.clone(), next_count);
             }
-            fired_keys_this_tick.insert(key);
+            if rule.cooldown_ticks > 0 {
+                if let Some(slot) = state.rule_cooldowns.get_mut(key_buf.as_str()) {
+                    *slot = rule.cooldown_ticks;
+                } else {
+                    if state.rule_cooldowns.len() >= MAX_RULE_TRACKED_KEYS {
+                        return Err(format!(
+                            "RulesState rule_cooldowns capacity ({MAX_RULE_TRACKED_KEYS}) exceeded"
+                        ));
+                    }
+                    state
+                        .rule_cooldowns
+                        .insert(key_buf.clone(), rule.cooldown_ticks);
+                }
+                fired_cooldown_keys_this_tick.insert(key_buf.clone());
+            }
 
             let mut emitted_events = Vec::new();
             for action in &rule.actions {
@@ -800,8 +830,9 @@ fn step_rules(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String>
                         world.set_entity_active(target_id, *active)?;
                     }
                     RuleAction::Translate { delta } => {
-                        let mut transform = world
-                            .get::<Transform>(&entity_id)
+                        let mut next = world
+                            .entity_view_by_handle(handle)
+                            .and_then(|v| v.get::<Transform>())
                             .ok_or_else(|| {
                                 format!(
                                     "Rule '{}' translate requires {} on entity {entity_id}",
@@ -809,36 +840,36 @@ fn step_rules(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String>
                                     engine_model::TRANSFORM
                                 )
                             })?
-                            .clone();
-                        for (axis, d) in transform.translation.iter_mut().zip(delta) {
-                            let next = canonical_f32(*axis + *d);
-                            if !next.is_finite() || next.abs() > MAX_RULE_POSITION_ABS {
+                            .translation;
+                        for (axis, d) in next.iter_mut().zip(delta) {
+                            let updated = canonical_f32(*axis + *d);
+                            if !updated.is_finite() || updated.abs() > MAX_RULE_POSITION_ABS {
                                 return Err(format!(
                                     "Rule '{}' translate produced out-of-bounds transform",
                                     rule.id
                                 ));
                             }
-                            *axis = next;
+                            *axis = updated;
                         }
-                        world.insert(&entity_id, transform)?;
+                        if let Some(transform) = world.get_mut_by_handle::<Transform>(handle) {
+                            transform.translation = next;
+                        }
                     }
                     RuleAction::SetTransformPosition { position } => {
-                        let mut transform = world
-                            .get::<Transform>(&entity_id)
+                        let transform = world
+                            .get_mut_by_handle::<Transform>(handle)
                             .ok_or_else(|| {
                                 format!(
                                     "Rule '{}' set_transform_position requires {} on entity {entity_id}",
                                     rule.id,
                                     engine_model::TRANSFORM
                                 )
-                            })?
-                            .clone();
+                            })?;
                         transform.translation = [
                             canonical_f32(position[0]),
                             canonical_f32(position[1]),
                             canonical_f32(position[2]),
                         ];
-                        world.insert(&entity_id, transform)?;
                     }
                     RuleAction::DespawnSelf => {
                         despawn_self = true;
@@ -872,15 +903,13 @@ fn step_rules(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String>
 
     // Decrement cooldowns for rules that did not fire this tick; prune expired entries.
     state.rule_cooldowns.retain(|key, ticks| {
-        if fired_keys_this_tick.contains(key) {
+        if fired_cooldown_keys_this_tick.contains(key) {
             *ticks > 0
         } else {
             *ticks = ticks.saturating_sub(1);
             *ticks > 0
         }
     });
-    // Current-tick signals are consumed; next_tick_signals remain queued for next tick.
-    state.signals.clear();
 
     *world
         .resource_mut::<RulesState>()
@@ -1520,5 +1549,107 @@ mod tests {
         assert_eq!(st.flags.get("seeded"), Some(&true));
         assert_eq!(st.stats.get("hp"), Some(&i64::MAX));
         assert_eq!(st.stats.get("reloaded"), Some(&42));
+    }
+
+    #[test]
+    fn rules_idle_short_circuit_and_in_place_transform_preserve_determinism() {
+        // 1. Zero RuleSet entities + empty state short-circuits cleanly and preserves flags/stats,
+        //    while still draining pending signals/cooldowns when present.
+        let mut idle_engine = build_engine(BTreeMap::new(), false);
+        idle_engine = idle_engine
+            .edited_candidate(|world| {
+                set_rule_flag(world, "keep", true)?;
+                set_rule_stat(world, "score", 7)?;
+                Ok(())
+            })
+            .unwrap();
+        for _ in 0..10 {
+            idle_engine.step(InputState::default()).unwrap();
+        }
+        let st = idle_engine.world().resource::<RulesState>().unwrap();
+        assert_eq!(st.flags.get("keep"), Some(&true));
+        assert_eq!(st.stats.get("score"), Some(&7));
+        assert!(st.signals.is_empty());
+        assert!(st.next_tick_signals.is_empty());
+        assert!(st.rule_cooldowns.is_empty());
+
+        // Pending signal / cooldown still drain cleanly with zero RuleSet entities.
+        idle_engine = idle_engine
+            .edited_candidate(|world| {
+                emit_rule_signal(world, "ping")?;
+                world
+                    .resource_mut::<RulesState>()
+                    .unwrap()
+                    .rule_cooldowns
+                    .insert(format!("{ENT_A}:cd"), 2);
+                Ok(())
+            })
+            .unwrap();
+        idle_engine.step(InputState::default()).unwrap();
+        let st = idle_engine.world().resource::<RulesState>().unwrap();
+        assert!(st.signals.is_empty());
+        assert!(st.next_tick_signals.is_empty());
+        assert_eq!(st.rule_cooldowns.get(&format!("{ENT_A}:cd")), Some(&1));
+        idle_engine.step(InputState::default()).unwrap();
+        let st = idle_engine.world().resource::<RulesState>().unwrap();
+        assert!(st.rule_cooldowns.is_empty());
+
+        // 2. Repeated Translate + SetTransformPosition + cooldowns produce identical
+        //    determinism hashes across two independent engine instances.
+        let rules = RuleSet {
+            enabled: true,
+            rules: vec![
+                RuleDef {
+                    id: "step_move".into(),
+                    enabled: true,
+                    trigger: RuleTrigger::Always,
+                    conditions: vec![RuleCondition::CooldownReady],
+                    actions: vec![
+                        RuleAction::Translate {
+                            delta: [1.5, -0.5, 0.25],
+                        },
+                        RuleAction::AddStat {
+                            name: "moves".into(),
+                            delta: 1,
+                        },
+                    ],
+                    cooldown_ticks: 2,
+                    max_fires: Some(5),
+                },
+                RuleDef {
+                    id: "snap_reset".into(),
+                    enabled: true,
+                    trigger: RuleTrigger::EveryTicks { interval: 7 },
+                    conditions: vec![],
+                    actions: vec![RuleAction::SetTransformPosition {
+                        position: [0.0, 2.0, -0.0],
+                    }],
+                    cooldown_ticks: 0,
+                    max_fires: None,
+                },
+            ],
+        };
+        let mut a = build_engine(
+            BTreeMap::from([(ENT_A.into(), entity_with_rules("Mover", rules.clone()))]),
+            false,
+        );
+        let mut b = build_engine(
+            BTreeMap::from([(ENT_A.into(), entity_with_rules("Mover", rules))]),
+            false,
+        );
+        for _ in 0..16 {
+            a.step(InputState::default()).unwrap();
+            b.step(InputState::default()).unwrap();
+            assert_eq!(a.state_hash().unwrap(), b.state_hash().unwrap());
+        }
+        let tr = a.world().get::<Transform>(ENT_A).unwrap();
+        assert_eq!(tr.translation, [0.0, 2.0, 0.0]);
+        assert_eq!(tr.translation[2].to_bits(), 0.0_f32.to_bits());
+        let st = a.world().resource::<RulesState>().unwrap();
+        assert_eq!(st.stats.get("moves"), Some(&5));
+        assert_eq!(
+            st.rule_fired_counts.get(&format!("{ENT_A}:step_move")),
+            Some(&5)
+        );
     }
 }

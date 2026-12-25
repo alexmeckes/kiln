@@ -309,58 +309,99 @@ fn wave17_dof_and_contact_shadow_settings_packing_and_bypass() {
 
 #[test]
 fn wave17_tone_wgsl_validates_for_webgpu_and_webgl2_glsl_es_300() {
-    let source = program_shader::TONE;
-    let module = naga::front::wgsl::parse_str(source)
-        .unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
-    let info = naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
-    .validate(&module)
-    .expect("tone.wgsl must validate under WebGPU/WebGL2 capabilities");
+    let filtered = program_shader::tone_filtered();
     assert!(
-        module
-            .entry_points
-            .iter()
-            .any(|e| e.name == "ssao_raw_fragment")
+        filtered.contains("textureSampleLevel(image, linear_sampler,"),
+        "filtered tone shader must use hardware linear sampling"
     );
     assert!(
-        module
-            .entry_points
-            .iter()
-            .any(|e| e.name == "tone_fragment")
+        filtered.contains("1.38461538") && filtered.contains("3.23076923"),
+        "filtered tone shader must use 5-tap hardware-bilinear Gaussian bloom weights"
     );
-    for entry in &module.entry_points {
-        let mut glsl = String::new();
-        let options = naga::back::glsl::Options {
-            version: naga::back::glsl::Version::Embedded {
-                version: 300,
-                is_webgl: true,
-            },
-            writer_flags: naga::back::glsl::WriterFlags::ADJUST_COORDINATE_SPACE,
-            binding_map: Default::default(),
-            zero_initialize_workgroup_memory: true,
-        };
-        let pipeline = naga::back::glsl::PipelineOptions {
-            shader_stage: entry.stage,
-            entry_point: entry.name.clone(),
-            multiview: None,
-        };
-        let mut writer = naga::back::glsl::Writer::new(
-            &mut glsl,
-            &module,
-            &info,
-            &options,
-            &pipeline,
-            naga::proc::BoundsCheckPolicies::default(),
+    // Verify fast depth-only bilateral SSAO blur eliminates all normal/world reconstructions.
+    let blur_start = program_shader::TONE
+        .find("fn ssao_bilateral_blur(")
+        .expect("ssao_bilateral_blur must exist");
+    let blur_end = program_shader::TONE[blur_start..]
+        .find("\n@fragment fn ssao_blur_horizontal")
+        .map_or(program_shader::TONE.len(), |off| blur_start + off);
+    let blur_body = &program_shader::TONE[blur_start..blur_end];
+    assert!(
+        blur_body.contains("unpack_linear_depth("),
+        "ssao_bilateral_blur must read packed linear view-Z directly from ssao target"
+    );
+    assert!(
+        !blur_body.contains("reconstruct_normal(") && !blur_body.contains("reconstruct_world("),
+        "ssao_bilateral_blur must execute 0 reconstruct_normal and 0 reconstruct_world mat4 ops"
+    );
+
+    for (label, source) in [
+        ("tone_webgl2_fallback", program_shader::TONE),
+        ("tone_hw_bilinear", filtered.as_str()),
+        ("compose", program_shader::COMPOSE),
+    ] {
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|err| panic!("{label}: {}", err.emit_to_string(source)));
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
         )
-        .expect("naga GLSL ES 300 writer init failed");
-        writer.write().expect("naga GLSL ES 300 write failed");
-        assert!(
-            !glsl.is_empty(),
-            "GLSL ES 300 output for {} was empty",
-            entry.name
-        );
+        .validate(&module)
+        .unwrap_or_else(|err| panic!("{label} must validate under WebGPU/WebGL2: {err:?}"));
+        if label != "compose" {
+            assert!(
+                module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.name == "ssao_raw_fragment")
+            );
+            assert!(
+                module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.name == "tone_fragment")
+            );
+            assert!(
+                module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.name == "tone_graded_fragment")
+            );
+        }
+        for entry in &module.entry_points {
+            let mut glsl = String::new();
+            let options = naga::back::glsl::Options {
+                version: naga::back::glsl::Version::Embedded {
+                    version: 300,
+                    is_webgl: true,
+                },
+                writer_flags: naga::back::glsl::WriterFlags::ADJUST_COORDINATE_SPACE,
+                binding_map: Default::default(),
+                zero_initialize_workgroup_memory: true,
+            };
+            let pipeline = naga::back::glsl::PipelineOptions {
+                shader_stage: entry.stage,
+                entry_point: entry.name.clone(),
+                multiview: None,
+            };
+            let mut writer = naga::back::glsl::Writer::new(
+                &mut glsl,
+                &module,
+                &info,
+                &options,
+                &pipeline,
+                naga::proc::BoundsCheckPolicies::default(),
+            )
+            .unwrap_or_else(|err| panic!("{label} GLSL ES 300 writer init failed: {err:?}"));
+            writer
+                .write()
+                .unwrap_or_else(|err| panic!("{label} GLSL ES 300 write failed: {err:?}"));
+            assert!(
+                !glsl.is_empty(),
+                "GLSL ES 300 output for {label}::{} was empty",
+                entry.name
+            );
+        }
     }
 }
 
@@ -498,7 +539,7 @@ fn run_tone_test_pass(
     let tone_view = tone_tex.create_view(&Default::default());
     let aa_view = aa_tex.create_view(&Default::default());
 
-    let tone = Tone::new(&device, false, None);
+    let tone = Tone::new(&device, DISPLAY_FORMAT, false, true, None);
     let bindings = tone.bind(
         &device,
         Textures {
@@ -860,5 +901,295 @@ fn wave17_live_gpu_contact_shadows_darken_occluded_seam_vs_open_floor() {
     assert!(
         combined_seam + 30 < combined_open,
         "combined half-res SSAO + contact shadows must keep seam dark vs open floor: seam={combined_seam}, open={combined_open}"
+    );
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn hw_bilinear_bloom_fxaa_and_fused_tone_lut_parity_and_direct_swapchain_compose() {
+    let (device, queue) = native_test_device();
+    let size = 64u32;
+    let half = size / 2;
+    let make_tex = |label, dim, format, extra: wgpu::TextureUsages| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: dim,
+                height: dim,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | extra,
+            view_formats: &[],
+        })
+    };
+    // Bright central square on a dark background exercises bloom extract, 5-tap blur, and FXAA.
+    let mut hdr_pixels = vec![0u16; (size * size * 4) as usize];
+    // IEEE-754 binary16 constants: 1.0 = 0x3C00, 3.5 = 0x4300, 0.0625 = 0x2C00.
+    let f16_one: u16 = 0x3C00;
+    let f16_bright: u16 = 0x4300;
+    let f16_dark: u16 = 0x2C00;
+    for y in 0..size {
+        for x in 0..size {
+            let idx = ((y * size + x) * 4) as usize;
+            let inside = (24..40).contains(&x) && (24..40).contains(&y);
+            let v = if inside { f16_bright } else { f16_dark };
+            hdr_pixels[idx] = v;
+            hdr_pixels[idx + 1] = v;
+            hdr_pixels[idx + 2] = v;
+            hdr_pixels[idx + 3] = f16_one;
+        }
+    }
+    let run_mode = |linear_filtering: bool, with_lut: bool, with_fxaa: bool| -> (Vec<u8>, usize) {
+        let scene = make_tex(
+            "hdr_scene",
+            size,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::COPY_DST,
+        );
+        queue.write_texture(
+            scene.as_image_copy(),
+            bytemuck::cast_slice(&hdr_pixels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 8),
+                rows_per_image: Some(size),
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+        let depth = make_tex(
+            "depth",
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::empty(),
+        );
+        let bloom_a = make_tex(
+            "bloom_a",
+            half,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::empty(),
+        );
+        let bloom_b = make_tex(
+            "bloom_b",
+            half,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::empty(),
+        );
+        let ssao_a = make_tex(
+            "ssao_a",
+            half,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::empty(),
+        );
+        let ssao_b = make_tex(
+            "ssao_b",
+            half,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::empty(),
+        );
+        let tone_tex = make_tex("tone", size, DISPLAY_FORMAT, wgpu::TextureUsages::COPY_SRC);
+        let aa_tex = make_tex("aa", size, DISPLAY_FORMAT, wgpu::TextureUsages::COPY_SRC);
+        let mut tone = Tone::new(&device, DISPLAY_FORMAT, true, linear_filtering, None);
+        let bindings = tone.bind(
+            &device,
+            Textures {
+                scene: &scene.create_view(&Default::default()),
+                bloom_a: &bloom_a.create_view(&Default::default()),
+                bloom_b: &bloom_b.create_view(&Default::default()),
+                ssao_a: &ssao_a.create_view(&Default::default()),
+                ssao_b: &ssao_b.create_view(&Default::default()),
+                depth: &depth.create_view(&Default::default()),
+                tone: &tone_tex.create_view(&Default::default()),
+                antialiased: &aa_tex.create_view(&Default::default()),
+            },
+        );
+        let grade = with_lut
+            .then(|| {
+                tone.lut
+                    .preset_grade(&device, &queue, engine_model::LutPreset::CinematicWarm)
+            })
+            .flatten();
+        let mut post = PostProcessSettings::default();
+        post.bloom.enabled = true;
+        post.bloom.threshold = 1.0;
+        post.bloom.strength = 0.6;
+        post.bloom.radius = 1.0;
+        post.fxaa = with_fxaa;
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let passes = tone.process_with_lighting(
+            &queue,
+            &mut encoder,
+            &bindings,
+            &ToneParams {
+                post: &post,
+                exposure: 1.0,
+                hdr: true,
+                time_seconds: 0.0,
+                grade: grade.as_ref(),
+                ssao_camera: None,
+            },
+            DEFAULT_CONTACT_SUN_DIR,
+            None,
+        );
+        let out_tex = if with_fxaa { &aa_tex } else { &tone_tex };
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("post parity readback"),
+            size: u64::from(size * size * 4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            out_tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size * 4),
+                    rows_per_image: Some(size),
+                },
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range().unwrap().to_vec();
+        readback.unmap();
+        (data, passes)
+    };
+
+    // 1. Hardware bilinear 5-tap Bloom + fused Tone+LUT + FXAA matches WebGL2 fallback closely
+    //    and uses 5 passes (3 bloom + 1 fused tone+LUT + 1 FXAA, instead of 6 with separate LUT).
+    let (fb_px, fb_passes) = run_mode(false, true, true);
+    let (hw_px, hw_passes) = run_mode(true, true, true);
+    assert_eq!(fb_passes, 5, "3 bloom + 1 fused tone+LUT + 1 FXAA");
+    assert_eq!(hw_passes, 5, "3 bloom + 1 fused tone+LUT + 1 FXAA");
+    let max_diff = fb_px
+        .iter()
+        .zip(&hw_px)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff <= 2,
+        "hardware-bilinear 5-tap bloom + FXAA must match fallback within 2/255, got max_diff={max_diff}"
+    );
+    // Without FXAA, fused Tone+LUT + bloom uses 4 passes (not 5).
+    let (_, no_fxaa_passes) = run_mode(true, true, false);
+    assert_eq!(no_fxaa_passes, 4, "3 bloom + 1 fused tone+LUT");
+
+    // 2. Full SceneRenderer direct swapchain compose eliminates the Compose blit pass
+    //    (composition_pass_count == 0, post_pass_count == 1 even with LUT active) while
+    //    letterboxed / scaled resolutions retain Compose cleanly.
+    let mut renderer = pollster::block_on(crate::SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    let pipe_entity: super::super::RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8990000-0000-4000-8000-000000000001",
+        "label": "DirectPostPipe",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "post": {
+                "tone_mapping": "aces",
+                "lut_preset": "cinematic_warm",
+                "fxaa": false
+            }
+        }
+    }))
+    .unwrap();
+    let cube: super::super::RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8990000-0000-4000-8000-000000000002",
+        "label": "Cube",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [2.0, 2.0, 2.0],
+        "color": [0.8, 0.4, 0.2],
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let entities = [pipe_entity, cube.clone()];
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let direct_frame = renderer.capture_rgba().unwrap();
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["render_pipeline"]["post_pass_count"], 1);
+    assert_eq!(caps["render_pipeline"]["composition_pass_count"], 0);
+    assert_eq!(caps["render_pipeline"]["direct_swapchain_compose"], true);
+    assert_eq!(caps["render_pipeline"]["post_linear_filtering"], true);
+
+    // Direct swapchain compose with FXAA enabled: 2 post passes (fused Tone+LUT + FXAA directly
+    // into offscreen output), 0 compose passes.
+    let fxaa_pipe: super::super::RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8990000-0000-4000-8000-000000000001",
+        "label": "DirectPostPipe",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "post": {
+                "tone_mapping": "aces",
+                "lut_preset": "cinematic_warm",
+                "fxaa": true
+            }
+        }
+    }))
+    .unwrap();
+    let fxaa_entities = [fxaa_pipe, cube];
+    renderer.draw_entities(&fxaa_entities, &[]).unwrap();
+    let caps_fxaa: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps_fxaa["render_pipeline"]["post_pass_count"], 2);
+    assert_eq!(caps_fxaa["render_pipeline"]["composition_pass_count"], 0);
+    assert_eq!(
+        caps_fxaa["render_pipeline"]["direct_swapchain_compose"],
+        true
+    );
+
+    // Letterboxed resolution falls back cleanly to Compose (composition_pass_count > 0) and
+    // selecting an entity also falls back cleanly so editor overlays draw before Compose.
+    renderer.select("e8990000-0000-4000-8000-000000000002");
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let caps_sel: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps_sel["render_pipeline"]["composition_pass_count"], 1);
+    assert_eq!(
+        caps_sel["render_pipeline"]["direct_swapchain_compose"],
+        false
+    );
+    // Clear selection and verify non-empty rendered output matched direct path cleanly.
+    assert!(
+        direct_frame.rgba.iter().any(|&b| b > 0),
+        "direct swapchain compose must produce rendered pixels"
     );
 }

@@ -548,6 +548,7 @@ pub struct SceneRenderer {
     active_view_size: [u32; 2],
     drawing_views: bool,
     post_pass_count: usize,
+    direct_swapchain_composed: bool,
     outline_frame: outline::Frame,
     outline_pass_count: usize,
     /// The edge-test parameters of the last drawn view (the primary view draws last),
