@@ -199,6 +199,20 @@ impl AnimationLodDecision {
     pub(crate) fn evaluates_step(&self, finished: bool) -> bool {
         self.evaluate_pose || (finished && self.tier != AnimationLodTier::Frozen)
     }
+
+    /// Decision to record for a rig that was not re-posed because it is inactive. An upgrade
+    /// keeps the previous tier, so the first active tick still sees it and re-poses.
+    #[inline]
+    pub(crate) fn hold_upgrade(self, previous: Option<&AnimationLodState>) -> Self {
+        match previous {
+            Some(previous) if self.tier_upgraded => Self {
+                tier: previous.tier,
+                tier_upgraded: false,
+                ..self
+            },
+            _ => self,
+        }
+    }
 }
 
 /// Telemetry snapshot aggregated across all rigs with [`AnimationLodState`] in a world.
@@ -1833,6 +1847,157 @@ mod tests {
             assert_eq!(joint_bits(&engine, &rigs[1]), expected, "steps={steps}");
             assert_eq!(joint_bits(&engine, &rigs[2]), expected, "steps={steps}");
             assert_eq!(joint_bits(&engine, &rigs[3]), initial);
+        }
+    }
+
+    /// One rig at `x` whose chain is driven by a two-bone IK modifier.
+    /// Returns the engine, the rig with its joints, and the modifier entity.
+    fn ik_engine(
+        use_parallel_write: bool,
+        x: f32,
+        clips: &BTreeMap<String, RigClip>,
+        foot: Option<FootPlant>,
+    ) -> (engine_core::Engine, [String; 4], String) {
+        let mut entities = BTreeMap::new();
+        let (rig, root, mid, tip) = add_three_joint_rig(
+            &mut entities,
+            1,
+            [x, 0.0, 0.0],
+            clips,
+            Some(AnimationLod::default()),
+        );
+        let target = make_uuid(0x5000, 1);
+        let pole = make_uuid(0x5000, 2);
+        for (id, translation) in [(&target, [11.0, 1.0, 0.5]), (&pole, [10.0, 1.0, 2.0])] {
+            entities.insert(
+                id.clone(),
+                engine_model::EntityDef {
+                    label: format!("point_{id}"),
+                    parent: None,
+                    components: BTreeMap::from([(
+                        "engine.transform3d@1".into(),
+                        serde_json::to_value(Transform {
+                            translation,
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )]),
+                },
+            );
+        }
+        let modifier = make_uuid(0x6000, 1);
+        let mut components = BTreeMap::from([(
+            TWO_BONE_IK.into(),
+            serde_json::to_value(TwoBoneIk {
+                rig: rig.clone(),
+                root_joint: root.clone(),
+                middle_joint: mid.clone(),
+                tip_joint: tip.clone(),
+                target,
+                pole,
+                weight: 1.0,
+                enabled: true,
+            })
+            .unwrap(),
+        )]);
+        if let Some(foot) = foot {
+            components.insert(
+                crate::FOOT_PLANT.into(),
+                serde_json::to_value(foot).unwrap(),
+            );
+        }
+        entities.insert(
+            modifier.clone(),
+            engine_model::EntityDef {
+                label: "modifier".into(),
+                parent: None,
+                components,
+            },
+        );
+        (
+            focused_engine(use_parallel_write, entities),
+            [rig, root, mid, tip],
+            modifier,
+        )
+    }
+
+    fn move_rig(engine: &engine_core::Engine, rig: &str, x: f32) -> engine_core::Engine {
+        engine
+            .edited_candidate(|world| {
+                world.get_mut::<Transform>(rig).unwrap().translation[0] = x;
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    fn restored(engine: &engine_core::Engine) -> engine_core::Engine {
+        let hash = engine.state_hash().unwrap();
+        let restored = engine
+            .restored_candidate(engine.checkpoint().unwrap())
+            .unwrap();
+        assert_eq!(restored.state_hash().unwrap(), hash);
+        restored
+    }
+
+    #[test]
+    fn upgrade_while_inactive_re_poses_on_first_active_tick() {
+        let clips = make_walk_clips(20, true);
+        for playing in [false, true] {
+            let mut hashes = Vec::new();
+            for use_parallel_write in [false, true] {
+                let run = |deactivate: bool| {
+                    let (mut engine, rig, modifier) =
+                        ik_engine(use_parallel_write, 40.0, &clips, None);
+                    for _ in 0..5 {
+                        engine.step(Default::default()).unwrap();
+                    }
+                    if !playing {
+                        engine = engine
+                            .edited_candidate(|world| crate::pause_rig(world, &rig[0]))
+                            .unwrap();
+                    }
+                    if deactivate {
+                        engine = engine
+                            .edited_candidate(|world| world.set_entity_active(&rig[0], false))
+                            .unwrap();
+                        engine = move_rig(&engine, &rig[0], 10.0);
+                        for _ in 0..3 {
+                            engine.step(Default::default()).unwrap();
+                            engine = restored(&engine);
+                            // The joints still hold the Reduced pose, so the tier must too.
+                            assert_eq!(
+                                engine
+                                    .world()
+                                    .get::<AnimationLodState>(&rig[0])
+                                    .unwrap()
+                                    .tier,
+                                AnimationLodTier::Reduced
+                            );
+                        }
+                        engine = engine
+                            .edited_candidate(|world| world.set_entity_active(&rig[0], true))
+                            .unwrap();
+                    } else {
+                        engine = move_rig(&engine, &rig[0], 10.0);
+                    }
+                    let tick = engine.world().tick();
+                    engine.step(Default::default()).unwrap();
+                    let world = engine.world();
+                    let lod = world.get::<AnimationLodState>(&rig[0]).unwrap();
+                    assert_eq!(lod.tier, AnimationLodTier::Full);
+                    assert_eq!(lod.last_evaluated_tick, Some(tick));
+                    assert_eq!(
+                        world.get::<TwoBoneIkState>(&modifier).unwrap().sampled_tick,
+                        tick
+                    );
+                    engine = restored(&engine);
+                    (joint_bits(&engine, &rig), engine.state_hash().unwrap())
+                };
+                let (pose, hash) = run(true);
+                assert_eq!(pose, run(false).0);
+                hashes.push(hash);
+            }
+            assert_eq!(hashes[0], hashes[1]);
         }
     }
 

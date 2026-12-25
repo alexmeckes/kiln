@@ -976,6 +976,11 @@ pub(crate) fn update_parallel(
                 if let Some((prev_lod, decision)) = lod_eval {
                     let rig_has_modifiers = has_ik && crate::ik::has_modifiers_read(world, id)?;
                     let evaluated = freshly_initialized || force_eval;
+                    let decision = if evaluated {
+                        decision
+                    } else {
+                        decision.hold_upgrade(prev_lod)
+                    };
                     let next_lod = next_lod_state(
                         prev_lod,
                         decision,
@@ -1402,6 +1407,11 @@ fn prepare_rig_step_dense(
         if let Some((id, prev_lod, decision)) = lod_eval {
             let rig_has_modifiers = flags.has_ik && crate::ik::has_modifiers_read(world, &id)?;
             let evaluated = was_uninitialized || force_eval;
+            let decision = if evaluated {
+                decision
+            } else {
+                decision.hold_upgrade(prev_lod.as_ref())
+            };
             let next_lod = next_lod_state(
                 prev_lod.as_ref(),
                 decision,
