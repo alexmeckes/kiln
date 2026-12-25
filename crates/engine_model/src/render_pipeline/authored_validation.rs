@@ -63,6 +63,12 @@ pub(super) fn validate_authored_numbers(value: &Value) -> Result<(), String> {
             1.,
             "/environment/contact_shadow",
         )?;
+        authored_number(
+            environment.get("edge_glow"),
+            0.,
+            1.,
+            "/environment/edge_glow",
+        )?;
         if let Some(fog) = environment.get("fog") {
             authored_number(
                 fog.get("height_falloff"),

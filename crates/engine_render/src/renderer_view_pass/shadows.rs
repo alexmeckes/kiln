@@ -194,7 +194,7 @@ impl SceneRenderer {
                 self.hemisphere_ambient,
                 self.specular_aa,
                 self.contact_shadow,
-                0.0,
+                self.edge_glow,
             ],
             wind_params: self.moldpack_wind.to_uniform_vec4(),
             view_projection: self.view_projection.to_cols_array_2d(),

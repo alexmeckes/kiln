@@ -1217,6 +1217,7 @@ impl SceneRenderer {
             hemisphere_ambient: 0.0,
             specular_aa: 0.0,
             contact_shadow: 0.0,
+            edge_glow: 0.0,
             moldpack_wind: moldpack::MoldPackWindParams::default(),
             sky_settings: engine_model::SkySettings::default(),
             sky_pass,
