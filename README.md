@@ -205,6 +205,13 @@ target/debug/kiln verify --project ../my-game --mode iteration --output ../my-ga
 target/debug/kiln export --project . --scene examples/physics.scene.json --web web --output dist
 ```
 
+Inspect or trim project and shared SDK/OS build caches (active builds stay warm; older `.engine/builds/` are also pruned automatically after builds):
+
+```sh
+target/debug/kiln cache status --project . --compact
+target/debug/kiln cache prune --project . --shared --max-gb 6 --dry-run --compact
+```
+
 ### Contributing to Kiln
 
 - Start with **[ARCHITECTURE.md](ARCHITECTURE.md)** (24-crate layer map & invariants), **[CONSTITUTION.md](CONSTITUTION.md)** (mission & non-negotiables), **[AGENTS.md](AGENTS.md)** (contributor rules), and **[docs/README.md](docs/README.md)** (full documentation index).

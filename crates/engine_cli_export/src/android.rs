@@ -751,8 +751,10 @@ fn package_template(
         };
         let symbols = staging.join("symbols");
         fs::create_dir(&symbols).map_err(|e| CliError::io(&symbols, e))?;
-        fs::copy(&built.library, symbols.join("libengine_android.so"))
-            .map_err(|e| CliError::io(&symbols, e))?;
+        let symbols_so = symbols.join("libengine_android.so");
+        if fs::hard_link(&built.library, &symbols_so).is_err() {
+            fs::copy(&built.library, &symbols_so).map_err(|e| CliError::io(&symbols_so, e))?;
+        }
         // W5: the built library exports exactly the ABI v1 symbols plus JNI_OnLoad.
         let abi = engine_cli_package::verify_package::android::library_abi_check(&built.library)
             .map_err(|problem| {

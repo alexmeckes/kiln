@@ -1,4 +1,4 @@
-use super::args::{Cli, Command};
+use super::args::{CacheAction, Cli, Command};
 use super::dispatch_scene::execute_scene;
 use super::replay_release::run_replay_release;
 use super::support::{
@@ -31,6 +31,55 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     args.project = project;
                 }
                 asset_cook::cook_project(&args)
+            }
+        },
+        Command::Cache { action } => match action {
+            CacheAction::Status {
+                project,
+                include_sdk_target,
+                compact: _,
+            } => toolchain::cache_gc::status(&toolchain::cache_gc::CacheStatusOptions {
+                project,
+                include_sdk_target,
+            }),
+            CacheAction::Prune {
+                project,
+                days,
+                keep_builds,
+                keep_evidence,
+                max_gb,
+                shared,
+                include_sdk_target,
+                dry_run,
+                compact: _,
+            } => toolchain::cache_gc::prune(&toolchain::cache_gc::CachePruneOptions {
+                project,
+                days,
+                keep_builds,
+                keep_evidence,
+                max_gb,
+                shared,
+                include_sdk_target,
+                dry_run,
+            }),
+            CacheAction::Clean {
+                project,
+                shared,
+                evidence,
+                all,
+                sdk_target,
+                dry_run,
+                compact: _,
+            } => {
+                let explicit_only_other = !all && (shared || evidence || sdk_target);
+                toolchain::cache_gc::clean(&toolchain::cache_gc::CacheCleanOptions {
+                    project,
+                    project_caches: all || !explicit_only_other,
+                    shared: all || shared,
+                    evidence: all || evidence,
+                    sdk_target,
+                    dry_run,
+                })
             }
         },
         Command::Verify(args) => verification::run(args),

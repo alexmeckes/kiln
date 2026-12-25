@@ -15,6 +15,10 @@ lto = true
 codegen-units = 1
 strip = "symbols"
 
+# Keep file:line backtraces without multi-hundred-MB full DWARF in every dev binary.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 0
 debug = false
