@@ -41,7 +41,7 @@ pub(crate) fn json_exceeds_limit<T: serde::Serialize>(
 }
 
 pub use engine_animation::{
-    ANIMATION, ANIMATION_STATE, animation, animation_blend, animation_controller,
+    ANIMATION, ANIMATION_STATE, animation, animation_blend, animation_controller, animation_lod,
     animation_machine, foot_plant, full_body_ik, ik, morph_animation, motion_warp,
     pose_constraints, rig, root_motion, sprite_animation,
 };

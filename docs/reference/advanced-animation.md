@@ -159,6 +159,40 @@ original tick reconstructs within tolerance.
 UTF-8, index, float finiteness, and `MAX_RIG_CLIPS_ASSET_BYTES` / `MAX_RIG_KEYS`
 bounds before validating the decoded clip bank.
 
+### Automatic export repacking and browser hydration
+
+- **Export (`kiln export` / `engine_cli_export::rig_pack`):** Durable exports
+  automatically re-pack legacy v1 JSON `.rig` clip banks into content-addressed
+  `KRIG2` binary `.rig` assets, rewrite `engine.rig@1.clips_asset` references in
+  the exported `scene.json` / `world.json`, and update `assets.index.json` and
+  `export-manifest.json` SHA-256 hashes while leaving source scenes on disk
+  untouched. Assets that already begin with `KRIG2` pass through unchanged.
+- **Browser & Wasm hydration (`web/player-runtime.js`, `engine_web`):**
+  `hydrateRigClips` inspects the leading 5-byte `KRIG2` magic on fetched
+  content-addressed `.rig` bytes and decodes `KRIG2` directly in pure JavaScript
+  (`decodeKrig2RigClips`) before Wasm initialization completes, while falling
+  back transparently to v1 JSON `.rig` banks. Wasm callers can also invoke
+  `decode_rig_clips_v2_json(bytes)` directly.
+
+## Deterministic distance-based animation LOD (`engine.animation_lod@1`)
+
+`AnimationLodPlugin` contracts (`engine.animation_lod@1`,
+`engine.animation_lod_state@1`, and the `engine.animation_lod_focus@1` resource)
+are registered and validated by default in `FeaturesTypesPlugin`,
+`FeaturesPlugin`, `AnimationTypesPlugin`, and `AnimationPlugin`.
+
+- Rigs **without** `engine.animation_lod@1` have zero behavior change and always
+  evaluate at full fidelity every tick.
+- Opt-in rigs with `engine.animation_lod@1` decimate pose evaluation and skip
+  secondary IK/foot-plant/constraint solvers based on deterministic squared
+  distance to `AnimationLodFocus` (with hysteresis and FNV-1a UUID cadence
+  staggering), while advancing clip clocks every tick.
+- Games can populate `AnimationLodFocus` manually or call
+  `engine_runtime::sync_animation_lod_focus_from_players(world)`, which updates
+  focus points deterministically from active `NetworkOwner` entities (falling
+  back to `FollowCamera` targets or `game.player@1`) and is a no-op when no
+  `AnimationLod` components exist in the world.
+
 ## Verification
 
 ```sh

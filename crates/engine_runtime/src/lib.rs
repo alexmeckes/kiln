@@ -20,6 +20,17 @@ pub use compatibility::{InputFrame, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
+pub mod animation_lod_focus;
+pub use animation_lod_focus::{
+    collect_player_lod_focus_points, sync_animation_lod_focus_from_players,
+};
+pub mod rig_clips {
+    pub use engine_features::rig::{
+        RIG_CLIPS_BINARY_MAGIC, RIG_CLIPS_BINARY_VERSION, RigClipsAsset, RigCompressConfig,
+        RigCompressStats, compress_rig_clips_asset, decode_rig_clips_v2, encode_rig_clips_v2,
+        encode_rig_clips_v2_with_stats, parse_rig_clips_asset,
+    };
+}
 pub mod frame_pacer;
 pub mod network;
 pub mod presentation;

@@ -23,6 +23,9 @@ impl Plugin for FeaturesPlugin {
                 .writes(AUDIO_STATE)
                 .writes(AUDIO_MIXER_STATE)
                 .writes(RIG_STATE)
+                .reads(ANIMATION_LOD)
+                .reads(ANIMATION_LOD_FOCUS)
+                .writes(ANIMATION_LOD_STATE)
                 .writes(ANIMATION_BLEND_STATE)
                 .writes(ANIMATION_CONTROLLER_STATE)
                 .writes(ROOT_MOTION_STATE)
@@ -104,6 +107,7 @@ impl Plugin for FeaturesPlugin {
                 .reads(JOINT)
                 .reads(ANIMATION_BLEND_GRAPH)
                 .reads(ANIMATION_CONTROLLER)
+                .reads(ANIMATION_LOD_STATE)
                 .reads(TWO_BONE_IK)
                 .reads(FULL_BODY_IK)
                 .reads(FOOT_PLANT)
@@ -132,6 +136,7 @@ impl Plugin for FeaturesPlugin {
                 .reads(ANIMATION_MACHINE_STATE)
                 .reads(RIG)
                 .reads(RIG_STATE)
+                .reads(ANIMATION_LOD_STATE)
                 .reads(JOINT)
                 .reads(ROOT_MOTION)
                 .reads(TWO_BONE_IK)
@@ -160,9 +165,12 @@ impl Plugin for FeaturesPlugin {
                 .reads(engine_core::system_access::ENTITIES)
                 .reads(RIG)
                 .reads(JOINT)
+                .reads(ANIMATION_LOD)
+                .reads(ANIMATION_LOD_FOCUS)
                 .reads(ANIMATION_BLEND_GRAPH)
                 .reads(ANIMATION_CONTROLLER)
                 .writes(RIG_STATE)
+                .writes(ANIMATION_LOD_STATE)
                 .reads(TWO_BONE_IK)
                 .reads(FULL_BODY_IK)
                 .reads(FOOT_PLANT)
@@ -299,7 +307,10 @@ impl Plugin for FeaturesPlugin {
                 .writes(TRANSFORM_CONSTRAINT_STATE)
                 .writes("engine.path_cache@1")
                 .writes(ANIMATION_OBSERVATIONS)
+                .reads(ANIMATION_LOD)
+                .reads(ANIMATION_LOD_FOCUS)
                 .writes(RIG_STATE)
+                .writes(ANIMATION_LOD_STATE)
                 .writes(ANIMATION_BLEND_STATE)
                 .writes(ANIMATION_CONTROLLER_STATE)
                 .writes(MORPH_ANIMATION_STATE)
@@ -335,6 +346,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     engine_animation::__animation_internal::animation_validate_world(world)?;
     engine_animation::__animation_internal::morph_animation_validate_world(world)?;
     engine_animation::__animation_internal::rig_validate_world(world)?;
+    engine_animation::__animation_internal::animation_lod_validate_world(world)?;
     engine_animation::__animation_internal::animation_machine_validate_world(world)?;
     engine_animation::__animation_internal::animation_blend_validate_world(world)?;
     engine_animation::__animation_internal::animation_controller_validate_world(world)?;

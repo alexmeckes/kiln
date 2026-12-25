@@ -55,6 +55,11 @@ pub fn asset_format(bytes: &[u8]) -> Result<(&'static str, &'static str), CliErr
             .map_err(|e| CliError::new("instance_table", e, json!({})))?;
         return Ok(("instances", asset_mime("instances")));
     }
+    if bytes.starts_with(engine_features::rig::RIG_CLIPS_BINARY_MAGIC) {
+        engine_features::rig::parse_rig_clips_asset(bytes)
+            .map_err(|e| CliError::new("rig_clips", e, json!({})))?;
+        return Ok(("rig", "application/octet-stream"));
+    }
     if bytes
         .iter()
         .copied()
@@ -228,4 +233,52 @@ pub fn validate_glb(bytes: &[u8]) -> Result<(), CliError> {
         return Err(invalid());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_features::{
+        AnimationProperty, JointTrack, Keyframe, RigClip,
+        rig::{
+            RIG_CLIPS_FORMAT, RIG_CLIPS_VERSION, RigClipsAsset, RigCompressConfig,
+            encode_rig_clips_v2,
+        },
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn asset_format_detects_v1_json_and_v2_krig2_rig_clips() {
+        let asset = RigClipsAsset {
+            format: RIG_CLIPS_FORMAT.into(),
+            version: RIG_CLIPS_VERSION,
+            clips: BTreeMap::from([(
+                "idle".into(),
+                RigClip {
+                    duration_ticks: 30,
+                    looped: true,
+                    markers: vec![],
+                    tracks: vec![JointTrack {
+                        joint: "root".into(),
+                        property: AnimationProperty::Translation,
+                        keys: vec![Keyframe {
+                            tick: 0,
+                            value: vec![0.0, 0.0, 0.0],
+                        }],
+                    }],
+                },
+            )]),
+        };
+        let v1 = serde_json::to_vec(&asset).unwrap();
+        assert_eq!(asset_format(&v1).unwrap(), ("rig", "application/json"));
+
+        let v2 = encode_rig_clips_v2(&asset, RigCompressConfig::default()).unwrap();
+        assert_eq!(
+            asset_format(&v2).unwrap(),
+            ("rig", "application/octet-stream")
+        );
+
+        let err = asset_format(b"KRIG2\x02\x00\x00").unwrap_err();
+        assert_eq!(err.code, "rig_clips");
+    }
 }

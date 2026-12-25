@@ -80,6 +80,19 @@ pub fn default_scene_json() -> Result<String, JsValue> {
     serde_json::to_string_pretty(&sample_scene()).map_err(error)
 }
 
+fn decode_rig_clips_v2_json_inner(bytes: &[u8]) -> Result<String, String> {
+    let asset = engine_features::rig::decode_rig_clips_v2(bytes)?;
+    json_f64::to_string(&asset).map_err(|err| err.to_string())
+}
+
+/// Decode a compact binary `.rig` v2 (`KRIG2`) clip bank into its canonical
+/// JSON representation (`{ format, version, clips }`) with exact `f32 -> f64`
+/// wire numeric parity.
+#[wasm_bindgen]
+pub fn decode_rig_clips_v2_json(bytes: &[u8]) -> Result<String, JsValue> {
+    decode_rig_clips_v2_json_inner(bytes).map_err(error)
+}
+
 /// Bounded detached trail preview using the same Rust stimulus and history as
 /// native authoring. No selected-game startup or live simulation is executed.
 #[wasm_bindgen]
@@ -1438,5 +1451,157 @@ mod tests {
             &candidate.scene_json
         ));
         assert_eq!(candidate.scene_json(), scene_json);
+    }
+
+    #[test]
+    fn decode_rig_clips_v2_json_matches_rust_decoder_and_rejects_corrupt_bytes() {
+        use engine_features::rig::{
+            RIG_CLIPS_FORMAT, RIG_CLIPS_VERSION, RigClip, RigClipsAsset, RigCompressConfig,
+            decode_rig_clips_v2, encode_rig_clips_v2,
+        };
+        use engine_features::{AnimationMarker, AnimationProperty, JointTrack, Keyframe};
+        use std::collections::BTreeMap;
+
+        let asset = RigClipsAsset {
+            format: RIG_CLIPS_FORMAT.into(),
+            version: RIG_CLIPS_VERSION,
+            clips: BTreeMap::from([
+                (
+                    "long_idle".into(),
+                    RigClip {
+                        duration_ticks: 70_000,
+                        looped: false,
+                        markers: vec![AnimationMarker {
+                            name: "bell".into(),
+                            tick: 68_000,
+                        }],
+                        tracks: vec![
+                            JointTrack {
+                                joint: "hips".into(),
+                                property: AnimationProperty::Translation,
+                                keys: vec![
+                                    Keyframe {
+                                        tick: 0,
+                                        value: vec![0.0, 1.0, 0.0],
+                                    },
+                                    Keyframe {
+                                        tick: 66_000,
+                                        value: vec![1.5, 1.0, -0.75],
+                                    },
+                                    Keyframe {
+                                        tick: 70_000,
+                                        value: vec![0.0, 1.0, 0.0],
+                                    },
+                                ],
+                            },
+                            JointTrack {
+                                joint: "hips".into(),
+                                property: AnimationProperty::Rotation,
+                                keys: vec![Keyframe {
+                                    tick: 0,
+                                    value: vec![0.5, 0.5, 0.5, 0.5],
+                                }],
+                            },
+                        ],
+                    },
+                ),
+                (
+                    "walk".into(),
+                    RigClip {
+                        duration_ticks: 60,
+                        looped: true,
+                        markers: vec![
+                            AnimationMarker {
+                                name: "step_l".into(),
+                                tick: 15,
+                            },
+                            AnimationMarker {
+                                name: "step_r".into(),
+                                tick: 45,
+                            },
+                        ],
+                        tracks: vec![
+                            JointTrack {
+                                joint: "hips".into(),
+                                property: AnimationProperty::Translation,
+                                keys: vec![
+                                    Keyframe {
+                                        tick: 0,
+                                        value: vec![0.0, 1.0, 0.0],
+                                    },
+                                    Keyframe {
+                                        tick: 30,
+                                        value: vec![0.5, 1.25, -0.5],
+                                    },
+                                    Keyframe {
+                                        tick: 60,
+                                        value: vec![0.0, 1.0, 0.0],
+                                    },
+                                ],
+                            },
+                            JointTrack {
+                                joint: "spine".into(),
+                                property: AnimationProperty::Rotation,
+                                keys: vec![
+                                    Keyframe {
+                                        tick: 0,
+                                        value: vec![0.0, 0.0, 0.0, 1.0],
+                                    },
+                                    Keyframe {
+                                        tick: 20,
+                                        value: vec![0.8, 0.2, -0.3, 0.47958314],
+                                    },
+                                    Keyframe {
+                                        tick: 40,
+                                        value: vec![-0.1, -0.85, 0.25, 0.45276925],
+                                    },
+                                    Keyframe {
+                                        tick: 60,
+                                        value: vec![0.1, 0.2, 0.9, 0.37416574],
+                                    },
+                                ],
+                            },
+                            JointTrack {
+                                joint: "head".into(),
+                                property: AnimationProperty::Scale,
+                                keys: vec![Keyframe {
+                                    tick: 0,
+                                    value: vec![1.0, 1.0, 1.0],
+                                }],
+                            },
+                            JointTrack {
+                                joint: "arm_l".into(),
+                                property: AnimationProperty::Scale,
+                                keys: vec![
+                                    Keyframe {
+                                        tick: 0,
+                                        value: vec![1.0, 1.0, 1.0],
+                                    },
+                                    Keyframe {
+                                        tick: 60,
+                                        value: vec![1.5, 1.0, 0.75],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ),
+            ]),
+        };
+        let bytes = encode_rig_clips_v2(&asset, RigCompressConfig::default()).unwrap();
+        let json_str = decode_rig_clips_v2_json_inner(&bytes).unwrap();
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        // Pinned fixture shared with `scripts/host/check-rig-clips-krig2-host.mjs` for
+        // byte-for-byte Rust <-> JS KRIG2 decoder parity.
+        assert_eq!(
+            hex,
+            "4b524947320200000200430000000900050061726d5f6c040062656c6c04006865616404006869707309006c6f6e675f69646c6505007370696e650600737465705f6c0600737465705f72040077616c6b0400701101000001000100a00901000200030000020300000000000000d001010070110100000000000000803f000040bf0000c03f000000000000403f00000000ffffffff0000000000000000ffff030001010100000000b581da3f6d08003c00000001020006000f0007002d000400030000000300000000001e003c00000000000000803f000000bf0000003f0000803e0000003f00000000ffffffffffff000000000000ffff05000100040000000000140028003c00fffffe7fff3f6448b149666b3124bf520517322433a4dc6102000201010000000000803f0000803f0000803f000002000200000000003c000000803f0000803f0000403f0000003f000000000000803e00000000ffffffff00000000"
+        );
+        let parsed: RigClipsAsset = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(parsed, decode_rig_clips_v2(&bytes).unwrap());
+        assert_eq!(parsed.format, "engine-rig-clips");
+        assert_eq!(parsed.version, 2);
+        assert!(decode_rig_clips_v2_json_inner(b"KRIG2bad").is_err());
+        assert!(decode_rig_clips_v2_json_inner(b"{}").is_err());
     }
 }

@@ -231,21 +231,107 @@ impl Project {
             }
             | ExportRuntime::Native => None,
         };
-        let mut export_bytes = loaded.bytes.len();
-        let mut scene_bytes = loaded.bytes.len();
-        if let Some(bytes) = &world_bytes {
-            account_export_bytes(&mut export_bytes, bytes.len())?;
-            scene_bytes = scene_bytes.saturating_add(bytes.len());
-        }
         let mut assets = Vec::with_capacity(ids.len());
-        let mut asset_bytes = 0usize;
         for id in &ids {
             let (bytes, extension, mime) = asset_cache.take_asset(self, id)?;
-            asset_bytes = asset_bytes.saturating_add(bytes.len());
-            account_export_bytes(&mut export_bytes, bytes.len().saturating_mul(2))?;
             assets.push((id.clone(), bytes, extension, mime));
         }
         drop(asset_cache);
+        let (assets, rig_remaps) = if matches!(output, Destination::Directory(_))
+            && assets.iter().any(|(_, _, ext, _)| *ext == "rig")
+        {
+            engine_cli_export::rig_pack::repack_export_assets_to_krig2(assets)?
+        } else {
+            (assets, std::collections::BTreeMap::new())
+        };
+        if !rig_remaps.is_empty() {
+            ids = assets.iter().map(|(id, ..)| id.clone()).collect();
+        }
+        let exported_scene_override = if !rig_remaps.is_empty() {
+            let mut scene_clone = loaded.model.clone();
+            let rewritten = engine_cli_export::rig_pack::rewrite_scene_rig_clips_assets(
+                &mut scene_clone.entities,
+                |entity| entity.components.get_mut("engine.rig@1"),
+                &rig_remaps,
+            );
+            if rewritten > 0 {
+                let bytes = serde_json::to_vec(&scene_clone).map_err(crate::serialization_error)?;
+                let rev = scene_clone.revision();
+                Some((bytes, rev))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let exported_scene_bytes: &[u8] = exported_scene_override
+            .as_ref()
+            .map_or(loaded.bytes.as_slice(), |(bytes, _)| bytes.as_slice());
+        let exported_scene_revision = exported_scene_override
+            .as_ref()
+            .map_or_else(|| loaded.model.revision(), |(_, rev)| rev.clone());
+        let (exported_world_bytes, exported_world_revision, exported_world_observations) =
+            if let Some(world) = &world {
+                if !rig_remaps.is_empty() {
+                    let mut bundle_clone = world.bundle.clone();
+                    let mut any_rewritten = false;
+                    for scene in bundle_clone.scenes.values_mut() {
+                        if engine_cli_export::rig_pack::rewrite_scene_rig_clips_assets(
+                            &mut scene.entities,
+                            |entity| entity.components.get_mut("engine.rig@1"),
+                            &rig_remaps,
+                        ) > 0
+                        {
+                            any_rewritten = true;
+                        }
+                    }
+                    if any_rewritten {
+                        let bytes = serde_json::to_vec(&bundle_clone)
+                            .map_err(crate::serialization_error)?;
+                        let rev = bundle_clone.revision().map_err(crate::runtime_error)?;
+                        let obs: Vec<crate::world::WorldSceneObservation> = world
+                            .observations
+                            .iter()
+                            .map(|o| crate::world::WorldSceneObservation {
+                                scene_id: o.scene_id.clone(),
+                                path: o.path.clone(),
+                                document_revision: o.document_revision.clone(),
+                                scene_revision: bundle_clone
+                                    .scenes
+                                    .get(&o.scene_id)
+                                    .map_or_else(|| o.scene_revision.clone(), Scene::revision),
+                                bytes: o.bytes,
+                            })
+                            .collect();
+                        (Some(bytes), Some(rev), Some(wire_value(&obs)?))
+                    } else {
+                        (
+                            world_bytes,
+                            Some(world.world_revision.clone()),
+                            Some(wire_value(&world.observations)?),
+                        )
+                    }
+                } else {
+                    (
+                        world_bytes,
+                        Some(world.world_revision.clone()),
+                        Some(wire_value(&world.observations)?),
+                    )
+                }
+            } else {
+                (None, None, None)
+            };
+        let mut export_bytes = exported_scene_bytes.len();
+        let mut scene_bytes = exported_scene_bytes.len();
+        if let Some(bytes) = &exported_world_bytes {
+            account_export_bytes(&mut export_bytes, bytes.len())?;
+            scene_bytes = scene_bytes.saturating_add(bytes.len());
+        }
+        let mut asset_bytes = 0usize;
+        for (_, bytes, _, _) in &assets {
+            asset_bytes = asset_bytes.saturating_add(bytes.len());
+            account_export_bytes(&mut export_bytes, bytes.len().saturating_mul(2))?;
+        }
         let mut writer = output.begin()?;
         let mut payloads = Vec::new();
         let mut wasm_raw_bytes: Option<usize> = None;
@@ -285,8 +371,8 @@ impl Project {
             }
             payloads.push(json!({"path":name,"sha256":hash,"bytes":bytes.len()}));
         }
-        writer.document("scene.json", &loaded.bytes)?;
-        if let Some(bytes) = &world_bytes {
+        writer.document("scene.json", exported_scene_bytes)?;
+        if let Some(bytes) = &exported_world_bytes {
             writer.document("world.json", bytes)?;
             payloads.push(json!({
                 "path": "world.json",
@@ -330,7 +416,7 @@ impl Project {
             "studio_included": false,
             "service_routes": [],
             "document_revision": loaded.document_revision,
-            "scene_revision": loaded.model.revision(),
+            "scene_revision": exported_scene_revision,
             "validation_catalog": catalog_revision(),
             "game_module_bindings": {
                 "runtime": "engine_runtime",
@@ -383,8 +469,9 @@ impl Project {
         if let Some(world) = &world {
             manifest["entry_world"] = json!("world.json");
             manifest["world_id"] = json!(world.bundle.root_scene);
-            manifest["world_revision"] = json!(world.world_revision);
-            manifest["world_scenes"] = wire_value(&world.observations)?;
+            manifest["world_revision"] =
+                json!(exported_world_revision.unwrap_or_else(|| world.world_revision.clone()));
+            manifest["world_scenes"] = exported_world_observations.unwrap_or_else(|| json!([]));
         }
         writer.document(
             "export-manifest.json",

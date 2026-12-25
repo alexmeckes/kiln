@@ -61,6 +61,8 @@ fn scene_reads_cached() -> &'static BTreeSet<String> {
                 crate::animation_blend::ANIMATION_BLEND_STATE,
                 crate::animation_controller::ANIMATION_CONTROLLER,
                 crate::animation_controller::ANIMATION_CONTROLLER_STATE,
+                crate::animation_lod::ANIMATION_LOD,
+                crate::animation_lod::ANIMATION_LOD_STATE,
                 crate::animation_machine::ANIMATION_PARAMETERS,
                 crate::animation_machine::ANIMATION_MACHINE,
                 crate::animation_machine::ANIMATION_MACHINE_STATE,
@@ -519,6 +521,12 @@ pub(crate) fn declare_feature_scene_validator_reads(
         &[],
         &[],
         Some(&[crate::rig::RIG, crate::rig::JOINT, crate::rig::RIG_STATE]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.animation_lod.scene@1",
+        &[],
+        &[],
+        Some(&[crate::animation_lod::ANIMATION_LOD]),
     )?;
     registry.declare_builtin_scene_validator_reads(
         "engine.animation_blend.scene@1",

@@ -8,6 +8,7 @@ impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         super::reject_focused_composition(builder)?;
         engine_animation::__animation_internal::rig_register(builder)?;
+        engine_animation::__animation_internal::animation_lod_register(builder)?;
         engine_animation::__animation_internal::morph_animation_register(builder)?;
         engine_animation::__animation_internal::ik_register(builder)?;
         engine_animation::__animation_internal::full_body_ik_register(builder)?;
