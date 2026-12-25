@@ -56,6 +56,31 @@ test('decodeKrig2RigClips matches Rust decode_rig_clips_v2 byte-for-byte', () =>
   assert.equal(JSON.stringify(decoded), JSON.stringify(RUST_DECODED_EXPECTED));
 });
 
+// Rust-generated fixture pinned by `krig2_preserves_names_that_are_special_in_javascript` in
+// `crates/engine_animation/src/rig/tests.rs`; clips are listed in Rust `BTreeMap` order.
+const SPECIAL_NAMES_HEX =
+  '4b5249473202000005003a00000008000200313001003209005f5f70726f746f5f5f0400726f6f74040077616c6b0600efbbbf6869740700efbbbf726f6f740700efbbbf77616c6b00000a00000000010005000500010003000001010000000000003f0000803f000000c001000a00000000010005000500010003000001010000000000003f0000803f000000c002000a00000000010005000500010002000001010000000000003f0000803f000000c004000a00000000010005000500010003000001010000000000003f0000803f000000c007000a00000000010005000500010006000001010000000000003f0000803f000000c0';
+const SPECIAL_NAMES_JSON =
+  '{"format":"engine-rig-clips","version":2,"clips":{"10":{"duration_ticks":10,"looped":false,"markers":[{"name":"\\ufeffhit","tick":5}],"tracks":[{"joint":"root","keys":[{"tick":0,"value":[0.5,1.0,-2.0]}],"property":"translation"}]},"2":{"duration_ticks":10,"looped":false,"markers":[{"name":"\\ufeffhit","tick":5}],"tracks":[{"joint":"root","keys":[{"tick":0,"value":[0.5,1.0,-2.0]}],"property":"translation"}]},"__proto__":{"duration_ticks":10,"looped":false,"markers":[{"name":"\\ufeffhit","tick":5}],"tracks":[{"joint":"__proto__","keys":[{"tick":0,"value":[0.5,1.0,-2.0]}],"property":"translation"}]},"walk":{"duration_ticks":10,"looped":false,"markers":[{"name":"\\ufeffhit","tick":5}],"tracks":[{"joint":"root","keys":[{"tick":0,"value":[0.5,1.0,-2.0]}],"property":"translation"}]},"\\ufeffwalk":{"duration_ticks":10,"looped":false,"markers":[{"name":"\\ufeffhit","tick":5}],"tracks":[{"joint":"\\ufeffroot","keys":[{"tick":0,"value":[0.5,1.0,-2.0]}],"property":"translation"}]}}}';
+
+test('decodeKrig2RigClips keeps BOM-prefixed and __proto__ names like Rust', () => {
+  const decoded = decodeKrig2RigClips(hexToBytes(SPECIAL_NAMES_HEX));
+  const expected = JSON.parse(SPECIAL_NAMES_JSON);
+  assert.deepEqual(decoded, expected);
+  assert.equal(JSON.stringify(decoded), JSON.stringify(expected));
+
+  assert.ok(Object.hasOwn(decoded.clips, '__proto__'));
+  assert.equal(Object.getPrototypeOf(decoded.clips), Object.prototype);
+  assert.ok(Object.hasOwn(decoded.clips, 'walk'));
+  assert.ok(Object.hasOwn(decoded.clips, '\ufeffwalk'));
+  assert.equal(decoded.clips['\ufeffwalk'].tracks[0].joint, '\ufeffroot');
+  assert.equal(decoded.clips.walk.markers[0].name, '\ufeffhit');
+
+  // Integer-like names enumerate numerically in any JS object, including parsed Rust JSON
+  // (Rust emits "10" before "2"), so key order is not significant to consumers.
+  assert.deepEqual(Object.keys(decoded.clips).slice(0, 2), ['2', '10']);
+});
+
 test('hydrateRigClips decodes KRIG2 binary and legacy v1 JSON across scenes and worlds', async () => {
   const krig2Bytes = hexToBytes(RUST_KRIG2_FIXTURE_HEX);
   const krig2Id = sha256Hex(krig2Bytes);

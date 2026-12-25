@@ -830,7 +830,8 @@ const KRIG2_QUAT_QUANT_MAX = 16383;
 const KRIG2_FRAC_1_SQRT_2_F32 = Math.fround(Math.SQRT1_2);
 const KRIG2_QUAT_INV_SCALE_F32 = Math.fround(KRIG2_FRAC_1_SQRT_2_F32 / KRIG2_QUAT_QUANT_MAX);
 const KRIG2_QUAT_EPS_F32 = Math.fround(1e-24);
-const KRIG2_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+// ignoreBOM keeps a leading U+FEFF in names, matching Rust `str::from_utf8`.
+const KRIG2_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function asUint8Array(input) {
   if (input instanceof Uint8Array) return input;
@@ -1025,10 +1026,10 @@ export function decodeKrig2RigClips(input) {
   };
 
   let totalKeys = 0;
-  const clips = Object.create(null);
+  const clips = new Map();
   for (let c = 0; c < clipCount; c++) {
     const clipName = getString(readU16());
-    if (Object.prototype.hasOwnProperty.call(clips, clipName)) {
+    if (clips.has(clipName)) {
       throw new Error(`KRIG2 duplicate clip name '${clipName}'`);
     }
     const durationTicks = readU32();
@@ -1177,12 +1178,12 @@ export function decodeKrig2RigClips(input) {
       tracks[t] = { joint, keys, property };
     }
 
-    clips[clipName] = {
+    clips.set(clipName, {
       duration_ticks: durationTicks,
       looped,
       markers,
       tracks,
-    };
+    });
   }
 
   if (remaining() !== 0) {
@@ -1192,7 +1193,9 @@ export function decodeKrig2RigClips(input) {
   return {
     format: 'engine-rig-clips',
     version: 2,
-    clips: Object.assign({}, clips),
+    // fromEntries defines own properties, so a clip named `__proto__` survives. Integer-like
+    // names enumerate first, exactly as after JSON.parse; consumers look clips up by name.
+    clips: Object.fromEntries(clips),
   };
 }
 
