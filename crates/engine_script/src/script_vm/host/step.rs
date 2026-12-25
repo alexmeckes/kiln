@@ -353,7 +353,7 @@ pub(super) fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Resul
             std::mem::take(res)
         };
 
-        let has_activation = world.has_activation_overrides();
+        let mut has_activation = world.has_activation_overrides();
 
         let step_result = (|| -> Result<(), String> {
             state.last_events.clear();
@@ -453,7 +453,7 @@ pub(super) fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Resul
 
                 let cached_transform = world.get_by_handle::<Transform>(handle).cloned();
 
-                let (eval_result, despawn_requested) = if cache_hit {
+                let (eval_result, despawn_requested, activation_seen) = if cache_hit {
                     tl_hits += 1;
                     let slot = scratch.handle_slots[handle.index()].as_ref().unwrap();
                     let prog_ref: &Program = slot.program.as_ref();
@@ -485,7 +485,7 @@ pub(super) fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Resul
                         &mut scratch.eval_scratch,
                     );
                     host.flush_transform();
-                    (res, host.despawn_requested)
+                    (res, host.despawn_requested, host.has_activation)
                 } else {
                     let source_owned = world
                         .get_by_handle::<ScriptComponent>(handle)
@@ -534,8 +534,10 @@ pub(super) fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Resul
                         &mut scratch.eval_scratch,
                     );
                     host.flush_transform();
-                    (res, host.despawn_requested)
+                    (res, host.despawn_requested, host.has_activation)
                 };
+                // This script may have created the world's first `Activation` override.
+                has_activation = activation_seen;
 
                 // Flush this entity's dirty dense vars back to canonical `state.entity_vars`.
                 scratch.dense_entity_vars.flush_and_clear(

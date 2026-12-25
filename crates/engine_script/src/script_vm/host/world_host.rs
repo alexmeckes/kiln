@@ -42,6 +42,14 @@ pub(super) struct WorldScriptHost<'a> {
 }
 
 impl WorldScriptHost<'_> {
+    /// Write an `Activation` override and refresh `has_activation`, which is stale once a
+    /// script creates the world's first override mid-tick.
+    fn set_activation_override(&mut self, entity_id: &str, active: bool) -> Result<(), String> {
+        self.world.set_entity_active(entity_id, active)?;
+        self.has_activation = self.world.has_activation_overrides();
+        Ok(())
+    }
+
     #[inline]
     pub(super) fn flush_transform(&mut self) {
         if self.transform_dirty {
@@ -917,7 +925,7 @@ impl ScriptHost for WorldScriptHost<'_> {
         {
             return Ok(());
         }
-        self.world.set_entity_active(self.entity_id, active)
+        self.set_activation_override(self.entity_id, active)
     }
 
     fn set_entity_active(&mut self, entity_id: &str, active: bool) -> Result<bool, String> {
@@ -934,7 +942,7 @@ impl ScriptHost for WorldScriptHost<'_> {
         {
             return Ok(true);
         }
-        self.world.set_entity_active(entity_id, active)?;
+        self.set_activation_override(entity_id, active)?;
         Ok(true)
     }
 

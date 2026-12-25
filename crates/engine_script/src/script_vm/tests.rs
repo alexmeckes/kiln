@@ -4633,3 +4633,71 @@ fn maximum_depth_expressions_run_on_a_small_thread_stack() {
     .unwrap();
     assert_eq!(host.vars.get("sum"), Some(&ScriptValue::Int(401)));
 }
+
+#[test]
+fn first_activation_override_takes_effect_within_the_same_tick() {
+    const ENTITY_C: &str = "e1000000-0000-4000-8000-000000000003";
+    const ENTITY_D: &str = "e1000000-0000-4000-8000-000000000004";
+    const UNRELATED: &str = "e1000000-0000-4000-8000-0000000000ff";
+    let script = |source: String| ScriptComponent {
+        enabled: true,
+        source,
+        fuel_limit: DEFAULT_SCRIPT_FUEL,
+        params: BTreeMap::new(),
+    };
+    // A deactivates itself, C, and D's parent; B observes; C and D (later) must not run.
+    let run = |with_unrelated: bool| {
+        let toggler = format!(
+            "set_active(false); set_active(\"{ENTITY_C}\", false);
+             set_global(\"a_self\", is_active());
+             set_global(\"a_sees_c\", is_active(\"{ENTITY_C}\"));"
+        );
+        let observer = format!(
+            "set_global(\"b_self\", is_active());
+             set_global(\"b_sees_a\", is_active(\"{ENTITY_A}\"));
+             set_global(\"b_sees_c\", is_active(\"{ENTITY_C}\"));
+             set_global(\"b_sees_d\", is_active(\"{ENTITY_D}\"));"
+        );
+        let count = |name: &str| format!("game_add(\"{name}\", 1);");
+        let mut child = script_entity("D", [3.0, 0.0, 0.0], script(count("d_runs")));
+        child.parent = Some(ENTITY_C.into());
+        let mut unrelated = script_entity("Unrelated", [9.0, 0.0, 0.0], script(String::new()));
+        unrelated.components.remove(SCRIPT);
+        if with_unrelated {
+            unrelated.components.insert(
+                engine_core::activation::ACTIVATION.into(),
+                json!({ "enabled": true }),
+            );
+        }
+        let scene = build_script_scene(vec![
+            (ENTITY_A, script_entity("A", [0.0; 3], script(toggler))),
+            (
+                ENTITY_B,
+                script_entity("B", [1.0, 0.0, 0.0], script(observer)),
+            ),
+            (
+                ENTITY_C,
+                script_entity("C", [2.0, 0.0, 0.0], script(count("c_runs"))),
+            ),
+            (ENTITY_D, child),
+            (UNRELATED, unrelated),
+        ]);
+        let mut engine = build_engine(scene).unwrap();
+        let mut states = Vec::new();
+        for _ in 0..2 {
+            engine.step(InputState::default()).unwrap();
+            states.push(engine.world().resource::<ScriptState>().unwrap().clone());
+        }
+        states
+    };
+
+    let without = run(false);
+    let globals = &without[0].globals;
+    assert!(without[0].last_errors.is_empty(), "{:?}", without[0]);
+    for name in ["a_self", "a_sees_c", "b_sees_a", "b_sees_c", "b_sees_d"] {
+        assert_eq!(globals.get(name), Some(&ScriptValue::Bool(false)), "{name}");
+    }
+    assert_eq!(globals.get("b_self"), Some(&ScriptValue::Bool(true)));
+    assert!(!globals.contains_key("c_runs") && !globals.contains_key("d_runs"));
+    assert_eq!(without, run(true));
+}
