@@ -1,6 +1,6 @@
 # Kiln Documentation Index
 
-This index organizes all **192** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
+This index organizes all **193** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
 
 - Engineering map & crate layers: [`ARCHITECTURE.md`](../ARCHITECTURE.md) · machine-readable policy: [`architecture.json`](architecture.json)
 - Project mission & non-negotiables: [`CONSTITUTION.md`](../CONSTITUTION.md) · contributor guide: [`AGENTS.md`](../AGENTS.md)
@@ -10,7 +10,7 @@ This index organizes all **192** active documentation guides under `docs/` into 
 
 - [Guides](#guides) (39) — `guides/`: Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verification, and shipping guides.
 - [Architecture & Contracts](#architecture--contracts) (35) — `architecture/`: Engine layering, determinism, ECS scheduling, persistence, multiplayer, rendering architecture, mobile ABI, and platform contracts.
-- [Subsystem & Feature Reference](#subsystem--feature-reference) (118) — `reference/`: Component schemas, benchmarks, scripting, physics, navigation, animation, UI, audio, materials, lighting, and VFX references.
+- [Subsystem & Feature Reference](#subsystem--feature-reference) (119) — `reference/`: Component schemas, benchmarks, scripting, physics, navigation, animation, UI, audio, materials, lighting, and VFX references.
 
 ## Guides
 
@@ -149,6 +149,7 @@ Component schemas, benchmarks, scripting, physics, navigation, animation, UI, au
 - [Static mesh simplification and streamed detail](reference/mesh-lod.md) — `reference/mesh-lod.md`
 - [Read-only body motion tests](reference/motion-tests.md) — `reference/motion-tests.md`
 - [Budgeted 3D route planning](reference/navigation-budgeted.md) — `reference/navigation-budgeted.md`
+- [Deterministic 3D NavMesh baking and RVO/ORCA crowd avoidance](reference/navigation-crowd.md) — `reference/navigation-crowd.md`
 - [Crowd steering: performance and congestion](reference/navigation-crowds.md) — `reference/navigation-crowds.md`
 - [Tile stations, rotating carriers and dynamic XY crowds](reference/navigation-expansion.md) — `reference/navigation-expansion.md`
 - [Reserved navigation passages](reference/navigation-passages.md) — `reference/navigation-passages.md`
