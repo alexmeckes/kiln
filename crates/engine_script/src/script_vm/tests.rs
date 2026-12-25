@@ -8,6 +8,15 @@ const SCENE_ID: &str = "e1000000-0000-4000-8000-000000000000";
 const ENTITY_A: &str = "e1000000-0000-4000-8000-000000000001";
 const ENTITY_B: &str = "e1000000-0000-4000-8000-000000000002";
 
+/// Serializes tests that clear the process-global compiled script cache with tests that
+/// compare cached AST addresses or hit counters. A concurrent clear frees the previous
+/// AST, letting the allocator hand the same address to its replacement.
+fn global_script_cache_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[derive(Default)]
 struct MockHost {
     id: String,
@@ -597,6 +606,7 @@ fn engine_host_builtins_pos_actions_signals_events_active_and_despawn() {
 
 #[test]
 fn compiled_ast_cache_and_hot_reload_preserve_entity_vars() {
+    let _cache_guard = global_script_cache_test_guard();
     const CACHE_ENTITY: &str = "e1000000-0000-4000-8000-000000000099";
     let scene = build_script_scene(vec![(
         CACHE_ENTITY,
@@ -3133,6 +3143,7 @@ fn scripted_gameplay_primitives_inputs_rng_spawn_visibility_and_checkpoint_parit
 
 #[test]
 fn compiled_slots_builtin_shadowing_literal_strings_and_multithread_cache_invalidation() {
+    let _cache_guard = global_script_cache_test_guard();
     // 1. User function shadowing a builtin name takes precedence over BuiltinId.
     let shadow_src = r#"
 fn sin(x) {
