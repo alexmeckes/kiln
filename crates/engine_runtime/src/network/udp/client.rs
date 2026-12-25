@@ -165,8 +165,11 @@ impl UdpNetworkClient {
 
     /// Sends a zero-payload heartbeat carrying current `(ack, ack_bits)`.
     pub fn send_heartbeat(&mut self) -> Result<u16, String> {
+        self.send_heartbeat_with(self.ack_tracker.ack_fields())
+    }
+
+    fn send_heartbeat_with(&mut self, (ack, ack_bits): (u16, u32)) -> Result<u16, String> {
         let seq = next_seq(&mut self.next_seq);
-        let (ack, ack_bits) = self.ack_tracker.ack_fields();
         let header = UdpHeader::new(
             UdpChannel::Heartbeat,
             seq,
@@ -228,7 +231,7 @@ impl UdpNetworkClient {
                 continue;
             };
             self.reliable.process_ack(header.ack, header.ack_bits);
-            let status = self.ack_tracker.observe_inbound(header.seq);
+            self.ack_tracker.observe_inbound(header.seq);
             match header.channel {
                 UdpChannel::UnreliableSnapshot => {
                     let Some(expected_token) = self.peer_token else {
@@ -252,9 +255,10 @@ impl UdpNetworkClient {
                     }
                 }
                 UdpChannel::ReliableControl => {
-                    if status.is_duplicate_or_stale {
+                    if !self.ack_tracker.observe_reliable(header.seq) {
                         self.metrics.dropped_duplicate += 1;
-                        let _ = self.send_heartbeat();
+                        let _ =
+                            self.send_heartbeat_with(self.ack_tracker.ack_fields_for(header.seq));
                         continue;
                     }
                     match serde_json::from_slice::<UdpControlMessage>(payload) {
@@ -267,7 +271,9 @@ impl UdpNetworkClient {
                                 self.peer_token = Some(peer_token);
                                 self.session_id = Some(session_id.clone());
                                 self.connected = true;
-                                let _ = self.send_heartbeat();
+                                let _ = self.send_heartbeat_with(
+                                    self.ack_tracker.ack_fields_for(header.seq),
+                                );
                                 self.inbound_controls
                                     .push_back(UdpControlMessage::JoinAccepted {
                                         peer,
@@ -284,7 +290,8 @@ impl UdpNetworkClient {
                                 .push_back(UdpControlMessage::JoinRejected { reason });
                         }
                         Ok(message) => {
-                            let _ = self.send_heartbeat();
+                            let _ = self
+                                .send_heartbeat_with(self.ack_tracker.ack_fields_for(header.seq));
                             self.inbound_controls.push_back(message);
                         }
                         Err(_) => self.metrics.dropped_malformed += 1,

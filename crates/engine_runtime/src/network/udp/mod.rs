@@ -32,7 +32,7 @@ pub use relay::{
 
 use super::{Actions, CompactWorldState, format_hash_prefix_hex, is_compact_state_bytes};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
@@ -229,10 +229,17 @@ pub struct InboundSeqStatus {
 }
 
 /// Rolling 32-packet ACK state tracker for a single remote UDP peer.
+///
+/// Every channel shares one sequence space, so a reliable resend can arrive after
+/// more than 32 newer packets. Delivered reliable sequences are therefore remembered
+/// beyond the rolling window, in unwrapped form so `u16` reuse never aliases them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AckTracker {
     remote_seq: Option<u16>,
     recv_bits: u32,
+    /// Total forward distance `remote_seq` has advanced since the first packet.
+    advanced: u64,
+    reliable_seen: BTreeSet<u64>,
 }
 
 impl AckTracker {
@@ -269,6 +276,7 @@ impl AckTracker {
                 self.recv_bits = shifted | (1u32 << (delta - 1));
             }
             self.remote_seq = Some(seq);
+            self.advanced += u64::from(delta);
             InboundSeqStatus {
                 is_newest: true,
                 is_duplicate_or_stale: false,
@@ -292,9 +300,33 @@ impl AckTracker {
         }
     }
 
+    /// Records a reliable `seq` already passed to [`Self::observe_inbound`] and returns
+    /// `true` on its first delivery, however far it lags behind the newest packet.
+    pub fn observe_reliable(&mut self, seq: u16) -> bool {
+        // Half the sequence space: the furthest any `seq` can lag before it reads as newer.
+        const HISTORY: u64 = 32_768;
+        let lag = self
+            .remote_seq
+            .map_or(0, |latest| u64::from(latest.wrapping_sub(seq)));
+        // Offset by `HISTORY` so sequences older than the first packet stay representable.
+        self.reliable_seen = self.reliable_seen.split_off(&self.advanced);
+        self.reliable_seen.insert(self.advanced + HISTORY - lag)
+    }
+
     /// Returns `(ack, ack_bits)` to stamp onto outbound packets.
     pub fn ack_fields(&self) -> (u16, u32) {
         (self.remote_seq.unwrap_or(0), self.recv_bits)
+    }
+
+    /// Returns `(ack, ack_bits)` acknowledging a received reliable `seq`, naming it
+    /// explicitly once it has fallen outside the rolling window.
+    pub fn ack_fields_for(&self, seq: u16) -> (u16, u32) {
+        let (ack, ack_bits) = self.ack_fields();
+        if Self::is_acked(seq, ack, ack_bits) {
+            (ack, ack_bits)
+        } else {
+            (seq, 0)
+        }
     }
 
     /// Returns `true` if `seq` is acknowledged by `(ack, ack_bits)`.

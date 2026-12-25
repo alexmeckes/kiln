@@ -210,6 +210,8 @@ join/resync transfers, and P2P room-relay rollback:
   input/snapshot channels use latest-wins semantics with zero head-of-line
   blocking (with 4-tick redundant input history); reliable control messages use
   a bounded resend queue (`<= 64` unacked entries) with secret-redacted `Debug`.
+  Resends keep their original sequence; one that lands behind the 32-packet
+  window is still delivered exactly once and acknowledged by naming its sequence.
 - **Authoritative UDP host (`AuthoritativeUdpHost`, `kiln network-serve --udp-bind <IP:PORT>`)**:
   binds a non-blocking `UdpNetworkHost` directly onto `NetworkServer` for
   single-scene full-world sessions:

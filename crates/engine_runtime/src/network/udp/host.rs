@@ -361,7 +361,7 @@ impl UdpNetworkHost {
 
         state.last_seen = now;
         state.reliable.process_ack(header.ack, header.ack_bits);
-        let status = state.ack_tracker.observe_inbound(header.seq);
+        state.ack_tracker.observe_inbound(header.seq);
 
         match header.channel {
             UdpChannel::UnreliableInput => {
@@ -382,14 +382,14 @@ impl UdpNetworkHost {
                 self.metrics.dropped_malformed += 1;
             }
             UdpChannel::ReliableControl => {
-                if status.is_duplicate_or_stale {
+                if !state.ack_tracker.observe_reliable(header.seq) {
                     self.metrics.dropped_duplicate += 1;
-                    self.send_ack_heartbeat_to(&peer_name);
+                    self.send_ack_heartbeat_to(&peer_name, header.seq);
                     return Ok(());
                 }
                 match serde_json::from_slice::<UdpControlMessage>(payload) {
                     Ok(UdpControlMessage::Leave { peer }) if peer == peer_name => {
-                        self.send_ack_heartbeat_to(&peer_name);
+                        self.send_ack_heartbeat_to(&peer_name, header.seq);
                         if let Some(removed) = self.peers.remove(&peer_name) {
                             self.addr_to_peer.remove(&removed.addr);
                         }
@@ -400,7 +400,7 @@ impl UdpNetworkHost {
                             .push_back((peer_name, UdpControlMessage::Leave { peer }));
                     }
                     Ok(message) => {
-                        self.send_ack_heartbeat_to(&peer_name);
+                        self.send_ack_heartbeat_to(&peer_name, header.seq);
                         self.inbound_controls.push_back((peer_name, message));
                     }
                     Err(_) => self.metrics.dropped_malformed += 1,
@@ -526,10 +526,10 @@ impl UdpNetworkHost {
         }
     }
 
-    fn send_ack_heartbeat_to(&mut self, peer: &str) {
+    fn send_ack_heartbeat_to(&mut self, peer: &str, acked_seq: u16) {
         if let Some(state) = self.peers.get_mut(peer) {
             let seq = next_seq(&mut state.next_seq);
-            let (ack, ack_bits) = state.ack_tracker.ack_fields();
+            let (ack, ack_bits) = state.ack_tracker.ack_fields_for(acked_seq);
             let header = UdpHeader::new(
                 UdpChannel::Heartbeat,
                 seq,
