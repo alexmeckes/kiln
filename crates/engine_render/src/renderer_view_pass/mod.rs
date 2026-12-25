@@ -1518,6 +1518,14 @@ impl SceneRenderer {
             )?;
         }
         self.finalize_and_upload_gpu_morphs(batches, open_encoder, &mut prior_view_in_encoder);
+        self.prepare_gpu_pre_skinning(
+            batches,
+            !pending_skins.is_empty(),
+            camera_frustum.as_ref(),
+            &staging.containers.skin_shadow_frustums,
+            open_encoder,
+            &mut prior_view_in_encoder,
+        );
         self.encode_shadow_passes(
             open_encoder,
             &mut prior_view_in_encoder,
@@ -1967,6 +1975,100 @@ impl SceneRenderer {
             .total_skin_bytes_uploaded
             .saturating_add(bytes_uploaded);
         Ok(())
+    }
+
+    /// Enqueue each unique eligible visible skinned `(Geometry, skin_slot)` pair ONCE and
+    /// record a single `GpuPreSkinner` compute pass BEFORE shadow, Z-prepass, outline,
+    /// soft-depth, color, and transparent passes so all passes reuse the pre-skinned vertices.
+    fn prepare_gpu_pre_skinning(
+        &mut self,
+        batches: &[Batch],
+        has_pending_skins: bool,
+        camera_frustum: Option<&gpu_bounds::FrustumPlanes>,
+        shadow_frustums: &[gpu_bounds::FrustumPlanes],
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+        prior_view_in_encoder: &mut bool,
+    ) {
+        self.gpu_pre_skinning.begin_frame();
+        self.pre_skinned_slices.clear();
+        if !self.gpu_pre_skinning.is_enabled() || !has_pending_skins {
+            return;
+        }
+        for batch in batches {
+            let Some(skin_slot) = batch.skin else {
+                continue;
+            };
+            // Keep morphed+skinned primitives on the vertex-shader skinning path so
+            // morph target deltas are applied prior to skeletal blending.
+            let Geometry::Asset(mesh_id, part_index) = batch.geometry else {
+                continue;
+            };
+            if batch.morph.is_some() {
+                continue;
+            }
+            if !self.skin_pool.is_gpu_synced(skin_slot) {
+                continue;
+            }
+            let visible = match (camera_frustum, batch.world_bounds) {
+                (None, _) | (_, None) => true,
+                (Some(cam), Some((lo, hi))) => {
+                    cam.intersects_aabb(lo, hi)
+                        || (!batch.blended
+                            && batch.casts_shadow
+                            && shadow_frustums.iter().any(|f| f.intersects_aabb(lo, hi)))
+                }
+            };
+            if !visible {
+                continue;
+            }
+            let Ok(skin_slot_u32) = u32::try_from(skin_slot) else {
+                continue;
+            };
+            let key = (batch.geometry, skin_slot_u32);
+            if self.pre_skinned_slices.contains_key(&key) {
+                continue;
+            }
+            let mesh = &self.assets.by_id(mesh_id).parts[part_index];
+            let Some(src_buffer) = mesh.vertices.as_ref() else {
+                continue;
+            };
+            if !src_buffer.usage().contains(wgpu::BufferUsages::STORAGE) {
+                continue;
+            }
+            let Ok(vertex_count) = u32::try_from(mesh.cpu_vertices.len()) else {
+                continue;
+            };
+            if vertex_count == 0 {
+                continue;
+            }
+            let palette = self.skin_pool.slot_matrices(skin_slot);
+            if let Some(slice) =
+                self.gpu_pre_skinning
+                    .enqueue_mesh(src_buffer, 0, vertex_count, palette)
+            {
+                self.pre_skinned_slices.insert(key, slice);
+            }
+        }
+        if self.gpu_pre_skinning.pending_dispatch_count() == 0 {
+            self.pre_skinned_slices.clear();
+            return;
+        }
+        if *prior_view_in_encoder {
+            self.flush_open_encoder(open_encoder);
+            *prior_view_in_encoder = false;
+        }
+        let encoder = open_encoder.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Scene frame"),
+                })
+        });
+        let recorded = self
+            .gpu_pre_skinning
+            .record_pass(&self.device, &self.queue, encoder);
+        if recorded == 0 || self.gpu_pre_skinning.deformed_buffer().is_none() {
+            self.pre_skinned_slices.clear();
+        }
     }
 
     fn finalize_and_upload_gpu_morphs(

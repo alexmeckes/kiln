@@ -36,6 +36,8 @@ impl SceneRenderer {
         self.prepared_transforms_key = None;
         self.frame_lights = None;
         self.frame_prep.clear();
+        self.gpu_pre_skinning.begin_frame();
+        self.pre_skinned_slices.clear();
         self.cpu_staging.clear_preserved_meshes();
         self.view_containers.recycle();
         let result = self.draw_entities_with_trails_inner(
@@ -48,6 +50,7 @@ impl SceneRenderer {
         self.prepared_transforms_key = None;
         self.frame_lights = None;
         self.frame_prep.clear();
+        self.pre_skinned_slices.clear();
         self.cpu_staging.clear_preserved_meshes();
         self.view_containers.recycle();
         if self.prepared_transforms.capacity() * std::mem::size_of::<PreparedTransform>()

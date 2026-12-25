@@ -815,6 +815,7 @@ pub(super) enum InstanceBufferSource {
 pub(super) enum GeometryBufferSource {
     MegaBuffer,
     PerMesh(Geometry),
+    PreSkinned(Geometry),
 }
 
 /// Deduplicates redundant pipeline, bind-group, and buffer binds within one render pass.

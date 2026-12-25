@@ -1318,6 +1318,7 @@ impl SceneRenderer {
             shader_cache: crate::shader_cache::ShaderModuleCache::default(),
             gpu_mipmaps: crate::gpu_mipmaps::GpuMipmapGenerator::new(),
             gpu_pre_skinning,
+            pre_skinned_slices: FastMap::default(),
             material_table,
             material_table_flushed_dirty_this_frame: false,
             bindless_textures,

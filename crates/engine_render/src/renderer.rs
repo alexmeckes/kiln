@@ -742,6 +742,7 @@ pub struct SceneRenderer {
     shader_cache: crate::shader_cache::ShaderModuleCache,
     gpu_mipmaps: crate::gpu_mipmaps::GpuMipmapGenerator,
     gpu_pre_skinning: crate::gpu_skinning::GpuPreSkinner,
+    pre_skinned_slices: FastMap<(Geometry, u32), crate::gpu_skinning::PreSkinnedSlice>,
     material_table: crate::material_table::GpuMaterialTable,
     material_table_flushed_dirty_this_frame: bool,
     bindless_textures: crate::bindless_textures::BindlessTextureTable,
@@ -1354,7 +1355,12 @@ impl SceneRenderer {
     /// Enable or disable the GPU pre-skinning compute pass when supported by the adapter.
     /// Gracefully stays disabled on WebGL2 / adapters lacking compute storage buffers.
     pub fn set_gpu_pre_skinning_enabled(&mut self, enabled: bool) {
+        let prev = self.gpu_pre_skinning.is_enabled();
         self.gpu_pre_skinning.set_enabled(enabled);
+        if self.gpu_pre_skinning.is_enabled() != prev {
+            self.pre_skinned_slices.clear();
+            self.shadow_cache.invalidate_all();
+        }
     }
 
     /// Telemetry snapshot for the GPU pre-skinning compute pass.

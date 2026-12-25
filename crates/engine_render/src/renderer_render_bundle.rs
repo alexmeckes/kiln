@@ -88,6 +88,7 @@ pub(super) struct BundleHeader {
     pub(super) instance_buffer_generation: u64,
     pub(super) materials_generation: u64,
     pub(super) skin_pool_generation: u64,
+    pub(super) gpu_pre_skin_buffer_generation: u64,
     pub(super) morph_pool_generation: u64,
     pub(super) geometry_generation: u64,
     pub(super) programs_epoch: u64,
@@ -116,6 +117,7 @@ pub(super) enum BundleDrawOp {
         cull_back: bool,
         material_slot: usize,
         skin: Option<usize>,
+        pre_skinned_vertex_offset: Option<u32>,
         morph: Option<crate::morph_gpu::GpuMorphBinding>,
         /// `0` selects dynamic `instance_buffer`; non-zero uniquely identifies a static
         /// `InstanceSet` vertex buffer.
@@ -130,6 +132,7 @@ pub(super) enum BundleDrawOp {
         cull_back: bool,
         material_slot: usize,
         skin: Option<usize>,
+        pre_skinned_vertex_offset: Option<u32>,
         geometry: Geometry,
         indirect_offset: u64,
         /// Number of contiguous `DrawIndexedIndirectArgs` entries coalesced into this draw
@@ -298,6 +301,7 @@ mod tests {
             instance_buffer_generation: 0,
             materials_generation: mat_gen,
             skin_pool_generation: 0,
+            gpu_pre_skin_buffer_generation: 0,
             morph_pool_generation: 0,
             geometry_generation: 0,
             programs_epoch: 0,
@@ -405,11 +409,19 @@ mod tests {
             "shadow target reallocation must invalidate shadow bundle"
         );
 
+        let mut pre_skin_buf = base;
+        pre_skin_buf.gpu_pre_skin_buffer_generation = 1;
+        assert_ne!(
+            base, pre_skin_buf,
+            "GPU pre-skin deformed buffer reallocation must invalidate bundle"
+        );
+
         let op_a = BundleDrawOp::Direct {
             program: None,
             cull_back: true,
             material_slot: 0,
             skin: None,
+            pre_skinned_vertex_offset: None,
             morph: None,
             static_buf_id: 0,
             geometry: Geometry::Cube,
@@ -427,5 +439,16 @@ mod tests {
         }
         assert!(op_a != op_b);
         assert_ne!(hash_ops(&[op_a]), hash_ops(&[op_b]));
+
+        let mut op_c = op_a;
+        if let BundleDrawOp::Direct {
+            ref mut pre_skinned_vertex_offset,
+            ..
+        } = op_c
+        {
+            *pre_skinned_vertex_offset = Some(64);
+        }
+        assert!(op_a != op_c);
+        assert_ne!(hash_ops(&[op_a]), hash_ops(&[op_c]));
     }
 }
