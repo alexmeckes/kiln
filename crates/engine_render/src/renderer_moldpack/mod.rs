@@ -6,6 +6,7 @@ mod batch;
 mod capture;
 mod convert;
 mod entities;
+mod live;
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,7 @@ pub use entities::{
     build_moldpack_character_entities, moldpack_skinned_render_entity,
     moldpack_socket_render_entities,
 };
+pub use live::{MOLD_Z_UP_TO_KILN_Y_UP, MoldPackLiveActor, MoldPackLiveZone, MoldPackZoneInstance};
 
 use super::{PreparedMesh, SceneRenderer};
 use crate::{RenderError, error};
