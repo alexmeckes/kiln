@@ -8591,3 +8591,259 @@ fn hi_z_pyramid_and_gpu_occlusion_culling_builds_and_renders_cleanly() {
 
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn tiled_forward_plus_40_lights_renders_and_matches_forward_path() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([256, 192]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            r#"{"projection":"perspective","target":[0,0,0],"yaw":0,"pitch":0.85,"distance":24,"ortho_height":22,"fov_y":0.7853982,"near":0.1,"far":200}"#,
+        )
+        .expect("set camera");
+
+    let initial_stats = renderer.tiled_lighting_stats();
+    assert!(
+        initial_stats.supported,
+        "native desktop adapter must support Tiled Forward+ compute light culling"
+    );
+    assert!(!initial_stats.enabled);
+    assert_eq!(initial_stats.max_lights, 256);
+    assert_eq!(initial_stats.tile_size, 16);
+    assert_eq!(initial_stats.max_lights_per_tile, 32);
+
+    let pipe: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f0000000-0000-4000-8000-000000000001",
+        "label": "TiledLightingPipeline",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "environment": {
+                "light_direction": [0.0, 1.0, 0.0],
+                "light_color": [0.0, 0.0, 0.0],
+                "ambient": [0.0, 0.0, 0.0],
+                "clear_color": [0.0, 0.0, 0.0],
+                "fog_density": 0.0,
+                "shadows": false
+            }
+        }
+    }))
+    .unwrap();
+
+    let floor: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f0000000-0000-4000-8000-000000000002",
+        "label": "TiledFloor",
+        "kind": "box",
+        "translation": [0.0, -0.5, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [28.0, 1.0, 28.0],
+        "color": [0.9, 0.9, 0.9],
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_point_light =
+        |idx: usize, pos: [f32; 3], color: [f32; 3], intensity: f32, range: f32| -> RenderEntity {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("f1000000-0000-4000-8000-{idx:012}"),
+                "label": format!("TiledPoint{idx}"),
+                "kind": "none",
+                "translation": pos,
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0],
+                "color": [1.0, 1.0, 1.0],
+                "role": "object",
+                "active": true,
+                "light": {
+                    "kind": "point",
+                    "color": color,
+                    "intensity": intensity,
+                    "range": range,
+                    "cast_shadows": false
+                }
+            }))
+            .unwrap()
+        };
+
+    // Part 1: 40 simultaneous point lights laid out in an 8x5 grid across the floor.
+    let mut scene_40 = vec![pipe.clone(), floor.clone()];
+    for row in 0..5usize {
+        for col in 0..8usize {
+            let idx = row * 8 + col;
+            let x = -8.75 + col as f32 * 2.5;
+            let z = -5.0 + row as f32 * 2.5;
+            let color = match idx % 3 {
+                0 => [1.0, 0.45, 0.25],
+                1 => [0.35, 1.0, 0.55],
+                _ => [0.35, 0.65, 1.0],
+            };
+            scene_40.push(make_point_light(idx, [x, 1.1, z], color, 8.0, 4.0));
+        }
+    }
+
+    // Standard forward path must still reject 40 lights (16-light WebGL2 UBO cap).
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&scene_40).unwrap()).unwrap();
+    assert!(
+        renderer.draw_entities(&scene_40, &[]).is_err(),
+        "standard forward path must reject 40 local lights when tiled lighting is disabled"
+    );
+
+    // Enable Tiled Forward+ and render all 40 lights.
+    renderer.set_tiled_lighting_enabled(true);
+    assert!(renderer.tiled_lighting_enabled());
+    renderer
+        .draw_entities(&scene_40, &[])
+        .expect("tiled Forward+ must render 40 simultaneous point lights");
+    let frame_40 = renderer.capture_rgba().expect("capture 40-light frame");
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "expected zero GPU validation faults under Tiled Forward+"
+    );
+
+    let stats_40 = renderer.tiled_lighting_stats();
+    assert!(stats_40.supported);
+    assert!(stats_40.enabled);
+    assert_eq!(stats_40.max_lights, 256);
+    assert_eq!(stats_40.active_lights, 40);
+    assert_eq!(stats_40.tile_size, 16);
+    assert_eq!(stats_40.tiles_x, 16); // 256 / 16
+    assert_eq!(stats_40.tiles_y, 12); // 192 / 16
+    assert_eq!(stats_40.max_lights_per_tile, 32);
+    assert!(stats_40.dispatches >= 1);
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["tiled_lighting"]["supported"], true);
+    assert_eq!(caps["tiled_lighting"]["enabled"], true);
+    assert_eq!(caps["tiled_lighting"]["max_lights"], 256);
+    assert_eq!(caps["tiled_lighting"]["active_lights"], 40);
+    assert_eq!(caps["tiled_lighting"]["tile_size"], 16);
+    assert_eq!(caps["tiled_lighting"]["tiles_x"], 16);
+    assert_eq!(caps["tiled_lighting"]["tiles_y"], 12);
+    assert_eq!(caps["tiled_lighting"]["max_lights_per_tile"], 32);
+    assert!(caps["tiled_lighting"]["dispatches"].as_u64().unwrap() >= 1);
+
+    // Verify lit pixels across all 4 quadrants of the viewport (proving lights past index 16 illuminate).
+    let w = frame_40.width as usize;
+    let h = frame_40.height as usize;
+    let mut quadrant_lit = [0usize; 4];
+    for y in 0..h {
+        for x in 0..w {
+            let off = (y * w + x) * 4;
+            let peak = frame_40.rgba[off]
+                .max(frame_40.rgba[off + 1])
+                .max(frame_40.rgba[off + 2]);
+            if peak > 25 {
+                let q = usize::from(x >= w / 2) + usize::from(y >= h / 2) * 2;
+                quadrant_lit[q] += 1;
+            }
+        }
+    }
+    for (q, &lit) in quadrant_lit.iter().enumerate() {
+        assert!(
+            lit > 200,
+            "quadrant {q} should have substantial lit pixels from 40-light grid, got {lit}"
+        );
+    }
+
+    // Part 2: Visual parity check — compare a 6-light scene between Standard Forward and Tiled Forward+.
+    let sphere_center: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f0000000-0000-4000-8000-000000000003",
+        "label": "ParitySphere",
+        "kind": "sphere",
+        "translation": [0.0, 1.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [2.2, 2.2, 2.2],
+        "color": [0.85, 0.85, 0.85],
+        "roughness": 0.45,
+        "metallic": 0.15,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let scene_6 = vec![
+        pipe.clone(),
+        floor.clone(),
+        sphere_center,
+        make_point_light(0, [-4.5, 2.0, -2.5], [1.0, 0.3, 0.2], 24.0, 10.0),
+        make_point_light(1, [4.5, 2.0, -2.5], [0.2, 1.0, 0.35], 24.0, 10.0),
+        make_point_light(2, [-4.5, 2.0, 2.5], [0.25, 0.45, 1.0], 24.0, 10.0),
+        make_point_light(3, [4.5, 2.0, 2.5], [1.0, 0.85, 0.25], 24.0, 10.0),
+        make_point_light(4, [0.0, 3.5, 0.0], [0.95, 0.4, 1.0], 18.0, 9.0),
+        make_point_light(5, [0.0, 1.5, 4.0], [0.3, 0.95, 0.95], 20.0, 9.0),
+    ];
+
+    renderer.set_tiled_lighting_enabled(false);
+    assert!(!renderer.tiled_lighting_enabled());
+    renderer
+        .draw_entities(&scene_6, &[])
+        .expect("standard forward 6-light render");
+    let frame_forward = renderer
+        .capture_rgba()
+        .expect("capture forward 6-light frame");
+
+    renderer.set_tiled_lighting_enabled(true);
+    assert!(renderer.tiled_lighting_enabled());
+    renderer
+        .draw_entities(&scene_6, &[])
+        .expect("tiled forward+ 6-light render");
+    let frame_tiled = renderer
+        .capture_rgba()
+        .expect("capture tiled 6-light frame");
+
+    assert_eq!(frame_forward.rgba.len(), frame_tiled.rgba.len());
+    let mut max_diff = 0u8;
+    let mut lit_pixels_6 = 0usize;
+    for (idx, (&a, &b)) in frame_forward
+        .rgba
+        .iter()
+        .zip(frame_tiled.rgba.iter())
+        .enumerate()
+    {
+        let diff = a.abs_diff(b);
+        if diff > max_diff {
+            max_diff = diff;
+        }
+        if idx % 4 != 3 && a > 25 {
+            lit_pixels_6 += 1;
+        }
+    }
+    assert!(
+        lit_pixels_6 > 1000,
+        "6-light parity scene must contain substantial lit pixels, got {lit_pixels_6}"
+    );
+    assert!(
+        max_diff <= 2,
+        "Tiled Forward+ must match standard forward path within <= 2 LSB, observed max channel diff = {max_diff}"
+    );
+
+    // Part 3: Drawing 0 lights under Tiled Forward+ cleanly clears tile lists (no stale lights).
+    let scene_0 = vec![pipe, floor];
+    renderer
+        .draw_entities(&scene_0, &[])
+        .expect("tiled forward+ 0-light render");
+    let frame_0 = renderer.capture_rgba().expect("capture 0-light frame");
+    assert_eq!(renderer.tiled_lighting_stats().active_lights, 0);
+    let max_rgb_0 = frame_0
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|px| px[0].max(px[1]).max(px[2]))
+        .max()
+        .unwrap_or(0);
+    assert_eq!(
+        max_rgb_0, 0,
+        "0-light tiled frame must clear tile lists completely, got max rgb {max_rgb_0}"
+    );
+}

@@ -38,7 +38,7 @@ pub(super) fn append_light_faces(
     entity: &RenderEntity,
     light: &engine_core::RenderLight,
     index: usize,
-    lights: &mut [lighting::LightUniform; lighting::MAX_LIGHTS],
+    lights: &mut [lighting::LightUniform],
     plan: &mut Plan,
 ) -> Result<(), String> {
     if !light.cast_shadows {

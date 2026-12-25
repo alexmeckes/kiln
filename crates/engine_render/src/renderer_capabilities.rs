@@ -324,6 +324,14 @@ impl SceneRenderer {
         value["mesh_batches"]["lod_culled_entities"] = self.lod_culled.into();
         value["materials"]["active_bindings"] = self.materials.len().into();
         value["materials"]["active_punctual_lights"] = self.light_count.into();
+        value["materials"]["max_punctual_lights"] = (if self.tiled_lighting_enabled() {
+            crate::tiled_lighting::MAX_TILED_LIGHTS
+        } else {
+            lighting::MAX_LIGHTS
+        })
+        .into();
+        value["tiled_lighting"] =
+            serde_json::to_value(self.tiled_lighting_stats()).expect("tiled lighting stats");
         value["material_cache"] = serde_json::json!({
             "active_bindings": self.materials.len(),
             "surgical_invalidations": self.material_cache_surgical_invalidations,

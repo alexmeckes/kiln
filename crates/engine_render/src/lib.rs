@@ -17,6 +17,7 @@ pub mod shader_cache;
 mod source_stamp;
 #[path = "renderer_sprite_programs.rs"]
 pub(crate) mod sprite_programs;
+pub mod tiled_lighting;
 #[path = "renderer_vat.rs"]
 pub mod vat;
 
@@ -30,6 +31,7 @@ pub use morph_gpu::{
 };
 pub use shader_cache::{DEFAULT_SHADER_CACHE_CAPACITY, ShaderModuleCache, ShaderModuleCacheStats};
 pub use sprite_programs::{DEFAULT_SPRITE_PIPELINE_CACHE_CAPACITY, SpritePipelineCacheStats};
+pub use tiled_lighting::{MAX_LIGHTS_PER_TILE, MAX_TILED_LIGHTS, TILE_SIZE, TiledLightingStats};
 pub use vat::{
     MAX_VAT_ASSET_BYTES, VAT_ATLAS_BINARY_MAGIC, VAT_ATLAS_BINARY_VERSION, VAT_CROWD_WGSL,
     VAT_DEFAULT_MAX_TEXTURE_DIM, VatAtlasAsset, VatBakedAtlas, VatBaker, VatCameraUniforms,

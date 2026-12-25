@@ -2982,3 +2982,134 @@ fn ggx_scene_vertex_inputs_leave_slot_for_webgl2_instance_id() {
     );
     validate_shader(&mesh);
 }
+
+#[test]
+fn tiled_light_cull_wgsl_and_mesh_tiled_validate_while_mesh_stays_webgl2_portable() {
+    // 1. Validate light_cull.wgsl compute shader via naga.
+    let cull_src = crate::tiled_lighting::LIGHT_CULL_WGSL;
+    let cull_module = naga::front::wgsl::parse_str(cull_src).unwrap_or_else(|e| {
+        panic!(
+            "light_cull.wgsl parse failed:\n{}",
+            e.emit_to_string(cull_src)
+        )
+    });
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&cull_module)
+    .expect("light_cull.wgsl must pass naga validation");
+    assert!(
+        cull_module
+            .entry_points
+            .iter()
+            .any(|ep| ep.stage == naga::ShaderStage::Compute && ep.name == "main"),
+        "light_cull.wgsl must define @compute fn main"
+    );
+
+    // 2. Validate desktop Tiled Forward+ mesh_tiled WGSL via naga.
+    let default_prog = program_shader::default_program();
+    let tiled_mesh = program_shader::mesh_tiled(&default_prog);
+    assert!(tiled_mesh.contains("@group(1) @binding(3) var<uniform> _engine_tiled_params:"));
+    assert!(tiled_mesh.contains("@group(1) @binding(4) var<storage, read> _engine_tiled_lights:"));
+    assert!(
+        tiled_mesh.contains("@group(1) @binding(5) var<storage, read> _engine_tile_light_lists:")
+    );
+    let tiled_module = naga::front::wgsl::parse_str(&tiled_mesh).unwrap_or_else(|e| {
+        panic!(
+            "mesh_tiled WGSL parse failed:\n{}",
+            e.emit_to_string(&tiled_mesh)
+        )
+    });
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&tiled_module)
+    .expect("mesh_tiled WGSL must pass naga validation");
+    // Preserve discard-free early-Z on _engine_fragment_opaque in tiled variant too.
+    let start = tiled_mesh
+        .find("fn _engine_fragment_opaque(")
+        .expect("_engine_fragment_opaque must exist in mesh_tiled");
+    let end = tiled_mesh[start..]
+        .find("\n@fragment")
+        .map_or(tiled_mesh.len(), |off| start + off);
+    assert!(
+        !tiled_mesh[start..end].contains("discard"),
+        "mesh_tiled _engine_fragment_opaque must remain discard-free"
+    );
+
+    // 3. Default WebGL2 mesh() path must remain 100% WebGL2 GLSL ES 300 portable with zero storage buffers.
+    let webgl_mesh = program_shader::mesh(&default_prog);
+    assert!(!webgl_mesh.contains("var<storage"));
+    validate_shader(&webgl_mesh);
+}
+
+#[test]
+fn tiled_light_extract_supports_256_sorted_lights_and_preserves_16_light_forward_cap() {
+    let make_light = |idx: usize, kind: &str| -> engine_core::RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": format!("light-{idx:03}"),
+            "label": format!("light-{idx:03}"),
+            "kind": "none",
+            "translation": [idx as f32, 2.0, -(idx as f32) * 0.5],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "light": {
+                "kind": kind,
+                "color": [1.0, 0.8, 0.6],
+                "intensity": 10.0 + idx as f32,
+                "range": 8.0,
+                "inner_cone": 0.3,
+                "outer_cone": 0.6,
+                "area_size": [1.0, 1.0],
+                "cast_shadows": false,
+                "enabled": true
+            }
+        }))
+        .unwrap()
+    };
+
+    // Build 256 lights in reversed order across all 3 light kinds.
+    let mut entities = Vec::with_capacity(256);
+    for idx in (0..256).rev() {
+        let kind = match idx % 3 {
+            0 => "point",
+            1 => "spot",
+            _ => "rect",
+        };
+        entities.push(make_light(idx, kind));
+    }
+
+    let extracted = lighting::extract_tiled(&entities, crate::tiled_lighting::MAX_TILED_LIGHTS)
+        .expect("extract_tiled must accept 256 lights");
+    assert_eq!(extracted.len(), 256);
+    for (i, light) in extracted.iter().enumerate() {
+        assert_eq!(
+            light.position_range[0], i as f32,
+            "extract_tiled must deterministically sort lights by entity id"
+        );
+        assert_eq!(light.color_intensity[3], 10.0 + i as f32);
+    }
+
+    // 257 enabled lights must be rejected.
+    let mut over_cap = entities.clone();
+    over_cap.push(make_light(256, "point"));
+    assert!(
+        lighting::extract_tiled(&over_cap, crate::tiled_lighting::MAX_TILED_LIGHTS).is_err(),
+        "extract_tiled must reject > 256 lights"
+    );
+
+    // WebGL2 forward UBO extract() must remain capped at 16 lights.
+    assert!(
+        lighting::extract(&entities[..16]).is_ok(),
+        "standard extract must still accept 16 lights"
+    );
+    assert!(
+        lighting::extract(&entities[..17]).is_err(),
+        "standard extract must still reject 17 lights for WebGL2 UBO safety"
+    );
+}
