@@ -307,8 +307,9 @@ pub(crate) fn update_parallel(
     if !world.has_component_type::<CameraShake3d>() {
         return Ok(());
     }
-    for (id, shake) in world.iter::<CameraShake3d>()? {
-        if !world.is_entity_active(id)? {
+    let mut updates = Vec::new();
+    for (handle, shake) in world.iter_handles::<CameraShake3d>()? {
+        if !world.is_entity_active_by_handle(handle)? {
             continue;
         }
         let (next_trauma, offset, roll) = if !shake.active {
@@ -332,8 +333,11 @@ pub(crate) fn update_parallel(
             next_shake.trauma = next_trauma;
             next_shake.last_offset = offset;
             next_shake.last_roll = roll;
-            out.set_component(id, next_shake)?;
+            updates.push((handle, next_shake));
         }
+    }
+    if !updates.is_empty() {
+        out.set_components_by_handle(updates)?;
     }
     Ok(())
 }

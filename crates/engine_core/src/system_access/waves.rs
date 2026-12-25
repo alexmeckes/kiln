@@ -580,6 +580,107 @@ impl EngineBuilder {
         Ok(self)
     }
 
+    /// Append a write access declaration to an already-registered tick system and refresh
+    /// its precomputed access index (used by optional plugins extending built-in systems).
+    pub fn add_system_write(
+        &mut self,
+        system_name: &str,
+        write: impl Into<String>,
+    ) -> Result<&mut Self, String> {
+        let Some(system) = self
+            .systems
+            .iter_mut()
+            .find(|s| s.descriptor.name == system_name)
+        else {
+            return Err(format!("Unknown system {system_name}"));
+        };
+        let write = write.into();
+        if !system.descriptor.writes.contains(&write) {
+            system.descriptor.writes.push(write);
+            if system.access.is_some() {
+                system.access = Some(Arc::new(AccessIndex::from_descriptor(&system.descriptor)));
+            }
+        }
+        Ok(self)
+    }
+
+    /// Declare an optional read dependency for an already-registered tick system.
+    /// If `read` is already registered as a component or resource, adds it immediately;
+    /// otherwise promotes it automatically if a later plugin registers `read`.
+    pub fn add_optional_system_read(
+        &mut self,
+        system_name: &str,
+        read: impl Into<String>,
+    ) -> Result<&mut Self, String> {
+        self.add_optional_system_access(system_name, read.into(), false)
+    }
+
+    /// Declare an optional write dependency for an already-registered tick system.
+    /// If `write` is already registered as a component or resource, adds it immediately;
+    /// otherwise promotes it automatically if a later plugin registers `write`.
+    pub fn add_optional_system_write(
+        &mut self,
+        system_name: &str,
+        write: impl Into<String>,
+    ) -> Result<&mut Self, String> {
+        self.add_optional_system_access(system_name, write.into(), true)
+    }
+
+    fn add_optional_system_access(
+        &mut self,
+        system_name: &str,
+        target: String,
+        is_write: bool,
+    ) -> Result<&mut Self, String> {
+        if !self
+            .systems
+            .iter()
+            .any(|s| s.descriptor.name == system_name)
+        {
+            return Err(format!("Unknown system {system_name}"));
+        }
+        if self.registry.components.contains_key(&target)
+            || self.registry.resources.contains_key(&target)
+        {
+            if is_write {
+                self.add_system_write(system_name, target)?;
+            } else {
+                self.add_system_read(system_name, target)?;
+            }
+        } else if !self
+            .pending_optional_access
+            .iter()
+            .any(|(sys, name, w)| sys == system_name && name == &target && *w == is_write)
+        {
+            self.pending_optional_access
+                .push((system_name.to_owned(), target, is_write));
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn promote_optional_access(&mut self, registered_name: &str) {
+        if self.pending_optional_access.is_empty() {
+            return;
+        }
+        let mut matched = Vec::new();
+        self.pending_optional_access
+            .retain(|(sys, target, is_write)| {
+                if target == registered_name {
+                    matched.push((sys.clone(), *is_write));
+                    false
+                } else {
+                    true
+                }
+            });
+        for (sys, is_write) in matched {
+            if is_write {
+                let _ = self.add_system_write(&sys, registered_name);
+            } else {
+                let _ = self.add_system_read(&sys, registered_name);
+            }
+        }
+    }
+
     pub fn add_checked_startup_system(
         &mut self,
         descriptor: SystemDescriptor,

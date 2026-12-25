@@ -224,18 +224,20 @@ pub(crate) fn update_parallel(
     if !world.has_component_type::<CameraShake2d>() {
         return Ok(());
     }
-    for (id, shake) in world.iter::<CameraShake2d>()? {
-        if !world.is_entity_active(id)? {
+    let mut shake_updates = Vec::new();
+    let mut camera_updates = Vec::new();
+    for (handle, shake) in world.iter_handles::<CameraShake2d>()? {
+        if !world.is_entity_active_by_handle(handle)? {
             continue;
         }
-        let Some(camera) = world.get::<Camera2d>(id)? else {
+        let Some(camera) = world.get_by_handle::<Camera2d>(handle)? else {
             continue;
         };
         if !shake.active {
             if camera.offset != [0.0, 0.0] {
                 let mut next_camera = camera.clone();
                 next_camera.offset = [0.0, 0.0];
-                out.set_component(id, next_camera)?;
+                camera_updates.push((handle, next_camera));
             }
             continue;
         }
@@ -248,13 +250,19 @@ pub(crate) fn update_parallel(
         next_shake.trauma = next_trauma;
         let offset = next_shake.compute_offset(context.tick, context.dt);
         if next_trauma != shake.trauma {
-            out.set_component(id, next_shake)?;
+            shake_updates.push((handle, next_shake));
         }
         if camera.offset != offset {
             let mut next_camera = camera.clone();
             next_camera.offset = offset;
-            out.set_component(id, next_camera)?;
+            camera_updates.push((handle, next_camera));
         }
+    }
+    if !shake_updates.is_empty() {
+        out.set_components_by_handle(shake_updates)?;
+    }
+    if !camera_updates.is_empty() {
+        out.set_components_by_handle(camera_updates)?;
     }
     Ok(())
 }

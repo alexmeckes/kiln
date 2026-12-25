@@ -197,24 +197,31 @@ fn builtin_features_plugin_executes_live_parallel_waves_bit_identically() {
 
     let summary = parallel.tick_stage_summary();
     assert!(
-        summary.parallel_waves >= 5,
-        "Expected at least 5 multi-system parallel waves in FeaturesPlugin, got {summary:?}"
+        summary.parallel_waves >= 6,
+        "Expected at least 6 multi-system parallel waves in FeaturesPlugin, got {summary:?}"
     );
     assert!(
-        summary.parallel_systems >= 16,
-        "Expected at least 16 built-in systems in multi-system parallel waves, got {summary:?}"
+        summary.parallel_systems >= 17,
+        "Expected at least 17 built-in systems in multi-system parallel waves, got {summary:?}"
     );
     assert!(
-        summary.max_wave_width >= 5,
-        "Expected at least one 5-wide parallel wave (background + camera_shake2d + camera_shake3d + morph_animation + paths), got {summary:?}"
+        summary.max_wave_width >= 6,
+        "Expected at least one 6-wide parallel wave (background + camera_shake2d + camera_shake3d + morph_animation + paths + ui_locale), got {summary:?}"
     );
     assert!(
         summary.waves.iter().any(|w| {
             w.systems.contains(&"features.ui_drag".to_string())
-                && w.systems.contains(&"features.ui_locale".to_string())
                 && w.systems.contains(&"features.ui_widgets".to_string())
         }),
-        "Expected ui_drag + ui_locale + ui_widgets in one 3-wide parallel wave: {:?}",
+        "Expected ui_drag + ui_widgets in one parallel wave: {:?}",
+        summary.waves
+    );
+    assert!(
+        summary.waves.iter().any(|w| {
+            w.systems.contains(&"features.sequence".to_string())
+                && w.systems.contains(&"features.tile_animation".to_string())
+        }),
+        "Expected sequence + tile_animation in one parallel wave: {:?}",
         summary.waves
     );
     assert!(
@@ -222,9 +229,8 @@ fn builtin_features_plugin_executes_live_parallel_waves_bit_identically() {
             w.systems.contains(&"features.animation".to_string())
                 && w.systems.contains(&"features.audio".to_string())
                 && w.systems.contains(&"features.audio_mixer".to_string())
-                && w.systems.contains(&"features.tile_animation".to_string())
         }),
-        "Expected animation + audio + audio_mixer + tile_animation in one 4-wide parallel wave: {:?}",
+        "Expected animation + audio + audio_mixer in one 3-wide parallel wave: {:?}",
         summary.waves
     );
     assert!(
@@ -234,8 +240,9 @@ fn builtin_features_plugin_executes_live_parallel_waves_bit_identically() {
                 && w.systems.contains(&"features.camera_shake3d".to_string())
                 && w.systems.contains(&"features.morph_animation".to_string())
                 && w.systems.contains(&"features.paths".to_string())
+                && w.systems.contains(&"features.ui_locale".to_string())
         }),
-        "Expected background + camera_shake2d + camera_shake3d + morph_animation + paths in one 5-wide wave: {:?}",
+        "Expected background + camera_shake2d + camera_shake3d + morph_animation + paths + ui_locale in one 6-wide wave: {:?}",
         summary.waves
     );
     assert!(
@@ -1241,6 +1248,105 @@ fn build_rich_multi_subsystem_scene(scale: usize) -> Scene {
         },
     );
 
+    // PathTransform follower, TransformConstraint target/follower, and Sequence with tracks + cues.
+    let seq_target_id = rich_uuid(11, 0);
+    entities.insert(
+        seq_target_id.clone(),
+        EntityDef {
+            label: "SequenceTarget".into(),
+            parent: None,
+            components: BTreeMap::from([
+                ("engine.transform3d@1".into(), json!(Transform::default())),
+                (
+                    "engine.shape@1".into(),
+                    json!({
+                        "kind": "box",
+                        "color": [0.2, 0.4, 0.8]
+                    }),
+                ),
+            ]),
+        },
+    );
+    entities.insert(
+        rich_uuid(11, 1),
+        EntityDef {
+            label: "ActiveSequence".into(),
+            parent: None,
+            components: BTreeMap::from([
+                ("engine.transform3d@1".into(), json!(Transform::default())),
+                (
+                    engine_features::SEQUENCE.into(),
+                    json!({
+                        "duration_ticks": 30,
+                        "looped": true,
+                        "autoplay": true,
+                        "tracks": [{
+                            "target": { "entity_id": seq_target_id, "property": "shape.color" },
+                            "keys": [
+                                { "tick": 0, "value": { "type": "vec3", "value": [0.2, 0.4, 0.8] } },
+                                { "tick": 15, "value": { "type": "vec3", "value": [0.9, 0.3, 0.2] } },
+                                { "tick": 30, "value": { "type": "vec3", "value": [0.2, 0.4, 0.8] } }
+                            ]
+                        }],
+                        "cues": [{
+                            "tick": 10,
+                            "action": { "kind": "marker", "name": "mid_pulse" }
+                        }]
+                    }),
+                ),
+            ]),
+        },
+    );
+    let path_follower_id = rich_uuid(11, 2);
+    entities.insert(
+        path_follower_id.clone(),
+        EntityDef {
+            label: "PathTransformFollower".into(),
+            parent: None,
+            components: BTreeMap::from([
+                ("engine.transform3d@1".into(), json!(Transform::default())),
+                (
+                    engine_features::PATH_FOLLOWER.into(),
+                    json!({
+                        "path": rich_uuid(1, 0),
+                        "speed": 2.0,
+                        "mode": "loop",
+                        "autoplay": true
+                    }),
+                ),
+                (engine_features::PATH_TRANSFORM.into(), json!({})),
+            ]),
+        },
+    );
+    entities.insert(
+        rich_uuid(11, 3),
+        EntityDef {
+            label: "ConstrainedFollower".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [0.0, 2.0, 0.0],
+                        ..Transform::default()
+                    }),
+                ),
+                (
+                    engine_features::TRANSFORM_CONSTRAINT.into(),
+                    json!({
+                        "target": path_follower_id,
+                        "enabled": true,
+                        "weight": 1.0,
+                        "position": {
+                            "offset": [0.0, 1.5, 0.0],
+                            "damping": { "response_seconds": 0.25, "max_speed": 20.0 }
+                        }
+                    }),
+                ),
+            ]),
+        },
+    );
+
     Scene {
         schema_version: 1,
         id: rich_uuid(0, 0),
@@ -1252,8 +1358,9 @@ fn build_rich_multi_subsystem_scene(scale: usize) -> Scene {
 #[test]
 fn rich_multi_subsystem_features_parallel_vs_serial_bit_exact_parity() {
     use engine_features::{
-        UI_DRAG_CHANNEL, UiDragEvent, UiDragEventKind, UiDragPayload, UiEdit, UiLocaleEdit,
-        UiValue, ui_edit_message, ui_locale_message,
+        SequenceEasing, SequenceTarget, SequenceValue, TweenRequest, UI_DRAG_CHANNEL, UiDragEvent,
+        UiDragEventKind, UiDragPayload, UiEdit, UiLocaleEdit, UiValue, start_tween,
+        ui_edit_message, ui_locale_message,
     };
 
     let scene = build_rich_multi_subsystem_scene(2);
@@ -1284,9 +1391,37 @@ fn rich_multi_subsystem_features_parallel_vs_serial_bit_exact_parity() {
         );
     }
     assert_eq!(summary.total_systems, 28);
-    assert!(summary.parallel_waves >= 5);
-    assert!(summary.parallel_systems >= 16);
+    assert!(summary.parallel_waves >= 6);
+    assert!(summary.parallel_systems >= 17);
+    assert!(summary.max_wave_width >= 6);
     assert!(summary.total_waves <= 17);
+
+    // Start an identical runtime tween on both engines so `features.tweens` is live too.
+    let tween_req = TweenRequest {
+        target: SequenceTarget {
+            entity_id: rich_uuid(11, 0),
+            property: "transform.translation".into(),
+            parameter: None,
+        },
+        end: SequenceValue::Vec3([3.0, 2.0, -1.0]),
+        duration_ticks: 40,
+        easing: SequenceEasing::EaseOut,
+        conflict: Default::default(),
+        clock: Default::default(),
+        scope: None,
+    };
+    serial = serial
+        .edited_candidate(|w| {
+            start_tween(w, tween_req.clone())?;
+            Ok(())
+        })
+        .unwrap();
+    parallel = parallel
+        .edited_candidate(|w| {
+            start_tween(w, tween_req)?;
+            Ok(())
+        })
+        .unwrap();
 
     let locale_id = rich_uuid(3, 0);
     let widget_id = rich_uuid(3, 2);
@@ -1303,7 +1438,7 @@ fn rich_multi_subsystem_features_parallel_vs_serial_bit_exact_parity() {
         .unwrap()
         .generation;
 
-    for tick in 0..24 {
+    for tick in 0..64 {
         let mut input = InputState::default();
         if tick == 4 {
             input.messages.push(
@@ -1354,7 +1489,7 @@ fn rich_multi_subsystem_features_parallel_vs_serial_bit_exact_parity() {
             parallel.state_hash().unwrap(),
             "Rich multi-subsystem state_hash diverged at tick {tick}"
         );
-        if tick == 11 {
+        if tick == 31 {
             let cp_s = serial.checkpoint().unwrap();
             let cp_p = parallel.checkpoint().unwrap();
             assert_eq!(cp_s, cp_p, "Checkpoint diverged at tick {tick}");
@@ -1372,12 +1507,12 @@ fn rich_multi_subsystem_features_parallel_vs_serial_bit_exact_parity() {
     if engine_model::parallel::worker_count() > 1 {
         let stats = parallel.parallel_wave_stats();
         assert!(
-            stats.parallel_waves_run >= 4,
-            "Expected >= 4 live parallel waves run on rich scene, got {stats:?}"
+            stats.parallel_waves_run >= 5,
+            "Expected >= 5 live parallel waves run on rich scene, got {stats:?}"
         );
         assert!(
-            stats.systems_run_in_parallel >= 12,
-            "Expected >= 12 systems run in parallel waves on rich scene, got {stats:?}"
+            stats.systems_run_in_parallel >= 13,
+            "Expected >= 13 systems run in parallel waves on rich scene, got {stats:?}"
         );
     }
 }

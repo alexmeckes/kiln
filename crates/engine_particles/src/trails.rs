@@ -22,8 +22,8 @@ pub use preview::{
     TrailPreview, TrailPreviewKey, TrailPreviewMotion, TrailPreviewRequest, TrailPreviewRun,
     build_trail_preview, preview_trails,
 };
+pub(crate) use runtime::{apply_sequence_control_on_state, initialize, update, update_parallel};
 pub use runtime::{break_trail, pause_trail, play_trail, restart_trail, stop_trail};
-pub(crate) use runtime::{initialize, update, update_parallel};
 pub use schema::{trail_emitter_schema, trail_preview_request_schema};
 pub(crate) use validation::validate_world;
 pub use validation::{trail_source_hash, validate_trail_emitter, validate_trail_state};

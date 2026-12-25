@@ -175,6 +175,35 @@ type WriteWorld = Arc<
 >;
 type ValidateWorld =
     Arc<dyn Fn(&EngineWorld, &SequenceTarget, &SequenceValue) -> Result<(), String> + Send + Sync>;
+type ReadStaged = Arc<
+    dyn Fn(
+            &engine_core::ReadWorld<'_>,
+            &StagedTargetWrites,
+            &SequenceTarget,
+        ) -> Result<SequenceValue, String>
+        + Send
+        + Sync,
+>;
+type WriteStaged = Arc<
+    dyn Fn(
+            &engine_core::ReadWorld<'_>,
+            &mut StagedTargetWrites,
+            &SequenceTarget,
+            &SequenceValue,
+        ) -> Result<(), String>
+        + Send
+        + Sync,
+>;
+type ValidateStaged = Arc<
+    dyn Fn(
+            &engine_core::ReadWorld<'_>,
+            &StagedTargetWrites,
+            &SequenceTarget,
+            &SequenceValue,
+        ) -> Result<(), String>
+        + Send
+        + Sync,
+>;
 type ReadScene = Arc<
     dyn Fn(&Scene, &SequenceTarget, Option<&SequenceValue>) -> Result<SequenceValue, String>
         + Send
@@ -182,12 +211,119 @@ type ReadScene = Arc<
 >;
 type Parameters = Arc<dyn Fn(&Value) -> Vec<String> + Send + Sync>;
 
+type StagedWriteFlusher = fn(
+    engine_core::EntityHandle,
+    Box<dyn std::any::Any + Send>,
+    &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String>;
+
+/// Coalesces multiple typed sequence/tween field writes onto the same `(EntityHandle, Component)`
+/// within one parallel system execution before committing once via `ParallelWriteBuffer::set_by_handle`.
+#[derive(Default)]
+pub(crate) struct StagedTargetWrites {
+    components: BTreeMap<(usize, std::any::TypeId), Box<dyn std::any::Any + Send>>,
+    has_transforms: bool,
+    flushers: Vec<(
+        engine_core::EntityHandle,
+        std::any::TypeId,
+        StagedWriteFlusher,
+    )>,
+}
+
+impl StagedTargetWrites {
+    pub(crate) fn get<T: Component>(&self, handle: engine_core::EntityHandle) -> Option<&T> {
+        self.components
+            .get(&(handle.index(), std::any::TypeId::of::<T>()))
+            .and_then(|boxed| boxed.downcast_ref::<T>())
+    }
+
+    pub(crate) fn world_matrix(
+        &self,
+        world: &engine_core::ReadWorld<'_>,
+        id: &str,
+    ) -> Result<glam::Mat4, String> {
+        if !self.has_transforms {
+            return world.world_matrix(id);
+        }
+        let mut chain = Vec::new();
+        let mut curr = Some(id);
+        while let Some(cur_id) = curr {
+            let handle = world.entity_handle(cur_id)?.ok_or("Unknown entity")?;
+            if chain.len() > engine_model::MAX_ENTITIES {
+                return Err("Hierarchy contains a cycle".into());
+            }
+            chain.push(handle);
+            curr = world.parent_by_handle(handle)?;
+        }
+        let mut matrix = glam::Mat4::IDENTITY;
+        for handle in chain.into_iter().rev() {
+            let t = if let Some(t) = self.get::<engine_core::Transform>(handle) {
+                Some(t)
+            } else {
+                world.get_by_handle::<engine_core::Transform>(handle)?
+            };
+            if let Some(t) = t {
+                matrix *= glam::Mat4::from_scale_rotation_translation(
+                    glam::Vec3::from_array(t.scale),
+                    glam::Quat::from_array(t.rotation),
+                    glam::Vec3::from_array(t.translation),
+                );
+            }
+        }
+        if !matrix.is_finite() {
+            return Err(format!("Entity {id} has a non-finite world matrix"));
+        }
+        Ok(matrix)
+    }
+
+    fn set<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        handle: engine_core::EntityHandle,
+        value: T,
+    ) {
+        if std::any::TypeId::of::<T>() == std::any::TypeId::of::<engine_core::Transform>() {
+            self.has_transforms = true;
+        }
+        let key = (handle.index(), std::any::TypeId::of::<T>());
+        let existed = self.components.insert(key, Box::new(value)).is_some();
+        if !existed {
+            fn flush_typed<T: Component<Mutability = Mutable> + Serialize>(
+                handle: engine_core::EntityHandle,
+                boxed: Box<dyn std::any::Any + Send>,
+                out: &mut engine_core::ParallelWriteBuffer<'_>,
+            ) -> Result<(), String> {
+                let value = *boxed
+                    .downcast::<T>()
+                    .expect("StagedTargetWrites type matches flusher");
+                out.set_by_handle(handle, value)
+            }
+            self.flushers
+                .push((handle, std::any::TypeId::of::<T>(), flush_typed::<T>));
+        }
+    }
+
+    pub(crate) fn commit(
+        mut self,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        for (handle, ty, flush) in self.flushers {
+            if let Some(boxed) = self.components.remove(&(handle.index(), ty)) {
+                flush(handle, boxed, out)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct SequenceTargetAdapter {
     descriptor: SequenceTargetDescriptor,
     read: ReadWorld,
     write: WriteWorld,
     validate_world: ValidateWorld,
+    read_staged: ReadStaged,
+    write_staged: WriteStaged,
+    validate_staged: ValidateStaged,
     scene: ReadScene,
     parameters: Parameters,
     has_custom_ownership: bool,
@@ -219,6 +355,11 @@ impl SequenceTargetAdapter {
         let world_validate = validate.clone();
         let check_write = write.clone();
         let check_validate = validate.clone();
+        let staged_read = read.clone();
+        let staged_write = write.clone();
+        let staged_validate = validate.clone();
+        let staged_check_write = write.clone();
+        let staged_check_validate = validate.clone();
         Self {
             descriptor,
             read: Arc::new(move |world, target| {
@@ -245,6 +386,51 @@ impl SequenceTargetAdapter {
                     .clone();
                 check_write(&mut candidate, target.parameter.as_deref(), value)?;
                 check_validate(&candidate)
+            }),
+            read_staged: Arc::new(move |world, staged, target| {
+                let handle = world
+                    .entity_handle(&target.entity_id)?
+                    .ok_or("Sequence target component is missing")?;
+                let current = if let Some(existing) = staged.get::<T>(handle) {
+                    existing
+                } else {
+                    world
+                        .get_by_handle::<T>(handle)?
+                        .ok_or("Sequence target component is missing")?
+                };
+                staged_read(current, target.parameter.as_deref())
+            }),
+            write_staged: Arc::new(move |world, staged, target, value| {
+                let handle = world
+                    .entity_handle(&target.entity_id)?
+                    .ok_or("Sequence target component is missing")?;
+                let mut candidate = if let Some(existing) = staged.get::<T>(handle) {
+                    existing.clone()
+                } else {
+                    world
+                        .get_by_handle::<T>(handle)?
+                        .ok_or("Sequence target component is missing")?
+                        .clone()
+                };
+                staged_write(&mut candidate, target.parameter.as_deref(), value)?;
+                staged_validate(&candidate)?;
+                staged.set(handle, candidate);
+                Ok(())
+            }),
+            validate_staged: Arc::new(move |world, staged, target, value| {
+                let handle = world
+                    .entity_handle(&target.entity_id)?
+                    .ok_or("Sequence target component is missing")?;
+                let mut candidate = if let Some(existing) = staged.get::<T>(handle) {
+                    existing.clone()
+                } else {
+                    world
+                        .get_by_handle::<T>(handle)?
+                        .ok_or("Sequence target component is missing")?
+                        .clone()
+                };
+                staged_check_write(&mut candidate, target.parameter.as_deref(), value)?;
+                staged_check_validate(&candidate)
             }),
             scene: Arc::new(move |scene, target, value| {
                 ownership(scene, target)?;
@@ -509,6 +695,71 @@ impl SequenceTargetRegistry {
         }
         Ok(())
     }
+    pub(crate) fn all_builtin_ownership(&self) -> bool {
+        self.adapters
+            .values()
+            .all(|entry| !entry.has_custom_ownership)
+    }
+
+    pub(crate) fn extra_physical_components() -> &'static [&'static str] {
+        ownership::EXTRA_PHYSICAL_COMPONENTS
+    }
+
+    pub(crate) fn read_staged(
+        &self,
+        world: &engine_core::ReadWorld<'_>,
+        staged: &StagedTargetWrites,
+        target: &SequenceTarget,
+    ) -> Result<SequenceValue, String> {
+        let adapter = self.adapter(target)?;
+        let value = (adapter.read_staged)(world, staged, target)?;
+        Self::validate_value(adapter, &value)?;
+        Ok(value)
+    }
+
+    pub(crate) fn write_staged(
+        &self,
+        world: &engine_core::ReadWorld<'_>,
+        staged: &mut StagedTargetWrites,
+        target: &SequenceTarget,
+        value: &SequenceValue,
+    ) -> Result<(), String> {
+        let adapter = self.adapter(target)?;
+        Self::validate_value(adapter, value)?;
+        if self.read_staged(world, staged, target)?.value_type() != value.value_type() {
+            return Err("Sequence target cannot change its current value type".into());
+        }
+        (adapter.write_staged)(world, staged, target, value)
+    }
+
+    pub(crate) fn validate_world_target_read(
+        &self,
+        world: &engine_core::ReadWorld<'_>,
+        staged: &StagedTargetWrites,
+        target: &SequenceTarget,
+        value: Option<&SequenceValue>,
+    ) -> Result<(), String> {
+        let adapter = self.adapter(target)?;
+        if adapter.has_custom_ownership {
+            return Err("Custom ownership adapters require serial execution".into());
+        }
+        ownership::validate_world_read(world, target, &adapter.descriptor)?;
+        if let Some(value) = value {
+            Self::validate_value(adapter, value)?;
+        }
+        let current = (adapter.read_staged)(world, staged, target)?;
+        Self::validate_value(adapter, &current)?;
+        if let Some(value) = value {
+            if value.value_type() != current.value_type() {
+                return Err("Sequence target cannot change its current value type".into());
+            }
+            (adapter.validate_staged)(world, staged, target, value)?;
+        } else {
+            (adapter.validate_staged)(world, staged, target, &current)?;
+        }
+        Ok(())
+    }
+
     pub fn inspect_entity(&self, scene: &Scene, entity_id: &str) -> Vec<SequenceTargetInspection> {
         self.inspect_entity_limited(scene, entity_id, None, usize::MAX)
             .0

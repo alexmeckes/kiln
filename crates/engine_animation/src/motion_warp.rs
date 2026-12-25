@@ -323,16 +323,19 @@ pub(crate) fn update_parallel(
     }
     let mut updates = Vec::new();
     let mut count = 0usize;
-    for (id, d) in world.iter::<MotionWarp>()? {
+    for (handle, d) in world.iter_handles::<MotionWarp>()? {
         count += 1;
         if count > 16 {
             return Err("At most16 motion-warp rigs per scene".into());
         }
+        let id = world
+            .entity_id(handle)?
+            .ok_or("Unknown motion warp entity")?;
         let s = compute_motion_warp(world, id, d)?;
-        updates.push((id.to_owned(), s));
+        updates.push((handle, s));
     }
     if !updates.is_empty() {
-        out.set_components(updates)?;
+        out.set_components_by_handle(updates)?;
     }
     Ok(())
 }

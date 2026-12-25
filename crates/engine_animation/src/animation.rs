@@ -485,14 +485,14 @@ pub(crate) fn update_parallel(
     if !world.has_component_type::<AnimationClip>() {
         return Ok(());
     }
-    let mut state_updates: Vec<(String, AnimationState)> = Vec::new();
-    let mut transform_updates: Vec<(String, Transform)> = Vec::new();
-    let mut material_updates: Vec<(String, Material)> = Vec::new();
-    let mut shape_updates: Vec<(String, Shape)> = Vec::new();
+    let mut state_updates: Vec<(engine_core::EntityHandle, AnimationState)> = Vec::new();
+    let mut transform_updates: Vec<(engine_core::EntityHandle, Transform)> = Vec::new();
+    let mut material_updates: Vec<(engine_core::EntityHandle, Material)> = Vec::new();
+    let mut shape_updates: Vec<(engine_core::EntityHandle, Shape)> = Vec::new();
 
     fn sample_into(
         world: &engine_core::ReadWorld<'_>,
-        id: &str,
+        handle: engine_core::EntityHandle,
         clip: &AnimationClip,
         position: u32,
         local_transform: &mut Option<Transform>,
@@ -510,7 +510,7 @@ pub(crate) fn update_parallel(
                         Some(t) => t,
                         None => local_transform.insert(
                             world
-                                .get::<Transform>(id)?
+                                .get_by_handle::<Transform>(handle)?
                                 .ok_or("Translation animation requires transform")?
                                 .clone(),
                         ),
@@ -522,7 +522,7 @@ pub(crate) fn update_parallel(
                         Some(t) => t,
                         None => local_transform.insert(
                             world
-                                .get::<Transform>(id)?
+                                .get_by_handle::<Transform>(handle)?
                                 .ok_or("Rotation animation requires transform")?
                                 .clone(),
                         ),
@@ -534,7 +534,7 @@ pub(crate) fn update_parallel(
                         Some(t) => t,
                         None => local_transform.insert(
                             world
-                                .get::<Transform>(id)?
+                                .get_by_handle::<Transform>(handle)?
                                 .ok_or("Scale animation requires transform")?
                                 .clone(),
                         ),
@@ -545,7 +545,7 @@ pub(crate) fn update_parallel(
                     let color: [f32; 3] = value.try_into().unwrap();
                     if let Some(m) = local_material {
                         m.color = color;
-                    } else if let Some(material) = world.get::<Material>(id)? {
+                    } else if let Some(material) = world.get_by_handle::<Material>(handle)? {
                         let mut m = material.clone();
                         m.color = color;
                         *local_material = Some(m);
@@ -554,7 +554,7 @@ pub(crate) fn update_parallel(
                             Some(s) => s,
                             None => local_shape.insert(
                                 world
-                                    .get::<Shape>(id)?
+                                    .get_by_handle::<Shape>(handle)?
                                     .ok_or("Color animation requires material or shape")?
                                     .clone(),
                             ),
@@ -567,7 +567,7 @@ pub(crate) fn update_parallel(
                         Some(m) => m,
                         None => local_material.insert(
                             world
-                                .get::<Material>(id)?
+                                .get_by_handle::<Material>(handle)?
                                 .ok_or("Roughness animation requires material")?
                                 .clone(),
                         ),
@@ -579,7 +579,7 @@ pub(crate) fn update_parallel(
                         Some(m) => m,
                         None => local_material.insert(
                             world
-                                .get::<Material>(id)?
+                                .get_by_handle::<Material>(handle)?
                                 .ok_or("Metallic animation requires material")?
                                 .clone(),
                         ),
@@ -591,11 +591,11 @@ pub(crate) fn update_parallel(
         Ok(())
     }
 
-    for (id, clip) in world.iter::<AnimationClip>()? {
+    for (handle, clip) in world.iter_handles::<AnimationClip>()? {
         let mut local_transform: Option<Transform> = None;
         let mut local_material: Option<Material> = None;
         let mut local_shape: Option<Shape> = None;
-        let (mut state, mut state_dirty) = match world.get::<AnimationState>(id)? {
+        let (mut state, mut state_dirty) = match world.get_by_handle::<AnimationState>(handle)? {
             Some(existing) => (existing.clone(), false),
             None => {
                 let initial = AnimationState {
@@ -604,7 +604,7 @@ pub(crate) fn update_parallel(
                 };
                 sample_into(
                     world,
-                    id,
+                    handle,
                     clip,
                     initial.position_ticks,
                     &mut local_transform,
@@ -615,7 +615,7 @@ pub(crate) fn update_parallel(
             }
         };
 
-        if state.playing && world.is_entity_active(id)? {
+        if state.playing && world.is_entity_active_by_handle(handle)? {
             let duration = clip.duration_ticks;
             let old = state.position_ticks;
             let next = old + 1;
@@ -636,13 +636,14 @@ pub(crate) fn update_parallel(
             let position = state.position_ticks;
             sample_into(
                 world,
-                id,
+                handle,
                 clip,
                 position,
                 &mut local_transform,
                 &mut local_material,
                 &mut local_shape,
             )?;
+            let id = world.entity_id(handle)?.unwrap();
             if !clip.markers.is_empty() {
                 for marker in &clip.markers {
                     if (marker.tick > old && marker.tick <= next.min(duration))
@@ -666,30 +667,30 @@ pub(crate) fn update_parallel(
         }
 
         if state_dirty {
-            state_updates.push((id.to_owned(), state));
+            state_updates.push((handle, state));
         }
         if let Some(t) = local_transform {
-            transform_updates.push((id.to_owned(), t));
+            transform_updates.push((handle, t));
         }
         if let Some(m) = local_material {
-            material_updates.push((id.to_owned(), m));
+            material_updates.push((handle, m));
         }
         if let Some(s) = local_shape {
-            shape_updates.push((id.to_owned(), s));
+            shape_updates.push((handle, s));
         }
     }
 
     if !state_updates.is_empty() {
-        out.set_components(state_updates)?;
+        out.set_components_by_handle(state_updates)?;
     }
     if !transform_updates.is_empty() {
-        out.set_components(transform_updates)?;
+        out.set_components_by_handle(transform_updates)?;
     }
     if !material_updates.is_empty() {
-        out.set_components(material_updates)?;
+        out.set_components_by_handle(material_updates)?;
     }
     if !shape_updates.is_empty() {
-        out.set_components(shape_updates)?;
+        out.set_components_by_handle(shape_updates)?;
     }
     Ok(())
 }

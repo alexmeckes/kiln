@@ -716,29 +716,35 @@ pub(crate) fn update_parallel(
     if !has_emitters && !has_states {
         return Ok(());
     }
-    let ids = if has_emitters {
-        world.query::<GpuParticleEmitter>()?
+    let handles: Vec<engine_core::EntityHandle> = if has_emitters {
+        world
+            .iter_handles::<GpuParticleEmitter>()?
+            .map(|(h, _)| h)
+            .collect()
     } else {
         Vec::new()
     };
-    if ids.len() > MAX_GPU_PARTICLE_EMITTERS {
+    if handles.len() > MAX_GPU_PARTICLE_EMITTERS {
         return Err("GPU particle emitter budget exceeded".into());
     }
-    let mut initialized: std::collections::BTreeMap<
-        String,
+    let mut initialized: Vec<(
+        engine_core::EntityHandle,
         engine_model::gpu_particles::GpuParticleState,
-    > = std::collections::BTreeMap::new();
+    )> = Vec::new();
     let mut count = 0u64;
-    for id in &ids {
-        let source = &world.get::<GpuParticleEmitter>(id)?.unwrap().0;
+    for &handle in &handles {
+        let source = &world
+            .get_by_handle::<GpuParticleEmitter>(handle)?
+            .unwrap()
+            .0;
         source.validate()?;
         count += u64::from(source.count);
-        let (state, freshly_initialized) = match world.get::<GpuParticleState>(id)? {
+        let (state, freshly_initialized) = match world.get_by_handle::<GpuParticleState>(handle)? {
             Some(existing) => (&existing.0, false),
             None => {
                 let init = initial_state(source)?;
-                initialized.insert(id.clone(), init);
-                (&initialized[id], true)
+                initialized.push((handle, init));
+                (&initialized.last().unwrap().1, true)
             }
         };
         state.validate_for(source)?;
@@ -751,8 +757,8 @@ pub(crate) fn update_parallel(
         }
     }
     if has_states {
-        for id in world.query::<GpuParticleState>()? {
-            if world.get::<GpuParticleEmitter>(&id)?.is_none() {
+        for (handle, _) in world.iter_handles::<GpuParticleState>()? {
+            if world.get_by_handle::<GpuParticleEmitter>(handle)?.is_none() {
                 return Err("Orphan GPU particle state".into());
             }
         }
@@ -761,39 +767,50 @@ pub(crate) fn update_parallel(
         return Err("GPU particle population exceeds 65536".into());
     }
     if context.dt == 0. || !has_emitters {
-        for (id, init) in initialized {
-            out.set_component(id, GpuParticleState(init))?;
+        if !initialized.is_empty() {
+            let updates = initialized
+                .into_iter()
+                .map(|(h, init)| (h, GpuParticleState(init)))
+                .collect();
+            out.set_components_by_handle(updates)?;
         }
         return Ok(());
     }
-    for id in ids {
+    let mut updates: Vec<(engine_core::EntityHandle, GpuParticleState)> = Vec::new();
+    for handle in handles {
         let source = &world
-            .get::<GpuParticleEmitter>(&id)?
+            .get_by_handle::<GpuParticleEmitter>(handle)?
             .ok_or("GPU emitter missing")?
             .0;
-        let (mut state, was_missing) = match initialized.remove(&id) {
-            Some(init) => (init, true),
-            None => (
-                world
-                    .get::<GpuParticleState>(&id)?
-                    .ok_or("GPU particle state missing")?
-                    .0
-                    .clone(),
-                false,
-            ),
-        };
-        if !source.playing || !world.is_entity_active(&id)? {
+        let (mut state, was_missing) =
+            if let Some(pos) = initialized.iter().position(|(h, _)| *h == handle) {
+                (initialized.swap_remove(pos).1, true)
+            } else {
+                (
+                    world
+                        .get_by_handle::<GpuParticleState>(handle)?
+                        .ok_or("GPU particle state missing")?
+                        .0
+                        .clone(),
+                    false,
+                )
+            };
+        if !source.playing || !world.is_entity_active_by_handle(handle)? {
             if was_missing {
-                out.set_component(&id, GpuParticleState(state))?;
+                updates.push((handle, GpuParticleState(state)));
             }
             continue;
         }
         if let Some(stream) = &mut state.stream {
-            advance_stream(source, stream, world.world_matrix(&id)?.to_cols_array_2d())?;
+            let id = world.entity_id(handle)?.ok_or("GPU emitter missing")?;
+            advance_stream(source, stream, world.world_matrix(id)?.to_cols_array_2d())?;
         }
         state.phase_tick = (state.phase_tick + 1) % source.lifetime_ticks;
         state.validate_for(source)?;
-        out.set_component(&id, GpuParticleState(state))?;
+        updates.push((handle, GpuParticleState(state)));
+    }
+    if !updates.is_empty() {
+        out.set_components_by_handle(updates)?;
     }
     Ok(())
 }

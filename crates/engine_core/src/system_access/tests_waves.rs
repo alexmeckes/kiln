@@ -711,3 +711,276 @@ fn dormant_parallel_systems_skip_pool_dispatch_and_summary_counts_parallel_syste
         }
     }
 }
+
+#[test]
+fn parallel_write_set_by_handle_updates_in_place_bumps_epochs_and_matches_set_component() {
+    const SCENE_ID: &str = "ea000000-0000-4000-8000-000000000000";
+    const ENT_A: &str = "ea000000-0000-4000-8000-000000000001";
+    const ENT_B: &str = "ea000000-0000-4000-8000-000000000002";
+    const COMP_UI: &str = "engine.ui_test_handle@1";
+    const COMP_AUDIO: &str = "engine.audio_test_handle@1";
+    const COMP_PLAIN: &str = "test.handle_plain@1";
+
+    #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct UiStub(i32);
+    #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct AudioStub(i32);
+    #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct PlainStub(f32);
+
+    let scene = Scene {
+        schema_version: 1,
+        id: SCENE_ID.into(),
+        label: "set_by_handle parity & epochs".into(),
+        entities: BTreeMap::from([
+            (
+                ENT_A.into(),
+                EntityDef {
+                    label: "Alpha".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (COMP_UI.into(), json!(UiStub(1))),
+                        (COMP_AUDIO.into(), json!(AudioStub(10))),
+                        (COMP_PLAIN.into(), json!(PlainStub(1.0))),
+                    ]),
+                },
+            ),
+            (
+                ENT_B.into(),
+                EntityDef {
+                    label: "Beta".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        // COMP_UI intentionally absent on ENT_B to test insert_by_handle fallback.
+                        (COMP_AUDIO.into(), json!(AudioStub(20))),
+                    ]),
+                },
+            ),
+        ]),
+    };
+
+    let build = |use_handle: bool, parallel_enabled: bool| -> Engine {
+        let mut b = EngineBuilder::new().with_parallel_systems(parallel_enabled);
+        b.register_component::<UiStub>(COMP_UI, json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<AudioStub>(COMP_AUDIO, json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<PlainStub>(COMP_PLAIN, json!({}), |v| {
+            if v.0.is_finite() {
+                Ok(())
+            } else {
+                Err("PlainStub must be finite".into())
+            }
+        })
+        .unwrap();
+
+        if use_handle {
+            b.add_parallel_write_system(
+                SystemDescriptor::new("w0_ui")
+                    .reads(ENTITIES)
+                    .writes(COMP_UI),
+                |w, _, out| {
+                    let h_a = w.entity_handle(ENT_A)?.unwrap();
+                    let h_b = w.entity_handle(ENT_B)?.unwrap();
+                    let cur_a = w.get_by_handle::<UiStub>(h_a)?.unwrap().0;
+                    let cur_b = w.get_by_handle::<UiStub>(h_b)?.map_or(0, |v| v.0);
+                    out.set_by_handle(h_a, UiStub(cur_a + 1))?;
+                    out.set_by_handle(h_b, UiStub(cur_b + 5))?;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.add_parallel_write_system(
+                SystemDescriptor::new("w1_audio")
+                    .reads(ENTITIES)
+                    .writes(COMP_AUDIO),
+                |w, _, out| {
+                    let updates: Vec<(EntityHandle, AudioStub)> = w
+                        .iter_handles::<AudioStub>()?
+                        .map(|(h, a)| (h, AudioStub(a.0 + 3)))
+                        .collect();
+                    out.set_components_by_handle(updates)
+                },
+            )
+            .unwrap();
+            b.add_parallel_write_system(
+                SystemDescriptor::new("w2_plain")
+                    .reads(ENTITIES)
+                    .writes(COMP_PLAIN),
+                |w, _, out| {
+                    let h_a = w.entity_handle(ENT_A)?.unwrap();
+                    let cur = w.get_by_handle::<PlainStub>(h_a)?.unwrap().0;
+                    out.set_by_handle(h_a, PlainStub(cur + 0.5))
+                },
+            )
+            .unwrap();
+        } else {
+            b.add_parallel_write_system(
+                SystemDescriptor::new("w0_ui")
+                    .reads(ENTITIES)
+                    .writes(COMP_UI),
+                |w, _, out| {
+                    let cur_a = w.get::<UiStub>(ENT_A)?.unwrap().0;
+                    let cur_b = w.get::<UiStub>(ENT_B)?.map_or(0, |v| v.0);
+                    out.set_component(ENT_A, UiStub(cur_a + 1))?;
+                    out.set_component(ENT_B, UiStub(cur_b + 5))?;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.add_parallel_write_system(
+                SystemDescriptor::new("w1_audio")
+                    .reads(ENTITIES)
+                    .writes(COMP_AUDIO),
+                |w, _, out| {
+                    let updates: Vec<(String, AudioStub)> = w
+                        .iter::<AudioStub>()?
+                        .map(|(id, a)| (id.to_owned(), AudioStub(a.0 + 3)))
+                        .collect();
+                    out.set_components(updates)
+                },
+            )
+            .unwrap();
+            b.add_parallel_write_system(
+                SystemDescriptor::new("w2_plain")
+                    .reads(ENTITIES)
+                    .writes(COMP_PLAIN),
+                |w, _, out| {
+                    let cur = w.get::<PlainStub>(ENT_A)?.unwrap().0;
+                    out.set_component(ENT_A, PlainStub(cur + 0.5))
+                },
+            )
+            .unwrap();
+        }
+        b.build(scene.clone(), 17).unwrap()
+    };
+
+    let mut by_handle = build(true, true);
+    let mut by_string = build(false, false);
+
+    // Tick 0 inserts COMP_UI on ENT_B (fallback path) and updates existing components in place.
+    let topo0 = by_handle.world().topology_epoch();
+    let asset0 = by_handle.world().asset_ref_epoch();
+    let ui0 = by_handle.world().ui_mutation_epoch();
+    let audio0 = by_handle.world().audio_mutation_epoch();
+
+    by_handle.step(InputState::default()).unwrap();
+    by_string.step(InputState::default()).unwrap();
+
+    assert!(
+        by_handle.world().topology_epoch() > topo0,
+        "absent component fallback must bump topology_epoch"
+    );
+    assert!(by_handle.world().asset_ref_epoch() > asset0);
+    assert!(by_handle.world().ui_mutation_epoch() > ui0);
+    assert!(by_handle.world().audio_mutation_epoch() > audio0);
+    assert_eq!(
+        by_handle.state_hash().unwrap(),
+        by_string.state_hash().unwrap()
+    );
+    assert_eq!(
+        by_handle.checkpoint().unwrap(),
+        by_string.checkpoint().unwrap()
+    );
+
+    // Subsequent ticks update ONLY existing components in-place: topology_epoch stays constant,
+    // while tick_dirty and fine-grained component epochs advance cleanly every tick.
+    for tick in 1..6 {
+        let topo_before = by_handle.world().topology_epoch();
+        let asset_before = by_handle.world().asset_ref_epoch();
+        let ui_before = by_handle.world().ui_mutation_epoch();
+        let audio_before = by_handle.world().audio_mutation_epoch();
+
+        by_handle.step(InputState::default()).unwrap();
+        by_string.step(InputState::default()).unwrap();
+
+        assert_eq!(
+            by_handle.world().topology_epoch(),
+            topo_before,
+            "in-place set_by_handle must not bump topology_epoch at tick {tick}"
+        );
+        assert!(by_handle.world().asset_ref_epoch() > asset_before);
+        assert!(by_handle.world().ui_mutation_epoch() > ui_before);
+        assert!(by_handle.world().audio_mutation_epoch() > audio_before);
+        assert!(
+            by_handle.last_tick_dirty_stats().dirty_entities >= 2,
+            "in-place set_by_handle must mark tick_dirty handles"
+        );
+        assert_eq!(
+            by_handle.state_hash().unwrap(),
+            by_string.state_hash().unwrap(),
+            "canonical state_hash mismatch at tick {tick}"
+        );
+        assert_eq!(
+            by_handle.checkpoint().unwrap(),
+            by_string.checkpoint().unwrap()
+        );
+    }
+
+    // Undeclared write via set_by_handle / set_components_by_handle latches violation even if ignored.
+    for batch in [false, true] {
+        let mut b = EngineBuilder::new();
+        b.register_component::<UiStub>(COMP_UI, json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<AudioStub>(COMP_AUDIO, json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<PlainStub>(COMP_PLAIN, json!({}), |_| Ok(()))
+            .unwrap();
+        let run: ParallelWriteSystemFn = if batch {
+            |w, _, out| {
+                let h = w.entity_handle(ENT_A)?.unwrap();
+                let _ignored = out.set_components_by_handle(vec![(h, AudioStub(99))]);
+                Ok(())
+            }
+        } else {
+            |w, _, out| {
+                let h = w.entity_handle(ENT_A)?.unwrap();
+                let _ignored = out.set_by_handle(h, AudioStub(99));
+                Ok(())
+            }
+        };
+        b.add_parallel_write_system(
+            SystemDescriptor::new("sneaky_handle")
+                .reads(ENTITIES)
+                .writes(COMP_UI),
+            run,
+        )
+        .unwrap();
+        let mut engine = b.build(scene.clone(), 5).unwrap();
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert!(err.contains("undeclared write"), "batch={batch}: {err}");
+    }
+
+    // Step-end validation catches non-finite values written in-place via set_by_handle.
+    let mut b = EngineBuilder::new();
+    b.register_component::<UiStub>(COMP_UI, json!({}), |_| Ok(()))
+        .unwrap();
+    b.register_component::<AudioStub>(COMP_AUDIO, json!({}), |_| Ok(()))
+        .unwrap();
+    b.register_component::<PlainStub>(COMP_PLAIN, json!({}), |v| {
+        if v.0.is_finite() {
+            Ok(())
+        } else {
+            Err("PlainStub must be finite".into())
+        }
+    })
+    .unwrap();
+    b.add_parallel_write_system(
+        SystemDescriptor::new("write_nan")
+            .reads(ENTITIES)
+            .writes(COMP_PLAIN),
+        |w, _, out| {
+            let h = w.entity_handle(ENT_A)?.unwrap();
+            out.set_by_handle(h, PlainStub(f32::NAN))
+        },
+    )
+    .unwrap();
+    let mut engine = b.build(scene, 5).unwrap();
+    let err = engine.step(InputState::default()).unwrap_err();
+    assert!(
+        err.contains("finite") || err.contains(COMP_PLAIN),
+        "expected step-end validation failure on NaN, got: {err}"
+    );
+}

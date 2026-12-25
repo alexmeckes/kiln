@@ -432,6 +432,64 @@ fn admission(
     Ok(decision)
 }
 
+pub(crate) fn play_cue_on_state(
+    source: &AudioMixer,
+    existing: Option<&AudioMixerState>,
+    cue_name: &str,
+    options: AudioPlayOptions,
+) -> Result<(AudioMixerState, AudioDecision), String> {
+    validate_audio_mixer(source)?;
+    let hash = audio_mixer_source_hash(source)?;
+    let admitted = AdmittedMixer::new(source.clone(), hash);
+    let mut state = match existing {
+        Some(s) => s.clone(),
+        None => initial_state(&admitted)?,
+    };
+    admitted.validate(&state)?;
+    let allowed = admission(&admitted, &state, cue_name, &options)?;
+    let accepted = allowed.accepted();
+    state.request_counter = next_safe_counter(state.request_counter)?;
+    let mut decision = AudioDecision {
+        request: state.request_counter,
+        clock: state.clock,
+        cue: cue_name.into(),
+        reason: allowed.reason,
+        voice: None,
+        stolen_voice: allowed.stolen_voice,
+    };
+    if let Some(victim) = decision.stolen_voice {
+        state.voices.retain(|v| v.id != victim);
+    }
+    if accepted {
+        let cue = &admitted.cues[cue_name];
+        let (variant, random_gain) = variation(admitted.seed, state.request_counter, cue);
+        let voice_id = state.next_voice_id;
+        state.next_voice_id = next_safe_counter(voice_id)?;
+        state.voices.push(AudioVoice {
+            id: voice_id,
+            cue: cue_name.into(),
+            variant,
+            request: state.request_counter,
+            play_gain: options.gain,
+            random_gain,
+            pitch_q8: pitch(admitted.seed, state.request_counter, cue),
+            position_fraction: 0,
+            position_ticks: 0,
+            started_clock: state.clock,
+            position: options.position,
+            music_layer: None,
+        });
+        state.cooldowns.insert(cue_name.into(), state.clock);
+        decision.voice = Some(voice_id);
+    }
+    state.decisions.push(decision.clone());
+    if state.decisions.len() > MAX_AUDIO_DECISIONS {
+        state.decisions.remove(0);
+    }
+    admitted.validate(&state)?;
+    Ok((state, decision))
+}
+
 pub fn play_cue(
     world: &mut EngineWorld,
     id: &str,

@@ -636,6 +636,7 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     if !world.has_component_type::<Sequence>() {
         return Ok(());
@@ -669,4 +670,573 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         update_sequence_validated(world, &id, seq_has_cues)?;
     }
     Ok(())
+}
+
+struct ParallelSequenceStage {
+    targets: crate::sequence_targets::StagedTargetWrites,
+    seq_states: Vec<(engine_core::EntityHandle, SequenceState)>,
+    audio_states:
+        std::collections::BTreeMap<usize, (engine_core::EntityHandle, crate::AudioMixerState)>,
+    particle_states:
+        std::collections::BTreeMap<usize, (engine_core::EntityHandle, crate::ParticleState)>,
+    gpu_particle_states: std::collections::BTreeMap<
+        usize,
+        (engine_core::EntityHandle, engine_core::GpuParticleState),
+    >,
+    trail_states: std::collections::BTreeMap<usize, (engine_core::EntityHandle, crate::TrailState)>,
+    cue_frame: Option<SequenceCueFrame>,
+}
+
+impl ParallelSequenceStage {
+    fn new() -> Self {
+        Self {
+            targets: crate::sequence_targets::StagedTargetWrites::default(),
+            seq_states: Vec::new(),
+            audio_states: std::collections::BTreeMap::new(),
+            particle_states: std::collections::BTreeMap::new(),
+            gpu_particle_states: std::collections::BTreeMap::new(),
+            trail_states: std::collections::BTreeMap::new(),
+            cue_frame: None,
+        }
+    }
+
+    fn commit(self, out: &mut engine_core::ParallelWriteBuffer<'_>) -> Result<(), String> {
+        self.targets.commit(out)?;
+        if !self.audio_states.is_empty() {
+            out.set_components_by_handle(self.audio_states.into_values().collect())?;
+        }
+        if !self.particle_states.is_empty() {
+            out.set_components_by_handle(self.particle_states.into_values().collect())?;
+        }
+        if !self.gpu_particle_states.is_empty() {
+            out.set_components_by_handle(self.gpu_particle_states.into_values().collect())?;
+        }
+        if !self.trail_states.is_empty() {
+            out.set_components_by_handle(self.trail_states.into_values().collect())?;
+        }
+        if !self.seq_states.is_empty() {
+            out.set_components_by_handle(self.seq_states)?;
+        }
+        if let Some(frame) = self.cue_frame {
+            out.set_resource(frame)?;
+        }
+        Ok(())
+    }
+}
+
+fn preflight_cues_read<'a>(
+    world: &engine_core::ReadWorld<'_>,
+    cues: impl Iterator<Item = &'a SequenceCue>,
+    delivered: u64,
+) -> Result<(), String> {
+    let mut particles = std::collections::BTreeMap::<&str, (usize, u64)>::new();
+    let mut gpu_candidates =
+        std::collections::BTreeMap::<&str, engine_model::gpu_particles::GpuParticleState>::new();
+    let mut trail_restarts = std::collections::BTreeMap::<&str, u32>::new();
+    let mut count = 0u64;
+    for cue in cues {
+        count += 1;
+        if let SequenceCueKind::Particles {
+            entity_id, count, ..
+        } = &cue.action
+        {
+            let entry = particles.entry(entity_id).or_default();
+            entry.0 += 1;
+            entry.1 += u64::from(*count);
+        }
+        if let SequenceCueKind::GpuParticles { entity_id, control } = &cue.action {
+            let source = &world
+                .get::<engine_core::GpuParticleEmitter>(entity_id)?
+                .ok_or("Sequence GPU target is missing")?
+                .0;
+            if !gpu_candidates.contains_key(entity_id.as_str()) {
+                let state = match world.get::<engine_core::GpuParticleState>(entity_id)? {
+                    Some(state) => state.0.clone(),
+                    None => {
+                        engine_particles::__particles_internal::gpu_particles_initial_state(source)?
+                    }
+                };
+                gpu_candidates.insert(entity_id, state);
+            }
+            engine_particles::__particles_internal::gpu_particles_apply_control(
+                source,
+                gpu_candidates.get_mut(entity_id.as_str()).unwrap(),
+                *control,
+            )?;
+        }
+        if let SequenceCueKind::Trail { entity_id, control } = &cue.action {
+            let source = world
+                .get::<crate::TrailEmitter>(entity_id)?
+                .ok_or("Sequence trail cue target is missing")?;
+            crate::validate_trail_emitter(source)?;
+            if *control == SequenceTrailControl::Restart {
+                let count = trail_restarts.entry(entity_id).or_default();
+                *count = count
+                    .checked_add(1)
+                    .ok_or("Sequence trail restart count exhausted")?;
+            }
+        }
+    }
+    if delivered
+        .checked_add(count)
+        .is_none_or(|count| count > engine_core::MAX_TICK)
+    {
+        return Err("Sequence cue counter exhausted".into());
+    }
+    let frame = world
+        .resource::<SequenceCueFrame>()?
+        .ok_or("Sequence cue stream is missing")?;
+    let retained = if frame.tick == world.tick() {
+        frame.deliveries.len()
+    } else {
+        0
+    };
+    if retained as u64 + count > MAX_SEQUENCE_DELIVERIES as u64 {
+        return Err("Sequence cue frame exceeds 16384 deliveries in one tick; split commands across ticks or suppress seek cues".into());
+    }
+    for (id, restarts) in trail_restarts {
+        if let Some(state) = world.get::<crate::TrailState>(id)?
+            && state.generation.checked_add(restarts).is_none()
+        {
+            return Err("Sequence trail cues would exhaust the target generation counter".into());
+        }
+    }
+    for (id, (bursts, count)) in particles {
+        let source = world
+            .get::<crate::ParticleEmitter>(id)?
+            .ok_or("Sequence particle cue target is missing")?;
+        let (pending_bursts, pending_count) = match world.get::<crate::ParticleState>(id)? {
+            None => {
+                let burst = if source.autoplay { source.burst } else { 0 };
+                (usize::from(burst > 0), u64::from(burst))
+            }
+            Some(state) => (
+                state.pending.len(),
+                state
+                    .pending
+                    .iter()
+                    .map(|burst| u64::from(burst.count))
+                    .sum::<u64>(),
+            ),
+        };
+        if pending_bursts + bursts > crate::MAX_PARTICLE_BURSTS
+            || pending_count + count > u64::from(crate::MAX_WORLD_PARTICLES)
+        {
+            return Err("Sequence cue delivery would exceed the particle pending queue (32 bursts, 8192 requested particles); suppress seek cues or split the command across ticks".into());
+        }
+    }
+    Ok(())
+}
+
+fn sample_at_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    targets_reg: &SequenceTargetRegistry,
+    stage: &mut ParallelSequenceStage,
+    source: &Sequence,
+    state: &SequenceState,
+    tick: u32,
+) -> Result<(), String> {
+    let values = source
+        .tracks
+        .iter()
+        .zip(&state.bases)
+        .map(|(track, base)| {
+            let sampled = targets_reg.clamp_eased(&track.target, sample_track(track, tick)?)?;
+            base.interpolate(&sampled, track.weight * state.weight)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    for (track, value) in source.tracks.iter().zip(values) {
+        targets_reg.write_staged(world, &mut stage.targets, &track.target, &value)?;
+    }
+    Ok(())
+}
+
+fn dispatch_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    stage: &mut ParallelSequenceStage,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+    id: &str,
+    cue: &SequenceCue,
+) -> Result<(), String> {
+    match &cue.action {
+        SequenceCueKind::Marker { name } => out.emit("sequence.marker", id, None, name),
+        SequenceCueKind::Audio {
+            entity_id,
+            cue,
+            gain,
+            position,
+        } => {
+            let handle = world
+                .entity_handle(entity_id)?
+                .ok_or("Entity has no audio mixer")?;
+            let source = world
+                .get_by_handle::<crate::AudioMixer>(handle)?
+                .ok_or("Entity has no audio mixer")?;
+            let existing = if let Some((_, staged)) = stage.audio_states.get(&handle.index()) {
+                Some(staged)
+            } else {
+                world.get_by_handle::<crate::AudioMixerState>(handle)?
+            };
+            let (next_state, decision) = engine_audio::__audio_internal::mixer_play_cue_on_state(
+                source,
+                existing,
+                cue,
+                crate::AudioPlayOptions {
+                    gain: *gain,
+                    position: *position,
+                },
+            )?;
+            stage
+                .audio_states
+                .insert(handle.index(), (handle, next_state));
+            out.emit(
+                "audio.cue",
+                entity_id,
+                None,
+                serde_json::to_string(&decision).map_err(|e| e.to_string())?,
+            );
+            out.emit("sequence.audio", id, Some(entity_id.clone()), cue);
+        }
+        SequenceCueKind::Particles {
+            entity_id,
+            count,
+            position,
+        } => {
+            let handle = world
+                .entity_handle(entity_id)?
+                .ok_or("Entity has no particle emitter")?;
+            let source = world
+                .get_by_handle::<crate::ParticleEmitter>(handle)?
+                .ok_or("Entity has no particle emitter")?;
+            let matrix = stage.targets.world_matrix(world, entity_id)?;
+            let existing = if let Some((_, staged)) = stage.particle_states.get(&handle.index()) {
+                Some(staged)
+            } else {
+                world.get_by_handle::<crate::ParticleState>(handle)?
+            };
+            let next_state = engine_particles::__particles_internal::particles_emit_on_state(
+                matrix, source, existing, *count, *position,
+            )?;
+            stage
+                .particle_states
+                .insert(handle.index(), (handle, next_state));
+            out.emit(
+                "sequence.particles",
+                id,
+                Some(entity_id.clone()),
+                count.to_string(),
+            );
+        }
+        SequenceCueKind::GpuParticles { entity_id, control } => {
+            let handle = world
+                .entity_handle(entity_id)?
+                .ok_or("No GPU particle emitter")?;
+            let source = &world
+                .get_by_handle::<engine_core::GpuParticleEmitter>(handle)?
+                .ok_or("No GPU particle emitter")?
+                .0;
+            let mut candidate =
+                if let Some((_, staged)) = stage.gpu_particle_states.get(&handle.index()) {
+                    staged.0.clone()
+                } else if let Some(state) =
+                    world.get_by_handle::<engine_core::GpuParticleState>(handle)?
+                {
+                    state.0.clone()
+                } else {
+                    engine_particles::__particles_internal::gpu_particles_initial_state(source)?
+                };
+            engine_particles::__particles_internal::gpu_particles_apply_control(
+                source,
+                &mut candidate,
+                *control,
+            )?;
+            stage.gpu_particle_states.insert(
+                handle.index(),
+                (handle, engine_core::GpuParticleState(candidate)),
+            );
+            out.emit(
+                "sequence.gpu_particles",
+                id,
+                Some(entity_id.clone()),
+                control.name(),
+            );
+        }
+        SequenceCueKind::Trail { entity_id, control } => {
+            let handle = world
+                .entity_handle(entity_id)?
+                .ok_or("Entity has no trail emitter")?;
+            let source = world
+                .get_by_handle::<crate::TrailEmitter>(handle)?
+                .ok_or("Entity has no trail emitter")?;
+            if world
+                .get_by_handle::<engine_core::Transform>(handle)?
+                .is_none()
+            {
+                return Err("Trail owner and sample target require Transform".into());
+            }
+            let owner_matrix = stage.targets.world_matrix(world, entity_id)?;
+            let target_matrix = if let Some(target_id) = source.sample_target.as_deref() {
+                if world.get::<engine_core::Transform>(target_id)?.is_none() {
+                    return Err("Trail owner and sample target require Transform".into());
+                }
+                stage.targets.world_matrix(world, target_id)?
+            } else {
+                owner_matrix
+            };
+            let existing = if let Some((_, staged)) = stage.trail_states.get(&handle.index()) {
+                Some(staged)
+            } else {
+                world.get_by_handle::<crate::TrailState>(handle)?
+            };
+            let action = match control {
+                SequenceTrailControl::Play => "play",
+                SequenceTrailControl::Pause => "pause",
+                SequenceTrailControl::Stop => "stop",
+                SequenceTrailControl::Restart => "restart",
+                SequenceTrailControl::Break => "break",
+            };
+            let next_state =
+                engine_particles::__particles_internal::trails_apply_sequence_control_on_state(
+                    owner_matrix,
+                    target_matrix,
+                    world.tick(),
+                    source,
+                    existing,
+                    action,
+                )?;
+            stage
+                .trail_states
+                .insert(handle.index(), (handle, next_state));
+            out.emit("sequence.trail", id, Some(entity_id.clone()), action);
+        }
+    }
+    Ok(())
+}
+
+fn deliver_matching_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    targets_reg: &SequenceTargetRegistry,
+    stage: &mut ParallelSequenceStage,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+    owner: (&str, &Sequence),
+    state: &mut SequenceState,
+    matches: impl Fn(u32) -> bool,
+) -> Result<(), String> {
+    let (id, source) = owner;
+    let mut cues: Vec<_> = source
+        .cues
+        .iter()
+        .enumerate()
+        .filter(|(_, cue)| matches(cue.tick))
+        .collect();
+    cues.sort_by_key(|(index, cue)| (cue.tick, *index));
+    for (index, cue) in cues {
+        if state.delivered_cues >= engine_core::MAX_TICK {
+            return Err("Sequence cue counter exhausted".into());
+        }
+        sample_at_parallel(world, targets_reg, stage, source, state, cue.tick)?;
+        dispatch_parallel(world, stage, out, id, cue)?;
+        state.delivered_cues += 1;
+        let tick = world.tick();
+        let frame = match &mut stage.cue_frame {
+            Some(frame) => frame,
+            None => stage.cue_frame.insert(
+                world
+                    .resource::<SequenceCueFrame>()?
+                    .ok_or("Sequence cue stream is missing")?
+                    .clone(),
+            ),
+        };
+        if frame.tick != tick {
+            frame.tick = tick;
+            frame.deliveries.clear();
+        }
+        frame.deliveries.push(SequenceCueDelivery {
+            owner: id.into(),
+            cue_index: index as u32,
+            sequence_tick: cue.tick,
+            cycle: state.cycles,
+            action: cue.action.clone(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    _: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<Sequence>() {
+        return Ok(());
+    }
+    let mut active_handles = Vec::new();
+    for (handle, _) in world.iter_handles::<Sequence>()? {
+        if world.is_entity_active_by_handle(handle)? {
+            active_handles.push(handle);
+        }
+    }
+    if active_handles.is_empty() {
+        return Ok(());
+    }
+    let targets_reg = world
+        .extension::<SequenceTargetRegistry>()
+        .cloned()
+        .ok_or("Sequence target registry missing")?;
+    let mut pending = Vec::new();
+    let mut has_cues = Vec::with_capacity(active_handles.len());
+    for &handle in &active_handles {
+        let source = world.get_by_handle::<Sequence>(handle)?.unwrap();
+        let state = world.get_by_handle::<SequenceState>(handle)?;
+        let cues = planned_cues(source, state)?;
+        let delivered = state.map_or(0, |s| s.delivered_cues);
+        if delivered
+            .checked_add(cues.len() as u64)
+            .is_none_or(|total| total > engine_core::MAX_TICK)
+        {
+            return Err("Sequence cue counter exhausted".into());
+        }
+        has_cues.push(!cues.is_empty());
+        pending.extend(cues);
+    }
+    if !pending.is_empty() {
+        preflight_cues_read(world, pending.into_iter(), 0)?;
+    }
+
+    let mut stage = ParallelSequenceStage::new();
+    for (handle, seq_has_cues) in active_handles.into_iter().zip(has_cues) {
+        let id = world.entity_id(handle)?.ok_or("Unknown entity")?;
+        let source = world
+            .get_by_handle::<Sequence>(handle)?
+            .ok_or("Entity has no sequence")?;
+        let (mut state, mut dirty) = match world.get_by_handle::<SequenceState>(handle)? {
+            Some(existing) => {
+                validation::validate_source_state(source, existing)?;
+                (existing.clone(), false)
+            }
+            None => {
+                validate_sequence(source)?;
+                let bases = source
+                    .tracks
+                    .iter()
+                    .map(|track| targets_reg.read_staged(world, &stage.targets, &track.target))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let init = SequenceState {
+                    source_hash: sequence_source_hash(source)?,
+                    playing: source.autoplay,
+                    position_ticks: 0,
+                    cycles: 0,
+                    section: None,
+                    weight: 1.,
+                    bases,
+                    entry_pending: true,
+                    delivered_cues: 0,
+                };
+                validation::validate_source_state(source, &init)?;
+                sample_at_parallel(world, &targets_reg, &mut stage, source, &init, 0)?;
+                (init, true)
+            }
+        };
+        if !state.playing {
+            if dirty {
+                stage.seq_states.push((handle, state));
+            }
+            continue;
+        }
+        let (start, end) = validation::bounds(source, &state)?;
+        let old = state.position_ticks;
+        let next = (old + 1).min(end);
+        if next == end && source.looped && state.cycles >= engine_core::MAX_TICK {
+            return Err("Sequence cycle counter exhausted".into());
+        }
+        if !seq_has_cues {
+            if next == end && source.looped {
+                out.emit("sequence.looped", id, None, "Sequence range completed");
+                state.cycles += 1;
+                state.position_ticks = start;
+            } else if next == end {
+                out.emit(
+                    "sequence.finished",
+                    id,
+                    None,
+                    "Sequence reached its final frame",
+                );
+                state.position_ticks = next;
+                state.playing = false;
+            } else {
+                state.position_ticks = next;
+            }
+            state.entry_pending = false;
+            sample_at_parallel(
+                world,
+                &targets_reg,
+                &mut stage,
+                source,
+                &state,
+                state.position_ticks,
+            )?;
+            dirty = true;
+        } else {
+            if state.entry_pending {
+                let position = state.position_ticks;
+                deliver_matching_parallel(
+                    world,
+                    &targets_reg,
+                    &mut stage,
+                    out,
+                    (id, source),
+                    &mut state,
+                    |tick| tick == position,
+                )?;
+                state.entry_pending = false;
+            }
+            deliver_matching_parallel(
+                world,
+                &targets_reg,
+                &mut stage,
+                out,
+                (id, source),
+                &mut state,
+                |tick| tick > old && tick <= next,
+            )?;
+            if next == end && source.looped {
+                state.cycles += 1;
+                state.position_ticks = start;
+                deliver_matching_parallel(
+                    world,
+                    &targets_reg,
+                    &mut stage,
+                    out,
+                    (id, source),
+                    &mut state,
+                    |tick| tick == start,
+                )?;
+                out.emit("sequence.looped", id, None, "Sequence range completed");
+            } else {
+                state.position_ticks = next;
+                if next == end {
+                    state.playing = false;
+                    out.emit(
+                        "sequence.finished",
+                        id,
+                        None,
+                        "Sequence reached its final frame",
+                    );
+                }
+            }
+            sample_at_parallel(
+                world,
+                &targets_reg,
+                &mut stage,
+                source,
+                &state,
+                state.position_ticks,
+            )?;
+            dirty = true;
+        }
+        if dirty {
+            stage.seq_states.push((handle, state));
+        }
+    }
+    stage.commit(out)
 }

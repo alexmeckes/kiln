@@ -253,6 +253,40 @@ pub mod __particles_internal {
         crate::particles::validate_world(world)
     }
 
+    pub fn particles_emit_on_state(
+        world_matrix: glam::Mat4,
+        source: &crate::ParticleEmitter,
+        existing: Option<&crate::ParticleState>,
+        count: u32,
+        world_position: Option<[f32; 3]>,
+    ) -> Result<crate::ParticleState, String> {
+        crate::particles::emit_particles_on_state(
+            world_matrix,
+            source,
+            existing,
+            count,
+            world_position,
+        )
+    }
+
+    pub fn trails_apply_sequence_control_on_state(
+        owner_matrix: glam::Mat4,
+        target_matrix: glam::Mat4,
+        tick: u64,
+        source: &crate::TrailEmitter,
+        existing: Option<&crate::TrailState>,
+        action: &str,
+    ) -> Result<crate::TrailState, String> {
+        crate::trails::apply_sequence_control_on_state(
+            owner_matrix,
+            target_matrix,
+            tick,
+            source,
+            existing,
+            action,
+        )
+    }
+
     pub fn trails_register(builder: &mut EngineBuilder) -> Result<(), String> {
         crate::trails::register(builder)
     }
