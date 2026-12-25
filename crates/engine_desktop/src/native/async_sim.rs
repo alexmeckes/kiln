@@ -423,6 +423,7 @@ fn step_and_publish(
         0,
     ) {
         Ok(()) => {
+            buf.sprite_batches = engine.sprite_batches().cloned().map(Arc::new);
             let _ = channel.publish(buf);
         }
         Err(error) => {

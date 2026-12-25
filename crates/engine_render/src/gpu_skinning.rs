@@ -144,7 +144,7 @@ struct SkinComputePipeline {
 }
 
 impl SkinComputePipeline {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, pipeline_cache: Option<&wgpu::PipelineCache>) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU pre-skinning compute shader"),
             source: wgpu::ShaderSource::Wgsl(SKIN_COMPUTE_WGSL.into()),
@@ -205,7 +205,7 @@ impl SkinComputePipeline {
             module: &shader,
             entry_point: Some("skin_vertices"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: pipeline_cache,
         });
         let uniform_stride = align_up(
             HEADER_BYTES,
@@ -236,6 +236,7 @@ pub struct GpuPreSkinner {
     enabled: bool,
     max_vertices: usize,
     pipeline: Option<SkinComputePipeline>,
+    pipeline_cache: Option<wgpu::PipelineCache>,
     deformed_buffer: Option<wgpu::Buffer>,
     deformed_capacity: usize,
     deformed_buffer_generation: u64,
@@ -280,6 +281,7 @@ impl GpuPreSkinner {
             enabled: supported,
             max_vertices: max_vertices.min(MAX_DEFORMED_VERTICES),
             pipeline: None,
+            pipeline_cache: None,
             deformed_buffer: None,
             deformed_capacity: 0,
             deformed_buffer_generation: 0,
@@ -307,6 +309,11 @@ impl GpuPreSkinner {
     #[inline]
     pub fn is_enabled(&self) -> bool {
         self.supported && self.enabled
+    }
+
+    /// Attach or clear an optional `wgpu::PipelineCache` for lazy compute pipeline creation.
+    pub fn set_pipeline_cache(&mut self, cache: Option<wgpu::PipelineCache>) {
+        self.pipeline_cache = cache;
     }
 
     /// Enable or disable GPU pre-skinning. Always remains `false` when unsupported.
@@ -428,9 +435,10 @@ impl GpuPreSkinner {
             return 0;
         }
 
+        let pipeline_cache = self.pipeline_cache.as_ref();
         let pipeline = self
             .pipeline
-            .get_or_insert_with(|| SkinComputePipeline::new(device));
+            .get_or_insert_with(|| SkinComputePipeline::new(device, pipeline_cache));
         let uniform_stride = pipeline.uniform_stride;
 
         if self.deformed_buffer.is_none() || required_vertices > self.deformed_capacity {

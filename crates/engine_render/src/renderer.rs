@@ -413,6 +413,35 @@ fn camera_bits(camera: &Camera) -> [u32; 11] {
     ]
 }
 
+/// Telemetry snapshot for `wgpu::PipelineCache` status on `SceneRenderer`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PipelineCacheStatus {
+    pub supported: bool,
+    pub active: bool,
+    pub os_managed: bool,
+    pub loaded_bytes: usize,
+}
+
+/// Host-supplied `wgpu::PipelineCache` attached to `SceneRenderer` during initialization
+/// or runtime configuration.
+#[derive(Default)]
+pub struct PipelineCacheAttachment {
+    pub cache: Option<wgpu::PipelineCache>,
+    pub os_managed: bool,
+    pub loaded_bytes: usize,
+}
+
+impl PipelineCacheAttachment {
+    /// Default attachment when no disk-backed pipeline cache is supplied by the host.
+    pub fn default_for_backend(backend: wgpu::Backend) -> Self {
+        Self {
+            cache: None,
+            os_managed: matches!(backend, wgpu::Backend::Metal | wgpu::Backend::BrowserWebGpu),
+            loaded_bytes: 0,
+        }
+    }
+}
+
 pub struct SceneRenderer {
     ui_views: ui_views::Views,
     ui_view_surfaces: Vec<engine_features::UiViewSurface>,
@@ -437,6 +466,11 @@ pub struct SceneRenderer {
     supported_present_modes: Vec<wgpu::PresentMode>,
     backend_name: &'static str,
     adapter_kind: &'static str,
+    adapter_info: wgpu::AdapterInfo,
+    pipeline_cache_supported: bool,
+    pipeline_cache_os_managed: bool,
+    pipeline_cache_loaded_bytes: usize,
+    pipeline_cache: Option<wgpu::PipelineCache>,
     surface: Option<wgpu::Surface<'static>>,
     #[cfg(not(target_arch = "wasm32"))]
     offscreen_output: Option<wgpu::TextureView>,
@@ -1285,6 +1319,47 @@ impl SceneRenderer {
         self.adapter_kind
     }
 
+    /// Borrow the underlying `wgpu::Device` owned by this renderer.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Borrow the active adapter's `wgpu::AdapterInfo`.
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.adapter_info
+    }
+
+    /// Borrow the active `wgpu::PipelineCache`, if any, so hosts can persist its blob on shutdown.
+    pub fn pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
+        self.pipeline_cache.as_ref()
+    }
+
+    /// Attach or replace the optional `wgpu::PipelineCache` used for subsequent pipeline creation.
+    pub fn set_pipeline_cache(&mut self, attachment: PipelineCacheAttachment) {
+        self.pipeline_cache_os_managed = attachment.os_managed;
+        self.pipeline_cache_loaded_bytes = attachment.loaded_bytes;
+        self.pipeline_cache = attachment.cache;
+        self.scene_builder
+            .set_pipeline_cache(self.pipeline_cache.clone());
+        self.sky_pass
+            .set_pipeline_cache(self.pipeline_cache.clone());
+        self.hi_z.set_pipeline_cache(self.pipeline_cache.clone());
+        self.gpu_mipmaps
+            .set_pipeline_cache(self.pipeline_cache.clone());
+        self.gpu_pre_skinning
+            .set_pipeline_cache(self.pipeline_cache.clone());
+    }
+
+    /// Snapshot of `wgpu::PipelineCache` support and disk-preload status.
+    pub fn pipeline_cache_status(&self) -> PipelineCacheStatus {
+        PipelineCacheStatus {
+            supported: self.pipeline_cache_supported,
+            active: self.pipeline_cache.is_some(),
+            os_managed: self.pipeline_cache_os_managed,
+            loaded_bytes: self.pipeline_cache_loaded_bytes,
+        }
+    }
+
     /// Latest non-blocking GPU timestamp pass timings (zero-overhead default when unsupported).
     pub fn gpu_pass_timings(&self) -> crate::GpuPassTimings {
         self.gpu_profiler.timings()
@@ -1403,8 +1478,13 @@ impl SceneRenderer {
         }
         let was_enabled = self.tiled_lighting_enabled();
         if enabled {
+            let pipeline_cache = self.pipeline_cache.as_ref();
             let culler = self.tiled_culler.get_or_insert_with(|| {
-                crate::tiled_lighting::TiledLightCuller::new(&self.device, &mut self.shader_cache)
+                crate::tiled_lighting::TiledLightCuller::new_with_cache(
+                    &self.device,
+                    &mut self.shader_cache,
+                    pipeline_cache,
+                )
             });
             culler.enabled = true;
             self.ensure_tiled_shadow_group();
@@ -1656,6 +1736,7 @@ impl SceneRenderer {
                         format,
                         GeometryPass::Opaque,
                         sample_count,
+                        self.pipeline_cache.as_ref(),
                     ),
                     opaque_culled: pipelines::geometry_pipeline_mode_samples(
                         &self.device,
@@ -1664,6 +1745,7 @@ impl SceneRenderer {
                         format,
                         GeometryPass::OpaqueCulled,
                         sample_count,
+                        self.pipeline_cache.as_ref(),
                     ),
                     blend: pipelines::geometry_pipeline_mode_samples(
                         &self.device,
@@ -1672,6 +1754,7 @@ impl SceneRenderer {
                         format,
                         GeometryPass::Blend,
                         sample_count,
+                        self.pipeline_cache.as_ref(),
                     ),
                 };
                 if sample_count == 4 {
@@ -1696,6 +1779,7 @@ impl SceneRenderer {
                         &layout,
                         wgpu::TextureFormat::Rgba16Float,
                         GeometryPass::Oit(oit::Phase::Accumulation),
+                        self.pipeline_cache.as_ref(),
                     ),
                     revealage: geometry_pipeline_mode(
                         &self.device,
@@ -1703,6 +1787,7 @@ impl SceneRenderer {
                         &layout,
                         wgpu::TextureFormat::Rgba8Unorm,
                         GeometryPass::Oit(oit::Phase::Revealage),
+                        self.pipeline_cache.as_ref(),
                     ),
                 });
                 compiled += 2;
@@ -1719,6 +1804,7 @@ impl SceneRenderer {
                 accumulation,
                 sample_count,
                 weighted,
+                pipeline_cache: self.pipeline_cache.as_ref(),
             };
             let mut cache = self.programs.borrow_mut();
             cache.programs.retain(|_, program| {

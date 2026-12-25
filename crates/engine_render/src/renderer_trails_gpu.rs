@@ -6,6 +6,7 @@ pub(super) struct Layouts<'a> {
     pub texture: &'a wgpu::BindGroupLayout,
     pub material: &'a wgpu::BindGroupLayout,
     pub soft: &'a wgpu::BindGroupLayout,
+    pub cache: Option<&'a wgpu::PipelineCache>,
 }
 pub(super) struct Configuration<'a> {
     pub depth_test: bool,
@@ -140,7 +141,7 @@ fn pipeline_with_shader_samples(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache: layouts.cache,
     })
 }
 

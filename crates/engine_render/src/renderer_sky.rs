@@ -98,6 +98,7 @@ pub(super) struct Sky {
     group: wgpu::BindGroup,
     shader: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
+    pipeline_cache: Option<wgpu::PipelineCache>,
     ldr: wgpu::RenderPipeline,
     hdr: Option<wgpu::RenderPipeline>,
     srgb: wgpu::RenderPipeline,
@@ -113,6 +114,7 @@ impl Sky {
         shader: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
         sample_count: u32,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> wgpu::RenderPipeline {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Procedural 3D sky dome"),
@@ -146,11 +148,15 @@ impl Sky {
                 ..Default::default()
             },
             multiview_mask: None,
-            cache: None,
+            cache: pipeline_cache,
         })
     }
 
-    pub fn new(device: &wgpu::Device, hdr_supported: bool) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        hdr_supported: bool,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Procedural sky uniforms"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -189,7 +195,9 @@ impl Sky {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let make = |format| Self::build_pipeline(device, &pipeline_layout, &shader, format, 1);
+        let make = |format| {
+            Self::build_pipeline(device, &pipeline_layout, &shader, format, 1, pipeline_cache)
+        };
         let ldr = make(wgpu::TextureFormat::Rgba8Unorm);
         let hdr = hdr_supported.then(|| make(wgpu::TextureFormat::Rgba16Float));
         let srgb = make(wgpu::TextureFormat::Rgba8UnormSrgb);
@@ -198,6 +206,7 @@ impl Sky {
             group,
             shader,
             pipeline_layout,
+            pipeline_cache: pipeline_cache.cloned(),
             ldr,
             hdr,
             srgb,
@@ -205,6 +214,10 @@ impl Sky {
             msaa_hdr: None,
             last_uniforms: Cell::new(None),
         }
+    }
+
+    pub fn set_pipeline_cache(&mut self, cache: Option<wgpu::PipelineCache>) {
+        self.pipeline_cache = cache;
     }
 
     pub fn ensure_msaa(&mut self, device: &wgpu::Device, accumulation: Accumulation) -> u32 {
@@ -219,6 +232,7 @@ impl Sky {
                     &self.shader,
                     wgpu::TextureFormat::Rgba16Float,
                     4,
+                    self.pipeline_cache.as_ref(),
                 ));
                 1
             }
@@ -232,6 +246,7 @@ impl Sky {
                     &self.shader,
                     wgpu::TextureFormat::Rgba8Unorm,
                     4,
+                    self.pipeline_cache.as_ref(),
                 ));
                 1
             }

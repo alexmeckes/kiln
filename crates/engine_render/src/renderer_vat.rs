@@ -1226,6 +1226,7 @@ pub struct VatCrowdPipeline {
     shader: wgpu::ShaderModule,
     pipeline: wgpu::RenderPipeline,
     shadow_pipeline: Option<wgpu::RenderPipeline>,
+    pipeline_cache: Option<wgpu::PipelineCache>,
     camera_buffer: wgpu::Buffer,
     color_format: wgpu::TextureFormat,
     depth_format: Option<wgpu::TextureFormat>,
@@ -1240,6 +1241,7 @@ fn build_vat_color_pipeline(
     color_format: wgpu::TextureFormat,
     depth_format: Option<wgpu::TextureFormat>,
     sample_count: u32,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let vertex_attrs = wgpu::vertex_attr_array![
         0 => Float32x3,
@@ -1304,7 +1306,7 @@ fn build_vat_color_pipeline(
             alpha_to_coverage_enabled: false,
         },
         multiview_mask: None,
-        cache: None,
+        cache: pipeline_cache,
     })
 }
 
@@ -1324,6 +1326,25 @@ impl VatCrowdPipeline {
         depth_format: Option<wgpu::TextureFormat>,
         shadow_depth_format: Option<wgpu::TextureFormat>,
         sample_count: u32,
+    ) -> Self {
+        Self::new_configured_with_cache(
+            device,
+            color_format,
+            depth_format,
+            shadow_depth_format,
+            sample_count,
+            None,
+        )
+    }
+
+    /// Create a VAT crowd pipeline using an optional `wgpu::PipelineCache`.
+    pub fn new_configured_with_cache(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        depth_format: Option<wgpu::TextureFormat>,
+        shadow_depth_format: Option<wgpu::TextureFormat>,
+        sample_count: u32,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("VAT crowd bind group layout"),
@@ -1383,6 +1404,7 @@ impl VatCrowdPipeline {
             color_format,
             depth_format,
             sample_count,
+            pipeline_cache,
         );
 
         let vertex_attrs = wgpu::vertex_attr_array![
@@ -1441,7 +1463,7 @@ impl VatCrowdPipeline {
                 }),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: pipeline_cache,
             })
         });
 
@@ -1457,6 +1479,7 @@ impl VatCrowdPipeline {
             shader,
             pipeline,
             shadow_pipeline,
+            pipeline_cache: pipeline_cache.cloned(),
             camera_buffer,
             color_format,
             depth_format,
@@ -1484,6 +1507,7 @@ impl VatCrowdPipeline {
             color_format,
             self.depth_format,
             sample_count,
+            self.pipeline_cache.as_ref(),
         );
         self.color_format = color_format;
         self.sample_count = sample_count;

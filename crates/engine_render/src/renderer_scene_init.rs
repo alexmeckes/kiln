@@ -13,6 +13,7 @@ pub(super) struct SceneBuilder {
     material_layout: wgpu::BindGroupLayout,
     soft_layout: wgpu::BindGroupLayout,
     default_program: String,
+    pipeline_cache: Option<wgpu::PipelineCache>,
 }
 impl SceneBuilder {
     /// The render pipelines in one [`ScenePipelines`].
@@ -28,6 +29,10 @@ impl SceneBuilder {
         &self.material_pipeline_layout
     }
 
+    pub(super) fn set_pipeline_cache(&mut self, cache: Option<wgpu::PipelineCache>) {
+        self.pipeline_cache = cache;
+    }
+
     pub(super) fn build(&self, format: wgpu::TextureFormat) -> ScenePipelines {
         let (device, shader) = (&self.device, &self.shader);
         let (material_pipeline_layout, simple_layout) =
@@ -35,6 +40,7 @@ impl SceneBuilder {
         let (camera_layout, texture_layout) = (&self.camera_layout, &self.texture_layout);
         let (material_layout, soft_layout) = (&self.material_layout, &self.soft_layout);
         let default_program = &self.default_program;
+        let cache = self.pipeline_cache.as_ref();
         let make_trails = |format, depth_test, additive| {
             trails_gpu::pipeline(
                 device,
@@ -43,6 +49,7 @@ impl SceneBuilder {
                     texture: texture_layout,
                     material: material_layout,
                     soft: soft_layout,
+                    cache,
                 },
                 trails_gpu::Configuration {
                     oit: None,
@@ -61,6 +68,7 @@ impl SceneBuilder {
                     texture: texture_layout,
                     material: material_layout,
                     soft: soft_layout,
+                    cache,
                 },
                 kind,
                 format,
@@ -74,6 +82,7 @@ impl SceneBuilder {
                 material_pipeline_layout,
                 wgpu::TextureFormat::Rgba8Unorm,
                 GeometryPass::Outline,
+                cache,
             ),
             outline_normals: geometry_pipeline_mode(
                 device,
@@ -81,6 +90,7 @@ impl SceneBuilder {
                 material_pipeline_layout,
                 wgpu::TextureFormat::Rgba8Unorm,
                 GeometryPass::OutlineNormals,
+                cache,
             ),
             soft_depth: geometry_pipeline_kind(
                 device,
@@ -90,6 +100,7 @@ impl SceneBuilder {
                 false,
                 false,
                 true,
+                cache,
             ),
             trails: make_trails(format, true, false),
             additive_trails: make_trails(format, true, true),
@@ -102,6 +113,7 @@ impl SceneBuilder {
                     texture: texture_layout,
                     material: material_layout,
                     soft: soft_layout,
+                    cache,
                 },
                 sprites_gpu::Configuration {
                     oit: None,
@@ -118,6 +130,7 @@ impl SceneBuilder {
                     texture: texture_layout,
                     material: material_layout,
                     soft: soft_layout,
+                    cache,
                 },
                 sprites_gpu::Configuration {
                     oit: None,
@@ -137,6 +150,7 @@ impl SceneBuilder {
                 format,
                 false,
                 false,
+                cache,
             ),
             opaque_culled: geometry_pipeline_mode(
                 device,
@@ -144,6 +158,7 @@ impl SceneBuilder {
                 material_pipeline_layout,
                 format,
                 GeometryPass::OpaqueCulled,
+                cache,
             ),
             blend: geometry_pipeline(
                 device,
@@ -152,8 +167,9 @@ impl SceneBuilder {
                 format,
                 false,
                 true,
+                cache,
             ),
-            grid: line_pipeline(device, shader, simple_layout, format, false),
+            grid: line_pipeline(device, shader, simple_layout, format, false, cache),
             particles: sprites_gpu::pipeline(
                 device,
                 sprites_gpu::Layouts {
@@ -161,6 +177,7 @@ impl SceneBuilder {
                     texture: texture_layout,
                     material: material_layout,
                     soft: soft_layout,
+                    cache,
                 },
                 sprites_gpu::Configuration {
                     oit: None,
@@ -177,6 +194,7 @@ impl SceneBuilder {
                     texture: texture_layout,
                     material: material_layout,
                     soft: soft_layout,
+                    cache,
                 },
                 sprites_gpu::Configuration {
                     oit: None,
@@ -223,7 +241,16 @@ impl SceneRenderer {
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
             .map_err(error)?;
         let size = [canvas.width(), canvas.height()];
-        Self::create_for_surface(instance, Some(surface), size, backend, false, canvas).await
+        Self::create_for_surface(
+            instance,
+            Some(surface),
+            size,
+            backend,
+            false,
+            |_, info| PipelineCacheAttachment::default_for_backend(info.backend),
+            canvas,
+        )
+        .await
     }
 
     /// Create the same scene renderer on a host-owned native window surface.
@@ -234,7 +261,34 @@ impl SceneRenderer {
         surface: wgpu::Surface<'static>,
         size: [u32; 2],
     ) -> Result<Self, RenderError> {
-        Self::create_for_surface(instance, Some(surface), size, "native", false).await
+        Self::create_native_with_pipeline_cache(instance, surface, size, |_, info| {
+            PipelineCacheAttachment::default_for_backend(info.backend)
+        })
+        .await
+    }
+
+    /// Create the native scene renderer and invoke `pipeline_cache_hook` right after
+    /// `wgpu::Device` creation so both eager startup pipelines and lazy pipelines share the
+    /// host-supplied `wgpu::PipelineCache`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn create_native_with_pipeline_cache<F>(
+        instance: wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        size: [u32; 2],
+        pipeline_cache_hook: F,
+    ) -> Result<Self, RenderError>
+    where
+        F: FnOnce(&wgpu::Device, &wgpu::AdapterInfo) -> PipelineCacheAttachment,
+    {
+        Self::create_for_surface(
+            instance,
+            Some(surface),
+            size,
+            "native",
+            false,
+            pipeline_cache_hook,
+        )
+        .await
     }
 
     /// Native GPU renderer with no window, display handle, surface or event loop.
@@ -253,6 +307,22 @@ impl SceneRenderer {
         size: [u32; 2],
         software_only: bool,
     ) -> Result<Self, RenderError> {
+        Self::create_native_offscreen_with_pipeline_cache(size, software_only, |_, info| {
+            PipelineCacheAttachment::default_for_backend(info.backend)
+        })
+        .await
+    }
+
+    /// Native offscreen renderer with an explicit host-supplied `wgpu::PipelineCache` hook.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn create_native_offscreen_with_pipeline_cache<F>(
+        size: [u32; 2],
+        software_only: bool,
+        pipeline_cache_hook: F,
+    ) -> Result<Self, RenderError>
+    where
+        F: FnOnce(&wgpu::Device, &wgpu::AdapterInfo) -> PipelineCacheAttachment,
+    {
         capture::dimensions(size)?;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let backend_label = if software_only {
@@ -260,7 +330,15 @@ impl SceneRenderer {
         } else {
             "native_offscreen"
         };
-        Self::create_for_surface(instance, None, size, backend_label, software_only).await
+        Self::create_for_surface(
+            instance,
+            None,
+            size,
+            backend_label,
+            software_only,
+            pipeline_cache_hook,
+        )
+        .await
     }
 
     /// Ordered `(power_preference, force_fallback_adapter)` attempts for adapter acquisition.
@@ -360,14 +438,18 @@ impl SceneRenderer {
         (limits, "downlevel_webgl2")
     }
 
-    async fn create_for_surface(
+    async fn create_for_surface<F>(
         instance: wgpu::Instance,
         surface: Option<wgpu::Surface<'static>>,
         size: [u32; 2],
         backend: &str,
         software_only: bool,
+        pipeline_cache_hook: F,
         #[cfg(target_arch = "wasm32")] canvas: web_sys::HtmlCanvasElement,
-    ) -> Result<Self, RenderError> {
+    ) -> Result<Self, RenderError>
+    where
+        F: FnOnce(&wgpu::Device, &wgpu::AdapterInfo) -> PipelineCacheAttachment,
+    {
         #[cfg(not(target_arch = "wasm32"))]
         let env_override = std::env::var("KILN_GPU_POWER").ok();
         #[cfg(target_arch = "wasm32")]
@@ -488,6 +570,14 @@ impl SceneRenderer {
             required_features |= wgpu::Features::TIMESTAMP_QUERY;
         }
         #[cfg(not(target_arch = "wasm32"))]
+        let pipeline_cache_supported = adapter.features().contains(wgpu::Features::PIPELINE_CACHE);
+        #[cfg(not(target_arch = "wasm32"))]
+        if pipeline_cache_supported {
+            required_features |= wgpu::Features::PIPELINE_CACHE;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let pipeline_cache_supported = false;
+        #[cfg(not(target_arch = "wasm32"))]
         let (limits, bindless_requested) = {
             let mut limits = limits;
             let requested = if info.backend != wgpu::Backend::Gl {
@@ -521,6 +611,12 @@ impl SceneRenderer {
             })
             .await
             .map_err(error)?;
+        let pipeline_cache_attachment = pipeline_cache_hook(&device, &info);
+        let pipeline_cache_os_managed = pipeline_cache_attachment.os_managed;
+        let pipeline_cache_loaded_bytes = pipeline_cache_attachment.loaded_bytes;
+        let pipeline_cache = pipeline_cache_attachment.cache;
+        let mut gpu_pre_skinning = gpu_pre_skinning;
+        gpu_pre_skinning.set_pipeline_cache(pipeline_cache.clone());
         let bindless_support = if bindless_requested {
             crate::bindless_textures::detect_bindless_support(device.features(), &device.limits())
         } else {
@@ -809,6 +905,7 @@ impl SceneRenderer {
             material_layout: material_layout.clone(),
             soft_layout: soft_layout.clone(),
             default_program: default_program.clone(),
+            pipeline_cache: pipeline_cache.clone(),
         };
         let scene_ldr = scene_builder.build(wgpu::TextureFormat::Rgba8Unorm);
         let scene_hdr =
@@ -824,12 +921,14 @@ impl SceneRenderer {
                     texture: &texture_layout,
                     material: &material_layout,
                     soft: &soft_layout,
+                    cache: pipeline_cache.as_ref(),
                 },
                 trails_gpu::Layouts {
                     camera: &camera_layout,
                     texture: &texture_layout,
                     material: &material_layout,
                     soft: &soft_layout,
+                    cache: pipeline_cache.as_ref(),
                 },
                 &oit_layout,
                 &default_program,
@@ -842,16 +941,24 @@ impl SceneRenderer {
             config.format,
             true,
             false,
+            pipeline_cache.as_ref(),
         );
-        let shadow_clear_pipeline = shadow_clear_pipeline(&device);
-        let overlay_pipeline =
-            line_pipeline(&device, &shader, &simple_layout, post::DISPLAY_FORMAT, true);
+        let shadow_clear_pipeline = shadow_clear_pipeline(&device, pipeline_cache.as_ref());
+        let overlay_pipeline = line_pipeline(
+            &device,
+            &shader,
+            &simple_layout,
+            post::DISPLAY_FORMAT,
+            true,
+            pipeline_cache.as_ref(),
+        );
         let debug_depth_pipeline = line_pipeline(
             &device,
             &shader,
             &simple_layout,
             post::DISPLAY_FORMAT,
             false,
+            pipeline_cache.as_ref(),
         );
         let trail_capacity = 256;
         let trail_buffer = trails_gpu::vertex_buffer(&device, trail_capacity);
@@ -871,6 +978,7 @@ impl SceneRenderer {
             hdr_supported,
             soft_layout.clone(),
             oit_layout,
+            pipeline_cache.as_ref(),
         );
         let default_pipeline = Rc::new(engine_model::RenderPipeline::default());
         let default_key = post::AllocationKey::new(
@@ -925,7 +1033,7 @@ impl SceneRenderer {
         });
         let gpu_cull = gpu_cull_caps
             .supported
-            .then(|| gpu_cull::GpuCuller::new(&device));
+            .then(|| gpu_cull::GpuCuller::new(&device, pipeline_cache.as_ref()));
         let instance_capacity = 256;
         let instance_buffer = instance_buffer(&device, instance_capacity, gpu_cull.is_some());
         let line_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -972,9 +1080,9 @@ impl SceneRenderer {
             },
             1,
         );
-        let ui_views = ui_views::Views::new(&device, config.format);
+        let ui_views = ui_views::Views::new(&device, config.format, pipeline_cache.as_ref());
         #[cfg(not(target_arch = "wasm32"))]
-        let ui_overlay = ui_overlay::Overlay::new(&device, config.format);
+        let ui_overlay = ui_overlay::Overlay::new(&device, config.format, pipeline_cache.as_ref());
         #[cfg(not(target_arch = "wasm32"))]
         let offscreen_output = surface
             .is_none()
@@ -988,7 +1096,11 @@ impl SceneRenderer {
             },
             1,
         );
-        let sky_pass = sky::Sky::new(&device, hdr_supported);
+        let sky_pass = sky::Sky::new(&device, hdr_supported, pipeline_cache.as_ref());
+        let mut hi_z = hi_z::HiZPyramid::new(hi_z_supported);
+        hi_z.set_pipeline_cache(pipeline_cache.clone());
+        let mut gpu_mipmaps = crate::gpu_mipmaps::GpuMipmapGenerator::new();
+        gpu_mipmaps.set_pipeline_cache(pipeline_cache.clone());
         let gpu_profiler =
             crate::gpu_profiler::GpuProfiler::new(&device, timestamp_queries_supported);
         let dynamic_resolution = crate::dynamic_resolution::DynamicResolutionController::default();
@@ -1026,6 +1138,11 @@ impl SceneRenderer {
             supported_present_modes,
             backend_name,
             adapter_kind,
+            adapter_info: info,
+            pipeline_cache_supported,
+            pipeline_cache_os_managed,
+            pipeline_cache_loaded_bytes,
+            pipeline_cache,
             ui_views,
             ui_view_surfaces: Vec::new(),
             #[cfg(test)]
@@ -1185,7 +1302,7 @@ impl SceneRenderer {
             scene_bvh: bvh::SceneBvh::default(),
             gpu_cull_caps,
             gpu_cull,
-            hi_z: hi_z::HiZPyramid::new(hi_z_supported),
+            hi_z,
             z_prepass: z_prepass::ZPrepassState::default(),
             tiled_lighting_caps,
             tiled_culler: None,
@@ -1316,7 +1433,7 @@ impl SceneRenderer {
             material_cache_surgical_invalidations: 0,
             material_cache_retained_on_update: 0,
             shader_cache: crate::shader_cache::ShaderModuleCache::default(),
-            gpu_mipmaps: crate::gpu_mipmaps::GpuMipmapGenerator::new(),
+            gpu_mipmaps,
             gpu_pre_skinning,
             pre_skinned_slices: FastMap::default(),
             material_table,

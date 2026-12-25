@@ -286,12 +286,13 @@ impl SceneRenderer {
             return Err("Renderer VAT atlas cache exceeds 256 atlases or 64 MiB GPU budget".into());
         }
         let pipeline = self.vat_pipeline.get_or_insert_with(|| {
-            crate::vat::VatCrowdPipeline::new_configured(
+            crate::vat::VatCrowdPipeline::new_configured_with_cache(
                 &self.device,
                 self.active_accumulation.format(),
                 Some(wgpu::TextureFormat::Depth24Plus),
                 Some(wgpu::TextureFormat::Depth32Float),
                 1,
+                self.pipeline_cache.as_ref(),
             )
         });
         let shadow_cameras = self.vat_shadow_cameras.get_or_insert_with(|| {
@@ -1915,6 +1916,7 @@ impl SceneRenderer {
                     skin: &self.skin_layout,
                     texture: &self.texture_layout,
                     soft: &self.soft_layout,
+                    cache: self.pipeline_cache.as_ref(),
                 },
                 hdr: self.hdr_supported,
                 bytes: bytes.len(),

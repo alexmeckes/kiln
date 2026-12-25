@@ -2,13 +2,149 @@
 use super::*;
 
 impl Player {
+    pub(super) fn is_coop(&self) -> bool {
+        self.runtime.as_ref().is_some_and(PlayerRuntime::is_coop)
+    }
+
+    pub(super) fn is_async_sim_active(&self) -> bool {
+        self.async_sim.is_some()
+    }
+
+    pub(super) fn combined_async_sim_stats(&self) -> AsyncSimStats {
+        let mut combined = self.async_sim_retired_stats;
+        if let Some(session) = &self.async_sim {
+            let live = session.driver.stats();
+            combined.ticks_stepped = combined.ticks_stepped.saturating_add(live.ticks_stepped);
+            combined.frames_published = combined
+                .frames_published
+                .saturating_add(live.frames_published);
+            combined.frames_consumed = combined
+                .frames_consumed
+                .saturating_add(live.frames_consumed);
+            combined.dropped_stale_frames = combined
+                .dropped_stale_frames
+                .saturating_add(live.dropped_stale_frames);
+            combined.buffer_reuses = combined.buffer_reuses.saturating_add(live.buffer_reuses);
+            combined.running = live.running;
+        }
+        combined
+    }
+
+    pub(super) fn activate_async_sim_if_eligible(&mut self, scripted: bool) -> Result<()> {
+        if self.async_sim.is_some() || self.pending.is_some() {
+            return Ok(());
+        }
+        let Some(rt) = self.runtime.as_ref() else {
+            return Ok(());
+        };
+        let is_scene = matches!(rt, PlayerRuntime::Scene(_));
+        let needs_pages = if is_scene {
+            engine_features::needs_chunk_pages(rt.engine().world())?
+        } else {
+            false
+        };
+        if !should_activate_async_sim(
+            self.desktop_perf.async_sim,
+            is_scene,
+            scripted,
+            self.hot_reloader.is_some(),
+            needs_pages,
+        ) {
+            return Ok(());
+        }
+        let Some(PlayerRuntime::Scene(sim)) = self.runtime.take() else {
+            return Ok(());
+        };
+        let session = AsyncSimSession::spawn(sim.into_engine())?;
+        self.async_sim = Some(session);
+        self.async_sim_was_active = true;
+        Ok(())
+    }
+
+    pub(super) fn deactivate_async_sim(&mut self) -> Result<()> {
+        let Some(session) = self.async_sim.take() else {
+            return Ok(());
+        };
+        let (stats, engine_result) = session.shutdown();
+        self.async_sim_retired_stats.ticks_stepped = self
+            .async_sim_retired_stats
+            .ticks_stepped
+            .saturating_add(stats.ticks_stepped);
+        self.async_sim_retired_stats.frames_published = self
+            .async_sim_retired_stats
+            .frames_published
+            .saturating_add(stats.frames_published);
+        self.async_sim_retired_stats.frames_consumed = self
+            .async_sim_retired_stats
+            .frames_consumed
+            .saturating_add(stats.frames_consumed);
+        self.async_sim_retired_stats.dropped_stale_frames = self
+            .async_sim_retired_stats
+            .dropped_stale_frames
+            .saturating_add(stats.dropped_stale_frames);
+        self.async_sim_retired_stats.buffer_reuses = self
+            .async_sim_retired_stats
+            .buffer_reuses
+            .saturating_add(stats.buffer_reuses);
+        self.async_sim_retired_stats.running = false;
+        let engine = engine_result?;
+        self.runtime.replace(PlayerRuntime::Scene(Box::new(
+            engine_runtime::Simulation::from_engine(engine),
+        )));
+        self.presentation.snap(self.runtime.engine());
+        self.interpolator.snap(self.runtime.engine());
+        self.particle_trail_cache.clear_retaining_capacity();
+        Ok(())
+    }
+
+    pub(super) fn persist_pipeline_cache(&mut self) {
+        let Some(renderer) = self.renderer.as_ref() else {
+            return;
+        };
+        if let Err(error) = self.pipeline_cache.persist_from_renderer(renderer) {
+            eprintln!("Native player pipeline cache save: {error}");
+        }
+    }
+
+    pub(super) fn step_async(&mut self, ticks: u32) -> Result<()> {
+        if self.page_suspended {
+            return Ok(());
+        }
+        self.refresh_pointer_world()?;
+        self.input.set_modal_captured(self.ui.modal_active());
+        let (paused, mapped) = {
+            let Some(session) = self.async_sim.as_ref() else {
+                return Ok(());
+            };
+            let paused = session.paused || (self.host_paused && !session.has_player_controls);
+            let mapped = self.input.sample_with_maps(
+                &session.input_maps,
+                session.has_input_contexts,
+                engine_core::InputState::default(),
+                self.ui.input_captured(),
+            )?;
+            (paused, mapped)
+        };
+        if let Some(session) = self.async_sim.as_ref() {
+            if paused || ticks == 0 {
+                session.driver.send_input(mapped);
+            } else {
+                session.driver.step_ticks(ticks, mapped);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn paused(&self) -> bool {
-        if self.runtime.is_coop() {
+        if let Some(session) = &self.async_sim {
+            return session.paused || (self.host_paused && !session.has_player_controls);
+        }
+        if self.is_coop() {
             return false;
         }
         self.runtime
-            .engine()
-            .player_controls()
+            .as_ref()
+            .and_then(|rt| rt.engine().player_controls())
             .map_or(self.host_paused, |control| control.paused)
     }
 
@@ -17,8 +153,11 @@ impl Player {
     }
 
     pub(super) fn sync_audio(&mut self) -> Result<()> {
+        let Some(runtime) = self.runtime.as_ref() else {
+            return Ok(());
+        };
         self.audio
-            .sync(self.runtime.engine().world(), FIXED_DT, self.audio_paused())
+            .sync(runtime.engine().world(), FIXED_DT, self.audio_paused())
     }
 
     pub(super) fn reset_pointer_device(&mut self) {
@@ -34,7 +173,14 @@ impl Player {
     }
 
     pub(super) fn game_owns_escape(&self) -> bool {
-        self.game_owns_escape_flag || scene_binds_escape(self.runtime.engine().world())
+        if let Some(session) = &self.async_sim {
+            return self.game_owns_escape_flag || session.scene_binds_escape;
+        }
+        self.game_owns_escape_flag
+            || self
+                .runtime
+                .as_ref()
+                .is_some_and(|rt| scene_binds_escape(rt.engine().world()))
     }
 
     pub(super) fn toggle_fullscreen(&mut self) {
@@ -47,8 +193,9 @@ impl Player {
     }
 
     pub(super) fn reset_capture(&mut self) {
-        self.gamepads
-            .baseline_feedback(self.runtime.engine().world());
+        if let Some(runtime) = self.runtime.as_ref() {
+            self.gamepads.baseline_feedback(runtime.engine().world());
+        }
         self.controller_ui.reset();
         self.scripted_gamepads.reset();
         self.reset_pointer_device();
@@ -240,7 +387,7 @@ impl Player {
     }
 
     pub(super) fn activate_pending_world(&mut self) -> Result<()> {
-        let PlayerRuntime::World(world) = &mut self.runtime else {
+        let PlayerRuntime::World(world) = &mut *self.runtime else {
             return Ok(());
         };
         let Some(ticket) = world.status().pending else {
@@ -277,7 +424,7 @@ impl Player {
         }
         let active_pages = matches!(self.pending, Some(PendingAdmission::Pages { .. }));
         if let Some(PendingAdmission::World(candidate)) = self.pending.take() {
-            let PlayerRuntime::World(world) = &mut self.runtime else {
+            let PlayerRuntime::World(world) = &mut *self.runtime else {
                 unreachable!()
             };
             world
@@ -302,7 +449,7 @@ impl Player {
     }
 
     pub(super) fn warm_resources(&mut self) -> Result<()> {
-        if let PlayerRuntime::World(world) = &self.runtime {
+        if let PlayerRuntime::World(world) = &*self.runtime {
             let plan = world.preload_plan().map_err(|error| error.to_string())?;
             self.resources.own_ids(
                 "warm",
@@ -512,7 +659,7 @@ impl Player {
                 self.page_suspended = false;
                 match pending {
                     PendingAdmission::World(candidate) => {
-                        let PlayerRuntime::World(world) = &mut self.runtime else {
+                        let PlayerRuntime::World(world) = &mut *self.runtime else {
                             unreachable!()
                         };
                         world
@@ -533,7 +680,7 @@ impl Player {
                         } else {
                             CameraPlacement::FrameScene
                         };
-                        self.runtime = candidate;
+                        self.runtime.replace(candidate);
                         self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
                         self.accept_devices(devices.unwrap(), camera)?;
                         self.resources.promote()?;
@@ -544,7 +691,7 @@ impl Player {
                         }
                     }
                     PendingAdmission::Pages { candidate, .. } => {
-                        self.runtime = candidate.unwrap();
+                        self.runtime.replace(candidate.unwrap());
                         self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
                         if !self.runtime.is_coop() {
                             self.interpolator.snap(self.runtime.engine());
@@ -571,7 +718,7 @@ impl Player {
                     self.runtime.pause(true)?;
                 }
                 if let PendingAdmission::World(candidate) = &pending {
-                    let PlayerRuntime::World(world) = &mut self.runtime else {
+                    let PlayerRuntime::World(world) = &mut *self.runtime else {
                         unreachable!()
                     };
                     world

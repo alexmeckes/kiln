@@ -230,6 +230,23 @@ impl NativeInput {
         ui: InputState,
         keyboard_captured: bool,
     ) -> Result<InputState, String> {
+        let maps: Vec<_> = world
+            .query::<InputMap>()
+            .iter()
+            .filter_map(|id| world.get::<InputMap>(id).cloned())
+            .collect();
+        self.sample_with_maps(&maps, world.has_input_contexts(), ui, keyboard_captured)
+    }
+
+    /// Sample logical input against pre-extracted `InputMap` components so async simulation
+    /// mode can map OS device events on the main thread without locking `EngineWorld`.
+    pub fn sample_with_maps(
+        &mut self,
+        maps: &[InputMap],
+        has_input_contexts: bool,
+        ui: InputState,
+        keyboard_captured: bool,
+    ) -> Result<InputState, String> {
         self.set_keyboard_captured(keyboard_captured);
         let mut physical = self.physical.clone();
         physical.keys.extend(self.pending_keys.iter().cloned());
@@ -237,12 +254,7 @@ impl NativeInput {
         if keyboard_captured {
             physical.keys.clear();
         }
-        let maps: Vec<_> = world
-            .query::<InputMap>()
-            .iter()
-            .filter_map(|id| world.get::<InputMap>(id).cloned())
-            .collect();
-        let (maps, _) = engine_features::apply_input_preferences(&maps, &self.preferences)?;
+        let (maps, _) = engine_features::apply_input_preferences(maps, &self.preferences)?;
         latch_pads(&mut physical.gamepads, &self.pending_gamepads);
         latch_pads(&mut physical.player_gamepads, &self.pending_player_gamepads);
         if keyboard_captured {
@@ -258,7 +270,7 @@ impl NativeInput {
             *combined = (*combined + value).clamp(-1., 1.);
         }
         input.messages = ui.messages;
-        if self.reset_pending && world.has_input_contexts() {
+        if self.reset_pending && has_input_contexts {
             input.messages.insert(0, capture_reset_message());
         }
         input.validate()?;

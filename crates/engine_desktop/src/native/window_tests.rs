@@ -1073,6 +1073,7 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
         gpu_timings: Some(gpu_timings),
         drs_scale: Some(0.90),
         tick_timing: Some(tick_summary),
+        async_sim: None,
         coop: Some(&coop),
         udp_coop: Some(&udp),
         coop_camera: Some("3P"),
@@ -1192,6 +1193,7 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
             gpu_timings: use_optional.then_some(cur_gpu),
             drs_scale: use_optional.then_some(0.75 + (frame % 5) as f32 * 0.05),
             tick_timing: use_optional.then_some(cur_tick),
+            async_sim: None,
             coop: c_stats,
             udp_coop: u_stats,
             coop_camera: cam_tag,
@@ -1867,4 +1869,192 @@ fn perf_hud_includes_live_gpu_timing_and_drs_line() {
         Some(14.25)
     );
     assert_eq!(select_drs_frame_time_ms(&unsupported, None), None);
+}
+
+#[test]
+fn async_sim_eligibility_telemetry_and_hud_line() {
+    assert!(!should_activate_async_sim(false, true, false, false, false));
+    assert!(should_activate_async_sim(true, true, false, false, false));
+    assert!(!should_activate_async_sim(true, false, false, false, false));
+    assert!(!should_activate_async_sim(true, true, true, false, false));
+    assert!(!should_activate_async_sim(true, true, false, true, false));
+    assert!(!should_activate_async_sim(true, true, false, false, true));
+
+    let stats = AsyncSimStats {
+        ticks_stepped: 240,
+        frames_published: 180,
+        frames_consumed: 150,
+        dropped_stale_frames: 30,
+        buffer_reuses: 177,
+        running: true,
+    };
+    let telemetry = async_sim_telemetry_json(true, true, stats);
+    assert_eq!(
+        telemetry,
+        json!({
+            "enabled": true,
+            "active": true,
+            "steps_completed": 240,
+            "frames_published": 180,
+            "frames_dropped": 30,
+        })
+    );
+    assert_eq!(
+        format_async_sim_hud_line(&stats),
+        "ASYNC T:240 PUB:180 DROP:30"
+    );
+
+    let mut perf = PerfOverlay {
+        enabled: true,
+        ..Default::default()
+    };
+    perf.record_frame_ms(16.0);
+    let hud_active = PreparedPerfHud::prepare(
+        [640, 360],
+        &perf,
+        8,
+        PerfHudStats {
+            async_sim: Some(stats),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        hud_active
+            .active_lines()
+            .iter()
+            .any(|line| line == "ASYNC T:240 PUB:180 DROP:30"),
+        "expected ASYNC HUD line when active, got {:?}",
+        hud_active.active_lines()
+    );
+
+    let hud_inactive = PreparedPerfHud::prepare(
+        [640, 360],
+        &perf,
+        8,
+        PerfHudStats {
+            async_sim: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !hud_inactive
+            .active_lines()
+            .iter()
+            .any(|line| line.starts_with("ASYNC ")),
+        "must omit ASYNC HUD line when inactive: {:?}",
+        hud_inactive.active_lines()
+    );
+}
+
+#[test]
+fn async_sim_session_end_to_end_input_consumption_recycling_and_shutdown() {
+    const MOVER_ID: &str = "00000000-0000-4000-8000-000000000201";
+    const INPUT_ID: &str = "00000000-0000-4000-8000-000000000202";
+
+    let build_engine = || {
+        let mut builder = engine_core::EngineBuilder::new();
+        builder
+            .add_plugin(engine_features::FeaturesPlugin)
+            .expect("register FeaturesPlugin");
+        builder
+            .register_action("move_x", "Move X", -1.0, 1.0)
+            .expect("register move_x");
+        builder
+            .add_system(
+                engine_core::SystemDescriptor::new("test.window_async_sim_motion")
+                    .writes(engine_model::TRANSFORM),
+                |world, ctx| {
+                    let dx = ctx.input.actions.get("move_x").copied().unwrap_or(0.0);
+                    if let Some(t) = world.get_mut::<engine_core::Transform>(MOVER_ID) {
+                        t.translation[0] += dx * 0.25;
+                    }
+                    Ok(())
+                },
+            )
+            .expect("register motion system");
+
+        let scene: engine_model::Scene = serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "b1000000-0000-4000-8000-000000000000",
+            "label": "Window Async Sim Session Test",
+            "entities": {
+                MOVER_ID: {
+                    "label": "Mover",
+                    "components": {
+                        "engine.transform3d@1": {
+                            "translation": [0.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        }
+                    }
+                },
+                INPUT_ID: {
+                    "label": "Input",
+                    "components": {
+                        "engine.input_map@1": {
+                            "bindings": [{
+                                "kind": "keyboard",
+                                "code": "KeyD",
+                                "action": "move_x",
+                                "value": 1.0
+                            }]
+                        }
+                    }
+                }
+            }
+        }))
+        .expect("valid scene");
+        builder.build(scene, 99).expect("build engine")
+    };
+
+    let mut sync_engine = build_engine();
+    let async_engine = build_engine();
+
+    let mut session = AsyncSimSession::spawn(async_engine).expect("spawn AsyncSimSession");
+    assert_eq!(session.input_maps.len(), 1);
+    assert!(session.active_frame.is_some());
+
+    let mut input = NativeInput::default();
+    input.key("KeyD", true, false).expect("press KeyD");
+
+    let mut last_seq = 0u64;
+    for _ in 0..30u32 {
+        let mapped = input
+            .sample_with_maps(
+                &session.input_maps,
+                session.has_input_contexts,
+                engine_core::InputState::default(),
+                false,
+            )
+            .expect("map input");
+        assert_eq!(mapped.actions.get("move_x").copied(), Some(1.0));
+        sync_engine.step(mapped.clone()).expect("sync step");
+        session.driver.step_ticks(1, mapped);
+        let _ = session.driver.query_tick().expect("sync tick");
+        let frame = session
+            .consume_latest_frame()
+            .expect("consumed latest ExtractedFrameBuffer");
+        assert!(frame.frame_seq > last_seq);
+        last_seq = frame.frame_seq;
+    }
+
+    session.set_paused(true);
+    session
+        .driver
+        .step_ticks(5, engine_core::InputState::default());
+    assert_eq!(session.driver.query_tick().expect("tick while paused"), 30);
+    session.set_paused(false);
+
+    let (stats, returned) = session.shutdown();
+    let returned_engine = returned.expect("clean shutdown returns Engine");
+    assert_eq!(returned_engine.tick(), 30);
+    assert_eq!(stats.ticks_stepped, 30);
+    assert_eq!(stats.frames_published, 30);
+    assert!(stats.buffer_reuses > 0);
+    assert_eq!(
+        returned_engine.state_hash().expect("async hash"),
+        sync_engine.state_hash().expect("sync hash")
+    );
 }

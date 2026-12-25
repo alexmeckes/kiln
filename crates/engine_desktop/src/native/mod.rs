@@ -13,6 +13,7 @@ pub mod pipelined_frame;
 mod presentation_faults;
 mod resources;
 pub mod udp_coop;
+pub use async_sim::{AsyncSimDriver, AsyncSimStats};
 pub use coop::{
     CoopAsyncEvent, CoopJoinConfig, CoopStats, CoopTransport, NativeCoopSession,
     NonBlockingTcpTransport,
@@ -28,6 +29,7 @@ pub use interpolation::{
     slerp_quat,
 };
 pub use pages::PageLoader;
+pub use pipeline_cache_disk::{DesktopPipelineCache, PipelineCacheKey, PipelineCacheStore};
 pub use pipelined_frame::{
     DEFAULT_BUFFER_SLOTS, ExtractedFrameBuffer, MAX_BUFFER_SLOTS, PipelinedFrameChannel,
     PipelinedFrameStats,
@@ -120,6 +122,9 @@ pub struct Options {
     pub tiled_lighting: bool,
     /// Opt-in dynamic resolution scaling (`default false`, enabled via `--drs`).
     pub dynamic_resolution: bool,
+    /// Opt-in background `"kiln-sim-worker"` overlapped simulation thread
+    /// (`default false`, toggled via `--async-sim` / `--no-async-sim`).
+    pub async_sim: bool,
     pub coop: Option<CoopJoinConfig>,
     pub udp_coop: Option<UdpCoopJoinConfig>,
     pub coop_camera: Option<CoopCameraConfig>,
@@ -146,11 +151,40 @@ impl Default for Options {
             hi_z_occlusion: true,
             tiled_lighting: true,
             dynamic_resolution: false,
+            async_sim: false,
             coop: None,
             udp_coop: None,
             coop_camera: None,
             hot_reload: None,
             hot_reload_assets: None,
+        }
+    }
+}
+
+/// Resolved desktop performance toggles derived from [`Options`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct DesktopPerfSettings {
+    pub depth_prepass: bool,
+    pub hi_z_occlusion: bool,
+    pub tiled_lighting: bool,
+    pub dynamic_resolution: bool,
+    pub async_sim: bool,
+}
+
+impl Default for DesktopPerfSettings {
+    fn default() -> Self {
+        Self::from_options(&Options::default())
+    }
+}
+
+impl DesktopPerfSettings {
+    pub fn from_options(options: &Options) -> Self {
+        Self {
+            depth_prepass: options.depth_prepass,
+            hi_z_occlusion: options.hi_z_occlusion,
+            tiled_lighting: options.tiled_lighting,
+            dynamic_resolution: options.dynamic_resolution,
+            async_sim: options.async_sim,
         }
     }
 }
@@ -242,6 +276,8 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
             "--no-hi-z" => options.hi_z_occlusion = false,
             "--no-tiled-lighting" => options.tiled_lighting = false,
             "--drs" => options.dynamic_resolution = true,
+            "--async-sim" => options.async_sim = true,
+            "--no-async-sim" => options.async_sim = false,
             "--coop-join" => {
                 if coop_join.is_some() {
                     return Err("Duplicate --coop-join argument".into());
@@ -855,12 +891,32 @@ mod tests {
             "--no-hi-z",
             "--no-tiled-lighting",
             "--drs",
+            "--async-sim",
         ])
         .unwrap();
         assert!(!all_toggled.depth_prepass);
         assert!(!all_toggled.hi_z_occlusion);
         assert!(!all_toggled.tiled_lighting);
         assert!(all_toggled.dynamic_resolution);
+        assert!(all_toggled.async_sim);
+
+        let perf_default = DesktopPerfSettings::default();
+        assert!(perf_default.depth_prepass);
+        assert!(perf_default.hi_z_occlusion);
+        assert!(perf_default.tiled_lighting);
+        assert!(!perf_default.dynamic_resolution);
+        assert!(!perf_default.async_sim);
+
+        let perf_from_opts = DesktopPerfSettings::from_options(&all_toggled);
+        assert!(!perf_from_opts.depth_prepass);
+        assert!(!perf_from_opts.hi_z_occlusion);
+        assert!(!perf_from_opts.tiled_lighting);
+        assert!(perf_from_opts.dynamic_resolution);
+        assert!(perf_from_opts.async_sim);
+
+        let disabled_again = parse(&["--async-sim", "--no-async-sim"]).unwrap();
+        assert!(!disabled_again.async_sim);
+        assert!(!DesktopPerfSettings::from_options(&disabled_again).async_sim);
     }
 
     #[test]

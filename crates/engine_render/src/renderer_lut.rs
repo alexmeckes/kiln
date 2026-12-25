@@ -206,6 +206,7 @@ impl Pipeline {
         device: &wgpu::Device,
         tone: &wgpu::BindGroupLayout,
         shader: &wgpu::ShaderModule,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let strip = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -234,6 +235,7 @@ impl Pipeline {
                 "lut_fragment",
                 super::post::DISPLAY_FORMAT,
                 false,
+                pipeline_cache,
             ),
             textures,
             groups: Vec::new(),

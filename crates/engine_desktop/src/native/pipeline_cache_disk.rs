@@ -580,6 +580,154 @@ pub fn open_wgpu_pipeline_cache(
     }
 }
 
+/// Host lifecycle controller wiring [`PipelineCacheStore`] into [`engine_render::SceneRenderer`]
+/// creation, device-loss recovery, telemetry reporting, and clean-shutdown persistence.
+#[derive(Debug, Default)]
+pub struct DesktopPipelineCache {
+    custom_dir: Option<PathBuf>,
+    store: Option<PipelineCacheStore>,
+    os_managed: bool,
+    loaded_from_disk: bool,
+    loaded_bytes: usize,
+    saved_bytes: Option<usize>,
+    last_warning: Option<String>,
+}
+
+impl DesktopPipelineCache {
+    /// Create a controller targeting the OS default pipeline cache directory
+    /// ([`default_pipeline_cache_dir`]).
+    pub fn new_default() -> Self {
+        Self::default()
+    }
+
+    /// Create a controller targeting an explicit directory (useful for isolated tests).
+    pub fn with_dir(dir: PathBuf) -> Self {
+        Self {
+            custom_dir: Some(dir),
+            ..Default::default()
+        }
+    }
+
+    /// Callback hook passed to `SceneRenderer::create_native_with_pipeline_cache` /
+    /// `SceneRenderer::create_native_offscreen_with_pipeline_cache`.
+    ///
+    /// Loads any checksum-verified `KPLC1` blob for `(adapter_info, engine_shader_fingerprint())`
+    /// and constructs `wgpu::PipelineCache` inside `engine_desktop` while keeping
+    /// `engine_render` 100% `#![forbid(unsafe_code)]`.
+    pub fn attach_for_renderer(
+        &mut self,
+        device: &wgpu::Device,
+        adapter_info: &wgpu::AdapterInfo,
+    ) -> engine_render::PipelineCacheAttachment {
+        self.store = None;
+        self.loaded_from_disk = false;
+        self.loaded_bytes = 0;
+        self.saved_bytes = None;
+        self.last_warning = None;
+
+        if is_os_managed_backend(adapter_info.backend) {
+            self.os_managed = true;
+            return engine_render::PipelineCacheAttachment {
+                cache: None,
+                os_managed: true,
+                loaded_bytes: 0,
+            };
+        }
+
+        self.os_managed = false;
+        let key = PipelineCacheKey::from_adapter_info(
+            adapter_info,
+            engine_render::engine_shader_fingerprint(),
+        );
+        let store_result = match &self.custom_dir {
+            Some(dir) => PipelineCacheStore::open(dir, key),
+            None => PipelineCacheStore::open_default(key),
+        };
+        let store = match store_result {
+            Ok(store) => store,
+            Err(error) => {
+                self.last_warning = Some(error.clone());
+                eprintln!("Native disk pipeline cache unavailable: {error}");
+                return engine_render::PipelineCacheAttachment {
+                    cache: None,
+                    os_managed: false,
+                    loaded_bytes: 0,
+                };
+            }
+        };
+
+        let opened = open_wgpu_pipeline_cache(device, adapter_info, &store);
+        if let Some(warning) = &opened.warning {
+            eprintln!("Native disk pipeline cache rejected corrupt blob: {warning}");
+        }
+        self.os_managed = opened.os_managed;
+        self.loaded_from_disk = opened.loaded_from_disk;
+        self.loaded_bytes = opened.loaded_bytes;
+        self.last_warning = opened.warning;
+        self.store = Some(store);
+
+        engine_render::PipelineCacheAttachment {
+            cache: opened.cache,
+            os_managed: opened.os_managed,
+            loaded_bytes: opened.loaded_bytes,
+        }
+    }
+
+    /// Persist the active renderer's `wgpu::PipelineCache` blob atomically on clean shutdown.
+    ///
+    /// Returns `Ok(None)` when OS-managed, unsupported, or when the driver returns no bytes.
+    pub fn persist_from_renderer(
+        &mut self,
+        renderer: &engine_render::SceneRenderer,
+    ) -> Result<Option<usize>> {
+        if self.os_managed {
+            return Ok(None);
+        }
+        let Some(store) = &self.store else {
+            return Ok(None);
+        };
+        let Some(cache) = renderer.pipeline_cache() else {
+            return Ok(None);
+        };
+        let Some(bytes) = cache.get_data() else {
+            return Ok(None);
+        };
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let written = store.save_atomic(&bytes)?;
+        self.saved_bytes = Some(bytes.len());
+        Ok(Some(written))
+    }
+
+    /// Structured telemetry JSON reported under `desktop_perf["pipeline_cache"]`.
+    pub fn telemetry(&self, renderer: Option<&engine_render::SceneRenderer>) -> serde_json::Value {
+        let status = renderer
+            .map(engine_render::SceneRenderer::pipeline_cache_status)
+            .unwrap_or(engine_render::PipelineCacheStatus {
+                supported: false,
+                active: false,
+                os_managed: self.os_managed,
+                loaded_bytes: self.loaded_bytes,
+            });
+        serde_json::json!({
+            "supported": status.supported,
+            "active": status.active,
+            "os_managed": status.os_managed,
+            "loaded_bytes": status.loaded_bytes,
+            "loaded_from_disk": self.loaded_from_disk,
+            "saved_bytes": self.saved_bytes,
+            "cache_key": self.store.as_ref().map(|s| s.key().cache_key_hash()),
+            "warning": self.last_warning,
+        })
+    }
+
+    /// Borrow the active disk store, if opened.
+    pub fn store(&self) -> Option<&PipelineCacheStore> {
+        self.store.as_ref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -899,5 +1047,74 @@ mod tests {
         assert_eq!(wgpu_backend_name(wgpu::Backend::Metal), "metal");
         assert_eq!(wgpu_backend_name(wgpu::Backend::Dx12), "dx12");
         assert_eq!(wgpu_backend_name(wgpu::Backend::BrowserWebGpu), "webgpu");
+    }
+
+    #[test]
+    fn desktop_pipeline_cache_attaches_to_scene_renderer_and_handles_os_managed_metal() {
+        let (_temp, root) = canonical_tempdir();
+        let mut controller = DesktopPipelineCache::with_dir(root.clone());
+
+        let renderer = pollster::block_on(
+            engine_render::SceneRenderer::create_native_offscreen_with_pipeline_cache(
+                [64, 64],
+                false,
+                |device, info| controller.attach_for_renderer(device, info),
+            ),
+        )
+        .expect("offscreen renderer with DesktopPipelineCache hook");
+
+        let info = renderer.adapter_info();
+        let derived_key =
+            PipelineCacheKey::from_adapter_info(info, engine_render::engine_shader_fingerprint());
+        assert_eq!(derived_key.backend, wgpu_backend_name(info.backend));
+        assert_eq!(derived_key.vendor_id, info.vendor);
+        assert_eq!(derived_key.device_id, info.device);
+        assert_eq!(
+            derived_key.engine_shader_fingerprint,
+            engine_render::engine_shader_fingerprint()
+        );
+
+        let caps: serde_json::Value =
+            serde_json::from_str(&renderer.capabilities_json()).expect("capabilities JSON");
+        let telemetry = controller.telemetry(Some(&renderer));
+
+        assert_eq!(caps["pipeline_cache"]["supported"], telemetry["supported"]);
+        assert_eq!(caps["pipeline_cache"]["active"], telemetry["active"]);
+        assert_eq!(
+            caps["pipeline_cache"]["os_managed"],
+            telemetry["os_managed"]
+        );
+        assert_eq!(
+            caps["pipeline_cache"]["loaded_bytes"],
+            telemetry["loaded_bytes"]
+        );
+
+        if is_os_managed_backend(info.backend) {
+            assert_eq!(telemetry["os_managed"], true);
+            assert_eq!(telemetry["active"], false);
+            assert_eq!(telemetry["loaded_bytes"], 0);
+            assert_eq!(telemetry["loaded_from_disk"], false);
+            assert!(controller.store().is_none());
+            assert_eq!(
+                controller
+                    .persist_from_renderer(&renderer)
+                    .expect("os-managed persist is a safe no-op"),
+                None
+            );
+            assert!(
+                !root.exists(),
+                "OS-managed backend (Metal) must not create disk cache files"
+            );
+        } else {
+            assert_eq!(telemetry["os_managed"], false);
+            let store = controller
+                .store()
+                .expect("non-OS-managed backend opens disk PipelineCacheStore");
+            assert_eq!(store.key().cache_key_hash(), derived_key.cache_key_hash());
+            assert_eq!(telemetry["cache_key"], derived_key.cache_key_hash());
+            let _ = controller
+                .persist_from_renderer(&renderer)
+                .expect("persist_from_renderer succeeds cleanly");
+        }
     }
 }

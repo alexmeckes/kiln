@@ -158,7 +158,7 @@ impl Pipelines {
                 depth_stencil: None,
                 multisample: Default::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: sprite_layout.cache,
             })
         };
         let mesh = |phase| {
@@ -168,6 +168,7 @@ impl Pipelines {
                 mesh_layout,
                 wgpu::TextureFormat::Rgba16Float,
                 GeometryPass::Oit(phase),
+                sprite_layout.cache,
             )
         };
         let particles = |phase| {
@@ -178,6 +179,7 @@ impl Pipelines {
                     texture: sprite_layout.texture,
                     material: sprite_layout.material,
                     soft: sprite_layout.soft,
+                    cache: sprite_layout.cache,
                 },
                 sprites_gpu::Configuration {
                     depth_test: true,
@@ -196,6 +198,7 @@ impl Pipelines {
                     texture: trail_layout.texture,
                     material: trail_layout.material,
                     soft: trail_layout.soft,
+                    cache: trail_layout.cache,
                 },
                 trails_gpu::Configuration {
                     depth_test: true,
