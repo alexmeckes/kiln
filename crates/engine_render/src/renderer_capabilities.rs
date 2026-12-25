@@ -358,6 +358,8 @@ impl SceneRenderer {
             "skipped_unchanged_frames": material_table_stats.skipped_unchanged_frames,
             "gpu_bytes": material_table_stats.gpu_bytes,
         });
+        value["bindless_textures"] =
+            serde_json::to_value(self.bindless_textures.stats()).expect("bindless texture stats");
         value["cpu_staging"] = self.cpu_staging.receipt();
         value["cpu_particle_scratch"] = self.particle_scratch.receipt();
         value["render_work"]["material_binding_creations"] = self.material_binding_creations.into();

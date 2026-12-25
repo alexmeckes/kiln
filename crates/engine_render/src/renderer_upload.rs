@@ -413,7 +413,23 @@ impl PendingUpload {
                     last_used_frame: std::cell::Cell::new(renderer.texture_lru_clock),
                 };
                 let existing_tex_id = renderer.textures.get_id(&self.id);
-                renderer.textures.insert(self.id, asset);
+                let bindless_view = asset.maps.srgb.clone();
+                let tex_handle = renderer.textures.insert(self.id, asset);
+                if existing_tex_id.is_some() {
+                    if renderer
+                        .bindless_textures
+                        .update(tex_handle.0, bindless_view.clone())
+                        .is_none()
+                    {
+                        renderer
+                            .bindless_textures
+                            .register(tex_handle.0, bindless_view);
+                    }
+                } else {
+                    renderer
+                        .bindless_textures
+                        .register(tex_handle.0, bindless_view);
+                }
                 renderer.textures_generation = renderer.textures_generation.wrapping_add(1);
                 renderer.material_alpha_test_generation =
                     renderer.material_alpha_test_generation.wrapping_add(1);
