@@ -1581,6 +1581,61 @@ impl SceneRenderer {
                 has_msaa: target.depth_msaa.is_some(),
             },
         );
+        if self.tiled_lighting_enabled() {
+            let pass_samples = if target.color_msaa.is_some() { 4 } else { 1 };
+            self.ensure_tiled_mesh_pipelines(
+                self.active_accumulation,
+                pass_samples,
+                weighted,
+                batches,
+            );
+            if prior_view_in_encoder {
+                self.flush_open_encoder(open_encoder);
+                prior_view_in_encoder = false;
+            }
+            let view_mat = view_camera.view_matrix();
+            let base_proj = view_camera.projection_matrix(view_aspect);
+            let [vx, vy, vw, vh] = self.world_viewport(target.size);
+            let effective_proj = if vx == 0.
+                && vy == 0.
+                && vw == target.size[0] as f32
+                && vh == target.size[1] as f32
+            {
+                base_proj
+            } else {
+                let tx = (2.0 * vx + vw) / target.size[0] as f32 - 1.0;
+                let ty = 1.0 - (2.0 * vy + vh) / target.size[1] as f32;
+                Mat4::from_translation(Vec3::new(tx, ty, 0.0))
+                    * Mat4::from_scale(Vec3::new(
+                        vw / target.size[0] as f32,
+                        vh / target.size[1] as f32,
+                        1.0,
+                    ))
+                    * base_proj
+            };
+            let inv_proj = effective_proj.inverse();
+            let encoder = open_encoder.get_or_insert_with(|| {
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Scene frame"),
+                    })
+            });
+            if let Some(mut culler) = self.tiled_culler.take() {
+                culler.dispatch(
+                    &self.device,
+                    &self.queue,
+                    encoder,
+                    crate::tiled_lighting::LightCullDispatch {
+                        view: view_mat,
+                        inv_projection: inv_proj,
+                        viewport: target.size,
+                        lights: &shadow_plan.tiled_lights,
+                    },
+                );
+                self.tiled_culler = Some(culler);
+            }
+            self.ensure_tiled_shadow_group();
+        }
         if presence.gpu_particles && prior_view_in_encoder {
             self.flush_open_encoder(open_encoder);
             prior_view_in_encoder = false;

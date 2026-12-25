@@ -82,8 +82,11 @@ impl Camera {
                 self.yaw.cos() * self.pitch.cos(),
             ) * self.distance
     }
-    pub fn matrix(&self, aspect: f32) -> Mat4 {
-        let projection = if self.perspective {
+    pub fn view_matrix(&self) -> Mat4 {
+        Mat4::look_at_rh(self.eye(), self.target, Vec3::Y)
+    }
+    pub fn projection_matrix(&self, aspect: f32) -> Mat4 {
+        if self.perspective {
             Mat4::perspective_rh(self.fov_y, aspect, self.near, self.far)
         } else {
             let half = self.ortho_height * 0.5;
@@ -95,8 +98,10 @@ impl Camera {
                 self.near,
                 self.far,
             )
-        };
-        projection * Mat4::look_at_rh(self.eye(), self.target, Vec3::Y)
+        }
+    }
+    pub fn matrix(&self, aspect: f32) -> Mat4 {
+        self.projection_matrix(aspect) * self.view_matrix()
     }
     pub fn ray(&self, aspect: f32, x: f32, y: f32) -> (Vec3, Vec3) {
         let inverse = self.matrix(aspect).inverse();

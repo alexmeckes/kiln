@@ -40,12 +40,34 @@ pub(super) struct Program {
     pub bytes: usize,
     pub metadata: String,
 }
+pub(super) struct TiledSurfaceEnsureParams<'a> {
+    pub camera_layout: &'a wgpu::BindGroupLayout,
+    pub tiled_shadow_layout: &'a wgpu::BindGroupLayout,
+    pub material_layout: &'a wgpu::BindGroupLayout,
+    pub skin_layout: &'a wgpu::BindGroupLayout,
+    pub accumulation: super::post::Accumulation,
+    pub sample_count: u32,
+    pub weighted: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct TiledSurfaceColorPipelines {
+    pub opaque: wgpu::RenderPipeline,
+    pub opaque_culled: wgpu::RenderPipeline,
+    pub blend: wgpu::RenderPipeline,
+}
 #[derive(Clone)]
 pub(super) struct SurfacePipelines {
     pub ldr: ColorPipelines,
     pub hdr: Option<ColorPipelines>,
     pub msaa_ldr: Option<Box<ColorPipelines>>,
     pub msaa_hdr: Option<Box<ColorPipelines>>,
+    pub tiled_ldr: Option<Box<TiledSurfaceColorPipelines>>,
+    pub tiled_hdr: Option<Box<TiledSurfaceColorPipelines>>,
+    pub tiled_srgb: Option<Box<TiledSurfaceColorPipelines>>,
+    pub tiled_msaa_ldr: Option<Box<TiledSurfaceColorPipelines>>,
+    pub tiled_msaa_hdr: Option<Box<TiledSurfaceColorPipelines>>,
+    pub tiled_oit: Option<super::oit::Pair>,
     pub oit: Option<super::oit::Pair>,
     pub effects_oit: Option<super::effect_programs::Weighted>,
     pub shadow: wgpu::RenderPipeline,
@@ -77,6 +99,156 @@ impl Program {
         } else {
             &surface.ldr
         }
+    }
+    pub fn surface_color_tiled(
+        &self,
+        accumulation: super::post::Accumulation,
+        sample_count: u32,
+    ) -> &TiledSurfaceColorPipelines {
+        let surface = self.surface();
+        if sample_count == 4 {
+            match accumulation {
+                super::post::Accumulation::Rgba16Float => surface
+                    .tiled_msaa_hdr
+                    .as_deref()
+                    .or(surface.tiled_msaa_ldr.as_deref())
+                    .expect("tiled MSAA surface pipelines prepared before drawing"),
+                _ => surface
+                    .tiled_msaa_ldr
+                    .as_deref()
+                    .expect("tiled MSAA surface pipelines prepared before drawing"),
+            }
+        } else {
+            match accumulation {
+                super::post::Accumulation::Rgba16Float => surface
+                    .tiled_hdr
+                    .as_deref()
+                    .or(surface.tiled_ldr.as_deref())
+                    .expect("tiled surface pipelines prepared before drawing"),
+                super::post::Accumulation::Rgba8UnormSrgb => surface
+                    .tiled_srgb
+                    .as_deref()
+                    .expect("tiled sRGB surface pipelines prepared before drawing"),
+                super::post::Accumulation::Rgba8Unorm => surface
+                    .tiled_ldr
+                    .as_deref()
+                    .expect("tiled LDR surface pipelines prepared before drawing"),
+            }
+        }
+    }
+    pub fn ensure_tiled(
+        &mut self,
+        device: &wgpu::Device,
+        shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+        params: &TiledSurfaceEnsureParams<'_>,
+    ) -> u32 {
+        let &TiledSurfaceEnsureParams {
+            camera_layout,
+            tiled_shadow_layout,
+            material_layout,
+            skin_layout,
+            accumulation,
+            sample_count,
+            weighted,
+        } = params;
+        let Some(surface) = &mut self.surface else {
+            return 0;
+        };
+        let mut compiled = 0u32;
+        let need_color = if sample_count == 4 {
+            match accumulation {
+                super::post::Accumulation::Rgba16Float => surface.tiled_msaa_hdr.is_none(),
+                _ => surface.tiled_msaa_ldr.is_none(),
+            }
+        } else {
+            match accumulation {
+                super::post::Accumulation::Rgba16Float => surface.tiled_hdr.is_none(),
+                super::post::Accumulation::Rgba8UnormSrgb => surface.tiled_srgb.is_none(),
+                super::post::Accumulation::Rgba8Unorm => surface.tiled_ldr.is_none(),
+            }
+        };
+        let need_oit = weighted && surface.tiled_oit.is_none();
+        if !need_color && !need_oit {
+            return 0;
+        }
+        let mesh_wgsl = program_shader::mesh_tiled(&self.compiled.wgsl);
+        let shader = shader_cache.get_or_compile(
+            device,
+            Some("Tiled Forward+ authored mesh material"),
+            &mesh_wgsl,
+        );
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Tiled Forward+ authored mesh material layout"),
+            bind_group_layouts: &[
+                Some(camera_layout),
+                Some(tiled_shadow_layout),
+                Some(material_layout),
+                Some(skin_layout),
+            ],
+            immediate_size: 0,
+        });
+        if need_color {
+            let format = accumulation.format();
+            let built = Box::new(TiledSurfaceColorPipelines {
+                opaque: super::pipelines::geometry_pipeline_mode_samples(
+                    device,
+                    &shader,
+                    &layout,
+                    format,
+                    super::GeometryPass::Opaque,
+                    sample_count,
+                ),
+                opaque_culled: super::pipelines::geometry_pipeline_mode_samples(
+                    device,
+                    &shader,
+                    &layout,
+                    format,
+                    super::GeometryPass::OpaqueCulled,
+                    sample_count,
+                ),
+                blend: super::pipelines::geometry_pipeline_mode_samples(
+                    device,
+                    &shader,
+                    &layout,
+                    format,
+                    super::GeometryPass::Blend,
+                    sample_count,
+                ),
+            });
+            if sample_count == 4 {
+                match accumulation {
+                    super::post::Accumulation::Rgba16Float => surface.tiled_msaa_hdr = Some(built),
+                    _ => surface.tiled_msaa_ldr = Some(built),
+                }
+            } else {
+                match accumulation {
+                    super::post::Accumulation::Rgba16Float => surface.tiled_hdr = Some(built),
+                    super::post::Accumulation::Rgba8UnormSrgb => surface.tiled_srgb = Some(built),
+                    super::post::Accumulation::Rgba8Unorm => surface.tiled_ldr = Some(built),
+                }
+            }
+            compiled += 3;
+        }
+        if need_oit {
+            surface.tiled_oit = Some(super::oit::Pair {
+                accumulation: super::geometry_pipeline_mode(
+                    device,
+                    &shader,
+                    &layout,
+                    wgpu::TextureFormat::Rgba16Float,
+                    super::GeometryPass::Oit(super::oit::Phase::Accumulation),
+                ),
+                revealage: super::geometry_pipeline_mode(
+                    device,
+                    &shader,
+                    &layout,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    super::GeometryPass::Oit(super::oit::Phase::Revealage),
+                ),
+            });
+            compiled += 2;
+        }
+        compiled
     }
     pub fn sprite_pipeline_for(
         &self,
@@ -597,6 +769,12 @@ pub(super) fn prepare(
         hdr: hdr_color,
         msaa_ldr: None,
         msaa_hdr: None,
+        tiled_ldr: None,
+        tiled_hdr: None,
+        tiled_srgb: None,
+        tiled_msaa_ldr: None,
+        tiled_msaa_hdr: None,
+        tiled_oit: None,
         shadow: geometry_pipeline(
             device,
             &shader,

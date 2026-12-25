@@ -580,6 +580,12 @@ impl TransparentDraw<'_> {
     }
 }
 
+pub(super) struct TiledMeshPipelines {
+    pub(super) opaque: wgpu::RenderPipeline,
+    pub(super) opaque_culled: wgpu::RenderPipeline,
+    pub(super) blend: wgpu::RenderPipeline,
+}
+
 pub(super) struct ScenePipelines {
     pub(super) soft_depth: wgpu::RenderPipeline,
     pub(super) outline_depth: wgpu::RenderPipeline,
@@ -864,7 +870,9 @@ impl GroupSpan {
 pub(super) struct FrameLightsCache {
     pub(super) entities_ptr: usize,
     pub(super) entities_len: usize,
+    pub(super) tiled_mode: bool,
     pub(super) lights: [lighting::LightUniform; lighting::MAX_LIGHTS],
+    pub(super) tiled_lights: Vec<lighting::LightUniform>,
     pub(super) light_count: usize,
     pub(super) local_plan: local_shadows::Plan,
 }

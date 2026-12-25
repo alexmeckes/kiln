@@ -449,6 +449,11 @@ impl SceneRenderer {
             &limits,
         );
         let hi_z_supported = hi_z::HiZPyramid::detect_supported(&gpu_cull_caps, &limits);
+        let tiled_lighting_caps = crate::tiled_lighting::TiledLightingCapabilities::detect(
+            info.backend,
+            &downlevel,
+            &limits,
+        );
         let mut required_features = if gpu_cull_caps.supported {
             wgpu::Features::INDIRECT_FIRST_INSTANCE
         } else {
@@ -1134,6 +1139,18 @@ impl SceneRenderer {
             gpu_cull,
             hi_z: hi_z::HiZPyramid::new(hi_z_supported),
             z_prepass: z_prepass::ZPrepassState::default(),
+            tiled_lighting_caps,
+            tiled_culler: None,
+            tiled_shadow_layout: None,
+            tiled_shadow_group: None,
+            tiled_shadow_group_sync: (0, 0),
+            tiled_shadow_group_generation: 0,
+            tiled_mesh_ldr: None,
+            tiled_mesh_hdr: None,
+            tiled_mesh_srgb: None,
+            tiled_mesh_msaa_ldr: None,
+            tiled_mesh_msaa_hdr: None,
+            tiled_oit_mesh: None,
             opaque_bundles: render_bundle::OpaqueBundleCache::default(),
             surface_generation: 0,
             shadow_group_generation: 0,
