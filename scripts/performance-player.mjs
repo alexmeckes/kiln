@@ -111,11 +111,24 @@ try {
         { timeout: 120000 },
       );
       const before = await cdp.send('Performance.getMetrics');
-      await page.waitForFunction(
-        (count) => window.enginePlayer.progress().frames >= count,
-        warmup + frames,
-        { timeout: 180000 },
-      );
+      // Only a hang guard: shared CI CPUs can need over three minutes for software frames.
+      await page
+        .waitForFunction(
+          (count) => window.enginePlayer.progress().frames >= count,
+          warmup + frames,
+          { timeout: 360000 },
+        )
+        .catch(async (error) => {
+          const progress = await withTimeout(
+            page.evaluate(() => window.enginePlayer.progress()),
+            10000,
+            'Player progress',
+          ).catch(String);
+          throw new Error(
+            `Player drew too few of ${warmup + frames} frames: ${JSON.stringify(progress)}`,
+            { cause: error },
+          );
+        });
       const report = await page.evaluate(() => window.enginePlayer.report());
       const state = await page.evaluate(() => window.enginePlayer.snapshot());
       const canvas = await page.locator('#canvas').evaluate((element) => ({

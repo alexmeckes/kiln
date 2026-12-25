@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -14,6 +14,11 @@ import {
   withTimeout,
 } from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
+import {
+  assessStreamFailures,
+  installStreamObserver,
+  observeNetwork,
+} from './browser-stream-evidence.mjs';
 import { readSnapshot, snapshotWriter } from '../dev/verification-snapshots.mjs';
 import { hydrateRigClipsJson } from '../dev/rig-clips.mjs';
 
@@ -199,12 +204,23 @@ window.ready = (async () => {
 })();
 window.ready.catch(()=>{});
 </script>`;
+const assetDir = resolve(project, 'assets');
+const expectedPaths = {};
+for (const name of await readdir(assetDir)) {
+  const match = name.match(/^([0-9a-f]{64})(?:\.\w+)?$/);
+  if (!match) continue;
+  const bytes = await readFile(resolve(assetDir, name));
+  assert.equal(hash(bytes), match[1], `Signal Run asset ${name} hash mismatch`);
+  const pin = { bytes: bytes.byteLength, sha256: match[1] };
+  expectedPaths[`/assets/${match[1]}`] = pin;
+  expectedPaths[`/assets/${name}`] = pin;
+}
 const server = await staticServer(build.web, {
   routes: new Map([
     ['/__controller.html', { body: document, type: 'text/html' }],
     ['/__scene.json', { body: hydratedSceneBytes, type: 'application/json' }],
   ]),
-  assets: resolve(project, 'assets'),
+  assets: assetDir,
   compression: false,
   verifyAssetHashes: true,
 });
@@ -528,6 +544,8 @@ try {
       if (response.status() >= 400)
         run.http_failures.push({ url: response.url(), status: response.status() });
     });
+    const streams = await installStreamObserver(page, expectedPaths);
+    const network = await observeNetwork(page);
     try {
       await page.goto(`${server.url}/__controller.html?backend=${selected}`, {
         waitUntil: 'networkidle',
@@ -560,7 +578,15 @@ try {
         'Input, one Wasm step, UI and draw submission per sampled frame. Excludes RAF waits, GPU completion, screenshots and save probes. Memory is final Wasm capacity.';
       assert.deepEqual(await page.evaluate(() => window.hostErrors), []);
       assert.deepEqual(run.errors, []);
-      assert.deepEqual(run.request_failures, []);
+      // Chromium can report ERR_ABORTED for a fetch whose whole body the page received.
+      run.transport = assessStreamFailures({
+        events: network,
+        records: await streams.capture(),
+        expectedPaths,
+        failures: run.request_failures,
+        origin: new URL(server.url).origin,
+      });
+      assert.deepEqual(run.transport.unexplained, []);
       assert.deepEqual(run.http_failures, []);
       run.checks.push('no_host_browser_network_or_http_errors');
       run.passed = true;
