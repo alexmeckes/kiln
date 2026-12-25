@@ -372,6 +372,9 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             s.writeback_indices = writeback_indices;
         }
     });
+    if finalize_res.is_ok() {
+        crate::reconcile::stamp_reconciled(world);
+    }
     finalize_res
 }
 

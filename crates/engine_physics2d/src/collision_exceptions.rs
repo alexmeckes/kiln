@@ -29,12 +29,17 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
     let next = collision_exceptions::retain_collision_exceptions::<2>(w, |w, id| {
         w.get::<crate::RigidBody2d>(id).is_some()
     })?;
+    if next.is_empty()
+        && w.resource::<PhysicsState>()
+            .ok_or("Missing physics state")?
+            .collision_exceptions
+            .is_empty()
+    {
+        return Ok(());
+    }
     let state = w
         .resource_mut::<PhysicsState>()
         .ok_or("Missing physics state")?;
-    if next.is_empty() && state.collision_exceptions.is_empty() {
-        return Ok(());
-    }
     // Filtering changes are not transform changes. Explicitly dirty affected
     // colliders so even resting/previously filtered pairs get reconsidered.
     // Rapier's hook setter alone does not mark narrow-phase groups dirty.

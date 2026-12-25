@@ -79,6 +79,28 @@ pub(crate) fn unit_rotation(rotation: [f32; 4]) -> bool {
         && (rotation.iter().map(|v| v * v).sum::<f32>() - 1.).abs() <= 1e-5
 }
 
+#[cfg(test)]
+thread_local! {
+    static CONVEX_HULL_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_convex_hull_calls() {
+    CONVEX_HULL_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn convex_hull_calls() -> usize {
+    CONVEX_HULL_CALLS.with(std::cell::Cell::get)
+}
+
+#[inline]
+fn build_convex_hull(points: &[Vector]) -> Option<SharedShape> {
+    #[cfg(test)]
+    CONVEX_HULL_CALLS.with(|c| c.set(c.get() + 1));
+    SharedShape::convex_hull(points)
+}
+
 pub(crate) fn validate_vertices(vertices: &[[f32; 3]]) -> Result<(), String> {
     if !(4..=MAX_CONVEX_VERTICES).contains(&vertices.len())
         || !vertices
@@ -124,7 +146,7 @@ pub(crate) fn validate_vertices(vertices: &[[f32; 3]]) -> Result<(), String> {
         );
     }
     let points: Vec<_> = vertices.iter().copied().map(Vector::from_array).collect();
-    SharedShape::convex_hull(&points).ok_or("Convex hull construction failed")?;
+    build_convex_hull(&points).ok_or("Convex hull construction failed")?;
     Ok(())
 }
 
@@ -150,7 +172,7 @@ pub(crate) fn convex_shape(shape: &ConvexShape3d, scale: [f32; 3]) -> Result<Sha
             validate_vertices(vertices)?;
             let points: Vec<_> = vertices.iter()
                 .map(|v| Vector::from_array(*v) * Vector::from_array(scale)).collect();
-            SharedShape::convex_hull(&points).ok_or("Scaled convex hull construction failed")?
+            build_convex_hull(&points).ok_or("Scaled convex hull construction failed")?
         }
         _ => return Err("Convex dimensions must be finite in 0.001..1000; capsules require height >= 2*radius and curved parts require uniform scale".into()),
     };

@@ -637,3 +637,311 @@ fn watched_physics2d_catches_invalid_rotation_scale_character_and_parent_on_exac
     );
     assert_eq!(Err(err), legacy_validate(engine.world()));
 }
+
+#[test]
+fn dirty_driven_reconcile_2d_and_motor_publish_match_forced_full_reconcile_bit_exact() {
+    use engine_core::InputState;
+    use engine_model::{EntityDef, Scene};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    let uuid = |n: u32| format!("20000000-0000-4000-8000-{n:012}");
+    let floor_id = uuid(1);
+    let dyn_ball_id = uuid(2);
+    let locked_box_id = uuid(3);
+    let char_id = uuid(4);
+    let top_down_id = uuid(5);
+
+    let scene = Scene {
+        schema_version: 1,
+        id: uuid(0),
+        label: "2D dirty reconcile parity".into(),
+        entities: BTreeMap::from([
+            (
+                floor_id.clone(),
+                EntityDef {
+                    label: "Floor".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(engine_core::Transform {
+                                translation: [0.0, -0.5, 0.0],
+                                scale: [30.0, 1.0, 1.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY2D.into(),
+                            json!(RigidBody2d {
+                                kind: BodyKind2d::Fixed,
+                                ..Default::default()
+                            }),
+                        ),
+                        (COLLIDER2D.into(), json!(Collider2d::default())),
+                    ]),
+                },
+            ),
+            (
+                dyn_ball_id.clone(),
+                EntityDef {
+                    label: "Ball".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(engine_core::Transform {
+                                translation: [-2.0, 4.0, 0.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (RIGID_BODY2D.into(), json!(RigidBody2d::default())),
+                        (
+                            COLLIDER2D.into(),
+                            json!(Collider2d {
+                                shape: ColliderShape2d::Circle,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            PHYSICS_MATERIAL.into(),
+                            json!(PhysicsMaterial2d {
+                                friction: Some(0.5),
+                                restitution: Some(0.4),
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                locked_box_id.clone(),
+                EntityDef {
+                    label: "LockedBox".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(engine_core::Transform {
+                                translation: [2.0, 3.0, 0.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (RIGID_BODY2D.into(), json!(RigidBody2d::default())),
+                        (COLLIDER2D.into(), json!(Collider2d::default())),
+                        (
+                            BODY_MOTION_SETTINGS.into(),
+                            json!(BodyMotionSettings2d {
+                                lock_translation: [true, false, false],
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                char_id.clone(),
+                EntityDef {
+                    label: "Character".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(engine_core::Transform {
+                                translation: [6.0, 1.5, 0.0],
+                                scale: [0.8, 1.8, 1.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY2D.into(),
+                            json!(RigidBody2d {
+                                kind: BodyKind2d::Kinematic,
+                                lock_rotation: true,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            COLLIDER2D.into(),
+                            json!(Collider2d {
+                                shape: ColliderShape2d::Capsule,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            CHARACTER_CONTROLLER2D.into(),
+                            json!(CharacterController2d::default()),
+                        ),
+                        (
+                            CHARACTER_MOTOR2D.into(),
+                            json!(CharacterMotor2d {
+                                desired_velocity: 1.5,
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                top_down_id.clone(),
+                EntityDef {
+                    label: "TopDown".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(engine_core::Transform {
+                                translation: [-6.0, 2.0, 0.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY2D.into(),
+                            json!(RigidBody2d {
+                                kind: BodyKind2d::Kinematic,
+                                lock_rotation: true,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            COLLIDER2D.into(),
+                            json!(Collider2d {
+                                shape: ColliderShape2d::Circle,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            TOP_DOWN_CONTROLLER2D.into(),
+                            json!(TopDownController2d::default()),
+                        ),
+                        (
+                            TOP_DOWN_MOTOR2D.into(),
+                            json!(TopDownMotor2d {
+                                desired_velocity: [1.0, 0.5],
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+        ]),
+    };
+
+    let make = || {
+        let mut b = EngineBuilder::new();
+        b.add_plugin(Physics2dPlugin).unwrap();
+        b.build(scene.clone(), 99).unwrap()
+    };
+
+    simulation::set_force_full_reconcile(false);
+    let mut fast = make();
+    simulation::set_force_full_reconcile(true);
+    let mut full = make();
+
+    // Phase 1: Active motion (gravity + character motor + top-down motor) with zero external edits.
+    simulation::reset_reconcile_counters();
+    for _ in 0..40 {
+        simulation::set_force_full_reconcile(false);
+        fast.step(InputState::default()).unwrap();
+        simulation::set_force_full_reconcile(true);
+        full.step(InputState::default()).unwrap();
+    }
+    let (full_count, fast_skip_count) = simulation::reconcile_counters();
+    assert_eq!(full_count, 40);
+    assert_eq!(fast_skip_count, 40);
+    assert_eq!(
+        fast.snapshot().unwrap().state_hash,
+        full.snapshot().unwrap().state_hash
+    );
+    assert_eq!(fast.checkpoint().unwrap(), full.checkpoint().unwrap());
+
+    // Phase 2: External edits (velocity + material + motor intent + collision exception).
+    let apply_edit = |eng: &mut engine_core::Engine| {
+        let ball_lt = eng.world().entity_lifetime(&dyn_ball_id).unwrap();
+        let box_lt = eng.world().entity_lifetime(&locked_box_id).unwrap();
+        let next = eng
+            .edited_candidate(|w| {
+                w.get_mut::<RigidBody2d>(&dyn_ball_id).unwrap().velocity = [1.2, 3.0];
+                w.insert(
+                    &dyn_ball_id,
+                    PhysicsMaterial2d {
+                        friction: Some(0.15),
+                        restitution: Some(0.85),
+                        ..Default::default()
+                    },
+                )?;
+                w.get_mut::<CharacterMotor2d>(&char_id)
+                    .unwrap()
+                    .desired_velocity = -2.0;
+                w.get_mut::<TopDownMotor2d>(&top_down_id)
+                    .unwrap()
+                    .desired_velocity = [-0.5, 1.0];
+                crate::collision_exceptions::add_collision_exception(w, &ball_lt, &box_lt)?;
+                Ok(())
+            })
+            .unwrap();
+        *eng = next;
+    };
+    simulation::set_force_full_reconcile(false);
+    apply_edit(&mut fast);
+    simulation::set_force_full_reconcile(true);
+    apply_edit(&mut full);
+    assert_eq!(fast.checkpoint().unwrap(), full.checkpoint().unwrap());
+
+    // Phase 3: Step + fast_snapshot/fast_restore + full checkpoint restore + remove material/motor.
+    for _ in 0..25 {
+        simulation::set_force_full_reconcile(false);
+        fast.step(InputState::default()).unwrap();
+        simulation::set_force_full_reconcile(true);
+        full.step(InputState::default()).unwrap();
+    }
+    let fast_snap = fast.fast_snapshot().unwrap();
+    let full_snap = full.fast_snapshot().unwrap();
+    for _ in 0..10 {
+        simulation::set_force_full_reconcile(false);
+        fast.step(InputState::default()).unwrap();
+        simulation::set_force_full_reconcile(true);
+        full.step(InputState::default()).unwrap();
+    }
+    simulation::set_force_full_reconcile(false);
+    fast.fast_restore(&fast_snap).unwrap();
+    simulation::set_force_full_reconcile(true);
+    full.fast_restore(&full_snap).unwrap();
+
+    let cp = fast.checkpoint().unwrap();
+    let cp_roundtrip: engine_core::Checkpoint =
+        serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap();
+    simulation::set_force_full_reconcile(false);
+    fast.restore(cp_roundtrip.clone()).unwrap();
+    simulation::set_force_full_reconcile(true);
+    full.restore(cp_roundtrip).unwrap();
+
+    // Remove material and despawn character entity to verify removal bookkeeping.
+    let remove_edits = |eng: &mut engine_core::Engine| {
+        let next = eng
+            .edited_candidate(|w| {
+                w.remove_component::<PhysicsMaterial2d>(&dyn_ball_id)?;
+                w.despawn(&char_id)?;
+                Ok(())
+            })
+            .unwrap();
+        *eng = next;
+    };
+    simulation::set_force_full_reconcile(false);
+    remove_edits(&mut fast);
+    simulation::set_force_full_reconcile(true);
+    remove_edits(&mut full);
+
+    for _ in 0..45 {
+        simulation::set_force_full_reconcile(false);
+        fast.step(InputState::default()).unwrap();
+        simulation::set_force_full_reconcile(true);
+        full.step(InputState::default()).unwrap();
+    }
+    simulation::set_force_full_reconcile(false);
+    assert_eq!(
+        fast.snapshot().unwrap().state_hash,
+        full.snapshot().unwrap().state_hash
+    );
+    assert_eq!(fast.checkpoint().unwrap(), full.checkpoint().unwrap());
+}

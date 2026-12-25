@@ -5,7 +5,6 @@ use engine_core::{
     physics_material::{MaterialCombineRule, PhysicsMaterialSample},
 };
 use rapier2d::prelude::*;
-use std::collections::BTreeMap;
 
 pub type PhysicsMaterial2d = engine_core::physics_material::PhysicsMaterial<2>;
 pub const PHYSICS_MATERIAL: &str = "engine.physics_material2d@1";
@@ -96,59 +95,159 @@ pub(crate) fn reconcile(
     world: &mut EngineWorld,
     legacy_material_dirty: bool,
 ) -> Result<(), String> {
-    if !legacy_material_dirty
-        && !world.has_component_type::<PhysicsMaterial2d>()
-        && world
-            .resource::<crate::state::PhysicsState>()
-            .unwrap()
-            .clean_no_physics_material
-    {
-        return Ok(());
+    let has_material = world.has_component_type::<PhysicsMaterial2d>();
+    if !legacy_material_dirty && !has_material {
+        let state = world.resource::<crate::state::PhysicsState>().unwrap();
+        if state.clean_no_physics_material && state.material_links_valid {
+            return Ok(());
+        }
     }
-    let desired: BTreeMap<engine_core::EntityHandle, PhysicsMaterial2d> = world
-        .iter_handles::<PhysicsMaterial2d>()
-        .map(|(handle, material)| (handle, material.clone()))
-        .collect();
+    if !legacy_material_dirty {
+        let state = world.resource::<crate::state::PhysicsState>().unwrap();
+        if state.material_links_valid {
+            let mut seen = 0usize;
+            let mut seen_existing = 0usize;
+            let mut any_diff = false;
+            if has_material {
+                for (handle, material) in world.iter_handles::<PhysicsMaterial2d>() {
+                    seen += 1;
+                    let Some(idx) = state.links.index_by_handle_trusted(handle).or_else(|| {
+                        let id = world.entity_id(handle)?;
+                        state.links.index_by_handle_checked(handle, id)
+                    }) else {
+                        any_diff = true;
+                        break;
+                    };
+                    let link = &state.links.entries()[idx].value;
+                    if link.physics_material.is_some() {
+                        seen_existing += 1;
+                    }
+                    if link.physics_material.as_ref() != Some(material)
+                        || !matches(
+                            &state.world.colliders[link.collider],
+                            resolved(
+                                link.collider_config.friction,
+                                link.collider_config.restitution,
+                                Some(material),
+                            ),
+                        )
+                    {
+                        any_diff = true;
+                        break;
+                    }
+                }
+            }
+            if !any_diff
+                && seen == state.physics_material_link_count
+                && seen_existing == state.physics_material_link_count
+            {
+                return Ok(());
+            }
+        }
+    }
+    let (mut desired, need_full_scan) = {
+        let state = world.resource::<crate::state::PhysicsState>().unwrap();
+        let mut desired: Vec<(usize, PhysicsMaterial2d)> = Vec::new();
+        let mut seen_existing = 0usize;
+        if has_material {
+            for (handle, material) in world.iter_handles::<PhysicsMaterial2d>() {
+                let id = world.entity_id(handle).unwrap();
+                let idx = state
+                    .links
+                    .index_by_handle_trusted(handle)
+                    .or_else(|| state.links.index_by_handle_checked(handle, id))
+                    .expect("2D physics link for PhysicsMaterial2d");
+                if state.links.entries()[idx].value.physics_material.is_some() {
+                    seen_existing += 1;
+                }
+                desired.push((idx, material.clone()));
+            }
+        }
+        let need_full_scan = legacy_material_dirty
+            || !state.material_links_valid
+            || seen_existing != state.physics_material_link_count;
+        (desired, need_full_scan)
+    };
+    if desired.windows(2).any(|w| w[0].0 >= w[1].0) {
+        desired.sort_unstable_by_key(|(idx, _)| *idx);
+    }
+    let desired_count = desired.len();
     let state = world.resource_mut::<crate::state::PhysicsState>().unwrap();
     let mut mutated = false;
-    for entry in state.links.entries_mut() {
-        let link = &mut entry.value;
-        let material = entry.handle.and_then(|h| desired.get(&h));
-        let values = resolved(
-            link.collider_config.friction,
-            link.collider_config.restitution,
-            material,
-        );
-        // Avoid even mutable backend access on no-op or fully masked legacy edits.
-        if !matches(&state.world.colliders[link.collider], values) {
-            mutated = true;
-            let collider = &mut state.world.colliders[link.collider];
-            collider.set_friction(values.0);
-            collider.set_restitution(values.1);
-            collider.set_friction_combine_rule(values.2);
-            collider.set_restitution_combine_rule(values.3);
-            // Material setters do not dirty narrow phase. Mark groups dirty without
-            // changing final filtering: refresh cached/recycled contacts and wake
-            // resting contact partners on the next physics step, even for fixed floors.
-            let groups = collider.collision_groups();
-            collider.set_collision_groups(InteractionGroups::new(
-                !groups.memberships,
-                groups.filter,
-                InteractionTestMode::And,
-            ));
-            collider.set_collision_groups(groups);
-            state.world.bodies[link.body].wake_up(true);
+    if need_full_scan {
+        for (idx, entry) in state.links.entries_mut().iter_mut().enumerate() {
+            let link = &mut entry.value;
+            let material = desired
+                .binary_search_by_key(&idx, |(i, _)| *i)
+                .ok()
+                .map(|pos| &desired[pos].1);
+            let values = resolved(
+                link.collider_config.friction,
+                link.collider_config.restitution,
+                material,
+            );
+            // Avoid even mutable backend access on no-op or fully masked legacy edits.
+            if !matches(&state.world.colliders[link.collider], values) {
+                mutated = true;
+                let collider = &mut state.world.colliders[link.collider];
+                collider.set_friction(values.0);
+                collider.set_restitution(values.1);
+                collider.set_friction_combine_rule(values.2);
+                collider.set_restitution_combine_rule(values.3);
+                // Material setters do not dirty narrow phase. Mark groups dirty without
+                // changing final filtering: refresh cached/recycled contacts and wake
+                // resting contact partners on the next physics step, even for fixed floors.
+                let groups = collider.collision_groups();
+                collider.set_collision_groups(InteractionGroups::new(
+                    !groups.memberships,
+                    groups.filter,
+                    InteractionTestMode::And,
+                ));
+                collider.set_collision_groups(groups);
+                state.world.bodies[link.body].wake_up(true);
+            }
+            if link.physics_material.as_ref() != material {
+                mutated = true;
+            }
+            link.physics_material = material.cloned();
         }
-        if link.physics_material.as_ref() != material {
-            mutated = true;
+    } else {
+        for (idx, mat) in desired {
+            let link = &mut state.links.get_index_mut(idx).value;
+            let values = resolved(
+                link.collider_config.friction,
+                link.collider_config.restitution,
+                Some(&mat),
+            );
+            if !matches(&state.world.colliders[link.collider], values) {
+                mutated = true;
+                let collider = &mut state.world.colliders[link.collider];
+                collider.set_friction(values.0);
+                collider.set_restitution(values.1);
+                collider.set_friction_combine_rule(values.2);
+                collider.set_restitution_combine_rule(values.3);
+                let groups = collider.collision_groups();
+                collider.set_collision_groups(InteractionGroups::new(
+                    !groups.memberships,
+                    groups.filter,
+                    InteractionTestMode::And,
+                ));
+                collider.set_collision_groups(groups);
+                state.world.bodies[link.body].wake_up(true);
+            }
+            if link.physics_material.as_ref() != Some(&mat) {
+                mutated = true;
+            }
+            link.physics_material = Some(mat);
         }
-        link.physics_material = material.cloned();
     }
     if mutated {
         state.invalidate_live_validation();
         state.contacts_synced_live = false;
     }
-    state.clean_no_physics_material = desired.is_empty();
+    state.clean_no_physics_material = desired_count == 0;
+    state.physics_material_link_count = desired_count;
+    state.material_links_valid = true;
     Ok(())
 }
 

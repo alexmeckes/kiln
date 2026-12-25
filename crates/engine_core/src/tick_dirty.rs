@@ -208,6 +208,41 @@ impl TickDirty {
     }
 }
 
+/// Transient, non-serialized stamp capturing an [`EngineWorld`]'s current ECS
+/// mutation sequence, swap epoch, and ABA-free topology identity. Used by
+/// subsystem reconcilers to skip O(N) scans in O(1) when zero external
+/// component/entity/topology mutations occurred since the previous pass.
+#[derive(Clone, Default)]
+pub struct WorldMutationStamp {
+    topology_token: Option<Arc<fast_snapshot::TopologyToken>>,
+    world_swap_epoch: u64,
+    mutation_seq: u64,
+}
+
+impl WorldMutationStamp {
+    #[inline]
+    pub fn matches(&self, world: &EngineWorld) -> bool {
+        self.topology_token
+            .as_ref()
+            .is_some_and(|tok| Arc::ptr_eq(tok, &world.topology_token))
+            && self.world_swap_epoch == world.tick_dirty.world_swap_epoch()
+            && self.mutation_seq == world.tick_dirty.mutation_seq()
+    }
+
+    #[inline]
+    pub fn topology_matches(&self, world: &EngineWorld) -> bool {
+        self.topology_token
+            .as_ref()
+            .is_some_and(|tok| Arc::ptr_eq(tok, &world.topology_token))
+            && self.world_swap_epoch == world.tick_dirty.world_swap_epoch()
+    }
+
+    #[inline]
+    pub fn swap_epoch(&self) -> u64 {
+        self.world_swap_epoch
+    }
+}
+
 /// What the latest step's component-local pass checked (O1 measurements). Diagnostics only.
 #[doc(hidden)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -230,6 +265,61 @@ struct DirtyValue<'w> {
 }
 
 impl EngineWorld {
+    /// Capture a transient stamp of the world's current ECS topology, swap epoch,
+    /// and component mutation sequence. Never enters checkpoints or hashes.
+    #[inline]
+    pub fn world_mutation_stamp(&self) -> WorldMutationStamp {
+        WorldMutationStamp {
+            topology_token: Some(Arc::clone(&self.topology_token)),
+            world_swap_epoch: self.tick_dirty.world_swap_epoch(),
+            mutation_seq: self.tick_dirty.mutation_seq(),
+        }
+    }
+
+    /// Transient monotonic version counter for resource `T` (never serialized).
+    /// Advances on every `resource_mut::<T>()` or resource replacement.
+    #[inline]
+    pub fn resource_mutation_version<T: 'static>(&self) -> u64 {
+        let Some(&slot) = self
+            .registry
+            .resource_indices_by_type
+            .get(&TypeId::of::<T>())
+        else {
+            return 0;
+        };
+        self.tick_dirty.resource_version(slot)
+    }
+
+    /// Transient monotonic version counter for resource `name` (never serialized).
+    /// Advances on every `resource_mut` or resource replacement for that slot.
+    #[inline]
+    pub fn resource_mutation_version_by_name(&self, name: &str) -> u64 {
+        let Some(&slot) = self.registry.resource_indices_by_name.get(name) else {
+            return 0;
+        };
+        self.tick_dirty.resource_version(slot)
+    }
+
+    /// Current monotonic ECS change tick (transient; never serialized).
+    #[inline]
+    pub fn ecs_change_tick(&self) -> u32 {
+        self.ecs.read_change_tick().get()
+    }
+
+    /// Last ECS change tick at which component `T` on `handle` was added or mutated
+    /// (transient; never serialized). Returns `None` if the entity or component is absent.
+    #[inline]
+    pub fn component_last_changed_by_handle<T: Component>(
+        &self,
+        handle: EntityHandle,
+    ) -> Option<u32> {
+        let entity = self.entities.ecs_by_handle(handle)?;
+        self.ecs
+            .entity(entity)
+            .get_change_ticks::<T>()
+            .map(|ticks| ticks.changed.get())
+    }
+
     /// Close the step: later writes are newer than this boundary; the sets start empty.
     pub(crate) fn finish_tick_dirty(&mut self) {
         let dirty = &mut self.tick_dirty;

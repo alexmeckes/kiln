@@ -390,7 +390,24 @@ pub(crate) fn register_scene_validator_declarations(
                 || view.get::<CompoundCollider>().is_some()
                 || view.get::<Terrain>().is_some()
             {
-                return false;
+                let Some(transform) = view.get::<Transform>() else {
+                    return false;
+                };
+                let Some(physics) = world.resource::<crate::PhysicsState>() else {
+                    return false;
+                };
+                let Some(link) = physics.links.get_by_handle_checked(handle, view.id()) else {
+                    return false;
+                };
+                return link.validated_shape.0.is_some()
+                    && link.parent_matrix.is_none()
+                    && link.last_transform.scale == transform.scale
+                    && link.config.kind == body.kind
+                    && link.collider_config == *collider
+                    && link.mesh_config.is_some() == view.get::<TriMeshCollider>().is_some()
+                    && link.convex_config.is_some() == view.get::<ConvexCollider>().is_some()
+                    && link.compound_config.is_some() == view.get::<CompoundCollider>().is_some()
+                    && link.terrain_config.is_some() == view.get::<Terrain>().is_some();
             }
             let Some(transform) = view.get::<Transform>() else {
                 return true;

@@ -167,7 +167,7 @@ pub use system_watch::{
     MAX_SYSTEM_WATCH_VALUE_BYTES, SystemWatchChange, SystemWatchConfig, SystemWatchObservation,
     SystemWatchRegistrations, SystemWatchSelector, SystemWatchTrace,
 };
-pub use tick_dirty::ComponentCheck;
+pub use tick_dirty::{ComponentCheck, WorldMutationStamp};
 pub use types::{
     ActionDescriptor, Body, CheckedComponentEncoder, DebugDraw, Decal, DitherFade, EntityState,
     EnvironmentLighting, GameEvent, InputMessage, InputState, Lightmap, Lod, Mesh, MeshLod,
