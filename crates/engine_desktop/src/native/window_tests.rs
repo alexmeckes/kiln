@@ -1058,8 +1058,20 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
         max_dirty_components: 8,
         dirty_ratio_p95: 0.25,
     };
+    let gpu_timings = engine_render::GpuPassTimings {
+        supported: true,
+        total_ms: 4.2,
+        shadows_ms: 1.1,
+        opaque_ms: 2.0,
+        sky_ms: 0.1,
+        transparent_ms: 0.1,
+        post_ms: 0.9,
+        samples: 12,
+    };
     let full_stats = PerfHudStats {
         frame: Some(render_stats),
+        gpu_timings: Some(gpu_timings),
+        drs_scale: Some(0.90),
         tick_timing: Some(tick_summary),
         coop: Some(&coop),
         udp_coop: Some(&udp),
@@ -1070,7 +1082,7 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
     let reference = PreparedPerfHud::prepare([1280, 720], &perf, 64, full_stats).unwrap();
     assert_eq!(hud.active_lines(), reference.active_lines());
     assert_eq!(hud.rect(), reference.rect());
-    assert_eq!(hud.active_lines().len(), 9);
+    assert_eq!(hud.active_lines().len(), 10);
 
     let vec_ptr = hud.slot_buffers().as_ptr();
     let slot_ptrs_and_caps: Vec<(*const u8, usize)> = hud
@@ -1165,8 +1177,20 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
             max_dirty_components: 9 + (frame % 7) as u32,
             dirty_ratio_p95: 0.25,
         };
+        let cur_gpu = engine_render::GpuPassTimings {
+            supported: true,
+            total_ms: 3.5 + (frame % 7) as f32 * 0.4,
+            shadows_ms: 0.8 + (frame % 3) as f32 * 0.2,
+            opaque_ms: 1.7 + (frame % 5) as f32 * 0.2,
+            sky_ms: 0.1,
+            transparent_ms: 0.2,
+            post_ms: 0.7 + (frame % 4) as f32 * 0.1,
+            samples: 16 + frame,
+        };
         let hud_stats = PerfHudStats {
             frame: f_stats,
+            gpu_timings: use_optional.then_some(cur_gpu),
+            drs_scale: use_optional.then_some(0.75 + (frame % 5) as f32 * 0.05),
             tick_timing: use_optional.then_some(cur_tick),
             coop: c_stats,
             udp_coop: u_stats,
@@ -1749,4 +1773,98 @@ fn gpu_timing_hud_line_formats_pass_breakdown_and_drs_scale() {
         format_gpu_timing_hud_line(&bad, Some(1.0)).as_deref(),
         Some("GPU 0.0ms (shd 0.0 · opq 0.0 · post 0.5) · DRS 1.00x")
     );
+}
+
+#[test]
+fn perf_hud_includes_live_gpu_timing_and_drs_line() {
+    let mut perf = PerfOverlay {
+        enabled: true,
+        ..Default::default()
+    };
+    perf.record_frame_ms(16.0);
+    let size = [640, 360];
+
+    let unsupported = engine_render::GpuPassTimings::default();
+    let hud_none = PreparedPerfHud::prepare(
+        size,
+        &perf,
+        12,
+        PerfHudStats {
+            gpu_timings: Some(unsupported),
+            drs_scale: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !hud_none
+            .active_lines()
+            .iter()
+            .any(|line| line.starts_with("GPU ") || line.starts_with("DRS ")),
+        "unsupported GPU timings without DRS must omit GPU/DRS HUD line: {:?}",
+        hud_none.active_lines()
+    );
+
+    let timings = engine_render::GpuPassTimings {
+        supported: true,
+        total_ms: 4.2,
+        shadows_ms: 1.1,
+        opaque_ms: 2.0,
+        sky_ms: 0.1,
+        transparent_ms: 0.1,
+        post_ms: 0.9,
+        samples: 12,
+    };
+    let expected = format_gpu_timing_hud_line(&timings, Some(0.90)).unwrap();
+    let hud_live = PreparedPerfHud::prepare(
+        size,
+        &perf,
+        12,
+        PerfHudStats {
+            gpu_timings: Some(timings),
+            drs_scale: Some(0.90),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        hud_live.active_lines().iter().any(|line| line == &expected),
+        "expected live GPU timing + DRS HUD line '{expected}', got {:?}",
+        hud_live.active_lines()
+    );
+
+    // DRS-only line renders even when GPU timestamp queries are unsupported.
+    let hud_drs_only = PreparedPerfHud::prepare(
+        size,
+        &perf,
+        12,
+        PerfHudStats {
+            gpu_timings: Some(unsupported),
+            drs_scale: Some(0.85),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        hud_drs_only
+            .active_lines()
+            .iter()
+            .any(|line| line == "DRS 0.85x"),
+        "expected DRS-only HUD line when GPU timestamps are unsupported, got {:?}",
+        hud_drs_only.active_lines()
+    );
+
+    // Verify select_drs_frame_time_ms prefers GPU total_ms > 0 when supported, else CPU frame ms.
+    assert_eq!(select_drs_frame_time_ms(&timings, Some(16.6)), Some(4.2));
+    let zero_gpu = engine_render::GpuPassTimings {
+        supported: true,
+        total_ms: 0.0,
+        ..Default::default()
+    };
+    assert_eq!(select_drs_frame_time_ms(&zero_gpu, Some(16.5)), Some(16.5));
+    assert_eq!(
+        select_drs_frame_time_ms(&unsupported, Some(14.25)),
+        Some(14.25)
+    );
+    assert_eq!(select_drs_frame_time_ms(&unsupported, None), None);
 }

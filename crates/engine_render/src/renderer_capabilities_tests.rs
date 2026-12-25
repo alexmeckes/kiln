@@ -9028,3 +9028,195 @@ fn gpu_mipmaps_generate_srgb_and_odd_dimension_pyramids_cleanly() {
         "GPU mipmap generation and rendering must produce 0 GPU faults"
     );
 }
+
+#[test]
+fn z_prepass_and_tiled_forward_plus_compose_cleanly_together() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([256, 192]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            r#"{"projection":"perspective","target":[0,0,0],"yaw":0,"pitch":0.85,"distance":22,"ortho_height":20,"fov_y":0.7853982,"near":0.1,"far":200}"#,
+        )
+        .expect("set camera");
+
+    let pipe: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f2000000-0000-4000-8000-000000000001",
+        "label": "ZPrepassTiledPipeline",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "environment": {
+                "light_direction": [0.0, 1.0, 0.0],
+                "light_color": [0.0, 0.0, 0.0],
+                "ambient": [0.0, 0.0, 0.0],
+                "clear_color": [0.0, 0.0, 0.0],
+                "fog_density": 0.0,
+                "shadows": false
+            }
+        }
+    }))
+    .unwrap();
+
+    let floor: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f2000000-0000-4000-8000-000000000002",
+        "label": "ZPrepassTiledFloor",
+        "kind": "box",
+        "translation": [0.0, -0.5, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [26.0, 1.0, 26.0],
+        "color": [0.9, 0.9, 0.9],
+        "roughness": 0.75,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let pillar: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f2000000-0000-4000-8000-000000000003",
+        "label": "ZPrepassTiledPillar",
+        "kind": "sphere",
+        "translation": [0.0, 0.8, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.8, 1.8, 1.8],
+        "color": [0.85, 0.85, 0.88],
+        "roughness": 0.45,
+        "metallic": 0.1,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let mut scene = vec![pipe, floor, pillar];
+    for row in 0..4usize {
+        for col in 0..6usize {
+            let idx = row * 6 + col;
+            let x = -7.5 + col as f32 * 3.0;
+            let z = -4.5 + row as f32 * 3.0;
+            let color = match idx % 3 {
+                0 => [1.0, 0.45, 0.25],
+                1 => [0.35, 1.0, 0.55],
+                _ => [0.35, 0.65, 1.0],
+            };
+            let light: RenderEntity = serde_json::from_value(serde_json::json!({
+                "id": format!("f2100000-0000-4000-8000-{idx:012}"),
+                "label": format!("ComposedPoint{idx}"),
+                "kind": "none",
+                "translation": [x, 1.2, z],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0],
+                "color": [1.0, 1.0, 1.0],
+                "role": "object",
+                "active": true,
+                "light": {
+                    "kind": "point",
+                    "color": color,
+                    "intensity": 9.0,
+                    "range": 4.5,
+                    "cast_shadows": false
+                }
+            }))
+            .unwrap();
+            scene.push(light);
+        }
+    }
+
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&scene).unwrap()).unwrap();
+
+    // Baseline: Tiled Forward+ only (Z-prepass disabled).
+    renderer.set_tiled_lighting_enabled(true);
+    renderer.set_depth_prepass_enabled(false);
+    assert!(renderer.tiled_lighting_enabled());
+    assert!(!renderer.depth_prepass_enabled());
+    renderer
+        .draw_entities(&scene, &[])
+        .expect("tiled-only 24-light render");
+    let baseline = renderer.capture_rgba().expect("capture tiled-only frame");
+
+    // Composed: BOTH Z-prepass AND Tiled Forward+ enabled simultaneously.
+    renderer.set_depth_prepass_enabled(true);
+    assert!(renderer.depth_prepass_enabled());
+    assert!(renderer.tiled_lighting_enabled());
+    renderer
+        .draw_entities(&scene, &[])
+        .expect("composed Z-prepass + Tiled Forward+ frame 1");
+    let composed_1 = renderer.capture_rgba().expect("capture composed frame 1");
+    // Second frame exercises cached RenderBundle replay for both DepthPrepass and tiled ColorDepthEqual.
+    renderer
+        .draw_entities(&scene, &[])
+        .expect("composed Z-prepass + Tiled Forward+ frame 2");
+    let composed_2 = renderer.capture_rgba().expect("capture composed frame 2");
+
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "expected 0 GPU faults with Z-prepass + Tiled Forward+"
+    );
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "expected no renderer fault lock errors"
+    );
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["z_prepass"]["enabled"], true);
+    assert!(
+        caps["z_prepass"]["frames"].as_u64().unwrap() >= 2,
+        "expected z_prepass.frames >= 2, got {}",
+        caps["z_prepass"]
+    );
+    assert!(
+        caps["z_prepass"]["draws"].as_u64().unwrap() >= 2,
+        "expected z_prepass.draws >= 2, got {}",
+        caps["z_prepass"]
+    );
+
+    let tiled_stats = renderer.tiled_lighting_stats();
+    assert!(tiled_stats.enabled);
+    assert!(tiled_stats.dispatches >= 1);
+    assert_eq!(tiled_stats.active_lights, 24);
+    assert_eq!(caps["tiled_lighting"]["active_lights"], 24);
+    assert!(caps["tiled_lighting"]["dispatches"].as_u64().unwrap() >= 1);
+
+    // Verify lit pixels across the viewport (proving all 24 point lights illuminated under Z-prepass).
+    let lit_pixels = composed_2
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0].max(px[1]).max(px[2]) > 20)
+        .count();
+    assert!(
+        lit_pixels > 4000,
+        "expected substantial lit pixels under composed Z-prepass + 24 tiled lights, got {lit_pixels}"
+    );
+
+    let max_diff_1 = baseline
+        .rgba
+        .iter()
+        .zip(&composed_1.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    let max_diff_2 = baseline
+        .rgba
+        .iter()
+        .zip(&composed_2.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff_1 <= 1,
+        "composed frame 1 must match tiled-only baseline within <= 1 LSB (max_diff={max_diff_1})"
+    );
+    assert!(
+        max_diff_2 <= 1,
+        "composed frame 2 must match tiled-only baseline within <= 1 LSB (max_diff={max_diff_2})"
+    );
+}

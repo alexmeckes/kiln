@@ -49,6 +49,8 @@ use hud::{
 };
 use hud::{PerfHudStats, PerfOverlay, PreparedPerfHud, frame_time_stats_json};
 #[cfg(test)]
+use player_controls::select_drs_frame_time_ms;
+#[cfg(test)]
 use script::parse_script_bytes;
 use script::{
     Operation, TraceEntryInput, build_trace_entry, measured_json_size, read_script, write_report,
@@ -384,6 +386,39 @@ impl std::ops::DerefMut for RendererSlot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DesktopPerfConfig {
+    pub(super) depth_prepass: bool,
+    pub(super) hi_z_occlusion: bool,
+    pub(super) tiled_lighting: bool,
+    pub(super) dynamic_resolution: bool,
+}
+
+impl DesktopPerfConfig {
+    pub(super) fn from_options(options: &Options) -> Self {
+        Self {
+            depth_prepass: options.depth_prepass,
+            hi_z_occlusion: options.hi_z_occlusion,
+            tiled_lighting: options.tiled_lighting,
+            dynamic_resolution: options.dynamic_resolution,
+        }
+    }
+}
+
+pub(super) fn apply_desktop_perf_config(renderer: &mut SceneRenderer, perf: DesktopPerfConfig) {
+    renderer.set_depth_prepass_enabled(perf.depth_prepass);
+    renderer.set_hi_z_occlusion_enabled(perf.hi_z_occlusion && renderer.gpu_culling_supported());
+    renderer.set_tiled_lighting_enabled(
+        perf.tiled_lighting && renderer.tiled_lighting_stats().supported,
+    );
+    if perf.dynamic_resolution {
+        renderer.set_dynamic_resolution(engine_render::DynamicResolutionConfig {
+            enabled: true,
+            ..Default::default()
+        });
+    }
+}
+
 struct Player {
     resources: Resources,
     pages: PageLoader,
@@ -396,6 +431,7 @@ struct Player {
     interpolator: DesktopVisualInterpolator,
     presentation_alpha: f32,
     renderer: RendererSlot,
+    desktop_perf: DesktopPerfConfig,
     window: Arc<Window>,
     present_mode: PresentModeOption,
     game_owns_escape_flag: bool,
@@ -614,6 +650,7 @@ pub(super) fn run(
     let surface = instance
         .create_surface(window.clone())
         .map_err(|error| error.to_string())?;
+    let desktop_perf = DesktopPerfConfig::from_options(&options);
     let mut renderer = pollster::block_on(SceneRenderer::create_native(
         instance,
         surface,
@@ -623,6 +660,7 @@ pub(super) fn run(
         renderer.set_resource_limits(limits)?;
     }
     renderer.set_present_mode(requested_present_mode(options.present_mode));
+    apply_desktop_perf_config(&mut renderer, desktop_perf);
     renderer.set_grid(false);
     renderer.set_gizmos(false);
     renderer.set_logical_size([size[0] as f32, size[1] as f32])?;
@@ -681,6 +719,7 @@ pub(super) fn run(
         }),
         presentation_alpha: 1.,
         renderer: RendererSlot::new(renderer),
+        desktop_perf,
         window: window.clone(),
         present_mode: options.present_mode,
         game_owns_escape_flag: options.game_owns_escape,

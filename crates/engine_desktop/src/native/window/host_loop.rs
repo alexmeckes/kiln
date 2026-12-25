@@ -639,6 +639,13 @@ pub(super) fn window_report(player: &Player) -> Value {
         "interpolation_telemetry":player.interpolator.telemetry(),
         "pipelined_frame_stats":player.pipelined_frames.stats(),
         "frame_stats":player.renderer.as_ref().map(SceneRenderer::frame_stats),
+        "desktop_perf":{
+            "z_prepass":player.renderer.as_ref().is_some_and(SceneRenderer::depth_prepass_enabled),
+            "hi_z_occlusion":player.renderer.as_ref().is_some_and(SceneRenderer::hi_z_occlusion_enabled),
+            "tiled_lighting":player.renderer.as_ref().is_some_and(SceneRenderer::tiled_lighting_enabled),
+            "dynamic_resolution":player.renderer.as_ref().is_some_and(|r| r.dynamic_resolution_stats().enabled),
+            "drs_scale":player.renderer.as_ref().map_or(1.0_f32, SceneRenderer::dynamic_resolution_scale),
+        },
         "monitor":player.window.current_monitor().map(|monitor| {
             let size = monitor.size();
             json!({"size_px":[size.width, size.height], "scale":monitor.scale_factor()})

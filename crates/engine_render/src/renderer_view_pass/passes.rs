@@ -300,17 +300,42 @@ impl SceneRenderer {
         let use_z_prepass =
             self.z_prepass.enabled && is_primary_view && !is_pixel_mode && has_z_prepass_batches;
         if use_z_prepass {
-            let compiled = self.z_prepass.ensure_pipelines(
-                z_prepass::ZPrepassPipelineInputs {
+            let mut compiled = self.z_prepass.ensure_depth_pipeline(
+                z_prepass::ZPrepassDepthInputs {
                     device: &self.device,
                     shader: self.scene_builder.shader(),
                     camera_layout: &self.camera_layout,
                     skin_layout: &self.skin_layout,
-                    material_pipeline_layout: self.scene_builder.material_pipeline_layout(),
                 },
-                self.active_accumulation,
                 pass_samples,
             );
+            if self.tiled_lighting_enabled() {
+                self.ensure_tiled_shadow_layout();
+                let tiled_shadow_layout = self
+                    .tiled_shadow_layout
+                    .as_ref()
+                    .expect("tiled shadow layout initialized");
+                compiled += self.z_prepass.ensure_color_equal_tiled_pipeline(
+                    z_prepass::ZPrepassTiledInputs {
+                        device: &self.device,
+                        shader_cache: &mut self.shader_cache,
+                        camera_layout: &self.camera_layout,
+                        tiled_shadow_layout,
+                        material_layout: &self.material_layout,
+                        skin_layout: &self.skin_layout,
+                    },
+                    self.active_accumulation,
+                    pass_samples,
+                );
+            } else {
+                compiled += self.z_prepass.ensure_color_equal_pipeline(
+                    &self.device,
+                    self.scene_builder.shader(),
+                    self.scene_builder.material_pipeline_layout(),
+                    self.active_accumulation,
+                    pass_samples,
+                );
+            }
             self.pipeline_prepares += compiled;
             let timestamp_writes = self
                 .gpu_profiler
