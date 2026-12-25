@@ -72,9 +72,10 @@ mod material_gpu;
 #[path = "renderer_moldpack/mod.rs"]
 mod moldpack;
 pub use moldpack::{
-    BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose, MoldPackAnimBlender,
-    MoldPackBatchCache, MoldPackBoneSockets, MoldPackImportedLod, MoldPackLodSelector,
-    MoldPackLodSet, MoldPackPoseEvaluator, MoldPackReloadReport, MoldPackWindParams,
+    BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose,
+    MOLD_Z_UP_TO_KILN_Y_UP, MoldPackAnimBlender, MoldPackBatchCache, MoldPackBoneSockets,
+    MoldPackImportedLod, MoldPackLiveActor, MoldPackLiveZone, MoldPackLodSelector, MoldPackLodSet,
+    MoldPackPoseEvaluator, MoldPackReloadReport, MoldPackWindParams, MoldPackZoneInstance,
     ResolvedSocketTransform, build_moldpack_character_entities, moldpack_skinned_render_entity,
     moldpack_socket_render_entities,
 };

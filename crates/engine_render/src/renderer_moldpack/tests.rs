@@ -1567,7 +1567,7 @@ fn moldpack_voronoi_cobble_splatmap_has_mortar_contrast_and_is_deterministic() {
 
     // Pure road_cobble (A=255) splatmap across the entire flat quad.
     let mut splat_rgba = vec![0u8; 8 * 8 * 4];
-    for px in splat_rgba.chunks_exact_mut(4) {
+    for px in splat_rgba.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&[0, 0, 0, 255]);
     }
     let mut splat_png = Cursor::new(Vec::new());

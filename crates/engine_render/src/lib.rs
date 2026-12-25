@@ -39,12 +39,14 @@ mod renderer_tests;
 pub use platform::{Admission, RenderError};
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 pub use renderer::{
-    BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose, MoldPackAnimBlender,
-    MoldPackBatchCache, MoldPackBoneSockets, MoldPackImportedLod, MoldPackLodSelector,
-    MoldPackLodSet, MoldPackPoseEvaluator, MoldPackReloadReport, MoldPackWindParams, PreparedMesh,
-    PreparedTexture, RenderAssetRefs, RenderFrameStats, RenderStatus, ResolvedSocketTransform,
-    SceneRenderer, UiUploadMode, UploadProgress, build_moldpack_character_entities,
-    moldpack_skinned_render_entity, moldpack_socket_render_entities,
+    BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose,
+    MOLD_Z_UP_TO_KILN_Y_UP, MoldPackAnimBlender, MoldPackBatchCache, MoldPackBoneSockets,
+    MoldPackImportedLod, MoldPackLiveActor, MoldPackLiveZone, MoldPackLodSelector, MoldPackLodSet,
+    MoldPackPoseEvaluator, MoldPackReloadReport, MoldPackWindParams, MoldPackZoneInstance,
+    PreparedMesh, PreparedTexture, RenderAssetRefs, RenderFrameStats, RenderStatus,
+    ResolvedSocketTransform, SceneRenderer, UiUploadMode, UploadProgress,
+    build_moldpack_character_entities, moldpack_skinned_render_entity,
+    moldpack_socket_render_entities,
 };
 
 #[cfg(target_arch = "wasm32")]
