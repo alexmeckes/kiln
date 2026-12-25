@@ -66,6 +66,8 @@ struct PendingRigStep {
     blend_duration_ticks: u32,
     clear_blend: bool,
     evaluate_pose: bool,
+    /// See [`AnimationLodDecision::stale_before`].
+    stale_before: Option<u64>,
     events: PendingRigEvents,
 }
 
@@ -241,6 +243,7 @@ fn compute_rig_step(
         blend_duration_ticks,
         clear_blend,
         evaluate_pose: true,
+        stale_before: None,
         events: PendingRigEvents {
             handle,
             markers,
@@ -451,7 +454,7 @@ fn commit_rig_state_with_slice(
             .zip(poses.iter().cloned())
             .map(|(name, pose)| (name.clone(), pose))
             .collect();
-        return commit_rig_state_with_poses(world, id, state, pose_map, rig_joints);
+        return commit_rig_state_with_poses(world, id, state, pose_map, rig_joints, None);
     }
     for (entity_id, _) in rig_joints.values() {
         if world.get::<Transform>(entity_id).is_none() {
@@ -475,13 +478,14 @@ fn commit_rig_state_with_poses(
     state: RigState,
     mut poses: BTreeMap<String, Transform>,
     rig_joints: &RigJoints,
+    stale_before: Option<u64>,
 ) -> Result<(), String> {
     if world.get::<crate::AnimationBlendGraph>(id).is_some()
         || crate::animation_controller::owns(world, id)
     {
         return Err("Rig playback is owned by its animation blend graph".into());
     }
-    let modifiers = crate::ik::prepare_sample(world, id, &mut poses)?;
+    let modifiers = crate::ik::prepare_sample_with_tier(world, id, &mut poses, None, stale_before)?;
     for name in poses.keys() {
         if world.get::<Transform>(&rig_joints[name].0).is_none() {
             return Err("Joint transform is missing".into());
@@ -902,7 +906,6 @@ pub(crate) fn update_parallel(
             } else {
                 None
             };
-            let lod_tier = lod_eval.map(|(_, d)| d.tier);
 
             let (state_cow, freshly_initialized) = match world.get_by_handle::<RigState>(handle)? {
                 Some(existing) => (std::borrow::Cow::Borrowed(existing), false),
@@ -937,6 +940,10 @@ pub(crate) fn update_parallel(
             );
 
             validate_rig_state(state_cow.as_ref())?;
+            let lod_solve = lod_eval.map(|(prev_lod, d)| {
+                let stale_before = d.stale_before(prev_lod, state_cow.playing, tick);
+                (d.tier, stale_before)
+            });
             let active = world.is_entity_active(id)?;
             if !state_cow.playing || !active {
                 let force_eval = active && lod_eval.is_some_and(|(_, d)| d.tier_upgraded);
@@ -967,7 +974,7 @@ pub(crate) fn update_parallel(
                         state_cow.into_owned(),
                         &poses,
                         dense.joints,
-                        lod_tier,
+                        lod_solve,
                         &mut stage,
                     )?;
                 } else {
@@ -1048,7 +1055,7 @@ pub(crate) fn update_parallel(
                     next_state,
                     &poses,
                     dense.joints,
-                    lod_tier,
+                    lod_solve,
                     &mut stage,
                 )?;
             } else {
@@ -1079,7 +1086,7 @@ pub(crate) fn update_parallel(
                         next_state,
                         &poses,
                         dense.joints,
-                        lod_tier,
+                        lod_solve,
                         &mut stage,
                     )?;
                 } else {
@@ -1166,10 +1173,10 @@ fn stage_rig_commit_parallel(
     state: RigState,
     poses: &[Transform],
     joints: &[DenseJoint],
-    lod_tier: Option<AnimationLodTier>,
+    lod: Option<(AnimationLodTier, Option<u64>)>,
     stage: &mut ParallelRigStage<'_, '_>,
 ) -> Result<(), String> {
-    let run_ik = if let Some(tier) = lod_tier {
+    let run_ik = if let Some((tier, _)) = lod {
         stage.has_ik
             && tier.secondary_solvers_enabled()
             && crate::ik::has_modifiers_read(world, id)?
@@ -1182,7 +1189,13 @@ fn stage_rig_commit_parallel(
             .zip(poses.iter().cloned())
             .map(|(j, pose)| (j.name.to_string(), pose))
             .collect();
-        let modifiers = crate::ik::prepare_sample_with_tier(world, id, &mut pose_map, lod_tier)?;
+        let modifiers = crate::ik::prepare_sample_with_tier(
+            world,
+            id,
+            &mut pose_map,
+            lod.map(|(tier, _)| tier),
+            lod.and_then(|(_, stale_before)| stale_before),
+        )?;
         for joint in joints {
             if world.get_by_handle::<Transform>(joint.handle)?.is_none() {
                 return Err("Joint transform is missing".into());
@@ -1250,7 +1263,7 @@ fn ensure_state_with_dense_joints(
             blend: None,
         };
         evaluate_rig_poses_dense(rig, target, dense, poses, true)?;
-        commit_rig_state_insert_dense(world, handle, state, poses, dense.joints)?;
+        commit_rig_state_insert_dense(world, handle, state, poses, dense.joints, None)?;
     }
     Ok(())
 }
@@ -1261,6 +1274,7 @@ fn commit_rig_state_insert_dense(
     state: RigState,
     poses: &[Transform],
     joints: &[DenseJoint],
+    stale_before: Option<u64>,
 ) -> Result<(), String> {
     let id = world
         .entity_id(handle)
@@ -1281,7 +1295,7 @@ fn commit_rig_state_insert_dense(
                 )
             })
             .collect();
-        return commit_rig_state_with_poses(world, &id, state, pose_map, &rig_joints);
+        return commit_rig_state_with_poses(world, &id, state, pose_map, &rig_joints, stale_before);
     }
     for joint in joints {
         if world.get_by_handle::<Transform>(joint.handle).is_none() {
@@ -1331,7 +1345,14 @@ fn commit_rig_step_in_place_dense(
                     )
                 })
                 .collect();
-            return commit_rig_state_with_poses(world, &id, next_state, pose_map, &rig_joints);
+            return commit_rig_state_with_poses(
+                world,
+                &id,
+                next_state,
+                pose_map,
+                &rig_joints,
+                step.stale_before,
+            );
         }
     }
     for joint in joints {
@@ -1402,6 +1423,9 @@ fn prepare_rig_step_dense(
         .get_by_handle::<Rig>(handle)
         .ok_or("Rig state requires Rig")?;
     let active = !flags.has_activation || world.is_entity_active(world.entity_id(handle).unwrap());
+    let stale_before = lod_eval
+        .as_ref()
+        .and_then(|(_, prev_lod, d)| d.stale_before(prev_lod.as_ref(), state.playing, tick));
     if !state.playing || !active {
         let force_eval = active && lod_eval.as_ref().is_some_and(|(_, _, d)| d.tier_upgraded);
         if let Some((id, prev_lod, decision)) = lod_eval {
@@ -1438,7 +1462,14 @@ fn prepare_rig_step_dense(
                         .map(|b| (b, b.elapsed_ticks, b.duration_ticks)),
                 };
                 evaluate_rig_poses_dense(rig, target, dense, poses, true)?;
-                commit_rig_state_insert_dense(world, handle, state_clone, poses, dense.joints)?;
+                commit_rig_state_insert_dense(
+                    world,
+                    handle,
+                    state_clone,
+                    poses,
+                    dense.joints,
+                    stale_before,
+                )?;
                 return Ok(None);
             }
         }
@@ -1451,6 +1482,7 @@ fn prepare_rig_step_dense(
     let mut step = compute_rig_step(handle, rig, state)?;
     if let Some((id, prev_lod, decision)) = lod_eval {
         step.evaluate_pose = decision.evaluates_step(step.events.finished);
+        step.stale_before = stale_before;
         let rig_has_modifiers = flags.has_ik && crate::ik::has_modifiers_read(world, &id)?;
         let next_lod = next_lod_state(
             prev_lod.as_ref(),

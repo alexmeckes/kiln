@@ -171,6 +171,7 @@ pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
     id: &str,
     ik: &mut TwoBoneIkState,
     tier_override: Option<crate::AnimationLodTier>,
+    stale_before: Option<u64>,
 ) -> Result<Option<FootPlantState>, String> {
     if crate::animation_lod::secondary_solvers_disabled_with_tier(
         world,
@@ -194,8 +195,11 @@ pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
     if let Some(previous) = previous {
         validate_state(previous)?;
     }
+    // Contacts are not sampled while LOD disables the solvers, so an anchor from before that
+    // gap is stale.
     let fresh = previous.is_none_or(|p| {
-        p.surface.as_ref().map(|s| &s.entity) != surface.map(|s| &s.surface)
+        stale_before.is_some_and(|tick| p.sampled_tick < tick)
+            || p.surface.as_ref().map(|s| &s.entity) != surface.map(|s| &s.surface)
             || p.sampled.tracking != definition.tracking
             || p.sampled.generation != definition.generation
             || p.sampled.blend_ticks != definition.blend_ticks

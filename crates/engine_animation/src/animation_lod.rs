@@ -200,6 +200,25 @@ impl AnimationLodDecision {
         self.evaluate_pose || (finished && self.tier != AnimationLodTier::Frozen)
     }
 
+    /// On the first solve since LOD disabled the secondary solvers, the tick before which
+    /// captured solver samples are stale. A playing rig moved on during that gap, so every
+    /// earlier sample is stale. A stopped rig keeps a sample that is still its latest pose.
+    #[inline]
+    pub(crate) fn stale_before(
+        &self,
+        previous: Option<&AnimationLodState>,
+        playing: bool,
+        tick: u64,
+    ) -> Option<u64> {
+        if !self.tier_upgraded || !self.tier.secondary_solvers_enabled() {
+            None
+        } else if playing {
+            Some(tick)
+        } else {
+            previous.and_then(|s| s.last_evaluated_tick)
+        }
+    }
+
     /// Decision to record for a rig that was not re-posed because it is inactive. An upgrade
     /// keeps the previous tier, so the first active tick still sees it and re-poses.
     #[inline]
@@ -1996,6 +2015,99 @@ mod tests {
                 let (pose, hash) = run(true);
                 assert_eq!(pose, run(false).0);
                 hashes.push(hash);
+            }
+            assert_eq!(hashes[0], hashes[1]);
+        }
+    }
+
+    fn set_contact(
+        engine: &engine_core::Engine,
+        modifier: &str,
+        contact: [f32; 3],
+    ) -> engine_core::Engine {
+        engine
+            .edited_candidate(|world| {
+                world.get_mut::<FootPlant>(modifier).unwrap().contact = Some(contact);
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn foot_plant_reacquires_after_lod_but_survives_a_pause() {
+        let clips = make_walk_clips(20, true);
+        let old = [10.5, 0.5, 0.25];
+        let new = [10.25, 0.75, -0.5];
+        let foot = FootPlant {
+            tracking: false,
+            contact: Some(old),
+            generation: 0,
+            blend_ticks: 4,
+        };
+        for paused in [false, true] {
+            let mut hashes = Vec::new();
+            for use_parallel_write in [false, true] {
+                let (mut engine, rig, modifier) =
+                    ik_engine(use_parallel_write, 10.0, &clips, Some(foot.clone()));
+                for _ in 0..6 {
+                    engine.step(Default::default()).unwrap();
+                }
+                let planted = |engine: &engine_core::Engine| {
+                    let state = engine.world().get::<FootPlantState>(&modifier).unwrap();
+                    (state.anchor_world, state.blend_position)
+                };
+                assert_eq!(planted(&engine), (Some(old), 4));
+
+                // A paused Full rig keeps its lock: resuming does not capture the new contact.
+                engine = engine
+                    .edited_candidate(|world| crate::pause_rig(world, &rig[0]))
+                    .unwrap();
+                engine = set_contact(&engine, &modifier, new);
+                for _ in 0..3 {
+                    engine.step(Default::default()).unwrap();
+                }
+                engine = restored(&engine)
+                    .edited_candidate(|world| crate::resume_rig(world, &rig[0]))
+                    .unwrap();
+                engine.step(Default::default()).unwrap();
+                assert_eq!(planted(&engine), (Some(old), 4));
+
+                // A LOD round trip while stopped re-solves the same sample.
+                engine = engine
+                    .edited_candidate(|world| crate::pause_rig(world, &rig[0]))
+                    .unwrap();
+                for x in [40.0, 10.0] {
+                    engine = move_rig(&engine, &rig[0], x);
+                    for _ in 0..2 {
+                        engine.step(Default::default()).unwrap();
+                    }
+                }
+                engine = restored(&engine)
+                    .edited_candidate(|world| crate::resume_rig(world, &rig[0]))
+                    .unwrap();
+                engine.step(Default::default()).unwrap();
+                assert_eq!(planted(&engine), (Some(old), 4));
+
+                // While playing below Full the contact is not sampled, so returning reacquires.
+                engine = move_rig(&engine, &rig[0], 40.0);
+                for _ in 0..3 {
+                    engine.step(Default::default()).unwrap();
+                }
+                engine = restored(&engine);
+                if paused {
+                    engine = engine
+                        .edited_candidate(|world| crate::pause_rig(world, &rig[0]))
+                        .unwrap();
+                }
+                engine = move_rig(&engine, &rig[0], 10.0);
+                engine.step(Default::default()).unwrap();
+                assert_eq!(planted(&engine), (Some(new), 1));
+                engine = restored(&engine)
+                    .edited_candidate(|world| crate::resume_rig(world, &rig[0]))
+                    .unwrap();
+                engine.step(Default::default()).unwrap();
+                assert_eq!(planted(&engine), (Some(new), 2));
+                hashes.push(engine.state_hash().unwrap());
             }
             assert_eq!(hashes[0], hashes[1]);
         }
