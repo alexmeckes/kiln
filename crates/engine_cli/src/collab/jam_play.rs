@@ -87,19 +87,19 @@ pub fn run_play_until(args: CollabPlayArgs, stop: Arc<AtomicBool>) -> Result<Val
             )
         })?;
 
-    let presence_resp = client.update_presence(&PresenceUpdateRequest {
+    client.update_presence(&PresenceUpdateRequest {
         actor: actor.clone(),
         active_scene: Some(resolved_scene.clone()),
         intent: Some("Playing live co-op jam".to_owned()),
         leaving: false,
     })?;
 
-    let mut cursor_seq = status.seq.max(presence_resp.seq);
+    // Resume from the head seq observed before the first snapshot: a commit landing
+    // between two snapshots is then replayed, which is idempotent, not skipped.
+    let cursor_seq = status.seq;
     let mut synced_scenes = Vec::with_capacity(scenes_to_sync.len());
     for scene_path in &scenes_to_sync {
-        let report = sync_snapshot_to_mirror(&client, &mirror_root, scene_path)?;
-        cursor_seq = cursor_seq.max(report.seq);
-        synced_scenes.push(report);
+        synced_scenes.push(sync_snapshot_to_mirror(&client, &mirror_root, scene_path)?);
     }
 
     if args.once {

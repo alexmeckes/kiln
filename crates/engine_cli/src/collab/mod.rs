@@ -10,6 +10,8 @@ mod ops;
 #[cfg(test)]
 mod jam_tests;
 #[cfg(test)]
+mod mirror_tests;
+#[cfg(test)]
 mod tests;
 
 pub use host::{
