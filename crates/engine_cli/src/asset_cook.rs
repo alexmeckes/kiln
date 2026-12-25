@@ -3,7 +3,8 @@
 //! Runs a deterministic, symlink-safe, bounded 3-stage pipeline over a Kiln project:
 //! 1. **Rig compression**: converts v1 JSON `.rig` clip banks into compact binary
 //!    v2 (`KRIG2`) content-addressed assets and rewrites `clips_asset` references
-//!    in project scenes (skipping rigs that are already `KRIG2`).
+//!    in project scenes (skipping rigs that are already `KRIG2`). A superseded v1
+//!    file is removed only once no project file names it.
 //! 2. **Mesh LOD generation**: generates deterministic simplified `LOD1`/`LOD2`...
 //!    GLB tiers via `engine_assets::simplify` for static opaque/masked meshes above
 //!    the target platform's triangle threshold.
@@ -14,7 +15,7 @@
 use crate::{
     CliError,
     context::{discover_project_scenes, read_manifest_entry_scene},
-    project::{MAX_ASSET_BYTES, confined_path, is_asset_id},
+    project::{MAX_ASSET_BYTES, confined_path, is_asset_id, is_scene_path},
     store::{atomic_write, atomic_write_new, digest, read_bounded},
 };
 use engine_assets::{
@@ -41,6 +42,15 @@ const MAX_ASSET_SCAN_ENTRIES: usize = 2_048;
 const MAX_PREFAB_FILES: usize = 64;
 const MAX_PREFAB_SCAN_DEPTH: usize = 4;
 const MAX_PREFAB_SCAN_ENTRIES: usize = 512;
+const MAX_REFERENCE_SCAN_DEPTH: usize = 32;
+const MAX_REFERENCE_SCAN_ENTRIES: usize = 20_000;
+const MAX_REFERENCE_SCAN_BYTES: u64 = 256 * MIB;
+/// Referencing files or scan problems listed per report entry.
+const MAX_REPORTED_REFERENCES: usize = 8;
+/// Binary media that never carries an authored rig reference.
+const OPAQUE_EXTENSIONS: [&str; 12] = [
+    "aac", "flac", "glb", "jpeg", "jpg", "ktx2", "mp3", "ogg", "opus", "png", "rig", "wav",
+];
 const MAX_LOD_RATIOS: usize = 4;
 const SIMPLIFIER_MAX_ELEMENTS: usize = 4_096;
 const SIMPLIFIER_GENERATOR_TAG: &str = "engine bounded simplifier v1";
@@ -186,6 +196,17 @@ struct RigSkippedEntry {
     reason: String,
 }
 
+/// A superseded v1 `.rig` left on disk because removing it could dangle a reference.
+#[derive(Clone, Debug, Serialize)]
+struct RigRetainedEntry {
+    old_id: String,
+    path: String,
+    bytes: u64,
+    reason: String,
+    /// Files still naming the asset, or the paths that prevented a complete scan.
+    details: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 struct RigErrorEntry {
     path: String,
@@ -256,6 +277,7 @@ struct RigStageOutcome {
     compressed: Vec<RigCookedEntry>,
     skipped: Vec<RigSkippedEntry>,
     errors: Vec<RigErrorEntry>,
+    retained: Vec<RigRetainedEntry>,
     scenes_updated: Vec<String>,
     raw_bytes_total: u64,
     cooked_bytes_total: u64,
@@ -378,6 +400,7 @@ pub fn cook_project(args: &AssetCookArgs) -> Result<Value, CliError> {
             "compressed_count": rig_stage.compressed.len(),
             "skipped_already_v2_count": rig_stage.skipped.len(),
             "error_count": rig_stage.errors.len(),
+            "retained_count": rig_stage.retained.len(),
             "scenes_updated": rig_stage.scenes_updated,
             "raw_bytes_total": rig_stage.raw_bytes_total,
             "cooked_bytes_total": rig_stage.cooked_bytes_total,
@@ -385,6 +408,7 @@ pub fn cook_project(args: &AssetCookArgs) -> Result<Value, CliError> {
             "compressed": rig_stage.compressed,
             "skipped": rig_stage.skipped,
             "errors": rig_stage.errors,
+            "retained": rig_stage.retained,
         },
         "mesh_lods": {
             "scanned": mesh_stage.scanned,
@@ -520,7 +544,7 @@ fn run_rig_compression_stage(
     let mut raw_bytes_total = 0u64;
     let mut cooked_bytes_total = 0u64;
     let mut rig_id_map: BTreeMap<String, String> = BTreeMap::new();
-    let mut superseded_paths: Vec<PathBuf> = Vec::new();
+    let mut superseded: Vec<(String, &DiscoveredAsset)> = Vec::new();
     let mut rig_joint_counts: Vec<(String, usize)> = Vec::new();
 
     for asset in assets.iter().filter(|a| a.extension == "rig") {
@@ -596,9 +620,9 @@ fn run_rig_compression_stage(
 
         if !dry_run {
             write_content_addressed_asset(root, &new_rel_path, &new_id, &v2_bytes)?;
-            if asset.rel_path != new_rel_path {
-                superseded_paths.push(asset.abs_path.clone());
-            }
+        }
+        if asset.rel_path != new_rel_path {
+            superseded.push((old_id.clone(), asset));
         }
 
         raw_bytes_total = raw_bytes_total.saturating_add(raw_bytes as u64);
@@ -619,25 +643,57 @@ fn run_rig_compression_stage(
         });
     }
 
-    // Rewrite `clips_asset` references across discovered scenes and prefabs before
-    // removing superseded v1 `.rig` files so references never dangle on disk.
+    // Rewrite `clips_asset` references across project scenes and prefabs, then remove
+    // only those superseded v1 `.rig` files that nothing in the project still names.
     let mut scenes_updated = Vec::new();
+    let mut retained = Vec::new();
     if !rig_id_map.is_empty() {
+        let mut scan = RigReferenceScan::new(&superseded);
+        let mut visited = BTreeSet::new();
         for scene_rel in scenes {
-            if rewrite_rig_references_in_scene(root, scene_rel, &rig_id_map, dry_run)? {
+            let (changed, bytes) =
+                rewrite_rig_references_in_scene(root, scene_rel, &rig_id_map, dry_run)?;
+            if changed {
                 scenes_updated.push(scene_rel.clone());
             }
+            scan.search(scene_rel, &bytes);
+            visited.insert(scene_rel.clone());
         }
         for prefab_rel in prefabs {
-            if rewrite_rig_references_in_json_doc(root, prefab_rel, &rig_id_map, dry_run)? {
+            let (changed, bytes) =
+                rewrite_rig_references_in_json_doc(root, prefab_rel, &rig_id_map, dry_run)?;
+            if changed {
                 scenes_updated.push(prefab_rel.clone());
             }
+            scan.search(prefab_rel, &bytes);
+            visited.insert(prefab_rel.clone());
         }
-    }
+        scan.search_project(
+            root,
+            &rig_id_map,
+            &visited,
+            &mut scenes_updated,
+            dry_run,
+            MAX_REFERENCE_SCAN_BYTES,
+        );
 
-    if !dry_run {
-        for old_path in superseded_paths {
-            let _ = fs::remove_file(&old_path);
+        for (old_id, asset) in superseded {
+            let blocker = scan.blocker(&old_id, asset).or_else(|| {
+                if dry_run {
+                    return None;
+                }
+                let error = fs::remove_file(&asset.abs_path).err()?;
+                Some(("remove_failed", vec![error.to_string()]))
+            });
+            if let Some((reason, details)) = blocker {
+                retained.push(RigRetainedEntry {
+                    old_id,
+                    path: asset.rel_path.clone(),
+                    bytes: asset.bytes,
+                    reason: reason.to_owned(),
+                    details,
+                });
+            }
         }
     }
 
@@ -648,6 +704,7 @@ fn run_rig_compression_stage(
         compressed,
         skipped,
         errors,
+        retained,
         scenes_updated,
         raw_bytes_total,
         cooked_bytes_total,
@@ -666,14 +723,222 @@ fn count_unique_rig_joints(asset: &engine_features::rig::RigClipsAsset) -> usize
     joints.len()
 }
 
+/// Fail-safe search for names of superseded rigs in the project's raw file contents.
+/// Anything that cannot be searched marks the scan incomplete, which retains every
+/// superseded rig.
+struct RigReferenceScan {
+    ids: BTreeSet<String>,
+    /// File names of superseded rigs that are not named by content ID.
+    names: BTreeSet<String>,
+    found: BTreeMap<String, BTreeSet<String>>,
+    incomplete: Vec<String>,
+    entries: usize,
+}
+
+impl RigReferenceScan {
+    fn new(superseded: &[(String, &DiscoveredAsset)]) -> Self {
+        Self {
+            ids: superseded.iter().map(|(id, _)| id.clone()).collect(),
+            names: superseded
+                .iter()
+                .filter(|(_, asset)| asset.asset_id.is_none())
+                .map(|(_, asset)| file_name(&asset.rel_path).to_owned())
+                .collect(),
+            found: BTreeMap::new(),
+            incomplete: Vec::new(),
+            entries: 0,
+        }
+    }
+
+    fn blocker(
+        &self,
+        old_id: &str,
+        asset: &DiscoveredAsset,
+    ) -> Option<(&'static str, Vec<String>)> {
+        if let Some(files) = self
+            .found
+            .get(old_id)
+            .or_else(|| self.found.get(file_name(&asset.rel_path)))
+        {
+            return Some(("still_referenced", files.iter().cloned().collect()));
+        }
+        (!self.incomplete.is_empty())
+            .then(|| ("reference_scan_incomplete", self.incomplete.clone()))
+    }
+
+    fn mark_incomplete(&mut self, path: &str, problem: &str) {
+        if self.incomplete.len() < MAX_REPORTED_REFERENCES {
+            self.incomplete.push(format!("{path}: {problem}"));
+        }
+    }
+
+    fn record(&mut self, needle: &str, path: &str) {
+        let files = self.found.entry(needle.to_owned()).or_default();
+        if files.len() < MAX_REPORTED_REFERENCES {
+            files.insert(path.to_owned());
+        }
+    }
+
+    fn search(&mut self, path: &str, bytes: &[u8]) {
+        let mut hits = BTreeSet::new();
+        for run in bytes.split(|byte| !byte.is_ascii_hexdigit()) {
+            for window in run.windows(64) {
+                if let Ok(id) = std::str::from_utf8(window)
+                    && self.ids.contains(id)
+                {
+                    hits.insert(id.to_owned());
+                }
+            }
+        }
+        if !self.names.is_empty() {
+            let text = String::from_utf8_lossy(bytes);
+            hits.extend(
+                self.names
+                    .iter()
+                    .filter(|name| text.contains(name.as_str()))
+                    .cloned(),
+            );
+        }
+        for needle in hits {
+            self.record(&needle, path);
+        }
+    }
+
+    /// Search every remaining project file, rewriting scenes that bounded discovery missed.
+    /// Prefabs outside discovery are only searched: rewriting one changes its pinned revision.
+    fn search_project(
+        &mut self,
+        root: &Path,
+        rig_id_map: &BTreeMap<String, String>,
+        visited: &BTreeSet<String>,
+        scenes_updated: &mut Vec<String>,
+        dry_run: bool,
+        maximum_bytes: u64,
+    ) {
+        let mut files = Vec::new();
+        self.collect(root, root, 0, &mut files);
+        // Scenes pin archived prefab revisions, so these are live although hidden.
+        let archives = root.join(".engine/prefabs");
+        match fs::symlink_metadata(&archives) {
+            Ok(meta) if meta.is_dir() => self.collect(root, &archives, 0, &mut files),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => self.mark_incomplete(".engine/prefabs", "not a real directory"),
+            Err(err) => self.mark_incomplete(".engine/prefabs", &err.to_string()),
+        }
+
+        let mut total_bytes = 0u64;
+        for path in files {
+            let rel = normalize_rel_path(path.strip_prefix(root).unwrap_or(&path));
+            if visited.contains(&rel) {
+                continue;
+            }
+            let searched = if is_scene_path(&path) {
+                rewrite_rig_references_in_scene(root, &rel, rig_id_map, dry_run)
+            } else {
+                read_bounded(&path, MAX_SCENE_BYTES).map(|bytes| (false, bytes))
+            };
+            match searched {
+                Ok((changed, bytes)) => {
+                    if changed {
+                        scenes_updated.push(rel.clone());
+                    }
+                    self.search(&rel, &bytes);
+                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                }
+                Err(err) => self.mark_incomplete(&rel, &err.message),
+            }
+            if total_bytes > maximum_bytes {
+                self.mark_incomplete(&rel, "reference scan byte limit reached");
+                return;
+            }
+        }
+    }
+
+    fn collect(&mut self, root: &Path, dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+        let dir_rel = normalize_rel_path(dir.strip_prefix(root).unwrap_or(dir));
+        if depth > MAX_REFERENCE_SCAN_DEPTH {
+            self.mark_incomplete(&dir_rel, "directory depth limit reached");
+            return;
+        }
+        // Discovery treats every directory below these as authored content.
+        let authored = matches!(
+            dir_rel.split('/').next(),
+            Some("scenes" | "prefabs" | ".engine")
+        );
+        let mut entries = match fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>) {
+            Ok(entries) => entries,
+            Err(err) => {
+                self.mark_incomplete(&dir_rel, &err.to_string());
+                return;
+            }
+        };
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let generated = matches!(
+                name.as_ref(),
+                "target" | "node_modules" | "dist" | "exports" | "test-results"
+            );
+            if name.starts_with('.') || (generated && !authored) {
+                continue;
+            }
+            let path = entry.path();
+            let rel = normalize_rel_path(path.strip_prefix(root).unwrap_or(&path));
+            self.entries += 1;
+            if self.entries > MAX_REFERENCE_SCAN_ENTRIES {
+                self.mark_incomplete(&rel, "directory entry limit reached");
+                return;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => {
+                    // Exported packages carry their own copies of scenes and assets.
+                    if authored || !path.join("export-manifest.json").is_file() {
+                        self.collect(root, &path, depth + 1, files);
+                    }
+                }
+                Ok(kind) if kind.is_file() => {
+                    let opaque = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                        OPAQUE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())
+                    });
+                    if !opaque {
+                        files.push(path);
+                    }
+                }
+                Ok(_) => self.mark_incomplete(&rel, "symlink or special file is not followed"),
+                Err(err) => self.mark_incomplete(&rel, &err.to_string()),
+            }
+        }
+    }
+}
+
+fn file_name(rel_path: &str) -> &str {
+    rel_path.rsplit('/').next().unwrap_or(rel_path)
+}
+
+/// A directory below the root with its own `engine.toml` is a separate project that
+/// resolves IDs from its own `assets/`, where this cook writes nothing.
+fn in_nested_project(root: &Path, rel_path: &str) -> bool {
+    Path::new(rel_path)
+        .ancestors()
+        .skip(1)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .any(|dir| fs::symlink_metadata(root.join(dir).join("engine.toml")).is_ok())
+}
+
+/// Returns whether the scene changed, plus its bytes after the (possibly dry-run) rewrite.
+/// Documents of a nested project are returned unchanged.
 fn rewrite_rig_references_in_scene(
     root: &Path,
     scene_rel: &str,
     rig_id_map: &BTreeMap<String, String>,
     dry_run: bool,
-) -> Result<bool, CliError> {
+) -> Result<(bool, Vec<u8>), CliError> {
     let path = confined_path(root, scene_rel, false)?;
     let bytes = read_bounded(&path, MAX_SCENE_BYTES)?;
+    if in_nested_project(root, scene_rel) {
+        return Ok((false, bytes));
+    }
     let text = std::str::from_utf8(&bytes).map_err(|err| {
         CliError::new(
             "invalid_scene_utf8",
@@ -697,11 +962,14 @@ fn rewrite_rig_references_in_scene(
                 changed = true;
             }
         }
-        if changed && !dry_run {
-            let formatted = scene.to_pretty_json().map_err(crate::serialization_error)?;
+        if !changed {
+            return Ok((false, bytes));
+        }
+        let formatted = scene.to_pretty_json().map_err(crate::serialization_error)?;
+        if !dry_run {
             atomic_write(&path, formatted.as_bytes())?;
         }
-        return Ok(changed);
+        return Ok((true, formatted.into_bytes()));
     }
 
     rewrite_rig_references_in_json_doc(root, scene_rel, rig_id_map, dry_run)
@@ -712,20 +980,26 @@ fn rewrite_rig_references_in_json_doc(
     doc_rel: &str,
     rig_id_map: &BTreeMap<String, String>,
     dry_run: bool,
-) -> Result<bool, CliError> {
+) -> Result<(bool, Vec<u8>), CliError> {
     let path = confined_path(root, doc_rel, false)?;
     let bytes = read_bounded(&path, MAX_SCENE_BYTES)?;
+    if in_nested_project(root, doc_rel) {
+        return Ok((false, bytes));
+    }
     let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(false);
+        return Ok((false, bytes));
     };
     let mut changed = false;
     rewrite_clips_asset_recursive(&mut doc, rig_id_map, 0, &mut changed);
-    if changed && !dry_run {
-        let mut out = serde_json::to_string_pretty(&doc).map_err(crate::serialization_error)?;
-        out.push('\n');
+    if !changed {
+        return Ok((false, bytes));
+    }
+    let mut out = serde_json::to_string_pretty(&doc).map_err(crate::serialization_error)?;
+    out.push('\n');
+    if !dry_run {
         atomic_write(&path, out.as_bytes())?;
     }
-    Ok(changed)
+    Ok((true, out.into_bytes()))
 }
 
 fn rewrite_clips_asset_recursive(
@@ -2021,6 +2295,189 @@ mod tests {
             rerun["rig_compression"]["skipped"][0]["reason"],
             "already_krig2"
         );
+    }
+
+    /// Cook twice (dry-run, then live) and require the dry-run to be read-only and to
+    /// predict the live rig report.
+    fn cook_checking_dry_run(root: &Path) -> Value {
+        let before = snapshot_tree(root);
+        let dry = cook_project(&make_default_args(root, CookProfile::Web, true)).unwrap();
+        assert_eq!(before, snapshot_tree(root), "dry-run must not write");
+        let live = cook_project(&make_default_args(root, CookProfile::Web, false)).unwrap();
+        assert_eq!(dry["rig_compression"], live["rig_compression"]);
+        live
+    }
+
+    fn write_v1_rig(root: &Path) -> String {
+        fs::create_dir_all(root.join("assets")).unwrap();
+        let bytes = build_large_v1_rig_json(4, 30);
+        let id = digest(&bytes);
+        fs::write(root.join(format!("assets/{id}.rig")), &bytes).unwrap();
+        id
+    }
+
+    #[test]
+    fn scenes_beyond_discovery_caps_never_keep_a_deleted_rig_reference() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let old_id = write_v1_rig(root);
+        write_scene_with_rig(root, &old_id, 4);
+        let scene = fs::read(root.join("scenes/main.scene.json")).unwrap();
+        let mut paths: Vec<String> = (0..40)
+            .map(|n| format!("scenes/s{n:02}.scene.json"))
+            .collect();
+        paths.push("scenes/a/b/c/d/e/f/deep.scene.json".into());
+        paths.push("scenes/dist/level.scene.json".into());
+        paths.push("content/world/level.scene.json".into());
+        for path in &paths {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, &scene).unwrap();
+        }
+
+        let report = cook_checking_dry_run(root);
+        let new_id = report["rig_compression"]["compressed"][0]["new_id"]
+            .as_str()
+            .unwrap();
+        for path in &paths {
+            let text = fs::read_to_string(root.join(path)).unwrap();
+            assert!(!text.contains(&old_id), "{path} still names the old rig");
+            assert!(text.contains(new_id), "{path} was not rewritten");
+        }
+        assert_eq!(report["rig_compression"]["retained"], json!([]));
+        assert!(!root.join(format!("assets/{old_id}.rig")).exists());
+    }
+
+    #[test]
+    fn superseded_rig_is_retained_while_any_file_still_names_it() {
+        for path in [
+            "prefabs/broken.prefab.json",
+            "content/hero.prefab.json",
+            "asset-sources/hero.asset.json",
+            ".engine/prefabs/sources/pinned.json",
+            "game/src/lib.rs",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let old_id = write_v1_rig(root);
+            write_scene_with_rig(root, &old_id, 4);
+            let full = root.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            let content = format!("{{\"clips_asset\": \"{old_id}\", // not JSON");
+            fs::write(&full, &content).unwrap();
+
+            let report = cook_checking_dry_run(root);
+            let old_path = format!("assets/{old_id}.rig");
+            assert!(root.join(&old_path).is_file(), "{path}");
+            assert_eq!(fs::read_to_string(&full).unwrap(), content);
+            let retained = &report["rig_compression"]["retained"];
+            assert_eq!(report["rig_compression"]["retained_count"], 1);
+            assert_eq!(retained[0]["path"], old_path);
+            assert_eq!(retained[0]["reason"], "still_referenced");
+            assert_eq!(retained[0]["details"], json!([path]));
+
+            // Once the last reference is gone, the next cook removes the file.
+            fs::remove_file(&full).unwrap();
+            let report = cook_checking_dry_run(root);
+            assert_eq!(report["rig_compression"]["retained_count"], 0);
+            assert!(!root.join(&old_path).exists(), "{path}");
+        }
+    }
+
+    #[test]
+    fn nested_project_documents_are_never_rewritten() {
+        for nested in ["backup", "demos/arena", "scenes/demo", "prefabs/demo"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let nested_root = root.join(nested);
+            let old_id = write_v1_rig(root);
+            write_scene_with_rig(root, &old_id, 4);
+            fs::write(root.join("engine.toml"), "").unwrap();
+            write_v1_rig(&nested_root);
+            write_scene_with_rig(&nested_root, &old_id, 4);
+            fs::write(nested_root.join("engine.toml"), "").unwrap();
+            fs::write(
+                nested_root.join("hero.prefab.json"),
+                format!("{{\"clips_asset\":\"{old_id}\"}}"),
+            )
+            .unwrap();
+            let before = snapshot_tree(&nested_root);
+
+            let report = cook_checking_dry_run(root);
+            assert_eq!(before, snapshot_tree(&nested_root), "{nested}");
+            assert_eq!(
+                report["rig_compression"]["scenes_updated"],
+                json!(["scenes/main.scene.json"])
+            );
+            let retained = &report["rig_compression"]["retained"][0];
+            assert_eq!(retained["reason"], "still_referenced");
+            assert_eq!(
+                retained["details"],
+                json!([
+                    format!("{nested}/hero.prefab.json"),
+                    format!("{nested}/scenes/main.scene.json")
+                ])
+            );
+
+            // Cooking the nested project releases its scene; its loose prefab still pins the rig.
+            cook_checking_dry_run(&nested_root);
+            fs::remove_file(nested_root.join("hero.prefab.json")).unwrap();
+            let report = cook_checking_dry_run(root);
+            assert_eq!(report["rig_compression"]["retained_count"], 0, "{nested}");
+        }
+    }
+
+    #[test]
+    fn superseded_rig_is_retained_when_references_cannot_be_fully_scanned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let old_id = write_v1_rig(root);
+        write_scene_with_rig(root, &old_id, 4);
+        fs::File::create(root.join("huge.json"))
+            .unwrap()
+            .set_len(MAX_SCENE_BYTES + 1)
+            .unwrap();
+
+        let report = cook_checking_dry_run(root);
+        let retained = &report["rig_compression"]["retained"][0];
+        assert_eq!(retained["reason"], "reference_scan_incomplete");
+        assert!(
+            retained["details"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("huge.json: ")
+        );
+        assert!(root.join(format!("assets/{old_id}.rig")).is_file());
+
+        fs::remove_file(root.join("huge.json")).unwrap();
+        let mut scan = RigReferenceScan::new(&[]);
+        scan.search_project(
+            root,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &mut Vec::new(),
+            true,
+            1,
+        );
+        assert_eq!(scan.incomplete.len(), 1, "byte limit must fail safe");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn superseded_rig_is_retained_when_a_symlink_hides_content() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let old_id = write_v1_rig(root);
+        write_scene_with_rig(root, &old_id, 4);
+        std::os::unix::fs::symlink(outside.path(), root.join("content")).unwrap();
+
+        let report = cook_checking_dry_run(root);
+        assert_eq!(
+            report["rig_compression"]["retained"][0]["reason"],
+            "reference_scan_incomplete"
+        );
+        assert!(root.join(format!("assets/{old_id}.rig")).is_file());
     }
 
     #[test]

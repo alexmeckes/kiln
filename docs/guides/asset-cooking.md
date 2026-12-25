@@ -7,8 +7,10 @@ pipeline over a Kiln project:
    `engine-rig-clips` clip banks into compact binary v2 (`KRIG2`) assets using
    error-bounded keyframe pruning, constant-track collapsing, and 48-bit
    smallest-three quaternion quantization, then updates `clips_asset` references
-   in project scenes while preserving canonical JSON formatting. Already-`KRIG2`
-   rigs are skipped cleanly.
+   in every project scene and in discovered `prefabs/` documents while preserving
+   canonical JSON formatting. Already-`KRIG2` rigs are skipped cleanly. The
+   superseded v1 file is removed only when no project file still names it (see
+   [Retained rigs](#retained-rigs)).
 2. **Static mesh LOD chain generation (`LOD1`/`LOD2`)** — runs Kiln's bounded
    deterministic mesh simplifier over static opaque/masked single-primitive GLB
    meshes exceeding the target profile's triangle threshold, generating
@@ -78,9 +80,30 @@ kiln assets cook \
 `kiln assets cook` returns Kiln's standard JSON envelope (`{"ok": true, "result": ...}`):
 
 - `result.ok` / `result.budget_audit.passed` — `true` when zero budget violations occurred.
-- `result.rig_compression` — counts, `scenes_updated`, total byte savings, and per-rig entries (`old_id`, `new_id`, `raw_bytes`, `cooked_bytes`, `compression_ratio`, `keys_before`, `keys_after`, `constant_tracks_collapsed`).
+- `result.rig_compression` — counts, `scenes_updated`, total byte savings, and per-rig entries (`old_id`, `new_id`, `raw_bytes`, `cooked_bytes`, `compression_ratio`, `keys_before`, `keys_after`, `constant_tracks_collapsed`), plus `retained_count` and `retained` (`old_id`, `path`, `bytes`, `reason`, `details`).
 - `result.mesh_lods` — generated LOD chains with per-tier `asset_id`, `triangles`, `triangles_saved`, `reduction_percent`, and `bytes_saved_vs_lod0`, plus `skipped` diagnostics.
 - `result.budget_audit` — `passed`, `total_bytes_before`, `total_bytes_after`, `bytes_saved`, `violations`, `warnings`, and actionable `remediation_tips`.
+
+## Retained rigs
+
+After rewriting references, the cooker searches the raw contents of the remaining
+project files, including import recipes, source code, and pinned prefab revisions
+under `.engine/prefabs/`, for each superseded asset ID. Media files, other hidden
+directories, and generated directories (`target`, `node_modules`, `dist`,
+`exports`, `test-results`, exported packages) are not searched. An old `.rig` stays
+in `assets/` and is listed in `result.rig_compression.retained` when:
+
+- `still_referenced` — `details` lists files that still name it, such as a prefab
+  that is not valid JSON or a recipe that pins it. Fix the reference and cook again.
+  A subdirectory with its own `engine.toml` is a separate project: its documents are
+  searched but never rewritten, so cook that project to update them.
+- `reference_scan_incomplete` — `details` lists what could not be searched: a
+  symlink, an unreadable file, a file above 16 MiB, or a project above 20,000
+  entries, 32 directory levels, or 256 MiB of searched content.
+- `remove_failed` — the file could not be deleted.
+
+`--dry-run` predicts the first two reasons. Scene undo history is not searched, so
+commit the project before cooking if you may need to restore a removed rig.
 
 ## Related Guides
 
