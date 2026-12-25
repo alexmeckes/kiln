@@ -437,7 +437,8 @@ pub(super) fn run_mirror_loop(cfg: MirrorLoopConfig, stop: Arc<AtomicBool>) -> (
                     backoff = Some(retry_backoff(cfg.error_backoff, failed_attempts));
                 }
                 Ok(Some(fresh_seq)) => {
-                    cursor_seq = cursor_seq.max(fresh_seq);
+                    // Assigned, not maxed: a restarted hub counts from 0 again.
+                    cursor_seq = fresh_seq;
                     resync_pending = false;
                     failed_attempts = 0;
                 }

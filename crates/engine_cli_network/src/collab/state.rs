@@ -118,10 +118,13 @@ impl HubInner {
     }
 
     fn collect_events_since(&self, since: u64) -> (u64, Vec<CollabEvent>, bool) {
-        let truncated = self
-            .events
-            .front()
-            .is_some_and(|(oldest_seq, _)| since < oldest_seq.saturating_sub(1));
+        // A cursor ahead of the head belongs to an earlier hub run (seq restarts at 0),
+        // so its holder has to resync just like one that fell behind the log.
+        let truncated = since > self.seq
+            || self
+                .events
+                .front()
+                .is_some_and(|(oldest_seq, _)| since < oldest_seq.saturating_sub(1));
         let events = self
             .events
             .iter()
@@ -618,18 +621,19 @@ impl CollabHubState {
     }
 
     /// Block until at least one event with `seq > since` arrives, `wait_ms` elapses,
-    /// or the hub shuts down. Returns `(head_seq, events, truncated)`.
+    /// or the hub shuts down. Returns `(head_seq, events, truncated)`. A `since` ahead of
+    /// the head returns at once as truncated.
     pub fn wait_for_events(&self, since: u64, wait_ms: u64) -> (u64, Vec<CollabEvent>, bool) {
         let clamped_ms = wait_ms.min(MAX_WAIT_MS);
         let mut guard = self.lock_inner();
         if guard.prune_expired(now_ms()) {
             self.shared.1.notify_all();
         }
-        if guard.seq > since || clamped_ms == 0 || guard.shutdown {
+        if guard.seq != since || clamped_ms == 0 || guard.shutdown {
             return guard.collect_events_since(since);
         }
         let deadline = Instant::now() + Duration::from_millis(clamped_ms);
-        while guard.seq <= since && !guard.shutdown {
+        while guard.seq == since && !guard.shutdown {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;

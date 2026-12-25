@@ -309,6 +309,35 @@ fn mirror_loop_retries_a_failed_resync_after_truncation() {
     assert!(final_seq > MAX_EVENT_LOG as u64);
 }
 
+#[test]
+fn mirror_loop_resyncs_once_when_the_hub_restarted_with_a_lower_seq() {
+    let hub = Hub::start();
+    let committer = hub.committer();
+    let (_, resync_revision) = committer.commit(SCENE_A);
+    let resyncs = Arc::new(AtomicU32::new(0));
+    let seen = Arc::clone(&resyncs);
+    let proxy = start_proxy(hub.server.addr(), move |line| {
+        seen.fetch_add(
+            u32::from(line.contains("/collab/v1/status")),
+            Ordering::Relaxed,
+        );
+        false
+    });
+
+    // The cursor comes from an earlier hub run that had counted much further.
+    let mirror = hub.spawn_mirror(&proxy, 1_000);
+    let resynced = wait_for_mirror(&hub.mirror_root(), SCENE_A, &resync_revision);
+    // Later commits arrive as ordinary events, without another resync.
+    thread::sleep(Duration::from_millis(300));
+    let (seq, revision) = committer.commit(SCENE_A);
+    let converged = wait_for_mirror(&hub.mirror_root(), SCENE_A, &revision);
+    let (final_seq, events_applied) = mirror.finish();
+    assert!(resynced, "a cursor ahead of the hub must trigger a resync");
+    assert!(converged);
+    assert_eq!((final_seq, events_applied), (seq, 1));
+    assert_eq!(resyncs.load(Ordering::Relaxed), 1);
+}
+
 /// Run `session` against a hub that commits to scene A right after A was snapshotted and
 /// before B is, and assert that the mirror still receives the commit.
 fn assert_commit_between_snapshots_is_mirrored(

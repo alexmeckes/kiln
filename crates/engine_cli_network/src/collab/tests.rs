@@ -311,6 +311,23 @@ fn instant_long_poll_wakeup_on_peer_commit() {
 }
 
 #[test]
+fn events_cursor_ahead_of_restarted_hub_returns_truncated_immediately() {
+    let state = CollabHubState::new();
+    let start = Instant::now();
+    // Cursors kept from an earlier hub run, against an empty and a non-empty log.
+    let (seq, events, truncated) = state.wait_for_events(40, 5_000);
+    assert_eq!((seq, events.len(), truncated), (0, 0, true));
+    let head = state.record_asset_upload("a".repeat(64), 1, actor_alex());
+    let (seq, events, truncated) = state.wait_for_events(40, 5_000);
+    assert_eq!((seq, events.len(), truncated), (head, 0, true));
+    assert!(start.elapsed() < Duration::from_secs(2));
+
+    // A caller exactly at the head still long-polls and is not truncated.
+    let (seq, events, truncated) = state.wait_for_events(head, 20);
+    assert_eq!((seq, events.len(), truncated), (head, 0, false));
+}
+
+#[test]
 fn presence_claims_overlap_warnings_and_release() {
     let dir = tempfile::tempdir().unwrap();
     let scene_id = Uuid::new_v4().to_string();
