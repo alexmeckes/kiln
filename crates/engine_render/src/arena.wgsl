@@ -418,6 +418,26 @@ struct _engine_ShadowOutput {
     }
     return output;
 }
+// Position-only shadow caster vertex entry point for hardware Z-only opaque shadow rendering
+// (`fragment: None`, `cull_mode: Back`, no `@group(2)` material bind group).
+@vertex fn _engine_vertex_shadow_depth(
+    input: _engine_VertexInput,
+    @builtin(vertex_index) vertex_index: u32,
+) -> @builtin(position) vec4<f32> {
+    let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
+    let skinned = input.material.z >= 0.5;
+    let is_terrain = input.material.z < -0.5;
+    let morphed = _engine_apply_morph(vertex_index, input.position, input.normal, input.tangent);
+    var local_pos = morphed.position;
+    if skinned && any(input.weights != vec4<f32>(0.0)) {
+        let skin = _engine_skin_matrix(input);
+        local_pos = (skin * vec4<f32>(local_pos, 1.0)).xyz;
+    } else if is_terrain {
+        local_pos.y += input.tangent.w * clamp(-input.material.z - 1., 0., 1.);
+    }
+    let world = model * vec4<f32>(local_pos, 1.0);
+    return _engine_camera.light_projection * world;
+}
 fn _engine_mapped_uv(index: u32, uv0: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
     let transform = _engine_surface.transforms[index];
     let use_uv1 = (u32(round(abs(transform.rotation_set.z))) & 1u) != 0u;

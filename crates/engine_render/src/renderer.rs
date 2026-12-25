@@ -189,8 +189,8 @@ use pipelines::overlay_signature;
 use pipelines::{
     GeometryPass, diagnostics_error, geometry_pipeline, geometry_pipeline_kind,
     geometry_pipeline_mode, instance_buffer, line_pipeline, mesh, missing_asset_error,
-    missing_uv_error, sha256_matches_hex, shadow_clear_pipeline, texture_not_loaded_error,
-    texture_view, unsupported_srgb_accumulation_error,
+    missing_uv_error, sha256_matches_hex, shadow_clear_pipeline, shadow_depth_only_pipeline,
+    texture_not_loaded_error, texture_view, unsupported_srgb_accumulation_error,
 };
 #[path = "renderer_scene_init.rs"]
 mod scene_init;
@@ -487,7 +487,15 @@ pub struct SceneRenderer {
     scene_builder: SceneBuilder,
     oit: Option<oit::Pipelines>,
     shadow_pipeline: wgpu::RenderPipeline,
+    shadow_depth_only_pipeline: wgpu::RenderPipeline,
     shadow_clear_pipeline: wgpu::RenderPipeline,
+    soft_depth_geometry_passes: u64,
+    soft_depth_blit_passes: u64,
+    depth_only_shadow_draws: u64,
+    #[cfg(test)]
+    force_soft_depth_geometry_pass: bool,
+    #[cfg(test)]
+    force_full_shadow_pipeline: bool,
     overlay_pipeline: wgpu::RenderPipeline,
     debug_depth_pipeline: wgpu::RenderPipeline,
     particle_buffer: wgpu::Buffer,
@@ -1099,6 +1107,21 @@ impl SceneRenderer {
         self.gpu_cull
             .as_ref()
             .map_or(0, gpu_cull::GpuCuller::shadow_mdi_coalesced_draws)
+    }
+
+    /// Cumulative legacy full-scene `SoftDepth` geometry rasterization passes (WebGL2 fallback).
+    pub fn soft_depth_geometry_passes(&self) -> u64 {
+        self.soft_depth_geometry_passes
+    }
+
+    /// Cumulative 1-triangle hardware depth -> packed `soft_depth` blit passes (native/WebGPU).
+    pub fn soft_depth_blit_passes(&self) -> u64 {
+        self.soft_depth_blit_passes
+    }
+
+    /// Cumulative shadow draws rendered with the fragment-less backface-culled depth-only pipeline.
+    pub fn depth_only_shadow_draws(&self) -> u64 {
+        self.depth_only_shadow_draws
     }
 
     /// Multi-LOD batches processed by GPU distance-based LOD selection in the last view.

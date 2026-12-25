@@ -240,17 +240,32 @@ impl BatchDesc {
 
 /// Returns `true` when two multi-LOD batches share identical pipeline, bind-group, and
 /// per-LOD geometry state so their LOD draws can be grouped for `multi_draw_indexed_indirect`.
+/// In shadow passes (`is_shadow == true`), depth-only opaque shadow batches omit `@group(2)`
+/// materials and can therefore coalesce across different `material_slot`s.
 #[inline]
-pub(super) fn lod_batches_mdi_compatible(a: &Batch, b: &Batch, ignore_cull_back: bool) -> bool {
+pub(super) fn lod_batches_mdi_compatible(a: &Batch, b: &Batch, is_shadow: bool) -> bool {
     let (Some(la), Some(lb)) = (a.lod_chain, b.lod_chain) else {
         return false;
     };
-    la.count == lb.count
-        && a.material.program == b.material.program
-        && (ignore_cull_back || a.cull_back == b.cull_back)
-        && a.material_slot == b.material_slot
-        && a.skin == b.skin
-        && la.geometries[..la.count as usize] == lb.geometries[..lb.count as usize]
+    if la.count != lb.count
+        || a.skin != b.skin
+        || la.geometries[..la.count as usize] != lb.geometries[..lb.count as usize]
+    {
+        return false;
+    }
+    if is_shadow {
+        let da = super::view_pass::is_depth_only_shadow_batch(a);
+        let db = super::view_pass::is_depth_only_shadow_batch(b);
+        if da != db {
+            return false;
+        }
+        if da {
+            return true;
+        }
+    } else if a.cull_back != b.cull_back {
+        return false;
+    }
+    a.material.program == b.material.program && a.material_slot == b.material_slot
 }
 
 #[derive(Clone, Copy)]

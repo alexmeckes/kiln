@@ -4,11 +4,9 @@ use super::batches::{CameraOpaquePass, OpaquePassContext};
 
 pub(super) struct PrepassContext<'a> {
     pub(super) target: &'a post::Target,
-    pub(super) settings: &'a engine_model::PostProcessSettings,
-    pub(super) entities: &'a [RenderEntity],
-    pub(super) particle_instances: &'a [engine_features::ParticleRenderInstance],
-    pub(super) gpu_visible: &'a [&'a str],
-    pub(super) trail_needs_soft_depth: bool,
+    /// True only when soft depth or 1x depth resolve is needed AND the hardware depth-pack blit
+    /// is unavailable (WebGL2 fallback or explicit test override).
+    pub(super) needs_soft_depth_geometry_pass: bool,
     pub(super) batches: &'a [Batch],
     pub(super) visible_opaque: &'a [(usize, bool)],
     pub(super) instances: &'a [Instance],
@@ -16,6 +14,39 @@ pub(super) struct PrepassContext<'a> {
     pub(super) camera_frustum: Option<&'a gpu_bounds::FrustumPlanes>,
     pub(super) cutout_batches: &'a [sprites::QuadBatch<'a>],
     pub(super) has_debug_lines: bool,
+}
+
+#[inline]
+pub(super) fn needs_soft_depth_for_post(
+    settings: &engine_model::PostProcessSettings,
+    target: &post::Target,
+) -> bool {
+    (settings.ssao.enabled && settings.ssao.intensity > 0.)
+        || (settings.dof.enabled && settings.dof.max_blur > 0.)
+        || (settings.contact_shadows.enabled && settings.contact_shadows.intensity > 0.)
+        || target.effects.is_some()
+}
+
+pub(super) fn needs_soft_depth_for_transparent(
+    trail_needs_soft_depth: bool,
+    particle_instances: &[engine_features::ParticleRenderInstance],
+    gpu_visible: &[&str],
+    entities: &[RenderEntity],
+) -> bool {
+    trail_needs_soft_depth
+        || particle_instances.iter().any(|p| p.soft_distance > 0.)
+        || (!gpu_visible.is_empty()
+            && entities.iter().any(|e| {
+                gpu_visible.binary_search(&e.id.as_str()).is_ok()
+                    && e.gpu_particle_emitter.as_ref().is_some_and(|source| {
+                        source.soft_distance > 0.
+                            && e.gpu_particle_state
+                                .as_ref()
+                                .and_then(|s| s.stream.as_ref())
+                                .map_or(source.count, |s| s.live_count())
+                                > 0
+                    })
+            }))
 }
 
 pub(super) struct LitSceneContext<'a> {
@@ -64,6 +95,33 @@ fn srgb_clear_channel(value: f64) -> f64 {
 }
 
 impl SceneRenderer {
+    #[inline]
+    pub(super) fn soft_depth_blit_active(&self, target: &post::Target) -> bool {
+        #[cfg(test)]
+        if self.force_soft_depth_geometry_pass {
+            return false;
+        }
+        target.outline.is_none()
+            && self.post_passes.depth_pack.is_some()
+            && target.depth_pack_bind_group.is_some()
+    }
+
+    pub(super) fn encode_depth_to_soft_depth_blit(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &post::Target,
+        resolve_depth_1x: bool,
+    ) {
+        let Some(depth_pack) = self.post_passes.depth_pack.as_ref() else {
+            return;
+        };
+        let timestamp_writes = self
+            .gpu_profiler
+            .begin_pass(crate::gpu_profiler::PassCategory::Opaque);
+        depth_pack.encode(encoder, target, resolve_depth_1x, timestamp_writes);
+        self.soft_depth_blit_passes = self.soft_depth_blit_passes.saturating_add(1);
+    }
+
     pub(super) fn encode_opaque_prepass(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -143,28 +201,9 @@ impl SceneRenderer {
             );
             self.draw_cutout_prepass(&mut pass, ctx.cutout_batches, outlines.normals.is_some());
             self.outline_pass_count += 1;
-        } else if (ctx.settings.ssao.enabled && ctx.settings.ssao.intensity > 0.)
-            || (ctx.settings.dof.enabled && ctx.settings.dof.max_blur > 0.)
-            || (ctx.settings.contact_shadows.enabled && ctx.settings.contact_shadows.intensity > 0.)
-            || ctx.target.effects.is_some()
-            || (ctx.target.depth_msaa.is_some() && ctx.has_debug_lines)
-            || ctx.trail_needs_soft_depth
-            || ctx.particle_instances.iter().any(|p| p.soft_distance > 0.)
-            || (!ctx.gpu_visible.is_empty()
-                && ctx.entities.iter().any(|e| {
-                    ctx.gpu_visible.binary_search(&e.id.as_str()).is_ok()
-                        && e.gpu_particle_emitter.as_ref().is_some_and(|source| {
-                            source.soft_distance > 0.
-                                && e.gpu_particle_state
-                                    .as_ref()
-                                    .and_then(|s| s.stream.as_ref())
-                                    .map_or(source.count, |s| s.live_count())
-                                    > 0
-                        })
-                }))
-        {
-            // Reuse opaque geometry, mask/program discard, skin and LOD with packed depth output.
-            // A color texture avoids unsupported noncomparison depth sampling on WebGL.
+        } else if ctx.needs_soft_depth_geometry_pass {
+            // WebGL2 fallback: reuse opaque geometry, mask/program discard, skin and LOD with
+            // packed depth output when non-comparison hardware depth texture reads are unavailable.
             let timestamp_writes = self
                 .gpu_profiler
                 .begin_pass(crate::gpu_profiler::PassCategory::Opaque);
@@ -207,6 +246,7 @@ impl SceneRenderer {
                 bundle_ops,
                 bundle_op_batches,
             );
+            self.soft_depth_geometry_passes = self.soft_depth_geometry_passes.saturating_add(1);
         }
     }
 
@@ -731,22 +771,30 @@ impl SceneRenderer {
         if !has_sorted_pass_draws {
             return (0, 0);
         }
+        let (color_view, resolve_target, depth_view, sample_count) = if ctx.target.oit.is_none()
+            && let (Some(color_msaa), Some(depth_msaa)) =
+                (&ctx.target.color_msaa, &ctx.target.depth_msaa)
+        {
+            (color_msaa, Some(&ctx.target.scene), depth_msaa, 4u32)
+        } else {
+            (&ctx.target.scene, None, &ctx.target.depth, 1u32)
+        };
         let timestamp_writes = self
             .gpu_profiler
             .begin_pass(crate::gpu_profiler::PassCategory::Transparent);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Sorted or additive transparency and XY overlays"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &ctx.target.scene,
+                view: color_view,
                 depth_slice: None,
-                resolve_target: None,
+                resolve_target,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &ctx.target.depth,
+                view: depth_view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
@@ -757,7 +805,13 @@ impl SceneRenderer {
             ..Default::default()
         });
         self.set_world_viewport(&mut pass, ctx.target.size);
-        self.record_sorted_transparent_and_xy_draws(&mut pass, ctx, xy_draws, xy_materials, 1)
+        self.record_sorted_transparent_and_xy_draws(
+            &mut pass,
+            ctx,
+            xy_draws,
+            xy_materials,
+            sample_count,
+        )
     }
 
     fn record_sorted_transparent_and_xy_draws<'t, 'xy>(

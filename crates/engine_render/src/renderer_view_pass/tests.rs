@@ -4138,3 +4138,861 @@ fn vat_crowd_scene_end_to_end_color_and_shadow_passes_render_576_instances() {
         .clip_index = 99;
     assert!(renderer.draw_entities(&bad_entities, &[]).is_err());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn max_channel_diff(a: &[u8], b: &[u8]) -> (u8, usize) {
+    assert_eq!(a.len(), b.len());
+    let mut max_diff = 0u8;
+    let mut diff_pixels = 0usize;
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
+        let px_max = pa
+            .iter()
+            .zip(pb.iter())
+            .map(|(&ca, &cb)| ca.abs_diff(cb))
+            .max()
+            .unwrap_or(0);
+        if px_max > 0 {
+            diff_pixels += 1;
+        }
+        max_diff = max_diff.max(px_max);
+    }
+    (max_diff, diff_pixels)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn soft_depth_hardware_blit_matches_geometry_prepass_across_ssao_dof_contact_post_and_particles_1x_and_4x()
+ {
+    use engine_features::{
+        ParticleBlend, ParticleDimension, ParticleRenderInstance, TrailDimension, TrailRenderPoint,
+        TrailRenderStrip,
+    };
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([96, 96]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &json!({
+                "projection": "perspective",
+                "target": [0.0, 0.5, 0.0],
+                "yaw": 0.55,
+                "pitch": 0.35,
+                "distance": 7.0,
+                "ortho_height": 6.0,
+                "fov_y": 0.85,
+                "near": 0.1,
+                "far": 60.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    // Register a custom post effect that reads `screen_depth(uv)` (`background1` depth).
+    let post_source = serde_json::to_vec(&json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "post",
+        "source": "fn post_effect(input: PostInput) -> vec4<f32> { let d = screen_depth(input.uv); return vec4<f32>(mix(screen_color(input.uv).rgb, vec3<f32>(d, 1.0 - d, 0.5), 0.5), 1.0); }"
+    }))
+    .unwrap();
+    let post_program_id = format!("{:x}", Sha256::digest(&post_source));
+    let admission = renderer
+        .import_material_program(&post_program_id, &post_source)
+        .unwrap();
+    pollster::block_on(admission).unwrap();
+
+    let scene: engine_model::Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "e7100000-0000-4000-8000-000000000000",
+        "label": "Soft-depth hardware blit parity scene",
+        "entities": {
+            "e7100000-0000-4000-8000-000000000001": {
+                "label": "Ground",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, -0.5, 0.0], "rotation": [0,0,0,1], "scale": [12.0, 1.0, 12.0] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [0.55, 0.58, 0.62] }
+                }
+            },
+            "e7100000-0000-4000-8000-000000000002": {
+                "label": "CubeA",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [-1.1, 0.6, 0.2], "rotation": [0,0,0,1], "scale": [1.2, 1.2, 1.2] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [0.85, 0.35, 0.28] }
+                }
+            },
+            "e7100000-0000-4000-8000-000000000003": {
+                "label": "SphereB",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [1.1, 0.7, -0.3], "rotation": [0,0,0,1], "scale": [1.1, 1.1, 1.1] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "sphere", "color": [0.28, 0.62, 0.88] }
+                }
+            },
+            "e7100000-0000-4000-8000-000000000004": {
+                "label": "WallC",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, 1.0, -2.0], "rotation": [0,0,0,1], "scale": [4.0, 2.0, 0.5] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [0.42, 0.72, 0.45] }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 7).unwrap();
+    let mut entities = engine.presentation();
+
+    // 1. Plain opaque draw with no soft-depth consumers must run neither blit nor geometry prepass.
+    let plain_cfg = json!({ "hdr": "off", "msaa": 1, "post": { "fxaa": false }, "views": [] });
+    entities[0].render_pipeline = Some(Box::new(
+        engine_model::RenderPipeline::parse_value(plain_cfg).unwrap(),
+    ));
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    assert_eq!(renderer.soft_depth_blit_passes(), 0);
+    assert_eq!(renderer.soft_depth_geometry_passes(), 0);
+
+    let soft_particles = [ParticleRenderInstance {
+        billboard: None,
+        velocity: None,
+        mesh: None,
+        soft_distance: 1.5,
+        emitter: "e7100000-0000-4000-8000-000000000002".into(),
+        serial: 1,
+        position: [0.0, 0.6, 0.6],
+        size: 2.2,
+        rotation: 0.0,
+        color: [0.95, 0.65, 0.25, 0.7],
+        uv_rect: [0.0, 0.0, 1.0, 1.0],
+        texture: None,
+        dimension: ParticleDimension::Billboard,
+        blend: ParticleBlend::Alpha,
+        layer: 0,
+    }];
+    let soft_trails = [TrailRenderStrip {
+        particle_serial: None,
+        soft_distance: 1.2,
+        emitter: "e7100000-0000-4000-8000-000000000003".into(),
+        strip_serial: 0,
+        dimension: TrailDimension::Billboard,
+        texture: None,
+        blend: ParticleBlend::Alpha,
+        layer: 0,
+        points: vec![
+            TrailRenderPoint {
+                serial: 0,
+                position: [-1.4, 0.4, 0.8],
+                width: 0.5,
+                color: [0.3, 0.85, 0.95, 0.65],
+                u: 0.0,
+            },
+            TrailRenderPoint {
+                serial: 1,
+                position: [1.4, 0.8, 0.4],
+                width: 0.5,
+                color: [0.3, 0.85, 0.95, 0.65],
+                u: 1.0,
+            },
+        ],
+    }];
+
+    // Test both 1x and 4x MSAA across SSAO+contact shadows+Z-prepass, DoF, custom post depth, and soft particles+trails.
+    for msaa in [1u32, 4u32] {
+        let configs: [(&str, Value, bool, bool); 4] = [
+            (
+                "ssao_contact_zprepass",
+                json!({
+                    "hdr": "auto",
+                    "msaa": msaa,
+                    "post": {
+                        "fxaa": false,
+                        "ssao": { "enabled": true, "intensity": 1.2, "radius": 0.8 },
+                        "contact_shadows": { "enabled": true, "intensity": 0.9, "length": 0.6 }
+                    },
+                    "views": []
+                }),
+                true,
+                false,
+            ),
+            (
+                "dof",
+                json!({
+                    "hdr": "auto",
+                    "msaa": msaa,
+                    "post": {
+                        "fxaa": false,
+                        "dof": { "enabled": true, "focus_distance": 6.5, "focus_range": 2.5, "max_blur": 3.5 }
+                    },
+                    "views": []
+                }),
+                false,
+                false,
+            ),
+            (
+                "custom_post_depth",
+                json!({
+                    "hdr": "auto",
+                    "msaa": msaa,
+                    "post": {
+                        "fxaa": false,
+                        "effects": [{ "program": post_program_id }]
+                    },
+                    "views": []
+                }),
+                false,
+                false,
+            ),
+            (
+                "soft_particles_and_trails",
+                json!({
+                    "hdr": "auto",
+                    "msaa": msaa,
+                    "post": { "fxaa": false },
+                    "views": []
+                }),
+                false,
+                true,
+            ),
+        ];
+
+        for (label, cfg, use_z_prepass, with_soft_vfx) in configs {
+            entities[0].render_pipeline = Some(Box::new(
+                engine_model::RenderPipeline::parse_value(cfg).unwrap(),
+            ));
+            pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+            renderer.set_depth_prepass_enabled(use_z_prepass);
+
+            let blit_before = renderer.soft_depth_blit_passes();
+            let geom_before = renderer.soft_depth_geometry_passes();
+            renderer.force_soft_depth_geometry_pass = false;
+            if with_soft_vfx {
+                renderer
+                    .draw_entities_with_trails(&entities, &soft_particles, &soft_trails)
+                    .unwrap();
+            } else {
+                renderer.draw_entities(&entities, &[]).unwrap();
+            }
+            let blit_frame = renderer.capture_rgba().unwrap();
+            assert_eq!(
+                renderer.soft_depth_blit_passes(),
+                blit_before + 1,
+                "msaa={msaa} {label}: hardware depth-to-soft-depth blit must run"
+            );
+            assert_eq!(
+                renderer.soft_depth_geometry_passes(),
+                geom_before,
+                "msaa={msaa} {label}: legacy SoftDepth geometry pass must NOT run on native"
+            );
+
+            // Render legacy SoftDepth geometry prepass reference on the same scene.
+            let blit_mid = renderer.soft_depth_blit_passes();
+            let geom_mid = renderer.soft_depth_geometry_passes();
+            renderer.force_soft_depth_geometry_pass = true;
+            if with_soft_vfx {
+                renderer
+                    .draw_entities_with_trails(&entities, &soft_particles, &soft_trails)
+                    .unwrap();
+            } else {
+                renderer.draw_entities(&entities, &[]).unwrap();
+            }
+            let legacy_frame = renderer.capture_rgba().unwrap();
+            renderer.force_soft_depth_geometry_pass = false;
+            assert_eq!(renderer.soft_depth_blit_passes(), blit_mid);
+            assert_eq!(renderer.soft_depth_geometry_passes(), geom_mid + 1);
+
+            let (max_diff, diff_pixels) = max_channel_diff(&blit_frame.rgba, &legacy_frame.rgba);
+            if msaa == 1 {
+                assert!(
+                    max_diff <= 1,
+                    "msaa=1 {label}: depth blit must match legacy SoftDepth within <= 1 LSB (max_diff={max_diff}, diff_pixels={diff_pixels})"
+                );
+            } else {
+                // Under 4x MSAA, silhouettes resolve min-of-4 sub-samples vs 1x center rasterization;
+                // interior pixels remain tight and total differing pixels stay confined to silhouettes.
+                let total_pixels = (96 * 96) as usize;
+                assert!(
+                    diff_pixels * 100 <= total_pixels * 15,
+                    "msaa=4 {label}: unexpected divergence vs legacy SoftDepth (max_diff={max_diff}, diff_pixels={diff_pixels}/{total_pixels})"
+                );
+            }
+            assert!(
+                renderer.fault.lock().unwrap().is_none(),
+                "msaa={msaa} {label}: zero GPU validation errors"
+            );
+        }
+    }
+
+    // 4x MSAA + depth-tested debug lines must resolve 1x hardware depth via the 1-triangle blit pass.
+    let mut debug_entities = entities.clone();
+    debug_entities[0].debug_draw = Some(Box::new(engine_model::DebugDraw {
+        lines: vec![engine_model::DebugLine {
+            start: [-2.0, 0.5, 2.0],
+            end: [2.0, 0.5, -3.0],
+            color: [1.0, 1.0, 0.0],
+        }],
+        depth_test: true,
+        ..Default::default()
+    }));
+    let msaa_debug_cfg =
+        json!({ "hdr": "auto", "msaa": 4, "post": { "fxaa": false }, "views": [] });
+    debug_entities[0].render_pipeline = Some(Box::new(
+        engine_model::RenderPipeline::parse_value(msaa_debug_cfg).unwrap(),
+    ));
+    pollster::block_on(
+        renderer
+            .prepare_scene_render_pipeline(&debug_entities)
+            .unwrap(),
+    )
+    .unwrap();
+    let blit_before = renderer.soft_depth_blit_passes();
+    let geom_before = renderer.soft_depth_geometry_passes();
+    renderer.draw_entities(&debug_entities, &[]).unwrap();
+    assert_eq!(renderer.soft_depth_blit_passes(), blit_before + 1);
+    assert_eq!(renderer.soft_depth_geometry_passes(), geom_before);
+
+    let caps: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["render_pipeline"]["soft_depth_blit_supported"], true);
+    assert_eq!(
+        caps["render_pipeline"]["soft_depth_blit_passes"],
+        renderer.soft_depth_blit_passes()
+    );
+    assert_eq!(
+        caps["render_pipeline"]["soft_depth_geometry_passes"],
+        renderer.soft_depth_geometry_passes()
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn depth_only_shadow_pipeline_matches_full_shadow_across_cascades_local_cutout_double_sided_and_skinned()
+ {
+    use engine_assets::moldpack::{
+        PackAsset, PackBone, PackMaterial, PackMesh, PackSkin, PackSubMesh,
+    };
+    use engine_core::RenderSkin;
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([96, 96]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &json!({
+                "projection": "perspective",
+                "target": [0.0, 0.4, 0.0],
+                "yaw": 0.45,
+                "pitch": 0.5,
+                "distance": 10.5,
+                "ortho_height": 8.0,
+                "fov_y": 0.85,
+                "near": 0.1,
+                "far": 80.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    // 1. Alpha-masked 4x4 checkerboard texture for cutout shadow caster.
+    let mut png_bytes = Vec::new();
+    {
+        let mut img = image::RgbaImage::new(4, 4);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let opaque = (x + y) % 2 == 0;
+            *px = image::Rgba([230, 200, 120, if opaque { 255 } else { 0 }]);
+        }
+        img.write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    }
+    let cutout_tex_id = format!("{:064x}", 0xD501_u64);
+    renderer.import_texture(&cutout_tex_id, &png_bytes).unwrap();
+
+    // 2. Custom surface material program for a program shadow caster.
+    let prog_source = serde_json::to_vec(&json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "surface",
+        "source": "fn material_effect(input: MaterialInput) -> MaterialOutput { var out = material_default(input); out.base_color = vec4<f32>(0.9, 0.45, 0.25, 1.0); return out; }"
+    }))
+    .unwrap();
+    let prog_id = format!("{:x}", Sha256::digest(&prog_source));
+    let admission = renderer
+        .import_material_program(&prog_id, &prog_source)
+        .unwrap();
+    pollster::block_on(admission).unwrap();
+
+    // 3. Skinned shadow caster asset (exercises GpuPreSkinner + depth-only shadow pipeline!).
+    let skin_mesh_id = format!("{:064x}", 0xD502_u64);
+    let joint_count = 3usize;
+    let segments = 6usize;
+    let height = 2.0f32;
+    let radius = 0.32f32;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut tangents = Vec::new();
+    let mut joints = Vec::new();
+    let mut weights = Vec::new();
+    for r in 0..joint_count {
+        let t = r as f32 / (joint_count - 1) as f32;
+        let y = t * height;
+        let j = r as u16;
+        for s in 0..segments {
+            let a = s as f32 * (std::f32::consts::TAU / segments as f32);
+            positions.push([a.cos() * radius, y, a.sin() * radius]);
+            normals.push([a.cos(), 0.0, a.sin()]);
+            uvs.push([s as f32 / segments as f32, t]);
+            tangents.push([-a.sin(), 0.0, a.cos(), 1.0]);
+            joints.push([j, 0, 0, 0]);
+            weights.push([1.0, 0.0, 0.0, 0.0]);
+        }
+    }
+    let mut indices = Vec::new();
+    for r in 0..(joint_count - 1) {
+        let row0 = (r * segments) as u32;
+        let row1 = ((r + 1) * segments) as u32;
+        for s in 0..segments {
+            let next = ((s + 1) % segments) as u32;
+            let s = s as u32;
+            indices.extend_from_slice(&[
+                row0 + s,
+                row1 + s,
+                row1 + next,
+                row0 + s,
+                row1 + next,
+                row0 + next,
+            ]);
+        }
+    }
+    let step_y = height / (joint_count - 1) as f32;
+    let bones = (0..joint_count)
+        .map(|i| PackBone {
+            index: i as u32,
+            name: format!("b{i}"),
+            parent: i.checked_sub(1).map(|p| p as u32),
+            rest_translation: [0.0, if i == 0 { 0.0 } else { step_y }, 0.0],
+            rest_rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            inverse_bind_matrix: Mat4::from_translation(Vec3::new(0.0, -(i as f32 * step_y), 0.0))
+                .to_cols_array(),
+        })
+        .collect();
+    let icount = indices.len() as u32;
+    let skinned_asset = PackAsset {
+        name: "depth_only_shadow_skinned".into(),
+        materials: vec![PackMaterial {
+            name: Some("skin_mat".into()),
+            base_color: [0.35, 0.78, 0.52, 1.0],
+            metallic: 0.05,
+            roughness: 0.55,
+            ..PackMaterial::default()
+        }],
+        textures: Vec::new(),
+        lods: vec![PackMesh {
+            name: "col".into(),
+            lod_level: 0,
+            positions,
+            normals,
+            uvs,
+            tangents,
+            colors: Vec::new(),
+            indices,
+            submeshes: vec![PackSubMesh {
+                material_index: 0,
+                material_slot: 0,
+                index_offset: 0,
+                index_count: icount,
+            }],
+            bounds: ([-radius, 0.0, -radius], [radius, height, radius]),
+            max_distance_error: 0.0,
+            max_normal_error_deg: 0.0,
+        }],
+        colliders: Vec::new(),
+        skin: Some(PackSkin {
+            bones,
+            joints,
+            weights,
+            morph_targets: Vec::new(),
+            clips: Vec::new(),
+            ragdoll_capsules: Vec::new(),
+            sockets: Vec::new(),
+        }),
+    };
+    renderer
+        .import_moldpack_asset(&skin_mesh_id, &skinned_asset, 0, &[])
+        .unwrap();
+
+    let scene: engine_model::Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "e7200000-0000-4000-8000-000000000000",
+        "label": "Depth-only shadow parity fixture",
+        "entities": {
+            "e7200000-0000-4000-8000-000000000001": {
+                "label": "Ground",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, -0.5, 0.0], "rotation": [0,0,0,1], "scale": [18.0, 1.0, 18.0] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [0.62, 0.64, 0.68] },
+                    "engine.render_pipeline@1": {
+                        "hdr": "off",
+                        "environment": {
+                            "shadows": true,
+                            "shadow": {
+                                "bounds": { "center": [0.0, 0.0, 0.0], "radius": 14.0 },
+                                "map_size": 512,
+                                "snap": true,
+                                "cascades": 2,
+                                "cascade_split": 0.35,
+                                "cascade_blend": 0.1
+                            }
+                        },
+                        "views": []
+                    }
+                }
+            },
+            "e7200000-0000-4000-8000-000000000002": {
+                "label": "OpaqueBox",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [-2.0, 0.8, 0.0], "rotation": [0,0,0,1], "scale": [1.0, 1.6, 1.0] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [0.82, 0.32, 0.24] }
+                }
+            },
+            "e7200000-0000-4000-8000-000000000003": {
+                "label": "CutoutCaster",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, 0.8, 0.5], "rotation": [0,0,0,1], "scale": [1.2, 1.6, 0.2] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [1.0, 1.0, 1.0] },
+                    "engine.material@1": {
+                        "color": [1.0, 1.0, 1.0],
+                        "roughness": 0.6,
+                        "metallic": 0.0,
+                        "alpha_mode": "mask",
+                        "alpha_cutoff": 0.5,
+                        "color_texture": cutout_tex_id
+                    }
+                }
+            },
+            "e7200000-0000-4000-8000-000000000004": {
+                "label": "DoubleSidedCaster",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [2.0, 0.8, -0.5], "rotation": [0,0,0,1], "scale": [1.0, 1.5, 0.3] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [0.35, 0.55, 0.9] },
+                    "engine.material@1": {
+                        "color": [0.35, 0.55, 0.9],
+                        "roughness": 0.5,
+                        "metallic": 0.1,
+                        "double_sided": true
+                    }
+                }
+            },
+            "e7200000-0000-4000-8000-000000000005": {
+                "label": "ProgramCaster",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [-0.8, 0.7, -2.0], "rotation": [0,0,0,1], "scale": [0.9, 1.4, 0.9] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "cylinder", "color": [0.9, 0.7, 0.3] },
+                    "engine.surface@1": { "program": prog_id }
+                }
+            },
+            "e7200000-0000-4000-8000-000000000006": {
+                "label": "SpotLight",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [3.5, 5.0, 3.0], "rotation": [-0.38268343, 0.0, 0.0, 0.9238795], "scale": [1,1,1] },
+                    "engine.presentation@1": { "role": "object", "active": true },
+                    "engine.light@1": { "kind": "spot", "color": [1.0, 0.92, 0.82], "intensity": 45.0, "range": 18.0, "inner_cone": 0.35, "outer_cone": 0.85, "cast_shadows": true }
+                }
+            },
+            "e7200000-0000-4000-8000-000000000007": {
+                "label": "PointLight",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [-3.0, 4.0, 2.0], "rotation": [0,0,0,1], "scale": [1,1,1] },
+                    "engine.presentation@1": { "role": "object", "active": true },
+                    "engine.light@1": { "kind": "point", "color": [0.85, 0.92, 1.0], "intensity": 28.0, "range": 14.0, "cast_shadows": true }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 19).unwrap();
+    let mut entities = engine.presentation();
+
+    // Add skinned entity using GpuPreSkinner.
+    let mut skinned_entity = entities[1].clone();
+    skinned_entity.id = "e7200000-0000-4000-8000-000000000008".into();
+    skinned_entity.label = "SkinnedCaster".into();
+    skinned_entity.kind = "mesh".into();
+    skinned_entity.mesh_id = Some(skin_mesh_id);
+    skinned_entity.mesh_node = Some(0);
+    skinned_entity.translation = [1.0, 0.0, 1.5];
+    skinned_entity.scale = [1.0, 1.0, 1.0];
+    skinned_entity.world_matrix =
+        Some(Mat4::from_translation(Vec3::new(1.0, 0.0, 1.5)).to_cols_array_2d());
+    skinned_entity.skin = Some(Box::new(RenderSkin {
+        skin_index: 0,
+        joint_world_matrices: vec![
+            Mat4::from_translation(Vec3::new(1.0, 0.0, 1.5)).to_cols_array_2d(),
+            Mat4::from_translation(Vec3::new(1.15, step_y, 1.5)).to_cols_array_2d(),
+            Mat4::from_translation(Vec3::new(1.35, step_y * 2.0, 1.5)).to_cols_array_2d(),
+        ],
+    }));
+    entities.push(skinned_entity);
+
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+    // Compare full-fragment shadow pipeline vs depth-only shadow pipeline (both direct and RenderBundle).
+    renderer.set_shadow_cache_enabled(false);
+    renderer.set_render_bundles_enabled(false);
+    renderer.force_full_shadow_pipeline = true;
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let full_frame = renderer.capture_rgba().unwrap();
+    assert_eq!(renderer.depth_only_shadow_draws(), 0);
+
+    renderer.force_full_shadow_pipeline = false;
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let depth_only_direct = renderer.capture_rgba().unwrap();
+    let draws_after_direct = renderer.depth_only_shadow_draws();
+    assert!(
+        draws_after_direct > 0,
+        "depth-only shadow pipeline must record opaque + skinned shadow draws"
+    );
+    let (direct_diff, _) = max_channel_diff(&full_frame.rgba, &depth_only_direct.rgba);
+    assert!(
+        direct_diff <= 1,
+        "depth-only shadow direct pass must match full shadow within <= 1 LSB (max_diff={direct_diff})"
+    );
+
+    // Repeat with cached RenderBundles enabled.
+    renderer.set_render_bundles_enabled(true);
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let depth_only_bundle = renderer.capture_rgba().unwrap();
+    let (bundle_diff, _) = max_channel_diff(&full_frame.rgba, &depth_only_bundle.rgba);
+    assert!(
+        bundle_diff <= 1,
+        "depth-only shadow RenderBundle must match full shadow within <= 1 LSB (max_diff={bundle_diff})"
+    );
+
+    // Static shadow-map caching: second identical frame must skip shadow passes and not double-count.
+    renderer.set_shadow_cache_enabled(true);
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let draws_cached_baseline = renderer.depth_only_shadow_draws();
+    let skipped_before = renderer.shadow_passes_skipped_cached();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let cached_frame = renderer.capture_rgba().unwrap();
+    assert!(
+        renderer.shadow_passes_skipped_cached() > skipped_before,
+        "identical static frame must hit shadow cache"
+    );
+    assert_eq!(
+        renderer.depth_only_shadow_draws(),
+        draws_cached_baseline,
+        "cached shadow skip must not increment depth_only_shadow_draws"
+    );
+    let (cached_diff, _) = max_channel_diff(&full_frame.rgba, &cached_frame.rgba);
+    assert!(cached_diff <= 1);
+
+    let caps: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["shadows"]["depth_only_shadow_pipeline"], true);
+    assert_eq!(
+        caps["shadows"]["depth_only_shadow_draws"],
+        renderer.depth_only_shadow_draws()
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn depth_only_shadow_pipeline_coalesces_cross_material_mega_buffer_mdi_draws() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([96, 96]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer.set_shadow_cache_enabled(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.5, 0.0],
+                "yaw": 0.4,
+                "pitch": 0.45,
+                "distance": 16.0,
+                "ortho_height": 12.0,
+                "fov_y": 0.85,
+                "near": 0.1,
+                "far": 120.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let mesh_ids = [
+        format!("{:064x}", 0xD601_u64),
+        format!("{:064x}", 0xD602_u64),
+        format!("{:064x}", 0xD603_u64),
+    ];
+    let pack_assets = [
+        make_test_lod_pack_asset("xmat_pillar", 0.45, 2.2, false),
+        make_test_lod_pack_asset("xmat_cube", 0.72, 1.0, false),
+        make_test_lod_pack_asset("xmat_pyramid", 0.85, 1.4, true),
+    ];
+    let tables: Vec<(String, Vec<u8>)> = (0..3)
+        .map(|chunk| build_chunk_table_bytes(chunk, 512))
+        .collect();
+    for (id, asset) in mesh_ids.iter().zip(&pack_assets) {
+        renderer.import_moldpack_asset(id, asset, 0, &[]).unwrap();
+    }
+    for (hash, bytes) in &tables {
+        renderer.import_instance_table(hash, bytes).unwrap();
+    }
+
+    // 3 distinct static meshes with 3 DIFFERENT opaque materials (distinct material_slots!).
+    let distinct_materials = [
+        ([0.85, 0.25, 0.22], 0.35, 0.05, [0.12, 0.0, 0.0]),
+        ([0.22, 0.78, 0.35], 0.65, 0.25, [0.0, 0.12, 0.0]),
+        ([0.25, 0.45, 0.88], 0.90, 0.60, [0.0, 0.0, 0.12]),
+    ];
+    let mut scene_entities = serde_json::Map::new();
+    for (idx, ((mesh_id, (table_hash, _)), (color, roughness, metallic, emissive))) in mesh_ids
+        .iter()
+        .zip(&tables)
+        .zip(distinct_materials)
+        .enumerate()
+    {
+        let mut comps = serde_json::json!({
+            "engine.transform3d@1": {
+                "translation": [0.0, 0.0, 0.0],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0]
+            },
+            "engine.presentation@1": { "role": "decoration", "active": true },
+            "engine.material@1": {
+                "color": color,
+                "roughness": roughness,
+                "metallic": metallic,
+                "emissive": emissive
+            },
+            "engine.instance_set@1": {
+                "table": table_hash,
+                "mesh": mesh_id,
+                "mesh_node": 0,
+                "visible": [0, 512],
+                "shadows": "cast"
+            }
+        });
+        if idx == 0 {
+            comps["engine.render_pipeline@1"] = serde_json::json!({
+                "hdr": "off",
+                "environment": {
+                    "shadows": true,
+                    "shadow": {
+                        "bounds": { "center": [0.0, 0.0, 0.0], "radius": 28.0 },
+                        "map_size": 512,
+                        "snap": true,
+                        "cascades": 2,
+                        "cascade_split": 0.3,
+                        "cascade_blend": 0.1
+                    }
+                },
+                "views": []
+            });
+        }
+        scene_entities.insert(
+            format!("e7300000-0000-4000-8000-{:012}", idx + 1),
+            serde_json::json!({
+                "label": format!("CrossMatShadowChunk {idx}"),
+                "parent": null,
+                "components": comps
+            }),
+        );
+    }
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e7300000-0000-4000-8000-000000000000",
+        "label": "Cross-material depth-only shadow MDI coalescing fixture",
+        "entities": scene_entities
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 23).unwrap();
+    let entities = engine.presentation_ref();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+
+    renderer.set_gpu_culling_enabled(true);
+    renderer.set_multi_draw_indirect_enabled(true);
+    renderer.set_render_bundles_enabled(false);
+
+    // 1. Legacy per-material shadow pipeline cannot coalesce across 3 distinct materials.
+    renderer.force_full_shadow_pipeline = true;
+    let coalesced_before_full = renderer.shadow_mdi_coalesced_draws();
+    renderer.draw_entities(entities, &[]).unwrap();
+    let full_frame = renderer.capture_rgba().unwrap();
+    let full_coalesced = renderer.shadow_mdi_coalesced_draws() - coalesced_before_full;
+
+    // 2. Depth-only opaque shadow pipeline omits @group(2) and coalesces all 3 materials into 1 MDI call per cascade!
+    renderer.force_full_shadow_pipeline = false;
+    let coalesced_before_depth_only = renderer.shadow_mdi_coalesced_draws();
+    let depth_draws_before = renderer.depth_only_shadow_draws();
+    renderer.draw_entities(entities, &[]).unwrap();
+    let depth_only_frame = renderer.capture_rgba().unwrap();
+    let depth_only_coalesced = renderer.shadow_mdi_coalesced_draws() - coalesced_before_depth_only;
+    let depth_draws = renderer.depth_only_shadow_draws() - depth_draws_before;
+
+    let (max_diff, _) = max_channel_diff(&full_frame.rgba, &depth_only_frame.rgba);
+    assert!(
+        max_diff <= 1,
+        "cross-material depth-only shadow MDI must preserve pixels within <= 1 LSB (max_diff={max_diff})"
+    );
+    assert!(
+        depth_draws >= 3,
+        "expected >= 3 depth-only shadow draws across cascades, got {depth_draws}"
+    );
+    if renderer.gpu_culling_supported()
+        && renderer.multi_draw_indirect_supported()
+        && renderer.mega_buffer_stats().allocations == 3
+    {
+        assert_eq!(
+            full_coalesced, 0,
+            "distinct materials must not coalesce under legacy per-material shadow pipeline"
+        );
+        assert!(
+            depth_only_coalesced >= 2,
+            "3 distinct-material mega-buffer opaque shadow batches must coalesce into 1 MDI call per cascade (got {depth_only_coalesced})"
+        );
+    }
+
+    // 3. Cached RenderBundle must stay pixel-identical too.
+    renderer.set_render_bundles_enabled(true);
+    renderer.draw_entities(entities, &[]).unwrap();
+    let bundle_frame = renderer.capture_rgba().unwrap();
+    let (bundle_diff, _) = max_channel_diff(&full_frame.rgba, &bundle_frame.rgba);
+    assert!(bundle_diff <= 1);
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
