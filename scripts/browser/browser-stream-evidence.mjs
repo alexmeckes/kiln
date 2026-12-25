@@ -213,12 +213,6 @@ export function assessStreamFailures({ events, records, failures, expectedPaths,
         });
         continue;
       }
-      assert.equal(
-        bodies.filter((entry) => Math.abs(entry.started_ms - request.wall * 1000) < 250).length,
-        1,
-        'Overlapping same-URL fetches make request/body attribution ambiguous',
-      );
-      assert.equal(body.document_url, document[0].url);
       assert(
         Math.abs(body.started_ms - request.wall * 1000) < 250,
         'Request/body start times differ',
@@ -228,21 +222,30 @@ export function assessStreamFailures({ events, records, failures, expectedPaths,
       );
       assert.equal(response.length, 1, 'Response is missing or ambiguous');
       assert.equal(response[0].status, 200);
-      assert.equal(body.method, 'GET');
-      assert.equal(body.status, 200);
-      assert.equal(body.readers, 1);
-      assert.equal(body.done, true);
-      assert.equal(body.cancelled, false);
-      assert.equal(body.overflow, false);
-      assert(!body.error && !body.hash_error, 'Reader or observer hash failed');
-      assert.equal(body.bytes, expected.bytes);
-      assert.equal(body.sha256, expected.sha256);
+      // Fetches of one URL that start together cannot be told apart by start time, so each of
+      // them must have delivered the whole verified payload.
+      const overlapping = bodies.filter(
+        (entry) => Math.abs(entry.started_ms - request.wall * 1000) < 250,
+      );
+      for (const entry of overlapping) {
+        assert.equal(entry.document_url, document[0].url);
+        assert.equal(entry.method, 'GET');
+        assert.equal(entry.status, 200);
+        assert.equal(entry.readers, 1);
+        assert.equal(entry.done, true);
+        assert.equal(entry.cancelled, false);
+        assert.equal(entry.overflow, false);
+        assert(!entry.error && !entry.hash_error, 'Reader or observer hash failed');
+        assert.equal(entry.bytes, expected.bytes);
+        assert.equal(entry.sha256, expected.sha256);
+      }
       result.explained.push({
         request_id: request.id,
         failure,
         request,
         response: response[0],
         body,
+        overlapping_fetches: overlapping.length,
         expected,
         classification: 'reader_completed_verified_payload_with_CDP_abort',
       });

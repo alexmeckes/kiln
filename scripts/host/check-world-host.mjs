@@ -570,14 +570,28 @@ checks.push(
     (value) => {
       value.failures = [];
     },
-    (value) => {
-      value.records.push({ ...value.records[0], started_ms: 1110 });
-      value.events.push({ ...value.events[1], id: 'overlap', wall: 1.11 });
-    },
   ];
   for (const mutate of mutations) {
     const invalid = structuredClone(evidence);
     mutate(invalid);
+    const result = assessStreamFailures(invalid);
+    assert.equal(result.explained.length, 0);
+    assert.equal(result.unexplained.length, 1);
+  }
+  // Identical fetches that start together are explained only when every one was delivered intact.
+  const overlapping = structuredClone(evidence);
+  const request = overlapping.events.find(
+    (entry) => entry.event === 'request' && entry.type === 'Fetch',
+  );
+  overlapping.events.push({ ...request, id: 'overlapping' });
+  overlapping.records.push({ ...overlapping.records[0], sequence: 99 });
+  const together = assessStreamFailures(overlapping);
+  assert.equal(together.explained.length, 1);
+  assert.equal(together.explained[0].overlapping_fetches, 2);
+  assert.equal(together.unexplained.length, 0);
+  for (const change of [{ done: false }, { sha256: 'changed' }, { error: 'reader failed' }]) {
+    const invalid = structuredClone(overlapping);
+    Object.assign(invalid.records[1], change);
     const result = assessStreamFailures(invalid);
     assert.equal(result.explained.length, 0);
     assert.equal(result.unexplained.length, 1);
@@ -606,7 +620,7 @@ checks.push(
     assert.equal(result.unexplained.length, 1);
   }
   checks.push(
-    'Browser delivery evidence retains dirty transport and rejects15 partial, mismatched or ambiguously correlated observations',
+    'Browser delivery evidence retains dirty transport and rejects 14 partial or mismatched observations and any unverified overlapping fetch',
   );
 }
 console.log(
