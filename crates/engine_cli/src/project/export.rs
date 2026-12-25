@@ -343,16 +343,27 @@ impl Project {
             } else {
                 (None, None, None)
             };
+        let max_export_bytes = if crate::toolchain::has_manifest(self.root()) {
+            crate::toolchain::manifest(self.root())
+                .map(|(_, m)| m.limits.resolve().max_export_bytes())
+                .unwrap_or(MAX_EXPORT_BYTES)
+        } else {
+            MAX_EXPORT_BYTES
+        };
         let mut export_bytes = exported_scene_bytes.len();
         let mut scene_bytes = exported_scene_bytes.len();
         if let Some(bytes) = &exported_world_bytes {
-            account_export_bytes(&mut export_bytes, bytes.len())?;
+            account_export_bytes(&mut export_bytes, bytes.len(), max_export_bytes)?;
             scene_bytes = scene_bytes.saturating_add(bytes.len());
         }
         let mut asset_bytes = 0usize;
         for (_, bytes, _, _) in &assets {
             asset_bytes = asset_bytes.saturating_add(bytes.len());
-            account_export_bytes(&mut export_bytes, bytes.len().saturating_mul(2))?;
+            account_export_bytes(
+                &mut export_bytes,
+                bytes.len().saturating_mul(2),
+                max_export_bytes,
+            )?;
         }
         let mut writer = output.begin()?;
         let mut payloads = Vec::new();
@@ -361,7 +372,7 @@ impl Project {
         let mut platform_bytes = 0usize;
         if let Some(bytes) = platform {
             platform_bytes = bytes.len();
-            account_export_bytes(&mut export_bytes, bytes.len())?;
+            account_export_bytes(&mut export_bytes, bytes.len(), max_export_bytes)?;
             writer.document("platform.json", &bytes)?;
             payloads
                 .push(json!({"path":"platform.json","sha256":digest(&bytes),"bytes":bytes.len()}));
@@ -380,7 +391,7 @@ impl Project {
                     CliError::new("invalid_credits", e.to_string(), json!({"path":name}))
                 })?;
             }
-            account_export_bytes(&mut export_bytes, bytes.len())?;
+            account_export_bytes(&mut export_bytes, bytes.len(), max_export_bytes)?;
             web_payload_bytes = web_payload_bytes.saturating_add(bytes.len());
             if name == "pkg/engine_web_bg.wasm" {
                 wasm_raw_bytes = Some(bytes.len());
@@ -560,13 +571,21 @@ pub(super) fn export_build_metadata(build: &Value) -> Value {
     metadata
 }
 
-fn account_export_bytes(total: &mut usize, bytes: usize) -> Result<(), CliError> {
+fn account_export_bytes(
+    total: &mut usize,
+    bytes: usize,
+    max_export_bytes: usize,
+) -> Result<(), CliError> {
     *total = total.saturating_add(bytes);
-    if *total > MAX_EXPORT_BYTES {
+    if *total > max_export_bytes {
         return Err(CliError::new(
             "size_limit",
-            "Export content is limited to 256 MiB",
-            json!({"maximum":MAX_EXPORT_BYTES}),
+            format!(
+                "Export content ({:.1} MiB) exceeds {} MiB limit; raise [limits] max_export_mb or preset = \"desktop\" / \"high\" in engine.toml",
+                *total as f64 / (1024.0 * 1024.0),
+                max_export_bytes / (1024 * 1024)
+            ),
+            json!({"actual": *total, "maximum": max_export_bytes}),
         ));
     }
     Ok(())

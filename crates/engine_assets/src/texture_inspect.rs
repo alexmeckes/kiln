@@ -5,10 +5,10 @@ use image::{ImageDecoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 
-const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 4096;
-const MAX_PIXELS: u64 = 4_194_304;
-const MAX_DECODE_ALLOCATION: u64 = 64 * 1024 * 1024;
+const MAX_PIXELS: u64 = 16_777_216;
+const MAX_DECODE_ALLOCATION: u64 = 128 * 1024 * 1024;
 
 /// Validated dimensions and encoding of an independently decoded texture.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -32,8 +32,8 @@ pub struct DecodedTextureRgba {
 
 /// Fully decode a bounded PNG/JPEG without storing it or creating runtime state.
 ///
-/// Admission follows shared GLB texture bounds: at most 16 MiB encoded, 4096 per
-/// axis, 4,194,304 pixels, eight-bit channels and a 64 MiB decoder allocation limit.
+/// Admission follows shared GLB texture bounds: at most 32 MiB encoded, 4096 per
+/// axis, 16,777,216 pixels (4K RGBA8 = 64 MiB), eight-bit channels and a 128 MiB decoder allocation limit.
 /// The returned dimensions are useful for rejecting updates that would change an
 /// authored atlas's meaning. Decoded pixels are discarded before returning.
 pub fn inspect_texture(bytes: &[u8]) -> Result<TextureInspection, Vec<Diagnostic>> {
@@ -68,7 +68,7 @@ fn decode_dynamic_image(
         return Err(Diagnostic::new(
             "image_encoding",
             "/image",
-            "Encoded texture exceeds 16 MiB",
+            "Encoded texture exceeds 32 MiB",
         ));
     }
     let (format, name) = match image::guess_format(bytes) {
@@ -114,7 +114,7 @@ fn decode_dynamic_image(
         return Err(Diagnostic::new(
             "image_dimensions",
             "/image",
-            "Texture exceeds 4096 per axis or 4194304 pixels, or has an empty dimension",
+            "Texture exceeds 4096 per axis or 16,777,216 pixels, or has an empty dimension",
         ));
     }
     if !matches!(
@@ -216,12 +216,9 @@ mod tests {
     #[test]
     fn encoded_size_and_dimension_budgets_are_enforced() {
         assert_eq!(inspect_texture(&png(4096, 1)).unwrap().width, 4096);
+        assert_eq!(inspect_texture(&png(2049, 2048)).unwrap().width, 2049);
         assert_eq!(
             inspect_texture(&png(4097, 1)).unwrap_err()[0].code,
-            "image_dimensions"
-        );
-        assert_eq!(
-            inspect_texture(&png(2049, 2048)).unwrap_err()[0].code,
             "image_dimensions"
         );
         let oversized = vec![0; MAX_IMAGE_BYTES + 1];

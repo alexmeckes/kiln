@@ -75,6 +75,9 @@ pub struct DesktopConfig {
     /// The mobile restore policy (restore matrix step 1); the desktop window ignores it.
     #[serde(default, skip_serializing_if = "RestorePolicy::is_default")]
     pub restore: RestorePolicy,
+    /// Optional resolved project resource budgets from `engine.toml` `[limits]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<engine_model::ResourceLimits>,
     pub payloads: Vec<DesktopPayload>,
 }
 
@@ -731,6 +734,7 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
         height: 640,
         ui_raster: UiRaster::default(),
         restore: RestorePolicy::default(),
+        limits: None,
         payloads,
     };
     fs::write(

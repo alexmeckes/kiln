@@ -44,6 +44,7 @@ pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
         ));
     }
     manifest.build.validate()?;
+    manifest.limits.validate()?;
     manifest_input(&root, "entry_scene", &manifest.entry_scene)?;
     if manifest.runtime == ManifestRuntime::Scripted {
         for (index, test) in manifest.tests.iter().enumerate() {

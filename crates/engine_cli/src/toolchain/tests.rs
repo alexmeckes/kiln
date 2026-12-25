@@ -235,6 +235,7 @@ fn vendored_http_source_participates_in_application_identity() {
         engine_git: None,
         tests: Vec::new(),
         build: Default::default(),
+        limits: Default::default(),
     };
     let before = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
     fs::write(&source, "reserved worker allocation").unwrap();
@@ -268,6 +269,7 @@ fn embedded_shader_and_sample_scene_edits_invalidate_application_identity() {
         engine_git: None,
         tests: Vec::new(),
         build: Default::default(),
+        limits: Default::default(),
     };
     let previous = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
     fs::write(root.join("scene.json"), r#"{"name":"Edited"}"#).unwrap();
@@ -309,6 +311,7 @@ fn profile_identity_tracks_optimization_and_keeps_private_target() {
         engine_git: None,
         tests: Vec::new(),
         build: Default::default(),
+        limits: Default::default(),
     };
     let dev = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
     let release = fingerprint(&root, &manifest, BuildProfile::Release).unwrap();
@@ -833,6 +836,7 @@ fn native_only_publication_verifies_natively_and_rejects_paired_web_routes() {
         engine_git: None,
         tests: vec![],
         build: Default::default(),
+        limits: Default::default(),
     };
     let inputs = identity::observe(&root, &manifest, BuildProfile::Dev).unwrap();
     let input_bytes = serde_json::to_vec(&inputs).unwrap();
