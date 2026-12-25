@@ -387,7 +387,7 @@ fn valid_late_spawn_initializes_next_tick_and_is_checkpointable_in_between() {
 #[test]
 fn imported_rig_key_budget_accepts_dense_clips_and_rejects_over_budget_without_caching() {
     let clip = |tracks: usize, keys: usize| RigClip {
-        duration_ticks: 4096,
+        duration_ticks: 16_384,
         looped: true,
         tracks: (0..tracks)
             .map(|index| JointTrack {
@@ -412,9 +412,9 @@ fn imported_rig_key_budget_accepts_dense_clips_and_rejects_over_budget_without_c
     let excessive = Rig {
         autoplay: None,
         clips_asset: None,
-        clips: [("run".into(), clip(33, 4096))].into(),
+        clips: [("run".into(), clip(65, 16_384))].into(),
     };
-    assert!(validate_rig(&excessive).unwrap_err().contains("131072"));
+    assert!(validate_rig(&excessive).unwrap_err().contains("1048576"));
 }
 
 #[test]
