@@ -1994,3 +1994,583 @@ fn fast_restore_and_sync_patched_physics_preserves_tilting_ride_and_determinism(
         assert_eq!(pred_a.state_hash().unwrap(), pred_b.state_hash().unwrap());
     }
 }
+
+#[test]
+fn complex_colliders_perform_zero_steady_state_quickhulls_and_reject_invalid_edits() {
+    const CONVEX_ID: &str = "10000000-0000-4000-8000-000000000011";
+    const COMPOUND_ID: &str = "10000000-0000-4000-8000-000000000012";
+    const TRIMESH_ID: &str = "10000000-0000-4000-8000-000000000013";
+    const TERRAIN_ID: &str = "10000000-0000-4000-8000-000000000014";
+    const DYNAMIC_MAT_ID: &str = "10000000-0000-4000-8000-000000000015";
+
+    let tetra = vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let terrain = engine_model::TerrainDefinition {
+        holes: vec![],
+        lod_transition: 0.,
+        samples: [5, 5],
+        size: [10., 10.],
+        heights: vec![0.; 25],
+        layers: vec![engine_model::TerrainLayer {
+            texture: None,
+            color: [0.5; 3],
+            roughness: 0.8,
+            metallic: 0.,
+        }],
+        weights: vec![],
+        lod_distances: vec![10., 20.],
+    };
+    let complex_scene = Scene {
+        schema_version: 1,
+        id: "10000000-0000-4000-8000-000000000099".into(),
+        label: "Complex collider caching".into(),
+        entities: BTreeMap::from([
+            (
+                CONVEX_ID.into(),
+                EntityDef {
+                    label: "StaticHull".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [-4., 0.5, 0.],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY.into(),
+                            json!(RigidBody {
+                                kind: "fixed".into(),
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            COLLIDER.into(),
+                            json!(Collider {
+                                shape: "convex_hull".into(),
+                                sensor: false
+                            }),
+                        ),
+                        (
+                            CONVEX_COLLIDER.into(),
+                            json!(ConvexCollider {
+                                vertices: tetra.clone()
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                COMPOUND_ID.into(),
+                EntityDef {
+                    label: "DynamicCompound".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [0., 4., 0.],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY.into(),
+                            json!(RigidBody {
+                                kind: "dynamic".into(),
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            COLLIDER.into(),
+                            json!(Collider {
+                                shape: "compound".into(),
+                                sensor: false
+                            }),
+                        ),
+                        (
+                            COMPOUND_COLLIDER.into(),
+                            json!(CompoundCollider {
+                                parts: vec![
+                                    ColliderPart3d {
+                                        shape: ConvexShape3d::Hull {
+                                            vertices: tetra.clone()
+                                        },
+                                        translation: [-0.5, 0., 0.],
+                                        rotation: [0., 0., 0., 1.],
+                                    },
+                                    ColliderPart3d {
+                                        shape: ConvexShape3d::Box {
+                                            size: [1., 0.5, 1.]
+                                        },
+                                        translation: [0.5, 0., 0.],
+                                        rotation: [0., 0., 0., 1.],
+                                    },
+                                ]
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                TRIMESH_ID.into(),
+                EntityDef {
+                    label: "StaticTriMesh".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [4., 0., 0.],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY.into(),
+                            json!(RigidBody {
+                                kind: "fixed".into(),
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            COLLIDER.into(),
+                            json!(Collider {
+                                shape: "trimesh".into(),
+                                sensor: false
+                            }),
+                        ),
+                        (
+                            TRIMESH_COLLIDER.into(),
+                            json!(TriMeshCollider {
+                                vertices: vec![
+                                    [0., 0., 0.],
+                                    [2., 0., 0.],
+                                    [0., 0., 2.],
+                                    [2., 0., 2.],
+                                ],
+                                triangles: vec![[0, 1, 2], [1, 3, 2]],
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                TERRAIN_ID.into(),
+                EntityDef {
+                    label: "StaticTerrain".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [0., -0.5, 0.],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY.into(),
+                            json!(RigidBody {
+                                kind: "fixed".into(),
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            COLLIDER.into(),
+                            json!(Collider {
+                                shape: "heightfield".into(),
+                                sensor: false
+                            }),
+                        ),
+                        (engine_model::TERRAIN.into(), json!(terrain)),
+                    ]),
+                },
+            ),
+            (
+                DYNAMIC_MAT_ID.into(),
+                EntityDef {
+                    label: "MaterialBall".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [2., 3., 0.],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY.into(),
+                            json!(RigidBody {
+                                kind: "dynamic".into(),
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            COLLIDER.into(),
+                            json!(Collider {
+                                shape: "sphere".into(),
+                                sensor: false
+                            }),
+                        ),
+                        (
+                            PHYSICS_MATERIAL.into(),
+                            json!(PhysicsMaterial3d {
+                                friction: Some(0.75),
+                                restitution: Some(0.2),
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+        ]),
+    };
+
+    // Use Periodic validation (the release policy) so end-of-step validation runs
+    // component-local dirty checks while `physics.step()` + `reconcile()` own all
+    // per-tick geometry checks — proving 0 QuickHulls and 0 validate_shape calls
+    // on steady-state ticks AND immediate rejection of invalid edits on the exact tick!
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(PhysicsPlugin).unwrap();
+    builder
+        .add_system(
+            engine_core::SystemDescriptor::new("test.nudge_unrelated").before("physics.step"),
+            |world, ctx| {
+                if (1..=6).contains(&ctx.tick) {
+                    world.get_mut::<RigidBody>(DYNAMIC_MAT_ID).unwrap().velocity[0] = 0.25;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let mut run = builder.build(complex_scene.clone(), 7).unwrap();
+    run.set_validation_policy(engine_core::ValidationPolicy::Periodic { every: 300 })
+        .unwrap();
+
+    // Verify cached budget totals match ground truth after initialization.
+    {
+        let p = run.world().resource::<PhysicsState>().unwrap();
+        assert!(p.geom_totals_valid);
+        assert_eq!(p.cached_world_vertices, 4);
+        assert_eq!(p.cached_world_triangles, 2);
+        assert_eq!(p.cached_world_points, 8);
+    }
+
+    // Tick 1 completes the initial post-build `world_swapped` component validation pass.
+    run.step(InputState::default()).unwrap();
+
+    // Active ticks with unrelated mutations on ticks 2..=6 (forcing full reconcile loop)
+    // followed by clean active ticks: must execute 0 validate_shape calls and 0 QuickHulls!
+    geometry::reset_validate_shape_calls();
+    convex::reset_convex_hull_calls();
+    reconcile::reset_reconcile_counters();
+    for _ in 0..10 {
+        run.step(InputState::default()).unwrap();
+    }
+    assert_eq!(
+        geometry::validate_shape_calls(),
+        0,
+        "unchanged complex colliders must perform 0 validate_shape calls on steady ticks"
+    );
+    assert_eq!(
+        convex::convex_hull_calls(),
+        0,
+        "unchanged convex/compound colliders must perform 0 QuickHulls on steady ticks"
+    );
+    let (full_calls, fast_skips) = reconcile::reconcile_counters();
+    assert!(
+        full_calls >= 5,
+        "unrelated edits on ticks 2..=6 should exercise full reconcile loop"
+    );
+    assert!(
+        fast_skips >= 4,
+        "ticks after edits stop should hit O(1) dirty-driven reconcile skip"
+    );
+
+    // Steady-state sleeping/idle ticks: 0 validate_shape, 0 QuickHulls, 0 full reconciles.
+    run.advance(180, InputState::default()).unwrap();
+    geometry::reset_validate_shape_calls();
+    convex::reset_convex_hull_calls();
+    reconcile::reset_reconcile_counters();
+    for _ in 0..20 {
+        run.step(InputState::default()).unwrap();
+    }
+    assert_eq!(geometry::validate_shape_calls(), 0);
+    assert_eq!(convex::convex_hull_calls(), 0);
+    assert_eq!(reconcile::reconcile_counters(), (0, 20));
+
+    // Invalid edits to each complex collider type must be caught immediately.
+    // 1. Coplanar ConvexCollider
+    {
+        let res = run.edited_candidate(|w| {
+            w.get_mut::<ConvexCollider>(CONVEX_ID).unwrap().vertices =
+                vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]];
+            Ok(())
+        });
+        assert!(res.is_err(), "coplanar convex edit must be rejected");
+    }
+    // 2. Degenerate CompoundCollider hull part
+    {
+        let res = run.edited_candidate(|w| {
+            w.get_mut::<CompoundCollider>(COMPOUND_ID).unwrap().parts[0].shape =
+                ConvexShape3d::Hull {
+                    vertices: vec![[0., 0., 0.], [0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+                };
+            Ok(())
+        });
+        assert!(
+            res.is_err(),
+            "duplicate-point compound edit must be rejected"
+        );
+    }
+    // 3. Zero-area TriMeshCollider triangle
+    {
+        let res = run.edited_candidate(|w| {
+            w.get_mut::<TriMeshCollider>(TRIMESH_ID).unwrap().triangles[0] = [0, 0, 1];
+            Ok(())
+        });
+        assert!(res.is_err(), "degenerate trimesh edit must be rejected");
+    }
+    // 4. Out-of-bounds Terrain height
+    {
+        let res = run.edited_candidate(|w| {
+            w.get_mut::<engine_core::Terrain>(TERRAIN_ID)
+                .unwrap()
+                .0
+                .heights[0] = 200_000.;
+            Ok(())
+        });
+        assert!(res.is_err(), "out-of-range terrain edit must be rejected");
+    }
+    // 5. Valid ConvexCollider edit rebuilds cleanly, updates budget totals, and
+    // returns to 0 QuickHulls on subsequent ticks.
+    geometry::reset_validate_shape_calls();
+    convex::reset_convex_hull_calls();
+    let mut updated = run
+        .edited_candidate(|w| {
+            w.insert(
+                CONVEX_ID,
+                ConvexCollider {
+                    vertices: vec![
+                        [0., 0., 0.],
+                        [2., 0., 0.],
+                        [0., 2., 0.],
+                        [0., 0., 2.],
+                        [0.5, 0.5, 0.5],
+                    ],
+                },
+            )
+        })
+        .unwrap();
+    assert!(
+        convex::convex_hull_calls() > 0,
+        "edited convex hull must re-run QuickHull validation & build"
+    );
+    {
+        let p = updated.world().resource::<PhysicsState>().unwrap();
+        assert_eq!(p.cached_world_points, 9);
+        assert_eq!(p.cached_world_vertices, 4);
+        assert_eq!(p.cached_world_triangles, 2);
+    }
+    // First step after `edited_candidate` closes its `clone_live` `world_swapped` pass.
+    updated.step(InputState::default()).unwrap();
+    geometry::reset_validate_shape_calls();
+    convex::reset_convex_hull_calls();
+    for _ in 0..10 {
+        updated.step(InputState::default()).unwrap();
+    }
+    assert_eq!(geometry::validate_shape_calls(), 0);
+    assert_eq!(convex::convex_hull_calls(), 0);
+
+    // Unused variable silence guard for clone above
+    let _ = complex_scene.entities.len();
+}
+
+#[test]
+fn dirty_driven_reconcile_3d_matches_forced_full_reconcile_bit_exact() {
+    const BOX_ID: &str = "10000000-0000-4000-8000-000000000021";
+    const HULL_ID: &str = "10000000-0000-4000-8000-000000000022";
+
+    let mut test_scene = scene();
+    test_scene
+        .entities
+        .get_mut(BALL)
+        .unwrap()
+        .components
+        .insert(
+            PHYSICS_MATERIAL.into(),
+            json!(PhysicsMaterial3d {
+                friction: Some(0.6),
+                restitution: Some(0.3),
+                ..Default::default()
+            }),
+        );
+    test_scene.entities.insert(
+        BOX_ID.into(),
+        EntityDef {
+            label: "LockedBox".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [2., 4., 0.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "dynamic".into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false
+                    }),
+                ),
+                (
+                    BODY_MOTION_SETTINGS.into(),
+                    json!(BodyMotionSettings3d {
+                        lock_translation: [true, false, false],
+                        ..Default::default()
+                    }),
+                ),
+            ]),
+        },
+    );
+    test_scene.entities.insert(
+        HULL_ID.into(),
+        EntityDef {
+            label: "StaticHull".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [-3., 0.5, 0.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "fixed".into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "convex_hull".into(),
+                        sensor: false
+                    }),
+                ),
+                (
+                    CONVEX_COLLIDER.into(),
+                    json!(ConvexCollider {
+                        vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                    }),
+                ),
+            ]),
+        },
+    );
+
+    let make = || {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder.build(test_scene.clone(), 42).unwrap()
+    };
+
+    reconcile::set_force_full_reconcile(false);
+    let mut fast = make();
+    reconcile::set_force_full_reconcile(true);
+    let mut full = make();
+
+    // Phase 1: Active free fall & bounce with zero external edits.
+    reconcile::reset_reconcile_counters();
+    for _ in 0..45 {
+        reconcile::set_force_full_reconcile(false);
+        fast.step(InputState::default()).unwrap();
+        reconcile::set_force_full_reconcile(true);
+        full.step(InputState::default()).unwrap();
+    }
+    let (full_count, fast_skip_count) = reconcile::reconcile_counters();
+    assert_eq!(full_count, 45);
+    assert_eq!(fast_skip_count, 45);
+    assert_eq!(
+        fast.snapshot().unwrap().state_hash,
+        full.snapshot().unwrap().state_hash
+    );
+    assert_eq!(fast.checkpoint().unwrap(), full.checkpoint().unwrap());
+
+    // Phase 2: External edit (velocity + PhysicsMaterial3d + collision exception).
+    let apply_edit = |eng: &mut engine_core::Engine| {
+        let ball_lt = eng.world().entity_lifetime(BALL).unwrap();
+        let box_lt = eng.world().entity_lifetime(BOX_ID).unwrap();
+        let next = eng
+            .edited_candidate(|w| {
+                w.get_mut::<RigidBody>(BALL).unwrap().velocity = [1.5, 4.0, 0.0];
+                w.insert(
+                    BALL,
+                    PhysicsMaterial3d {
+                        friction: Some(0.2),
+                        restitution: Some(0.8),
+                        ..Default::default()
+                    },
+                )?;
+                collision_exceptions::add_collision_exception(w, &ball_lt, &box_lt)?;
+                Ok(())
+            })
+            .unwrap();
+        *eng = next;
+    };
+    reconcile::set_force_full_reconcile(false);
+    apply_edit(&mut fast);
+    reconcile::set_force_full_reconcile(true);
+    apply_edit(&mut full);
+    assert_eq!(fast.checkpoint().unwrap(), full.checkpoint().unwrap());
+
+    // Phase 3: Step after external edit + fast_snapshot/fast_restore + full checkpoint restore.
+    for _ in 0..30 {
+        reconcile::set_force_full_reconcile(false);
+        fast.step(InputState::default()).unwrap();
+        reconcile::set_force_full_reconcile(true);
+        full.step(InputState::default()).unwrap();
+    }
+    let fast_snap = fast.fast_snapshot().unwrap();
+    let full_snap = full.fast_snapshot().unwrap();
+    for _ in 0..10 {
+        reconcile::set_force_full_reconcile(false);
+        fast.step(InputState::default()).unwrap();
+        reconcile::set_force_full_reconcile(true);
+        full.step(InputState::default()).unwrap();
+    }
+    reconcile::set_force_full_reconcile(false);
+    fast.fast_restore(&fast_snap).unwrap();
+    reconcile::set_force_full_reconcile(true);
+    full.fast_restore(&full_snap).unwrap();
+
+    let cp = fast.checkpoint().unwrap();
+    let cp_roundtrip: engine_core::Checkpoint =
+        serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap();
+    reconcile::set_force_full_reconcile(false);
+    fast.restore(cp_roundtrip.clone()).unwrap();
+    reconcile::set_force_full_reconcile(true);
+    full.restore(cp_roundtrip).unwrap();
+
+    for _ in 0..60 {
+        reconcile::set_force_full_reconcile(false);
+        fast.step(InputState::default()).unwrap();
+        reconcile::set_force_full_reconcile(true);
+        full.step(InputState::default()).unwrap();
+    }
+    reconcile::set_force_full_reconcile(false);
+    assert_eq!(
+        fast.snapshot().unwrap().state_hash,
+        full.snapshot().unwrap().state_hash
+    );
+    assert_eq!(fast.checkpoint().unwrap(), full.checkpoint().unwrap());
+}

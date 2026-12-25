@@ -125,6 +125,143 @@ impl ShapeProof {
     }
 }
 
+const MAX_SAFE_CHANGE_TICK_DELTA: u32 = 1_000_000;
+
+/// Transient per-link change-tick proof for unchanged complex geometry components
+/// (`TriMeshCollider`, `Terrain`, `ConvexCollider`, `CompoundCollider`). Never
+/// serialized and resets on `Clone` so restored or cloned resources always run
+/// complete geometry comparisons and validation.
+#[derive(Default)]
+pub(crate) struct ComplexGeomStamp {
+    swap_epoch: std::sync::atomic::AtomicU64,
+    // Encodes `0` (unset) or `(1u64 << 32) | (change_tick as u64)`.
+    mesh_tick: std::sync::atomic::AtomicU64,
+    terrain_tick: std::sync::atomic::AtomicU64,
+    convex_tick: std::sync::atomic::AtomicU64,
+    compound_tick: std::sync::atomic::AtomicU64,
+}
+
+impl Clone for ComplexGeomStamp {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl ComplexGeomStamp {
+    #[inline]
+    fn matches_slot(
+        &self,
+        slot: &std::sync::atomic::AtomicU64,
+        swap_epoch: u64,
+        now_tick: u32,
+        current_tick: Option<u32>,
+    ) -> bool {
+        let Some(cur) = current_tick else {
+            return false;
+        };
+        let stamped_epoch = self.swap_epoch.load(std::sync::atomic::Ordering::Relaxed);
+        if stamped_epoch == 0 || stamped_epoch != swap_epoch {
+            return false;
+        }
+        let packed = slot.load(std::sync::atomic::Ordering::Relaxed);
+        if packed == 0 {
+            return false;
+        }
+        let stamped_tick = packed as u32;
+        stamped_tick == cur && now_tick.wrapping_sub(stamped_tick) < MAX_SAFE_CHANGE_TICK_DELTA
+    }
+
+    #[inline]
+    fn record_slot(
+        &self,
+        slot: &std::sync::atomic::AtomicU64,
+        swap_epoch: u64,
+        now_tick: u32,
+        current_tick: Option<u32>,
+    ) {
+        if swap_epoch == 0 {
+            return;
+        }
+        if let Some(cur) = current_tick
+            && cur != now_tick
+            && now_tick.wrapping_sub(cur) < MAX_SAFE_CHANGE_TICK_DELTA
+        {
+            let prev_epoch = self.swap_epoch.load(std::sync::atomic::Ordering::Relaxed);
+            if prev_epoch != swap_epoch {
+                self.mesh_tick
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
+                self.terrain_tick
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
+                self.convex_tick
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
+                self.compound_tick
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
+                self.swap_epoch
+                    .store(swap_epoch, std::sync::atomic::Ordering::Relaxed);
+            }
+            slot.store(
+                (1u64 << 32) | (cur as u64),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+    }
+
+    #[inline]
+    pub(crate) fn matches_mesh(&self, swap_epoch: u64, now_tick: u32, cur: Option<u32>) -> bool {
+        self.matches_slot(&self.mesh_tick, swap_epoch, now_tick, cur)
+    }
+
+    #[inline]
+    pub(crate) fn matches_terrain(&self, swap_epoch: u64, now_tick: u32, cur: Option<u32>) -> bool {
+        self.matches_slot(&self.terrain_tick, swap_epoch, now_tick, cur)
+    }
+
+    #[inline]
+    pub(crate) fn matches_convex(&self, swap_epoch: u64, now_tick: u32, cur: Option<u32>) -> bool {
+        self.matches_slot(&self.convex_tick, swap_epoch, now_tick, cur)
+    }
+
+    #[inline]
+    pub(crate) fn matches_compound(
+        &self,
+        swap_epoch: u64,
+        now_tick: u32,
+        cur: Option<u32>,
+    ) -> bool {
+        self.matches_slot(&self.compound_tick, swap_epoch, now_tick, cur)
+    }
+
+    #[inline]
+    pub(crate) fn record_mesh(&self, swap_epoch: u64, now_tick: u32, cur: Option<u32>) {
+        self.record_slot(&self.mesh_tick, swap_epoch, now_tick, cur);
+    }
+
+    #[inline]
+    pub(crate) fn record_terrain(&self, swap_epoch: u64, now_tick: u32, cur: Option<u32>) {
+        self.record_slot(&self.terrain_tick, swap_epoch, now_tick, cur);
+    }
+
+    #[inline]
+    pub(crate) fn record_convex(&self, swap_epoch: u64, now_tick: u32, cur: Option<u32>) {
+        self.record_slot(&self.convex_tick, swap_epoch, now_tick, cur);
+    }
+
+    #[inline]
+    pub(crate) fn record_compound(&self, swap_epoch: u64, now_tick: u32, cur: Option<u32>) {
+        self.record_slot(&self.compound_tick, swap_epoch, now_tick, cur);
+    }
+}
+
+/// Transient reconciliation stamp updated via interior mutability so capturing the
+/// post-step mutation epoch never triggers spurious `resource_mut` change tracking.
+#[derive(Default)]
+pub(crate) struct ReconcileStampCache {
+    pub(crate) mutation_stamp: engine_core::WorldMutationStamp,
+    pub(crate) physics_state_ver: u64,
+    pub(crate) collision_exceptions_ver: u64,
+    pub(crate) valid: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BodyLink {
@@ -157,6 +294,8 @@ pub(crate) struct BodyLink {
     #[serde(skip)]
     pub(crate) validated_shape: ShapeProof,
     #[serde(skip)]
+    pub(crate) geom_stamp: ComplexGeomStamp,
+    #[serde(skip)]
     pub(crate) last_body_pose_bits: Option<[u32; 7]>,
     #[serde(skip)]
     pub(crate) local_matches_world: bool,
@@ -179,6 +318,20 @@ pub(crate) struct PhysicsState {
     pub(crate) clean_no_mass_properties: bool,
     #[serde(skip)]
     pub(crate) clean_no_physics_material: bool,
+    #[serde(skip)]
+    pub(crate) physics_material_link_count: usize,
+    #[serde(skip)]
+    pub(crate) material_links_valid: bool,
+    #[serde(skip)]
+    pub(crate) cached_world_vertices: usize,
+    #[serde(skip)]
+    pub(crate) cached_world_triangles: usize,
+    #[serde(skip)]
+    pub(crate) cached_world_points: usize,
+    #[serde(skip)]
+    pub(crate) geom_totals_valid: bool,
+    #[serde(skip)]
+    pub(crate) reconcile_stamp: std::sync::Mutex<ReconcileStampCache>,
     #[serde(skip)]
     pub(crate) collider_to_entity: Vec<Option<(u32, String)>>,
     #[serde(skip)]
@@ -230,6 +383,13 @@ impl Default for PhysicsState {
             clean_no_motion_settings: true,
             clean_no_mass_properties: true,
             clean_no_physics_material: true,
+            physics_material_link_count: 0,
+            material_links_valid: true,
+            cached_world_vertices: 0,
+            cached_world_triangles: 0,
+            cached_world_points: 0,
+            geom_totals_valid: true,
+            reconcile_stamp: std::sync::Mutex::new(ReconcileStampCache::default()),
             collider_to_entity: Vec::new(),
             collider_index_valid: true,
             body_to_link: Vec::new(),
@@ -268,6 +428,13 @@ impl Clone for PhysicsState {
             clean_no_motion_settings: false,
             clean_no_mass_properties: false,
             clean_no_physics_material: false,
+            physics_material_link_count: 0,
+            material_links_valid: empty,
+            cached_world_vertices: 0,
+            cached_world_triangles: 0,
+            cached_world_points: 0,
+            geom_totals_valid: empty,
+            reconcile_stamp: std::sync::Mutex::new(ReconcileStampCache::default()),
             collider_to_entity: Vec::new(),
             collider_index_valid: empty,
             body_to_link: Vec::new(),
@@ -291,6 +458,93 @@ impl Clone for PhysicsState {
 }
 
 impl PhysicsState {
+    #[inline]
+    pub(crate) fn geom_counts(
+        mesh: Option<&TriMeshCollider>,
+        convex: Option<&ConvexCollider>,
+        compound: Option<&CompoundCollider>,
+    ) -> (usize, usize, usize) {
+        let (v, t) = mesh.map_or((0, 0), |m| (m.vertices.len(), m.triangles.len()));
+        let p = convex::point_count(convex, compound);
+        (v, t, p)
+    }
+
+    #[inline]
+    pub(crate) fn link_geom_counts(link: &BodyLink) -> (usize, usize, usize) {
+        Self::geom_counts(
+            link.mesh_config.as_deref(),
+            link.convex_config.as_deref(),
+            link.compound_config.as_deref(),
+        )
+    }
+
+    pub(crate) fn ensure_geom_totals(&mut self) {
+        if self.geom_totals_valid {
+            return;
+        }
+        let (mut v, mut t, mut p) = (0usize, 0usize, 0usize);
+        for link in self.links.values() {
+            let (lv, lt, lp) = Self::link_geom_counts(link);
+            v += lv;
+            t += lt;
+            p += lp;
+        }
+        self.cached_world_vertices = v;
+        self.cached_world_triangles = t;
+        self.cached_world_points = p;
+        self.geom_totals_valid = true;
+    }
+
+    #[inline]
+    pub(crate) fn add_geom_counts(&mut self, (v, t, p): (usize, usize, usize)) {
+        if self.geom_totals_valid {
+            self.cached_world_vertices += v;
+            self.cached_world_triangles += t;
+            self.cached_world_points += p;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn sub_geom_counts(&mut self, (v, t, p): (usize, usize, usize)) {
+        if self.geom_totals_valid {
+            self.cached_world_vertices -= v;
+            self.cached_world_triangles -= t;
+            self.cached_world_points -= p;
+        }
+    }
+
+    pub(crate) fn stamp_reconciled(&self, world: &EngineWorld) {
+        if let Ok(mut cache) = self.reconcile_stamp.lock() {
+            cache.mutation_stamp = world.world_mutation_stamp();
+            cache.physics_state_ver = world.resource_mutation_version::<PhysicsState>();
+            cache.collision_exceptions_ver = world.resource_mutation_version_by_name(
+                engine_core::collision_exceptions::collision_exceptions_name::<3>(),
+            );
+            cache.valid = true;
+        }
+    }
+
+    pub(crate) fn matches_reconciled(&self, world: &EngineWorld) -> bool {
+        if !self.reconcile_epoch_valid
+            || !self.geom_totals_valid
+            || !self.collider_index_valid
+            || !self.links.is_handle_index_valid()
+            || !self.joints.is_handle_index_valid()
+        {
+            return false;
+        }
+        let Ok(cache) = self.reconcile_stamp.lock() else {
+            return false;
+        };
+        cache.valid
+            && cache.mutation_stamp.matches(world)
+            && cache.physics_state_ver == world.resource_mutation_version::<PhysicsState>()
+            && cache.collision_exceptions_ver
+                == world.resource_mutation_version_by_name(
+                    engine_core::collision_exceptions::collision_exceptions_name::<3>(),
+                )
+    }
+
     pub(crate) fn query_index(&self) -> &queries::QueryIndex {
         self.query_cache
             .get_or_init(|| queries::QueryIndex::build(self))
@@ -879,13 +1133,9 @@ pub(crate) fn validate_restored_world(world: &EngineWorld) -> Result<(), String>
             return Err("Physics checkpoint components disagree with backend state".into());
         }
         // On cold restore/clone `validated_shape.0` is `None`, guaranteeing complete
-        // geometry validation. Live proven simple primitives skip redundant checks.
-        if link.validated_shape.0.is_none()
-            || mesh.is_some()
-            || terrain.is_some()
-            || convex.is_some()
-            || compound.is_some()
-        {
+        // geometry validation. Live proven bodies have already been validated and
+        // verified above against their cached geometry/scale/kind/collider configs.
+        if link.validated_shape.0.is_none() {
             geometry::validate_shape(
                 body,
                 collider,
@@ -895,11 +1145,11 @@ pub(crate) fn validate_restored_world(world: &EngineWorld) -> Result<(), String>
                 compound,
                 terrain,
             )?;
-            points += convex::point_count(convex, compound);
-            if let Some(mesh) = mesh {
-                vertices += mesh.vertices.len();
-                triangles += mesh.triangles.len();
-            }
+        }
+        points += convex::point_count(convex, compound);
+        if let Some(mesh) = mesh {
+            vertices += mesh.vertices.len();
+            triangles += mesh.triangles.len();
         }
     }
     geometry::validate_total(vertices, triangles, points)?;

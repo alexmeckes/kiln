@@ -1,10 +1,10 @@
 //! Transform/parent helpers, scene-to-Rapier reconciliation, and activation synchronization.
 use crate::simulation::{MAX_SCRATCH_CAP_3D, SIMULATION_SCRATCH_3D, cap_vec_3d};
-use crate::state::ShapeSourceFlags;
+use crate::state::{ComplexGeomStamp, ShapeSourceFlags};
 use crate::{
     BodyLink, CharacterController, CharacterPlatform, Collider, CollisionGroups, CompoundCollider,
     ConvexCollider, MAX_BODIES, PhysicsState, RigidBody, ShapeProof, TriMeshCollider, character,
-    character_push, collision_exceptions, convex, geometry, joints, joints_backend,
+    character_motion, character_push, collision_exceptions, geometry, joints, joints_backend,
     mass_properties, material, motion_settings, platform, same_rigid_body_bits,
     same_transform_bits, sync_physics_handles, vehicle,
 };
@@ -206,7 +206,57 @@ pub(crate) struct UpdateBody3d {
     platform_policy: Option<Option<CharacterPlatform>>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static FORCE_FULL_RECONCILE_3D: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FULL_RECONCILE_CALLS_3D: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FAST_SKIP_RECONCILE_CALLS_3D: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_force_full_reconcile(force: bool) {
+    FORCE_FULL_RECONCILE_3D.with(|c| c.set(force));
+}
+
+#[cfg(test)]
+pub(crate) fn reset_reconcile_counters() {
+    FULL_RECONCILE_CALLS_3D.with(|c| c.set(0));
+    FAST_SKIP_RECONCILE_CALLS_3D.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn reconcile_counters() -> (usize, usize) {
+    (
+        FULL_RECONCILE_CALLS_3D.with(std::cell::Cell::get),
+        FAST_SKIP_RECONCILE_CALLS_3D.with(std::cell::Cell::get),
+    )
+}
+
+pub(crate) fn stamp_reconciled(world: &EngineWorld) {
+    if let Some(physics) = world.resource::<PhysicsState>() {
+        physics.stamp_reconciled(world);
+    }
+}
+
 pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), String> {
+    #[cfg(test)]
+    let force_full = FORCE_FULL_RECONCILE_3D.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let force_full = false;
+    if !force_full
+        && world
+            .resource::<PhysicsState>()
+            .is_some_and(|physics| physics.matches_reconciled(world))
+    {
+        character_motion::validate_live(world)?;
+        character_push::validate_world(world)?;
+        motion_settings::reconcile(world)?;
+        #[cfg(test)]
+        FAST_SKIP_RECONCILE_CALLS_3D.with(|c| c.set(c.get() + 1));
+        return Ok(());
+    }
+    #[cfg(test)]
+    FULL_RECONCILE_CALLS_3D.with(|c| c.set(c.get() + 1));
     motion_settings::validate_world(world)?;
     mass_properties::validate_world(world)?;
     material::validate_world(world)?;
@@ -239,9 +289,36 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
         material::reconcile(world, false)?;
         collision_exceptions::reconcile(world)?;
         apply_activation(world);
-        return joints_backend::reconcile(world);
+        let joint_res = joints_backend::reconcile(world);
+        if joint_res.is_ok() {
+            let p_epoch = world.presentation_epoch();
+            let r_epoch = world.presentation_reset_epoch();
+            let needs_epoch_update = world.resource::<PhysicsState>().is_some_and(|p| {
+                !p.reconcile_epoch_valid
+                    || p.reconcile_presentation_epoch != p_epoch
+                    || p.reconcile_reset_epoch != r_epoch
+                    || !p.geom_totals_valid
+                    || !p.collider_index_valid
+            });
+            if needs_epoch_update && let Some(physics) = world.resource_mut::<PhysicsState>() {
+                physics.ensure_geom_totals();
+                physics.ensure_collider_index();
+                physics.reconcile_presentation_epoch = p_epoch;
+                physics.reconcile_reset_epoch = r_epoch;
+                physics.reconcile_epoch_valid = true;
+            }
+            stamp_reconciled(world);
+        }
+        return joint_res;
     }
     sync_physics_handles(world);
+    if world
+        .resource::<PhysicsState>()
+        .is_some_and(|p| !p.geom_totals_valid)
+        && let Some(physics) = world.resource_mut::<PhysicsState>()
+    {
+        physics.ensure_geom_totals();
+    }
     let (mut removed, mut rebuilds, mut updates) = SIMULATION_SCRATCH_3D.with(|cell| {
         cell.try_borrow_mut()
             .map(|mut s| {
@@ -272,9 +349,12 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
             || has_groups
             || has_character
             || has_platform;
+        let swap_epoch = world.world_mutation_stamp().swap_epoch();
+        let ecs_tick = world.ecs_change_tick();
         let mut matched_links = 0usize;
         let mut body_count = 0usize;
-        let (mut vertices, mut triangles, mut points) = (0usize, 0usize, 0usize);
+        let (mut add_v, mut add_t, mut add_p) = (0usize, 0usize, 0usize);
+        let (mut sub_v, mut sub_t, mut sub_p) = (0usize, 0usize, 0usize);
         for (view, config) in world.iter_views_with::<RigidBody>() {
             body_count += 1;
             if body_count > MAX_BODIES {
@@ -307,34 +387,67 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
             let collider = view
                 .get::<Collider>()
                 .ok_or("Rigid body missing collider")?;
-            // Fast path for static / sleeping unchanged primitive bodies: when topology
-            // epoch matches and all authored components are bit-identical to the already
-            // validated BodyLink, skip generation lookup, parent resolution, shape
-            // re-validation, and redundant rebuild/update comparisons.
+            // Fast path for static / sleeping unchanged primitive AND complex bodies:
+            // when topology epoch matches and all authored components are bit-identical
+            // (with complex geometry proven unchanged via per-component change ticks),
+            // skip generation lookup, parent resolution, deep Vec comparisons, and
+            // shape re-validation.
             if trusted_hit
                 && let Some(link) = existing
                 && link.local_matches_world
                 && link.parent_matrix.is_none()
                 && link.validated_shape.0.is_some()
-                && link.mesh_config.is_none()
-                && link.terrain_config.is_none()
-                && link.convex_config.is_none()
-                && link.compound_config.is_none()
                 && link.groups_config.is_none()
                 && !link.character
                 && !link.platform
                 && (!has_any_optional
-                    || ((!has_trimesh || view.get::<TriMeshCollider>().is_none())
-                        && (!has_terrain || view.get::<Terrain>().is_none())
-                        && (!has_convex || view.get::<ConvexCollider>().is_none())
-                        && (!has_compound || view.get::<CompoundCollider>().is_none())
-                        && (!has_groups || view.get::<CollisionGroups>().is_none())
+                    || ((!has_groups || view.get::<CollisionGroups>().is_none())
                         && (!has_character || view.get::<CharacterController>().is_none())
                         && (!has_platform || view.get::<CharacterPlatform>().is_none())))
                 && same_transform_bits(local, &link.last_local)
                 && same_rigid_body_bits(config, &link.config)
                 && collider.sensor == link.collider_config.sensor
                 && collider.shape == link.collider_config.shape
+                && if link.mesh_config.is_some() {
+                    has_trimesh
+                        && link.geom_stamp.matches_mesh(
+                            swap_epoch,
+                            ecs_tick,
+                            world.component_last_changed_by_handle::<TriMeshCollider>(handle),
+                        )
+                } else {
+                    !has_trimesh || view.get::<TriMeshCollider>().is_none()
+                }
+                && if link.terrain_config.is_some() {
+                    has_terrain
+                        && link.geom_stamp.matches_terrain(
+                            swap_epoch,
+                            ecs_tick,
+                            world.component_last_changed_by_handle::<Terrain>(handle),
+                        )
+                } else {
+                    !has_terrain || view.get::<Terrain>().is_none()
+                }
+                && if link.convex_config.is_some() {
+                    has_convex
+                        && link.geom_stamp.matches_convex(
+                            swap_epoch,
+                            ecs_tick,
+                            world.component_last_changed_by_handle::<ConvexCollider>(handle),
+                        )
+                } else {
+                    !has_convex || view.get::<ConvexCollider>().is_none()
+                }
+                && if link.compound_config.is_some() {
+                    has_compound
+                        && link.geom_stamp.matches_compound(
+                            swap_epoch,
+                            ecs_tick,
+                            world.component_last_changed_by_handle::<CompoundCollider>(handle),
+                        )
+                } else {
+                    !has_compound || view.get::<CompoundCollider>().is_none()
+                }
             {
                 continue;
             }
@@ -390,27 +503,87 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                 None
             };
             let platform = platform_policy.is_some();
+            let mesh_tick = if mesh.is_some() {
+                world.component_last_changed_by_handle::<TriMeshCollider>(handle)
+            } else {
+                None
+            };
+            let terrain_tick = if terrain.is_some() {
+                world.component_last_changed_by_handle::<Terrain>(handle)
+            } else {
+                None
+            };
+            let convex_tick = if convex.is_some() {
+                world.component_last_changed_by_handle::<ConvexCollider>(handle)
+            } else {
+                None
+            };
+            let compound_tick = if compound.is_some() {
+                world.component_last_changed_by_handle::<CompoundCollider>(handle)
+            } else {
+                None
+            };
             let rebuild = existing.is_none_or(|link| {
+                let mesh_same = if link.mesh_config.is_some() {
+                    link.geom_stamp
+                        .matches_mesh(swap_epoch, ecs_tick, mesh_tick)
+                        || link.mesh_config.as_deref() == mesh
+                } else {
+                    mesh.is_none()
+                };
+                let terrain_same = if link.terrain_config.is_some() {
+                    link.geom_stamp
+                        .matches_terrain(swap_epoch, ecs_tick, terrain_tick)
+                        || link.terrain_config.as_deref() == terrain
+                } else {
+                    terrain.is_none()
+                };
+                let convex_same = if link.convex_config.is_some() {
+                    link.geom_stamp
+                        .matches_convex(swap_epoch, ecs_tick, convex_tick)
+                        || link.convex_config.as_deref() == convex
+                } else {
+                    convex.is_none()
+                };
+                let compound_same = if link.compound_config.is_some() {
+                    link.geom_stamp
+                        .matches_compound(swap_epoch, ecs_tick, compound_tick)
+                        || link.compound_config.as_deref() == compound
+                } else {
+                    compound.is_none()
+                };
                 link.generation != generation
                     || link.last_transform.scale != transform.scale
                     || link.config.kind != config.kind
                     || link.config.mass != config.mass
                     || link.config.gravity_scale != config.gravity_scale
                     || &link.collider_config != collider
-                    || link.mesh_config.as_deref() != mesh
-                    || link.terrain_config.as_deref() != terrain
-                    || link.convex_config.as_deref() != convex
-                    || link.compound_config.as_deref() != compound
+                    || !mesh_same
+                    || !terrain_same
+                    || !convex_same
+                    || !compound_same
                     || link.groups_config.as_deref() != groups
                     || link.character != character
                     || link.platform != platform
             });
-            if rebuild
-                || existing.is_none_or(|link| link.validated_shape.0.is_none())
-                || mesh.is_some()
-                || convex.is_some()
-                || compound.is_some()
-            {
+            if !rebuild && let Some(link) = existing {
+                if link.mesh_config.is_some() {
+                    link.geom_stamp.record_mesh(swap_epoch, ecs_tick, mesh_tick);
+                }
+                if link.terrain_config.is_some() {
+                    link.geom_stamp
+                        .record_terrain(swap_epoch, ecs_tick, terrain_tick);
+                }
+                if link.convex_config.is_some() {
+                    link.geom_stamp
+                        .record_convex(swap_epoch, ecs_tick, convex_tick);
+                }
+                if link.compound_config.is_some() {
+                    link.geom_stamp
+                        .record_compound(swap_epoch, ecs_tick, compound_tick);
+                }
+            }
+            if rebuild || existing.is_none_or(|link| link.validated_shape.0.is_none()) {
                 geometry::validate_shape(
                     config,
                     collider,
@@ -420,13 +593,18 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                     compound,
                     terrain,
                 )?;
-                points += convex::point_count(convex, compound);
-                if let Some(mesh) = mesh {
-                    vertices += mesh.vertices.len();
-                    triangles += mesh.triangles.len();
-                }
             }
             if rebuild {
+                let (nv, nt, np) = PhysicsState::geom_counts(mesh, convex, compound);
+                add_v += nv;
+                add_t += nt;
+                add_p += np;
+                if let Some(old) = existing {
+                    let (ov, ot, op) = PhysicsState::link_geom_counts(old);
+                    sub_v += ov;
+                    sub_t += ot;
+                    sub_p += op;
+                }
                 rebuilds.push(RebuildBody3d {
                     id: id.to_owned(),
                     handle,
@@ -476,7 +654,6 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                 }
             }
         }
-        geometry::validate_total(vertices, triangles, points)?;
         if matched_links != physics.links.len() {
             removed.extend(
                 physics
@@ -492,7 +669,19 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                     })
                     .map(|entry| entry.id.clone()),
             );
+            for id in &removed {
+                if let Some(old) = physics.links.get(id) {
+                    let (ov, ot, op) = PhysicsState::link_geom_counts(old);
+                    sub_v += ov;
+                    sub_t += ot;
+                    sub_p += op;
+                }
+            }
         }
+        let next_vertices = (physics.cached_world_vertices - sub_v) + add_v;
+        let next_triangles = (physics.cached_world_triangles - sub_t) + add_t;
+        let next_points = (physics.cached_world_points - sub_p) + add_p;
+        geometry::validate_total(next_vertices, next_triangles, next_points)?;
         Ok(())
     })();
     if let Err(err) = collect_result {
@@ -529,9 +718,11 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
             let structural_change = !removed.is_empty() || !rebuilds.is_empty();
             if structural_change {
                 physics.invalidate_body_index();
+                physics.material_links_valid = false;
             }
             for id in removed.drain(..) {
                 if let Some(link) = physics.links.remove(&id) {
+                    physics.sub_geom_counts(PhysicsState::link_geom_counts(&link));
                     physics.unindex_collider(link.collider);
                     physics.world.remove_body(link.body);
                 }
@@ -567,6 +758,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                     physics.sensors.retain(|(a, b)| a != &id && b != &id);
                 }
                 let angular_velocity = if let Some(old) = physics.links.remove(&id) {
+                    physics.sub_geom_counts(PhysicsState::link_geom_counts(&old));
                     // Mass/shape edits replace the Rapier allocation, not
                     // the body's motion. Preserve angular velocity for dynamic to
                     // dynamic replacement, just as the component carries linvel.
@@ -646,6 +838,8 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                     None,
                 );
                 physics.index_collider(collider_handle, &id);
+                let new_geom_counts =
+                    PhysicsState::geom_counts(mesh.as_ref(), convex.as_ref(), compound.as_ref());
                 let local_matches_world =
                     parent.is_none() && same_transform_bits(&local, &transform);
                 physics.links.insert_with_handle(
@@ -675,10 +869,12 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                         motion_receipt: None,
                         motion_suspended: false,
                         validated_shape,
+                        geom_stamp: ComplexGeomStamp::default(),
                         last_body_pose_bits: None,
                         local_matches_world,
                     },
                 );
+                physics.add_geom_counts(new_geom_counts);
             }
             for UpdateBody3d {
                 handle,
@@ -822,7 +1018,11 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
     mass_properties::reconcile(world)?;
     material::reconcile(world, legacy_material_dirty)?;
     collision_exceptions::reconcile(world)?;
-    if let Some(physics) = world.resource_mut::<PhysicsState>() {
+    if world
+        .resource::<PhysicsState>()
+        .is_some_and(|p| !p.collider_index_valid)
+        && let Some(physics) = world.resource_mut::<PhysicsState>()
+    {
         physics.ensure_collider_index();
     }
     apply_activation(world);
@@ -841,6 +1041,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
             physics.reconcile_reset_epoch = r_epoch;
             physics.reconcile_epoch_valid = true;
         }
+        stamp_reconciled(world);
     }
     joint_res
 }
@@ -869,14 +1070,18 @@ pub(crate) fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Resu
         .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
     physics.invalidate_query_cache();
     physics.invalidate_character_cache();
-    joints_backend::publish_status(world)
+    joints_backend::publish_status(world)?;
+    stamp_reconciled(world);
+    Ok(())
 }
 
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     vehicle::initialize(world)?;
     character_push::initialize(world)?;
     reconcile(world, ReconcileIntent::ImmediatePose)?;
-    joints_backend::publish_status(world)
+    joints_backend::publish_status(world)?;
+    stamp_reconciled(world);
+    Ok(())
 }
 
 /// Reads the live Rapier angular velocity `[wx, wy, wz]` (rad/s) of a linked 3D rigid body.
@@ -952,6 +1157,7 @@ pub fn sync_patched_physics(
         crate::state::validate_state(physics)?;
     }
     crate::state::validate_restored_world(world)?;
+    stamp_reconciled(world);
     Ok(())
 }
 

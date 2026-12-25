@@ -146,6 +146,16 @@ pub(crate) struct BodyLink {
     pub last_body_pose_bits: Option<[u32; 4]>,
 }
 
+/// Transient reconciliation stamp updated via interior mutability so capturing the
+/// post-step mutation epoch never triggers spurious `resource_mut` change tracking.
+#[derive(Default)]
+pub(crate) struct ReconcileStampCache {
+    pub(crate) mutation_stamp: engine_core::WorldMutationStamp,
+    pub(crate) physics_state_ver: u64,
+    pub(crate) collision_exceptions_ver: u64,
+    pub(crate) valid: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PhysicsState {
@@ -163,6 +173,18 @@ pub(crate) struct PhysicsState {
     pub clean_no_mass_properties: bool,
     #[serde(skip)]
     pub clean_no_physics_material: bool,
+    #[serde(skip)]
+    pub physics_material_link_count: usize,
+    #[serde(skip)]
+    pub material_links_valid: bool,
+    #[serde(skip)]
+    pub motor_link_count: usize,
+    #[serde(skip)]
+    pub top_down_motor_link_count: usize,
+    #[serde(skip)]
+    pub motor_counts_valid: bool,
+    #[serde(skip)]
+    pub reconcile_stamp: std::sync::Mutex<ReconcileStampCache>,
     #[serde(skip)]
     pub(super) collider_to_entity: Vec<Option<(u32, String)>>,
     #[serde(skip)]
@@ -212,6 +234,12 @@ impl Default for PhysicsState {
             clean_no_motion_settings: true,
             clean_no_mass_properties: true,
             clean_no_physics_material: true,
+            physics_material_link_count: 0,
+            material_links_valid: true,
+            motor_link_count: 0,
+            top_down_motor_link_count: 0,
+            motor_counts_valid: true,
+            reconcile_stamp: std::sync::Mutex::new(ReconcileStampCache::default()),
             collider_to_entity: Vec::new(),
             collider_index_valid: true,
             body_to_link: Vec::new(),
@@ -248,6 +276,12 @@ impl Clone for PhysicsState {
             clean_no_motion_settings: false,
             clean_no_mass_properties: false,
             clean_no_physics_material: false,
+            physics_material_link_count: 0,
+            material_links_valid: empty,
+            motor_link_count: 0,
+            top_down_motor_link_count: 0,
+            motor_counts_valid: empty,
+            reconcile_stamp: std::sync::Mutex::new(ReconcileStampCache::default()),
             collider_to_entity: Vec::new(),
             collider_index_valid: empty,
             body_to_link: Vec::new(),
@@ -270,6 +304,37 @@ impl Clone for PhysicsState {
 }
 
 impl PhysicsState {
+    pub(crate) fn stamp_reconciled(&self, world: &EngineWorld) {
+        if let Ok(mut cache) = self.reconcile_stamp.lock() {
+            cache.mutation_stamp = world.world_mutation_stamp();
+            cache.physics_state_ver = world.resource_mutation_version::<PhysicsState>();
+            cache.collision_exceptions_ver = world.resource_mutation_version_by_name(
+                engine_core::collision_exceptions::collision_exceptions_name::<2>(),
+            );
+            cache.valid = true;
+        }
+    }
+
+    pub(crate) fn matches_reconciled(&self, world: &EngineWorld) -> bool {
+        if !self.reconcile_epoch_valid
+            || !self.collider_index_valid
+            || !self.links.is_handle_index_valid()
+            || !self.joints.is_handle_index_valid()
+        {
+            return false;
+        }
+        let Ok(cache) = self.reconcile_stamp.lock() else {
+            return false;
+        };
+        cache.valid
+            && cache.mutation_stamp.matches(world)
+            && cache.physics_state_ver == world.resource_mutation_version::<PhysicsState>()
+            && cache.collision_exceptions_ver
+                == world.resource_mutation_version_by_name(
+                    engine_core::collision_exceptions::collision_exceptions_name::<2>(),
+                )
+    }
+
     #[inline]
     pub(super) fn backend(&self) -> &str {
         &self.backend

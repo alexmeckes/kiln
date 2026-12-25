@@ -44,6 +44,21 @@ pub(super) fn validate_mesh(mesh: &TriMeshCollider) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    static VALIDATE_SHAPE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_validate_shape_calls() {
+    VALIDATE_SHAPE_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn validate_shape_calls() -> usize {
+    VALIDATE_SHAPE_CALLS.with(std::cell::Cell::get)
+}
+
 pub(super) fn validate_shape(
     body: &RigidBody,
     collider: &Collider,
@@ -53,6 +68,8 @@ pub(super) fn validate_shape(
     compound: Option<&CompoundCollider>,
     terrain: Option<&engine_model::TerrainDefinition>,
 ) -> Result<(), String> {
+    #[cfg(test)]
+    VALIDATE_SHAPE_CALLS.with(|c| c.set(c.get() + 1));
     if !transform
         .scale
         .iter()
