@@ -320,6 +320,10 @@ impl MaterialKey {
 pub(super) struct TextureAsset {
     pub(super) size: [u32; 2],
     pub(super) maps: GpuTexture,
+    /// True when `maps.sampler` uses the default repeat/trilinear sampler compatible with the
+    /// shared bindless texture sampler.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) default_sampler: bool,
     pub(super) environment: environment::ImageLighting,
     pub(super) sprite_nearest: wgpu::BindGroup,
     pub(super) sprite_linear: wgpu::BindGroup,
@@ -579,6 +583,9 @@ pub(super) struct Batch {
     pub(super) morph: Option<crate::morph_gpu::GpuMorphBinding>,
     pub(super) material: MaterialKey,
     pub(super) material_slot: usize,
+    /// `Some(slot)` when this batch is eligible for the native bindless material table +
+    /// texture-array path; `None` falls back to standard per-material bind groups.
+    pub(super) bindless_material_slot: Option<u32>,
     pub(super) blended: bool,
     /// True when the entire batch is single-sided, non-cutout, positive-determinant,
     /// and non-LOD-fading so it can use hardware backface culling + early-Z (`opaque_culled`).
@@ -823,6 +830,7 @@ pub(super) enum GeometryBufferSource {
 pub(super) struct BatchPassState {
     pub(super) program: Option<Option<ProgramId>>,
     pub(super) cull_back: Option<bool>,
+    pub(super) bindless: Option<bool>,
     pub(super) material_slot: Option<usize>,
     pub(super) skin: Option<Option<usize>>,
     pub(super) morph: Option<Option<crate::morph_gpu::GpuMorphBinding>>,

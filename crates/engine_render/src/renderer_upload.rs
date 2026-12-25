@@ -450,6 +450,8 @@ impl PendingUpload {
                             renderer.anisotropy_clamp,
                         ),
                     },
+                    #[cfg(not(target_arch = "wasm32"))]
+                    default_sampler: true,
                     sprite_nearest,
                     sprite_linear,
                     last_used_frame: std::cell::Cell::new(renderer.texture_lru_clock),

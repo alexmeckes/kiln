@@ -1294,6 +1294,7 @@ impl SceneRenderer {
                 settings,
                 &mut MaterialResolveBuffers {
                     batches: &mut staging.containers.batches,
+                    instances: &mut staging.uploads.meshes,
                     xy_draws: &xy_draws,
                     cutout_batches: &cutout_batches,
                     transparent_draws: &transparent_draws,
