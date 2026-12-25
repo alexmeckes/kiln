@@ -12,6 +12,30 @@ use wgpu::util::DeviceExt;
 /// Dedicated WGSL source for GPU VAT instanced crowd rendering.
 pub const VAT_CROWD_WGSL: &str = include_str!("vat_crowd.wgsl");
 
+/// Magic header for compact binary `.vat` v1 (`KVAT1`) baked VAT crowd assets.
+pub const VAT_ATLAS_BINARY_MAGIC: &[u8; 5] = b"KVAT1";
+
+/// Binary format version for [`VAT_ATLAS_BINARY_MAGIC`].
+pub const VAT_ATLAS_BINARY_VERSION: u8 = 1;
+
+/// Maximum admitted byte size for a single `.vat` (`KVAT1`) asset (64 MiB).
+pub const MAX_VAT_ASSET_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum mesh vertex count per `.vat` (`KVAT1`) asset.
+pub const MAX_VAT_VERTICES: u32 = 65_536;
+
+/// Maximum mesh index count per `.vat` (`KVAT1`) asset.
+pub const MAX_VAT_INDICES: u32 = 393_216;
+
+/// Maximum animation clip count per `.vat` (`KVAT1`) asset.
+pub const MAX_VAT_CLIPS: u32 = 256;
+
+/// Maximum UTF-8 byte length for a packed clip name inside `KVAT1`.
+pub const MAX_VAT_CLIP_NAME_BYTES: usize = 128;
+
+/// Maximum texture width or height admitted by `KVAT1`.
+pub const MAX_VAT_TEXTURE_DIM: u32 = 4096;
+
 /// Default WebGL2-safe maximum 2D texture dimension for baked VAT atlases.
 pub const VAT_DEFAULT_MAX_TEXTURE_DIM: u32 = 2048;
 
@@ -261,7 +285,7 @@ pub fn f16_bits_to_f32(bits: u16) -> f32 {
 /// When `vertex_count * 2 <= max_texture_dim`, `rows_per_frame == 1` and each animation frame
 /// occupies a single contiguous texture row. Larger meshes wrap cleanly across `rows_per_frame`
 /// rows so WebGL2's `2048` texture dimension limit is always respected.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VatBakedAtlas {
     pub precision: VatPrecision,
     pub vertex_count: u32,
@@ -280,6 +304,30 @@ impl VatBakedAtlas {
 
     pub fn gpu_bytes(&self) -> usize {
         self.width as usize * self.height as usize * self.precision.bytes_per_texel() as usize
+    }
+
+    /// Compute a conservative local-space AABB enclosing every baked vertex across every frame.
+    pub fn local_bounds(&self) -> (Vec3, Vec3) {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for frame_row in 0..self.total_frames {
+            for v_idx in 0..self.vertex_count {
+                let linear_x = v_idx * 2;
+                let tx = linear_x % self.width;
+                let ty = frame_row * self.rows_per_frame + (linear_x / self.width);
+                let t = self.texels_f32[(ty * self.width + tx) as usize];
+                let p = Vec3::new(t[0], t[1], t[2]);
+                if p.is_finite() {
+                    min = min.min(p);
+                    max = max.max(p);
+                }
+            }
+        }
+        if !min.is_finite() || !max.is_finite() {
+            (Vec3::splat(-0.5), Vec3::splat(0.5))
+        } else {
+            (min, max)
+        }
     }
 
     /// Encode the atlas texels into packed `Rgba16Float` little-endian bytes (`8 bytes/texel`).
@@ -735,14 +783,529 @@ impl VatInstanceBuffer {
     }
 }
 
+/// Self-contained `.vat` (`KVAT1`) asset combining bind-pose mesh geometry with a baked VAT atlas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VatAtlasAsset {
+    pub vertices: Vec<VatGpuVertex>,
+    pub indices: Vec<u32>,
+    pub atlas: VatBakedAtlas,
+}
+
+fn validate_vat_clip_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > MAX_VAT_CLIP_NAME_BYTES {
+        return Err(format!(
+            "KVAT1 clip name length must be in 1..={MAX_VAT_CLIP_NAME_BYTES}"
+        ));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("KVAT1 clip name must not contain control characters".into());
+    }
+    Ok(())
+}
+
+/// Encode bind-pose mesh vertices/indices and a [`VatBakedAtlas`] into compact binary `KVAT1` bytes.
+pub fn encode_vat_atlas_v1(
+    vertices: &[VatGpuVertex],
+    indices: &[u32],
+    atlas: &VatBakedAtlas,
+) -> Result<Vec<u8>, String> {
+    if vertices.is_empty() || vertices.len() > MAX_VAT_VERTICES as usize {
+        return Err(format!(
+            "KVAT1 vertex count must be in 1..={MAX_VAT_VERTICES}"
+        ));
+    }
+    if vertices.len() != atlas.vertex_count as usize {
+        return Err(format!(
+            "KVAT1 mesh vertex count ({}) must match atlas vertex_count ({})",
+            vertices.len(),
+            atlas.vertex_count
+        ));
+    }
+    if !(3..=MAX_VAT_INDICES as usize).contains(&indices.len()) || !indices.len().is_multiple_of(3)
+    {
+        return Err(format!(
+            "KVAT1 index count must be a non-zero multiple of 3 up to {MAX_VAT_INDICES}"
+        ));
+    }
+    if atlas.clips.is_empty() || atlas.clips.len() > MAX_VAT_CLIPS as usize {
+        return Err(format!("KVAT1 clip count must be in 1..={MAX_VAT_CLIPS}"));
+    }
+    if atlas.width < 2
+        || !atlas.width.is_multiple_of(2)
+        || atlas.width > MAX_VAT_TEXTURE_DIM
+        || atlas.height == 0
+        || atlas.height > MAX_VAT_TEXTURE_DIM
+    {
+        return Err("KVAT1 texture dimensions out of bounds".into());
+    }
+    let expected_rows_per_frame = atlas
+        .vertex_count
+        .checked_mul(2)
+        .ok_or_else(|| "KVAT1 vertex_count overflow".to_owned())?
+        .div_ceil(atlas.width);
+    if atlas.rows_per_frame != expected_rows_per_frame || atlas.rows_per_frame == 0 {
+        return Err("KVAT1 rows_per_frame does not match vertex_count and width".into());
+    }
+    if atlas.total_frames == 0
+        || atlas.total_frames.checked_mul(atlas.rows_per_frame) != Some(atlas.height)
+    {
+        return Err("KVAT1 height must equal total_frames * rows_per_frame".into());
+    }
+    let texel_count = (atlas.width as usize)
+        .checked_mul(atlas.height as usize)
+        .ok_or_else(|| "KVAT1 texel count overflow".to_owned())?;
+    if atlas.texels_f32.len() != texel_count {
+        return Err("KVAT1 texel buffer length does not match width * height".into());
+    }
+    for (i, v) in vertices.iter().enumerate() {
+        if !v.position.iter().all(|x| x.is_finite())
+            || !v.normal.iter().all(|x| x.is_finite())
+            || !v.uv.iter().all(|x| x.is_finite())
+        {
+            return Err(format!("KVAT1 vertex {i} contains non-finite value"));
+        }
+    }
+    for (i, &idx) in indices.iter().enumerate() {
+        if idx >= atlas.vertex_count {
+            return Err(format!(
+                "KVAT1 index {i} ({idx}) out of bounds for {} vertices",
+                atlas.vertex_count
+            ));
+        }
+    }
+    let mut clips_bytes = 0usize;
+    for clip in &atlas.clips {
+        validate_vat_clip_name(&clip.name)?;
+        if clip.frame_count == 0 {
+            return Err(format!("KVAT1 clip '{}' must have >= 1 frame", clip.name));
+        }
+        if !clip.fps.is_finite() || clip.fps <= 0.0 {
+            return Err(format!(
+                "KVAT1 clip '{}' fps must be finite and positive",
+                clip.name
+            ));
+        }
+        let end_row = clip
+            .row_offset
+            .checked_add(clip.frame_count)
+            .ok_or_else(|| "KVAT1 clip row range overflow".to_owned())?;
+        if end_row > atlas.total_frames {
+            return Err(format!(
+                "KVAT1 clip '{}' row range exceeds total_frames ({})",
+                clip.name, atlas.total_frames
+            ));
+        }
+        clips_bytes = clips_bytes
+            .checked_add(2 + clip.name.len() + 4 + 4 + 4 + 1)
+            .ok_or_else(|| "KVAT1 clip section size overflow".to_owned())?;
+    }
+    let vertex_bytes = vertices
+        .len()
+        .checked_mul(std::mem::size_of::<VatGpuVertex>())
+        .ok_or_else(|| "KVAT1 vertex byte size overflow".to_owned())?;
+    let index_bytes = indices
+        .len()
+        .checked_mul(4)
+        .ok_or_else(|| "KVAT1 index byte size overflow".to_owned())?;
+    let texel_bytes = texel_count
+        .checked_mul(atlas.precision.bytes_per_texel() as usize)
+        .ok_or_else(|| "KVAT1 texel byte size overflow".to_owned())?;
+    let total_bytes = 32usize
+        .checked_add(clips_bytes)
+        .and_then(|n| n.checked_add(vertex_bytes))
+        .and_then(|n| n.checked_add(index_bytes))
+        .and_then(|n| n.checked_add(texel_bytes))
+        .ok_or_else(|| "KVAT1 payload size overflow".to_owned())?;
+    if total_bytes > MAX_VAT_ASSET_BYTES {
+        return Err(format!(
+            "KVAT1 payload ({total_bytes} bytes) exceeds maximum {MAX_VAT_ASSET_BYTES} bytes"
+        ));
+    }
+
+    let mut out = Vec::with_capacity(total_bytes);
+    out.extend_from_slice(VAT_ATLAS_BINARY_MAGIC);
+    out.push(VAT_ATLAS_BINARY_VERSION);
+    out.push(match atlas.precision {
+        VatPrecision::Rgba32Float => 0u8,
+        VatPrecision::Rgba16Float => 1u8,
+    });
+    out.push(0u8); // reserved flags
+    out.extend_from_slice(&atlas.width.to_le_bytes());
+    out.extend_from_slice(&atlas.height.to_le_bytes());
+    out.extend_from_slice(&atlas.vertex_count.to_le_bytes());
+    out.extend_from_slice(&(indices.len() as u32).to_le_bytes());
+    out.extend_from_slice(&atlas.rows_per_frame.to_le_bytes());
+    out.extend_from_slice(&(atlas.clips.len() as u32).to_le_bytes());
+
+    for clip in &atlas.clips {
+        out.extend_from_slice(&(clip.name.len() as u16).to_le_bytes());
+        out.extend_from_slice(clip.name.as_bytes());
+        out.extend_from_slice(&clip.row_offset.to_le_bytes());
+        out.extend_from_slice(&clip.frame_count.to_le_bytes());
+        out.extend_from_slice(&clip.fps.to_le_bytes());
+        out.push(u8::from(clip.looping));
+    }
+
+    for v in vertices {
+        for c in v.position.into_iter().chain(v.normal).chain(v.uv) {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    for &idx in indices {
+        out.extend_from_slice(&idx.to_le_bytes());
+    }
+
+    match atlas.precision {
+        VatPrecision::Rgba32Float => {
+            for (t_idx, texel) in atlas.texels_f32.iter().enumerate() {
+                for &c in texel {
+                    if !c.is_finite() {
+                        return Err(format!("KVAT1 texel {t_idx} contains non-finite value"));
+                    }
+                    out.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        VatPrecision::Rgba16Float => {
+            for (t_idx, texel) in atlas.texels_f32.iter().enumerate() {
+                for &c in texel {
+                    if !c.is_finite() {
+                        return Err(format!("KVAT1 texel {t_idx} contains non-finite value"));
+                    }
+                    let half = f32_to_f16_bits(c);
+                    if !f16_bits_to_f32(half).is_finite() {
+                        return Err(format!("KVAT1 texel {t_idx} overflowed IEEE-754 f16 range"));
+                    }
+                    out.extend_from_slice(&half.to_le_bytes());
+                }
+            }
+        }
+    }
+
+    debug_assert_eq!(out.len(), total_bytes);
+    Ok(out)
+}
+
+/// Strictly decode and validate a compact binary `KVAT1` `.vat` payload without panicking.
+pub fn decode_vat_atlas_v1(bytes: &[u8]) -> Result<VatAtlasAsset, String> {
+    if bytes.len() < 32 {
+        return Err("KVAT1 payload is truncated (< 32 byte header)".into());
+    }
+    if bytes.len() > MAX_VAT_ASSET_BYTES {
+        return Err(format!(
+            "KVAT1 payload ({} bytes) exceeds maximum {MAX_VAT_ASSET_BYTES} bytes",
+            bytes.len()
+        ));
+    }
+    if &bytes[..5] != VAT_ATLAS_BINARY_MAGIC {
+        return Err("KVAT1 invalid magic header".into());
+    }
+    if bytes[5] != VAT_ATLAS_BINARY_VERSION {
+        return Err(format!(
+            "KVAT1 unsupported version {} (expected {})",
+            bytes[5], VAT_ATLAS_BINARY_VERSION
+        ));
+    }
+    let precision = match bytes[6] {
+        0 => VatPrecision::Rgba32Float,
+        1 => VatPrecision::Rgba16Float,
+        other => return Err(format!("KVAT1 invalid precision code {other}")),
+    };
+    if bytes[7] != 0 {
+        return Err(format!("KVAT1 non-zero reserved flags {}", bytes[7]));
+    }
+
+    let read_u32 = |offset: usize| -> u32 {
+        u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ])
+    };
+    let width = read_u32(8);
+    let height = read_u32(12);
+    let vertex_count = read_u32(16);
+    let index_count = read_u32(20);
+    let rows_per_frame = read_u32(24);
+    let clip_count = read_u32(28);
+
+    if width < 2 || !width.is_multiple_of(2) || width > MAX_VAT_TEXTURE_DIM {
+        return Err(format!("KVAT1 invalid texture width {width}"));
+    }
+    if height == 0 || height > MAX_VAT_TEXTURE_DIM {
+        return Err(format!("KVAT1 invalid texture height {height}"));
+    }
+    if vertex_count == 0 || vertex_count > MAX_VAT_VERTICES {
+        return Err(format!("KVAT1 invalid vertex_count {vertex_count}"));
+    }
+    if !(3..=MAX_VAT_INDICES).contains(&index_count) || !index_count.is_multiple_of(3) {
+        return Err(format!("KVAT1 invalid index_count {index_count}"));
+    }
+    let expected_rows_per_frame = vertex_count
+        .checked_mul(2)
+        .ok_or_else(|| "KVAT1 vertex_count overflow".to_owned())?
+        .div_ceil(width);
+    if rows_per_frame == 0 || rows_per_frame != expected_rows_per_frame {
+        return Err(format!(
+            "KVAT1 rows_per_frame ({rows_per_frame}) does not match expected ({expected_rows_per_frame})"
+        ));
+    }
+    if !height.is_multiple_of(rows_per_frame) {
+        return Err("KVAT1 texture height is not a multiple of rows_per_frame".into());
+    }
+    let total_frames = height / rows_per_frame;
+    if total_frames == 0 {
+        return Err("KVAT1 total_frames must be >= 1".into());
+    }
+    if clip_count == 0 || clip_count > MAX_VAT_CLIPS {
+        return Err(format!("KVAT1 invalid clip_count {clip_count}"));
+    }
+
+    let mut cursor = 32usize;
+    let take = |cursor: &mut usize, len: usize| -> Result<&[u8], String> {
+        let end = cursor
+            .checked_add(len)
+            .ok_or_else(|| "KVAT1 byte offset overflow".to_owned())?;
+        let slice = bytes
+            .get(*cursor..end)
+            .ok_or_else(|| "KVAT1 payload truncated".to_owned())?;
+        *cursor = end;
+        Ok(slice)
+    };
+
+    let mut clips = Vec::with_capacity(clip_count as usize);
+    for clip_idx in 0..clip_count {
+        let name_len = u16::from_le_bytes(take(&mut cursor, 2)?.try_into().unwrap()) as usize;
+        if name_len == 0 || name_len > MAX_VAT_CLIP_NAME_BYTES {
+            return Err(format!(
+                "KVAT1 clip {clip_idx} invalid name length {name_len}"
+            ));
+        }
+        let name_slice = take(&mut cursor, name_len)?;
+        let name = std::str::from_utf8(name_slice)
+            .map_err(|_| format!("KVAT1 clip {clip_idx} name is not valid UTF-8"))?
+            .to_owned();
+        validate_vat_clip_name(&name)?;
+        let row_offset = u32::from_le_bytes(take(&mut cursor, 4)?.try_into().unwrap());
+        let frame_count = u32::from_le_bytes(take(&mut cursor, 4)?.try_into().unwrap());
+        let fps = f32::from_le_bytes(take(&mut cursor, 4)?.try_into().unwrap());
+        let looping_byte = take(&mut cursor, 1)?[0];
+        let looping = match looping_byte {
+            0 => false,
+            1 => true,
+            other => {
+                return Err(format!("KVAT1 clip '{name}' invalid looping flag {other}"));
+            }
+        };
+        if frame_count == 0 {
+            return Err(format!("KVAT1 clip '{name}' frame_count must be >= 1"));
+        }
+        if !fps.is_finite() || fps <= 0.0 {
+            return Err(format!(
+                "KVAT1 clip '{name}' fps must be finite and positive"
+            ));
+        }
+        let end_row = row_offset
+            .checked_add(frame_count)
+            .ok_or_else(|| "KVAT1 clip row range overflow".to_owned())?;
+        if end_row > total_frames {
+            return Err(format!(
+                "KVAT1 clip '{name}' row range [{row_offset}..{end_row}) exceeds total_frames ({total_frames})"
+            ));
+        }
+        clips.push(VatPackedClip {
+            name,
+            row_offset,
+            frame_count,
+            fps,
+            looping,
+        });
+    }
+
+    let vertex_bytes = (vertex_count as usize)
+        .checked_mul(std::mem::size_of::<VatGpuVertex>())
+        .ok_or_else(|| "KVAT1 vertex byte length overflow".to_owned())?;
+    let vertex_slice = take(&mut cursor, vertex_bytes)?;
+    let mut vertices = Vec::with_capacity(vertex_count as usize);
+    for (v_idx, chunk) in vertex_slice.as_chunks::<32>().0.iter().enumerate() {
+        let f = |o: usize| f32::from_le_bytes([chunk[o], chunk[o + 1], chunk[o + 2], chunk[o + 3]]);
+        let position = [f(0), f(4), f(8)];
+        let normal = [f(12), f(16), f(20)];
+        let uv = [f(24), f(28)];
+        if !position.iter().all(|x| x.is_finite())
+            || !normal.iter().all(|x| x.is_finite())
+            || !uv.iter().all(|x| x.is_finite())
+        {
+            return Err(format!("KVAT1 vertex {v_idx} contains non-finite float"));
+        }
+        vertices.push(VatGpuVertex {
+            position,
+            normal,
+            uv,
+        });
+    }
+
+    let index_bytes = (index_count as usize)
+        .checked_mul(4)
+        .ok_or_else(|| "KVAT1 index byte length overflow".to_owned())?;
+    let index_slice = take(&mut cursor, index_bytes)?;
+    let mut indices = Vec::with_capacity(index_count as usize);
+    for (i_idx, chunk) in index_slice.as_chunks::<4>().0.iter().enumerate() {
+        let idx = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        if idx >= vertex_count {
+            return Err(format!(
+                "KVAT1 index {i_idx} ({idx}) out of bounds for vertex_count ({vertex_count})"
+            ));
+        }
+        indices.push(idx);
+    }
+
+    let texel_count = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| "KVAT1 texel count overflow".to_owned())?;
+    let texel_bytes = texel_count
+        .checked_mul(precision.bytes_per_texel() as usize)
+        .ok_or_else(|| "KVAT1 texel byte length overflow".to_owned())?;
+    let texel_slice = take(&mut cursor, texel_bytes)?;
+    if cursor != bytes.len() {
+        return Err(format!(
+            "KVAT1 payload has {} trailing unexpected bytes",
+            bytes.len() - cursor
+        ));
+    }
+
+    let mut texels_f32 = Vec::with_capacity(texel_count);
+    match precision {
+        VatPrecision::Rgba32Float => {
+            for (t_idx, chunk) in texel_slice.as_chunks::<16>().0.iter().enumerate() {
+                let f = |o: usize| {
+                    f32::from_le_bytes([chunk[o], chunk[o + 1], chunk[o + 2], chunk[o + 3]])
+                };
+                let t = [f(0), f(4), f(8), f(12)];
+                if !t.iter().all(|x| x.is_finite()) {
+                    return Err(format!("KVAT1 f32 texel {t_idx} contains non-finite float"));
+                }
+                texels_f32.push(t);
+            }
+        }
+        VatPrecision::Rgba16Float => {
+            for (t_idx, chunk) in texel_slice.as_chunks::<8>().0.iter().enumerate() {
+                let h = |o: usize| f16_bits_to_f32(u16::from_le_bytes([chunk[o], chunk[o + 1]]));
+                let t = [h(0), h(2), h(4), h(6)];
+                if !t.iter().all(|x| x.is_finite()) {
+                    return Err(format!(
+                        "KVAT1 f16 texel {t_idx} contains non-finite half-float"
+                    ));
+                }
+                texels_f32.push(t);
+            }
+        }
+    }
+
+    Ok(VatAtlasAsset {
+        vertices,
+        indices,
+        atlas: VatBakedAtlas {
+            precision,
+            vertex_count,
+            total_frames,
+            width,
+            height,
+            rows_per_frame,
+            clips,
+            texels_f32,
+        },
+    })
+}
+
 /// Complete GPU render pipeline for instanced VAT crowds (1,000+ animated characters in 1 draw call).
 pub struct VatCrowdPipeline {
     bind_group_layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    shader: wgpu::ShaderModule,
     pipeline: wgpu::RenderPipeline,
     shadow_pipeline: Option<wgpu::RenderPipeline>,
     camera_buffer: wgpu::Buffer,
     color_format: wgpu::TextureFormat,
     depth_format: Option<wgpu::TextureFormat>,
+    shadow_depth_format: Option<wgpu::TextureFormat>,
+    sample_count: u32,
+}
+
+fn build_vat_color_pipeline(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    color_format: wgpu::TextureFormat,
+    depth_format: Option<wgpu::TextureFormat>,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
+    let vertex_attrs = wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x3,
+        2 => Float32x2
+    ];
+    let instance_attrs = wgpu::vertex_attr_array![
+        3 => Float32x4,
+        4 => Float32x4,
+        5 => Float32x4,
+        6 => Float32x4,
+        7 => Uint32x2,
+        8 => Float32x2,
+        9 => Float32x4
+    ];
+    let buffers = [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<VatGpuVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &vertex_attrs,
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<VatCrowdInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &instance_attrs,
+        }),
+    ];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("VAT crowd color pipeline"),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_vat_crowd"),
+            compilation_options: Default::default(),
+            buffers: &buffers,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_vat_crowd"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: depth_format.map(|format| wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: sample_count.max(1),
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 impl VatCrowdPipeline {
@@ -750,6 +1313,17 @@ impl VatCrowdPipeline {
         device: &wgpu::Device,
         color_format: wgpu::TextureFormat,
         depth_format: Option<wgpu::TextureFormat>,
+    ) -> Self {
+        Self::new_configured(device, color_format, depth_format, depth_format, 1)
+    }
+
+    /// Create a VAT crowd pipeline with independent color-pass depth, shadow-pass depth, and MSAA sample count.
+    pub fn new_configured(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        depth_format: Option<wgpu::TextureFormat>,
+        shadow_depth_format: Option<wgpu::TextureFormat>,
+        sample_count: u32,
     ) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("VAT crowd bind group layout"),
@@ -801,6 +1375,16 @@ impl VatCrowdPipeline {
             immediate_size: 0,
         });
 
+        let sample_count = sample_count.max(1);
+        let pipeline = build_vat_color_pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            color_format,
+            depth_format,
+            sample_count,
+        );
+
         let vertex_attrs = wgpu::vertex_attr_array![
             0 => Float32x3,
             1 => Float32x3,
@@ -828,43 +1412,7 @@ impl VatCrowdPipeline {
             }),
         ];
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("VAT crowd color pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_vat_crowd"),
-                compilation_options: Default::default(),
-                buffers: &buffers,
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_vat_crowd"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: color_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: depth_format.map(|format| wgpu::DepthStencilState {
-                format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let shadow_pipeline = depth_format.map(|format| {
+        let shadow_pipeline = shadow_depth_format.map(|format| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("VAT crowd shadow pipeline"),
                 layout: Some(&pipeline_layout),
@@ -905,12 +1453,40 @@ impl VatCrowdPipeline {
 
         Self {
             bind_group_layout,
+            pipeline_layout,
+            shader,
             pipeline,
             shadow_pipeline,
             camera_buffer,
             color_format,
             depth_format,
+            shadow_depth_format,
+            sample_count,
         }
+    }
+
+    /// Rebuild only the color render pipeline when target format or MSAA sample count changes,
+    /// preserving `bind_group_layout`, atlas bind groups, and the shadow pipeline.
+    pub fn ensure_color_target(
+        &mut self,
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) {
+        let sample_count = sample_count.max(1);
+        if self.color_format == color_format && self.sample_count == sample_count {
+            return;
+        }
+        self.pipeline = build_vat_color_pipeline(
+            device,
+            &self.pipeline_layout,
+            &self.shader,
+            color_format,
+            self.depth_format,
+            sample_count,
+        );
+        self.color_format = color_format;
+        self.sample_count = sample_count;
     }
 
     #[inline]
@@ -923,9 +1499,41 @@ impl VatCrowdPipeline {
         self.depth_format
     }
 
+    #[inline]
+    pub fn shadow_depth_format(&self) -> Option<wgpu::TextureFormat> {
+        self.shadow_depth_format
+    }
+
+    /// Allocate an additional camera uniform buffer (e.g. for independent shadow cascades).
+    pub fn create_camera_buffer(&self, device: &wgpu::Device, label: &str) -> wgpu::Buffer {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::bytes_of(&VatCameraUniforms::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        })
+    }
+
+    pub fn update_camera_buffer(
+        &self,
+        queue: &wgpu::Queue,
+        camera_buffer: &wgpu::Buffer,
+        camera: &VatCameraUniforms,
+    ) {
+        queue.write_buffer(camera_buffer, 0, bytemuck::bytes_of(camera));
+    }
+
     pub fn create_atlas_bind_group(
         &self,
         device: &wgpu::Device,
+        atlas: &VatGpuAtlas,
+    ) -> wgpu::BindGroup {
+        self.create_atlas_bind_group_with_camera(device, &self.camera_buffer, atlas)
+    }
+
+    pub fn create_atlas_bind_group_with_camera(
+        &self,
+        device: &wgpu::Device,
+        camera_buffer: &wgpu::Buffer,
         atlas: &VatGpuAtlas,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -934,7 +1542,7 @@ impl VatCrowdPipeline {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.camera_buffer.as_entire_binding(),
+                    resource: camera_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1017,12 +1625,12 @@ impl VatCrowdPipeline {
     }
 
     /// Render `instance_count` animated VAT crowd instances in ONE instanced GPU draw call.
-    pub fn draw<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        atlas_bind_group: &'a wgpu::BindGroup,
-        mesh: &'a VatGpuMesh,
-        instances: &'a VatInstanceBuffer,
+    pub fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        atlas_bind_group: &wgpu::BindGroup,
+        mesh: &VatGpuMesh,
+        instances: &VatInstanceBuffer,
         instance_count: u32,
     ) {
         if instance_count == 0 || mesh.index_count == 0 {
@@ -1038,12 +1646,12 @@ impl VatCrowdPipeline {
     }
 
     /// Render `instance_count` animated VAT crowd instances into a depth-only shadow pass in ONE draw call.
-    pub fn draw_shadow<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        atlas_bind_group: &'a wgpu::BindGroup,
-        mesh: &'a VatGpuMesh,
-        instances: &'a VatInstanceBuffer,
+    pub fn draw_shadow(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        atlas_bind_group: &wgpu::BindGroup,
+        mesh: &VatGpuMesh,
+        instances: &VatInstanceBuffer,
         instance_count: u32,
     ) {
         let Some(shadow_pipeline) = &self.shadow_pipeline else {
@@ -1263,6 +1871,158 @@ mod tests {
         let expected_y = verts[1499].position[1] + 2.0;
         assert!((pos[1] - expected_y).abs() < 1e-5);
         assert!((nrm[2] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn kvat1_binary_roundtrip_f32_and_f16_and_wrapped_rows() {
+        let (verts, indices) = sample_skinned_quad();
+        let gpu_verts: Vec<VatGpuVertex> = verts.iter().map(VatGpuVertex::from).collect();
+        let clips = vec![
+            make_wave_clip("idle", 6, 0.25),
+            make_wave_clip("run", 10, 0.8),
+        ];
+
+        // 1. Rgba32Float exact bit-for-bit round-trip
+        let atlas_f32 =
+            VatBaker::bake_from_poses(&verts, &clips, VatPrecision::Rgba32Float, 2048).unwrap();
+        let bytes_f32 = encode_vat_atlas_v1(&gpu_verts, &indices, &atlas_f32).unwrap();
+        assert_eq!(&bytes_f32[..5], VAT_ATLAS_BINARY_MAGIC);
+        assert_eq!(bytes_f32[5], VAT_ATLAS_BINARY_VERSION);
+        let decoded_f32 = decode_vat_atlas_v1(&bytes_f32).unwrap();
+        assert_eq!(decoded_f32.vertices, gpu_verts);
+        assert_eq!(decoded_f32.indices, indices);
+        assert_eq!(decoded_f32.atlas.precision, VatPrecision::Rgba32Float);
+        assert_eq!(decoded_f32.atlas.clips, atlas_f32.clips);
+        assert_eq!(decoded_f32.atlas.width, atlas_f32.width);
+        assert_eq!(decoded_f32.atlas.height, atlas_f32.height);
+        assert_eq!(decoded_f32.atlas.rows_per_frame, atlas_f32.rows_per_frame);
+        assert_eq!(decoded_f32.atlas.texels_f32, atlas_f32.texels_f32);
+
+        // 2. Rgba16Float compact round-trip (strictly smaller than f32 and within f16 tolerance)
+        let atlas_f16 =
+            VatBaker::bake_from_poses(&verts, &clips, VatPrecision::Rgba16Float, 2048).unwrap();
+        let bytes_f16 = encode_vat_atlas_v1(&gpu_verts, &indices, &atlas_f16).unwrap();
+        assert!(bytes_f16.len() < bytes_f32.len());
+        let decoded_f16 = decode_vat_atlas_v1(&bytes_f16).unwrap();
+        assert_eq!(decoded_f16.atlas.precision, VatPrecision::Rgba16Float);
+        assert_eq!(decoded_f16.vertices, gpu_verts);
+        assert_eq!(decoded_f16.indices, indices);
+        assert_eq!(decoded_f16.atlas.clips, atlas_f16.clips);
+        for (orig, dec) in atlas_f16
+            .texels_f32
+            .iter()
+            .zip(&decoded_f16.atlas.texels_f32)
+        {
+            for lane in 0..4 {
+                assert!(
+                    (orig[lane] - dec[lane]).abs() < 2e-3,
+                    "f16 round-trip error exceeded tolerance: {} vs {}",
+                    orig[lane],
+                    dec[lane]
+                );
+            }
+        }
+
+        // 3. Wrapped rows (max_texture_dim = 4 with a 2-frame clip forces width=4, rows_per_frame=2, height=4)
+        let short_clip = vec![make_wave_clip("step", 2, 0.25)];
+        let atlas_wrap =
+            VatBaker::bake_from_poses(&verts, &short_clip, VatPrecision::Rgba32Float, 4).unwrap();
+        assert_eq!(atlas_wrap.rows_per_frame, 2);
+        let bytes_wrap = encode_vat_atlas_v1(&gpu_verts, &indices, &atlas_wrap).unwrap();
+        let decoded_wrap = decode_vat_atlas_v1(&bytes_wrap).unwrap();
+        assert_eq!(decoded_wrap.atlas, atlas_wrap);
+    }
+
+    #[test]
+    fn kvat1_decoder_rejects_corrupt_truncated_oversized_and_nan_payloads() {
+        let (verts, indices) = sample_skinned_quad();
+        let gpu_verts: Vec<VatGpuVertex> = verts.iter().map(VatGpuVertex::from).collect();
+        let clips = vec![make_wave_clip("idle", 4, 0.25)];
+        let atlas_f32 =
+            VatBaker::bake_from_poses(&verts, &clips, VatPrecision::Rgba32Float, 2048).unwrap();
+        let valid_f32 = encode_vat_atlas_v1(&gpu_verts, &indices, &atlas_f32).unwrap();
+
+        // Truncated header & truncated body
+        assert!(decode_vat_atlas_v1(&[]).is_err());
+        assert!(decode_vat_atlas_v1(&valid_f32[..16]).is_err());
+        assert!(decode_vat_atlas_v1(&valid_f32[..valid_f32.len() - 1]).is_err());
+
+        // Trailing bytes
+        let mut trailing = valid_f32.clone();
+        trailing.push(0);
+        assert!(decode_vat_atlas_v1(&trailing).is_err());
+
+        // Bad magic, version, precision, reserved flags
+        for (idx, bad) in [(0, b'X'), (5, 2), (6, 9), (7, 1)] {
+            let mut mutated = valid_f32.clone();
+            mutated[idx] = bad;
+            assert!(decode_vat_atlas_v1(&mutated).is_err(), "byte {idx}={bad}");
+        }
+
+        // Corrupt header fields (width=3 odd, height=0, vertex_count=0, index_count=4, rows_per_frame=9, clip_count=0)
+        for (offset, val) in [
+            (8, 3u32),
+            (12, 0),
+            (16, 0),
+            (20, 4),
+            (24, 9),
+            (28, 0),
+            (16, MAX_VAT_VERTICES + 1),
+        ] {
+            let mut mutated = valid_f32.clone();
+            mutated[offset..offset + 4].copy_from_slice(&val.to_le_bytes());
+            assert!(
+                decode_vat_atlas_v1(&mutated).is_err(),
+                "header offset {offset} val {val}"
+            );
+        }
+
+        // Corrupt vertex float with NaN
+        let clip_section_len = 2 + "idle".len() + 4 + 4 + 4 + 1;
+        let vertex_offset = 32 + clip_section_len;
+        {
+            let mut nan_vert = valid_f32.clone();
+            nan_vert[vertex_offset..vertex_offset + 4]
+                .copy_from_slice(&f32::NAN.to_bits().to_le_bytes());
+            assert!(decode_vat_atlas_v1(&nan_vert).is_err());
+        }
+
+        // Corrupt index out-of-bounds
+        let index_offset = vertex_offset + gpu_verts.len() * 32;
+        {
+            let mut bad_idx = valid_f32.clone();
+            bad_idx[index_offset..index_offset + 4].copy_from_slice(&99u32.to_le_bytes());
+            assert!(decode_vat_atlas_v1(&bad_idx).is_err());
+        }
+
+        // Corrupt f32 texel with NaN
+        let texel_offset = index_offset + indices.len() * 4;
+        {
+            let mut nan_texel = valid_f32.clone();
+            nan_texel[texel_offset..texel_offset + 4]
+                .copy_from_slice(&f32::NAN.to_bits().to_le_bytes());
+            assert!(decode_vat_atlas_v1(&nan_texel).is_err());
+        }
+
+        // Corrupt f16 texel with half-float NaN (0x7e00) and +Inf (0x7c00)
+        let atlas_f16 =
+            VatBaker::bake_from_poses(&verts, &clips, VatPrecision::Rgba16Float, 2048).unwrap();
+        let valid_f16 = encode_vat_atlas_v1(&gpu_verts, &indices, &atlas_f16).unwrap();
+        for bad_half in [0x7e00u16, 0x7c00u16, 0xfc00u16] {
+            let mut bad_f16 = valid_f16.clone();
+            bad_f16[texel_offset..texel_offset + 2].copy_from_slice(&bad_half.to_le_bytes());
+            assert!(
+                decode_vat_atlas_v1(&bad_f16).is_err(),
+                "f16 bits {bad_half:#x} must be rejected"
+            );
+        }
+
+        // Invalid looping flag in clip descriptor
+        {
+            let mut bad_loop = valid_f32.clone();
+            bad_loop[vertex_offset - 1] = 2;
+            assert!(decode_vat_atlas_v1(&bad_loop).is_err());
+        }
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]

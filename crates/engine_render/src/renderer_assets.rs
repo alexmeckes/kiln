@@ -241,8 +241,103 @@ impl SceneRenderer {
             "texture" => Ok(self.textures.contains_key(id)),
             "material_program" => Ok(self.programs.borrow().programs.contains_key(id)),
             "instance_table" => Ok(self.instance_tables.contains_key(id)),
+            "vat_atlas" => Ok(self.vat_atlases.contains_key(id)),
             _ => Err(error("Unknown render asset kind")),
         }
+    }
+    /// Decode and upload a compact binary `.vat` (`KVAT1`) Vertex Animation Texture atlas into
+    /// GPU memory for instanced `engine.vat_crowd@1` rendering.
+    pub fn load_vat_atlas(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
+        if !engine_model::is_lowercase_sha256(id) {
+            return Err("VAT atlas ID must be a 64-character lowercase SHA-256 identifier".into());
+        }
+        let asset = crate::vat::decode_vat_atlas_v1(bytes)?;
+        if asset.atlas.width > self.max_dimension || asset.atlas.height > self.max_dimension {
+            return Err(format!(
+                "VAT atlas dimensions ({}x{}) exceed adapter max_dimension ({})",
+                asset.atlas.width, asset.atlas.height, self.max_dimension
+            ));
+        }
+        let new_bytes = asset.atlas.gpu_bytes()
+            + asset.vertices.len() * std::mem::size_of::<crate::vat::VatGpuVertex>()
+            + asset.indices.len() * std::mem::size_of::<u32>();
+        let prior_bytes: usize = self
+            .vat_atlases
+            .iter()
+            .filter(|(k, _)| k.as_str() != id)
+            .map(|(_, a)| {
+                a.gpu_atlas.gpu_bytes()
+                    + a.gpu_mesh.vertex_count() as usize
+                        * std::mem::size_of::<crate::vat::VatGpuVertex>()
+                    + a.gpu_mesh.index_count() as usize * std::mem::size_of::<u32>()
+            })
+            .sum();
+        if prior_bytes.saturating_add(new_bytes) > crate::vat::MAX_VAT_ASSET_BYTES
+            || (self.vat_atlases.len() >= 256 && !self.vat_atlases.contains_key(id))
+        {
+            return Err("Renderer VAT atlas cache exceeds 256 atlases or 64 MiB GPU budget".into());
+        }
+        let pipeline = self.vat_pipeline.get_or_insert_with(|| {
+            crate::vat::VatCrowdPipeline::new_configured(
+                &self.device,
+                self.active_accumulation.format(),
+                Some(wgpu::TextureFormat::Depth24Plus),
+                Some(wgpu::TextureFormat::Depth32Float),
+                1,
+            )
+        });
+        let shadow_cameras = self.vat_shadow_cameras.get_or_insert_with(|| {
+            [
+                pipeline.create_camera_buffer(&self.device, "VAT crowd shadow cascade 0 camera"),
+                pipeline.create_camera_buffer(&self.device, "VAT crowd shadow cascade 1 camera"),
+            ]
+        });
+        let gpu_atlas = asset.atlas.upload(&self.device, &self.queue);
+        let gpu_mesh = pipeline.upload_mesh(&self.device, &asset.vertices, &asset.indices);
+        let color_bind_group = pipeline.create_atlas_bind_group(&self.device, &gpu_atlas);
+        let shadow_bind_groups = [
+            pipeline.create_atlas_bind_group_with_camera(
+                &self.device,
+                &shadow_cameras[0],
+                &gpu_atlas,
+            ),
+            pipeline.create_atlas_bind_group_with_camera(
+                &self.device,
+                &shadow_cameras[1],
+                &gpu_atlas,
+            ),
+        ];
+        let local_bounds = asset.atlas.local_bounds();
+        let replaced = self
+            .vat_atlases
+            .insert(
+                id.to_owned(),
+                LoadedVatAtlas {
+                    gpu_atlas,
+                    gpu_mesh,
+                    clips: asset.atlas.clips,
+                    local_bounds,
+                    color_bind_group,
+                    shadow_bind_groups,
+                },
+            )
+            .is_some();
+        if replaced {
+            self.vat_shadow_revision = self.vat_shadow_revision.wrapping_add(1);
+            self.shadow_cache.invalidate_directional(false);
+        }
+        Ok(())
+    }
+    /// Return a sorted JSON array of `engine.vat_crowd@1` `atlas_asset` IDs referenced by
+    /// `entities` that are not yet loaded in `SceneRenderer`.
+    pub fn missing_vat_assets(&self, entities: &[RenderEntity]) -> String {
+        let missing: BTreeSet<&str> = entities
+            .iter()
+            .filter_map(|e| e.vat_crowd.as_deref())
+            .map(|c| c.atlas_asset.as_str())
+            .filter(|id| !self.vat_atlases.contains_key(*id))
+            .collect();
+        serde_json::json!(missing).to_string()
     }
     /// Import one PNG/JPEG image in color and data representations. Replacement is atomic.
     pub fn import_texture(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, RenderError> {
@@ -813,6 +908,12 @@ impl SceneRenderer {
             if e.instance_set
                 .as_ref()
                 .is_some_and(|s| !self.instance_tables.contains_key(&s.table))
+            {
+                return true;
+            }
+            if e.vat_crowd
+                .as_ref()
+                .is_some_and(|c| !self.vat_atlases.contains_key(&c.atlas_asset))
             {
                 return true;
             }

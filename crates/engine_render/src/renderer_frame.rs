@@ -254,6 +254,7 @@ impl SceneRenderer {
                         || e.gpu_particle_emitter.is_some()
                         || e.instance_set.is_some()
                         || e.instance_burst.is_some()
+                        || e.vat_crowd.is_some()
                         || e.surface.is_some()
                         || e.sprite.is_some()
                         || e.tilemap.is_some()

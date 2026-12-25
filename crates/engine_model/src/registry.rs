@@ -1487,6 +1487,7 @@ pub fn builtin_registry() -> ComponentRegistry {
         .unwrap();
     material::register(&mut registry);
     instances::register(&mut registry);
+    vat_crowd::register(&mut registry);
     render_detail::register(&mut registry);
     render_detail::register_mesh_lod(&mut registry);
     stability::register(&mut registry);
@@ -1599,6 +1600,23 @@ pub fn builtin_registry() -> ComponentRegistry {
             Some(&[instances::INSTANCE_SET, instances::INSTANCE_BURST]),
         )
         .expect("instances reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.vat_crowd.scene_limits@1",
+            &[],
+            &[(&[vat_crowd::VAT_CROWD], &[vat_crowd::VAT_CROWD])],
+            Some(&[vat_crowd::VAT_CROWD]),
+        )
+        .expect("vat_crowd reads");
+    registry
+        .declare_builtin_scene_validator_watch(
+            "engine.vat_crowd.scene_limits@1",
+            &[vat_crowd::VAT_CROWD],
+            &[],
+            false,
+            false,
+        )
+        .expect("vat_crowd watch");
     registry
         .declare_builtin_scene_validator_reads(
             "engine.lighting2d@1",

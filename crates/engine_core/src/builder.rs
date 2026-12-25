@@ -413,6 +413,8 @@ impl EngineBuilder {
             .unwrap();
         out.bind_component::<instances::InstanceBurst>(engine_model::instances::INSTANCE_BURST)
             .unwrap();
+        out.bind_component::<vat_crowd::VatCrowd>(engine_model::vat_crowd::VAT_CROWD)
+            .unwrap();
         out.bind_component::<Sprite>("engine.sprite@1").unwrap();
         out.registry
             .components

@@ -678,6 +678,7 @@ pub(super) struct EntityPresence {
     pub(super) decal: bool,
     pub(super) instance_set: bool,
     pub(super) instance_burst: bool,
+    pub(super) vat_crowd: bool,
     pub(super) light: bool,
     pub(super) first_light: usize,
     pub(super) light2d: bool,
@@ -713,6 +714,7 @@ impl EntityPresence {
             p.decal |= e.decal.is_some();
             p.instance_set |= e.instance_set.is_some();
             p.instance_burst |= e.instance_burst.is_some();
+            p.vat_crowd |= e.vat_crowd.is_some();
             if e.light.is_some() {
                 if !p.light {
                     p.first_light = idx;

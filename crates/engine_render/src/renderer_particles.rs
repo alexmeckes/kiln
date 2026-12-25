@@ -748,6 +748,7 @@ pub(super) fn fill_meshes_sorted_into(
                     procedural_mesh: None,
                     instance_set: None,
                     instance_burst: None,
+                    vat_crowd: None,
                     gpu_particle_emitter: None,
                     gpu_particle_state: None,
                     terrain: None,

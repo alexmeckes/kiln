@@ -21,9 +21,11 @@ pub use morph_gpu::{
 };
 pub use sprite_programs::{DEFAULT_SPRITE_PIPELINE_CACHE_CAPACITY, SpritePipelineCacheStats};
 pub use vat::{
-    VAT_CROWD_WGSL, VAT_DEFAULT_MAX_TEXTURE_DIM, VatBakedAtlas, VatBaker, VatCameraUniforms,
+    MAX_VAT_ASSET_BYTES, VAT_ATLAS_BINARY_MAGIC, VAT_ATLAS_BINARY_VERSION, VAT_CROWD_WGSL,
+    VAT_DEFAULT_MAX_TEXTURE_DIM, VatAtlasAsset, VatBakedAtlas, VatBaker, VatCameraUniforms,
     VatClipSpec, VatCrowdInstance, VatCrowdPipeline, VatDeformedClip, VatGpuAtlas, VatGpuMesh,
     VatGpuVertex, VatInstanceBuffer, VatMeshVertex, VatPackedClip, VatPrecision, VatVertexFrame,
+    decode_vat_atlas_v1, encode_vat_atlas_v1,
 };
 
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
