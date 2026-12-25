@@ -241,6 +241,13 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                 )
                 || matches!(
                     &parsed.command,
+                    Command::Assets {
+                        action: Some(crate::asset_cook::AssetsAction::Cook(args)),
+                        ..
+                    } if args.compact
+                )
+                || matches!(
+                    &parsed.command,
                     Command::SceneDiff { compact: true, .. }
                         | Command::ScriptCheck { compact: true, .. }
                         | Command::Context { compact: true, .. }
@@ -387,6 +394,10 @@ pub(crate) fn execute_with_application(
             | Command::Context { .. }
             | Command::Find { .. }
             | Command::AssetAudit { .. }
+            | Command::Assets {
+                action: Some(crate::asset_cook::AssetsAction::Cook(_)),
+                ..
+            }
             | Command::Health { .. }
             | Command::SceneTree { .. }
             | Command::Budget { .. }
@@ -760,6 +771,44 @@ mod tests {
         .unwrap();
         assert!(parsed.compact);
         assert!(matches!(parsed.command, Command::AssetAudit { top: 5, .. }));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "assets",
+            "cook",
+            "--project",
+            ".",
+            "--profile",
+            "mobile",
+            "--dry-run",
+            "--max-bundle-mb",
+            "40",
+            "--rig-translation-tol",
+            "0.001",
+            "--rig-rotation-tol-deg",
+            "0.1",
+            "--lod-ratios",
+            "0.5,0.25",
+            "--compact",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Assets {
+                action: Some(crate::asset_cook::AssetsAction::Cook(ref args)),
+                ..
+            } if args.profile == crate::asset_cook::CookProfile::Mobile
+                && args.dry_run
+                && args.max_bundle_mb == Some(40.0)
+                && args.lod_ratios == vec![0.5, 0.25]
+                && args.compact
+        ));
+
+        let parsed = EntryCli::try_parse_from(["kiln", "assets", "--project", "."]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Assets { action: None, .. }
+        ));
 
         let parsed = EntryCli::try_parse_from([
             "kiln",
