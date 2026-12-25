@@ -1717,7 +1717,8 @@ impl SceneRenderer {
         let mut skipped_unchanged = 0usize;
         let mut skipped_culled = 0usize;
 
-        for work in pending_skins {
+        let mut dirty_indices = Vec::new();
+        for (index, work) in pending_skins.iter().enumerate() {
             let visible = match (camera_frustum, work.world_bounds) {
                 (None, _) | (_, None) => true,
                 (Some(cam), Some((lo, hi))) => {
@@ -1741,58 +1742,130 @@ impl SceneRenderer {
                 skipped_unchanged += 1;
                 continue;
             }
+            dirty_indices.push(index);
+        }
 
-            let e = work.entity;
-            let render_skin = e.skin.as_deref().unwrap();
-            {
-                let asset = self.assets.by_id(work.mesh_id);
-                let inv_binds = &asset.skins[work.skin_index as usize].inverse_bind_matrices;
-                let raw_dst = self.skin_pool.slot_matrices_mut(work.slot_id);
-                skin::write_palette_matrices(
-                    work.world,
-                    &render_skin.joint_world_matrices,
-                    inv_binds,
-                    skin_scratch,
-                    Some(raw_dst),
-                )
-                .map_err(error)?;
-            }
-            if !self.skin_pool.is_validated(work.slot_id) || work.morphed {
-                let asset = self.assets.by_id(work.mesh_id);
-                for part in asset
-                    .parts
+        if dirty_indices.len() >= skin::PARALLEL_PALETTE_RIG_THRESHOLD {
+            let batch_palettes = {
+                let inputs: Vec<skin::PaletteRigInput<'_>> = dirty_indices
                     .iter()
-                    .filter(|p| e.mesh_node.is_none_or(|node| p.node == Some(node as usize)))
+                    .map(|&idx| {
+                        let work = &pending_skins[idx];
+                        let render_skin = work.entity.skin.as_deref().unwrap();
+                        let asset = self.assets.by_id(work.mesh_id);
+                        skin::PaletteRigInput {
+                            world: work.world,
+                            joint_worlds: &render_skin.joint_world_matrices,
+                            inv_binds: &asset.skins[work.skin_index as usize].inverse_bind_matrices,
+                        }
+                    })
+                    .collect();
+                skin::compute_palettes_batch(&inputs).map_err(error)?
+            };
+            for (&idx, computed) in dirty_indices.iter().zip(batch_palettes) {
+                let work = &pending_skins[idx];
+                let e = work.entity;
+                let render_skin = e.skin.as_deref().unwrap();
                 {
-                    let sampled = if work.morphed && part.gpu_morph.is_none() {
-                        morph::vertices(
-                            &part.cpu_vertices,
-                            &part.morph_targets,
-                            &part.morph_weights,
-                            e.morph_weights.as_deref(),
-                        )
-                        .map_err(error)?
-                    } else {
-                        std::borrow::Cow::Borrowed(part.cpu_vertices.as_slice())
-                    };
-                    let model = self.part_model(e, part);
-                    skin::validate_skin(&sampled, skin_scratch.as_slice(), model).map_err(error)?;
+                    let raw_dst = self.skin_pool.slot_matrices_mut(work.slot_id);
+                    for (dst, matrix) in raw_dst.iter_mut().zip(&computed.matrices) {
+                        *dst = matrix.to_cols_array_2d();
+                    }
                 }
+                if !self.skin_pool.is_validated(work.slot_id) || work.morphed {
+                    let asset = self.assets.by_id(work.mesh_id);
+                    for part in asset
+                        .parts
+                        .iter()
+                        .filter(|p| e.mesh_node.is_none_or(|node| p.node == Some(node as usize)))
+                    {
+                        let sampled = if work.morphed && part.gpu_morph.is_none() {
+                            morph::vertices(
+                                &part.cpu_vertices,
+                                &part.morph_targets,
+                                &part.morph_weights,
+                                e.morph_weights.as_deref(),
+                            )
+                            .map_err(error)?
+                        } else {
+                            std::borrow::Cow::Borrowed(part.cpu_vertices.as_slice())
+                        };
+                        let model = self.part_model(e, part);
+                        skin::validate_skin(&sampled, computed.matrices.as_slice(), model)
+                            .map_err(error)?;
+                    }
+                }
+                self.skin_pool.commit_pose(
+                    work.slot_id,
+                    skin_pool::SkinPoseKey {
+                        mesh_id: work.mesh_id,
+                        mesh_node: e.mesh_node,
+                        skin_index: work.skin_index,
+                        geometry_generation: self.geometry_generation,
+                        world: work.world,
+                        joint_worlds: &render_skin.joint_world_matrices,
+                    },
+                    work.world_bounds,
+                    !work.morphed,
+                );
+                uploaded += 1;
             }
-            self.skin_pool.commit_pose(
-                work.slot_id,
-                skin_pool::SkinPoseKey {
-                    mesh_id: work.mesh_id,
-                    mesh_node: e.mesh_node,
-                    skin_index: work.skin_index,
-                    geometry_generation: self.geometry_generation,
-                    world: work.world,
-                    joint_worlds: &render_skin.joint_world_matrices,
-                },
-                work.world_bounds,
-                !work.morphed,
-            );
-            uploaded += 1;
+        } else {
+            for idx in dirty_indices {
+                let work = &pending_skins[idx];
+                let e = work.entity;
+                let render_skin = e.skin.as_deref().unwrap();
+                {
+                    let asset = self.assets.by_id(work.mesh_id);
+                    let inv_binds = &asset.skins[work.skin_index as usize].inverse_bind_matrices;
+                    let raw_dst = self.skin_pool.slot_matrices_mut(work.slot_id);
+                    skin::write_palette_matrices(
+                        work.world,
+                        &render_skin.joint_world_matrices,
+                        inv_binds,
+                        skin_scratch,
+                        Some(raw_dst),
+                    )
+                    .map_err(error)?;
+                }
+                if !self.skin_pool.is_validated(work.slot_id) || work.morphed {
+                    let asset = self.assets.by_id(work.mesh_id);
+                    for part in asset
+                        .parts
+                        .iter()
+                        .filter(|p| e.mesh_node.is_none_or(|node| p.node == Some(node as usize)))
+                    {
+                        let sampled = if work.morphed && part.gpu_morph.is_none() {
+                            morph::vertices(
+                                &part.cpu_vertices,
+                                &part.morph_targets,
+                                &part.morph_weights,
+                                e.morph_weights.as_deref(),
+                            )
+                            .map_err(error)?
+                        } else {
+                            std::borrow::Cow::Borrowed(part.cpu_vertices.as_slice())
+                        };
+                        let model = self.part_model(e, part);
+                        skin::validate_skin(&sampled, skin_scratch.as_slice(), model)
+                            .map_err(error)?;
+                    }
+                }
+                self.skin_pool.commit_pose(
+                    work.slot_id,
+                    skin_pool::SkinPoseKey {
+                        mesh_id: work.mesh_id,
+                        mesh_node: e.mesh_node,
+                        skin_index: work.skin_index,
+                        geometry_generation: self.geometry_generation,
+                        world: work.world,
+                        joint_worlds: &render_skin.joint_world_matrices,
+                    },
+                    work.world_bounds,
+                    !work.morphed,
+                );
+                uploaded += 1;
+            }
         }
 
         if uploaded > 0 && *prior_view_in_encoder {

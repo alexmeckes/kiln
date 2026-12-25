@@ -330,7 +330,13 @@ impl PendingUpload {
                     renderer.instance_set_generation =
                         renderer.instance_set_generation.wrapping_add(1);
                 }
+                let existing_mesh_id = renderer.assets.get_id(&self.id);
                 renderer.assets.insert(self.id, asset);
+                if let Some(mesh_id) = existing_mesh_id {
+                    renderer.invalidate_materials_for_mesh(mesh_id);
+                } else {
+                    renderer.note_material_cache_retained();
+                }
                 renderer.geometry_generation = renderer.geometry_generation.wrapping_add(1);
                 renderer.opaque_bundles.invalidate();
                 renderer.shadow_cache.invalidate_all();
@@ -378,14 +384,19 @@ impl PendingUpload {
                     sprite_linear,
                     last_used_frame: std::cell::Cell::new(renderer.texture_lru_clock),
                 };
+                let existing_tex_id = renderer.textures.get_id(&self.id);
                 renderer.textures.insert(self.id, asset);
                 renderer.textures_generation = renderer.textures_generation.wrapping_add(1);
                 renderer.material_alpha_test_generation =
                     renderer.material_alpha_test_generation.wrapping_add(1);
+                if let Some(old_handle) = existing_tex_id {
+                    renderer.invalidate_materials_for_texture(old_handle);
+                } else {
+                    renderer.note_material_cache_retained();
+                }
                 renderer.shadow_cache.invalidate_all();
             }
         }
-        renderer.materials.clear();
         Ok(self.metadata)
     }
 }

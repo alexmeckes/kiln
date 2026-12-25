@@ -435,10 +435,15 @@ impl SceneRenderer {
             sprite_linear,
             last_used_frame: std::cell::Cell::new(self.texture_lru_clock),
         };
+        let existing_id = self.textures.get_id(id);
         self.textures.insert(id.to_owned(), asset);
         self.textures_generation = self.textures_generation.wrapping_add(1);
         self.material_alpha_test_generation = self.material_alpha_test_generation.wrapping_add(1);
-        self.materials.clear();
+        if let Some(old_handle) = existing_id {
+            self.invalidate_materials_for_texture(old_handle);
+        } else {
+            self.note_material_cache_retained();
+        }
         self.shadow_cache.invalidate_all();
         Ok(serde_json::json!({
             "asset_id": id,
@@ -748,13 +753,73 @@ impl SceneRenderer {
         let references: RenderAssetRefs = serde_json::from_str(references_json).map_err(error)?;
         self.retain_render_asset_refs(&references)
     }
+    /// Surgically remove only cached material bind groups referencing `handle`.
+    /// Unrelated materials stay resident and skip redundant `wgpu::BindGroup` rebuilds.
+    pub(super) fn invalidate_materials_for_texture(&mut self, handle: TextureId) -> usize {
+        self.invalidate_materials_for_textures(&[handle])
+    }
+
+    pub(super) fn invalidate_materials_for_textures(&mut self, handles: &[TextureId]) -> usize {
+        if handles.is_empty() {
+            return 0;
+        }
+        let before = self.materials.len();
+        if before == 0 {
+            return 0;
+        }
+        self.materials
+            .retain(|key| !handles.iter().any(|&h| key.references_texture(h)));
+        let after = self.materials.len();
+        let removed = before.saturating_sub(after);
+        self.material_cache_surgical_invalidations = self
+            .material_cache_surgical_invalidations
+            .saturating_add(removed as u64);
+        self.material_cache_retained_on_update = self
+            .material_cache_retained_on_update
+            .saturating_add(after as u64);
+        removed
+    }
+
+    /// Surgically remove only cached material bind groups referencing embedded textures of `mesh_id`.
+    pub(super) fn invalidate_materials_for_mesh(&mut self, mesh_id: MeshId) -> usize {
+        let before = self.materials.len();
+        if before == 0 {
+            return 0;
+        }
+        self.materials.retain(|key| !key.references_mesh(mesh_id));
+        let after = self.materials.len();
+        let removed = before.saturating_sub(after);
+        self.material_cache_surgical_invalidations = self
+            .material_cache_surgical_invalidations
+            .saturating_add(removed as u64);
+        self.material_cache_retained_on_update = self
+            .material_cache_retained_on_update
+            .saturating_add(after as u64);
+        removed
+    }
+
+    /// Record that a brand-new asset publication retained all currently cached material bind groups.
+    pub(super) fn note_material_cache_retained(&mut self) {
+        let retained = self.materials.len();
+        if retained > 0 {
+            self.material_cache_retained_on_update = self
+                .material_cache_retained_on_update
+                .saturating_add(retained as u64);
+        }
+    }
+
     pub fn remove_texture(&mut self, asset_id: &str) {
-        self.materials.clear();
-        self.textures.remove(asset_id);
-        self.textures_generation = self.textures_generation.wrapping_add(1);
-        self.material_alpha_test_generation = self.material_alpha_test_generation.wrapping_add(1);
-        self.opaque_bundles.invalidate();
-        self.shadow_cache.invalidate_all();
+        let existing_id = self.textures.get_id(asset_id);
+        if self.textures.remove(asset_id).is_some() {
+            if let Some(old_handle) = existing_id {
+                self.invalidate_materials_for_texture(old_handle);
+            }
+            self.textures_generation = self.textures_generation.wrapping_add(1);
+            self.material_alpha_test_generation =
+                self.material_alpha_test_generation.wrapping_add(1);
+            self.opaque_bundles.invalidate();
+            self.shadow_cache.invalidate_all();
+        }
     }
     pub fn missing_textures(
         &self,
@@ -848,8 +913,11 @@ impl SceneRenderer {
         serde_json::json!(missing).to_string()
     }
     pub fn remove_mesh(&mut self, asset_id: &str) {
+        let existing_id = self.assets.get_id(asset_id);
         self.instance_sets.retain(|_, c| c.mesh != asset_id);
-        self.materials.clear();
+        if let Some(mesh_id) = existing_id {
+            self.invalidate_materials_for_mesh(mesh_id);
+        }
         self.assets.remove(asset_id);
         self.geometry_generation = self.geometry_generation.wrapping_add(1);
         self.instance_set_generation = self.instance_set_generation.wrapping_add(1);
@@ -1162,25 +1230,28 @@ impl SceneRenderer {
                 .map(|(id, asset)| (asset.last_used_frame.get(), id.clone(), asset.bytes))
                 .collect();
             candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            let mut evicted_any = false;
+            let mut evicted_handles = Vec::new();
             for (_, id, bytes) in candidates {
                 if additional.saturating_add(current) <= budget
                     && bindings.saturating_add(current_bindings) <= max_bindings
                 {
                     break;
                 }
+                let old_handle = self.textures.get_id(&id);
                 if self.textures.remove(&id).is_some() {
+                    if let Some(handle) = old_handle {
+                        evicted_handles.push(handle);
+                    }
                     current = current.saturating_sub(bytes);
                     current_bindings = current_bindings.saturating_sub(3);
                     self.texture_lru_evictions = self.texture_lru_evictions.saturating_add(1);
-                    evicted_any = true;
                 }
             }
-            if evicted_any {
+            if !evicted_handles.is_empty() {
                 self.textures_generation = self.textures_generation.wrapping_add(1);
                 self.material_alpha_test_generation =
                     self.material_alpha_test_generation.wrapping_add(1);
-                self.materials.clear();
+                self.invalidate_materials_for_textures(&evicted_handles);
                 self.shadow_cache.invalidate_all();
             }
         }
@@ -1758,6 +1829,7 @@ impl SceneRenderer {
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let candidate = program_gpu::prepare(
             &self.device,
+            &mut self.shader_cache,
             program_gpu::PrepareRequest {
                 source,
                 compiled,

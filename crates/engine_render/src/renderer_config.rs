@@ -83,6 +83,7 @@ impl SceneRenderer {
                     texture_layout: &self.texture_layout,
                     soft_layout: &self.soft_layout,
                 },
+                &mut self.shader_cache,
                 format,
                 4,
             ));
@@ -105,9 +106,10 @@ impl SceneRenderer {
                 soft: &self.soft_layout,
             };
             let device = &self.device;
+            let shader_cache = &mut self.shader_cache;
             let mut cache = self.programs.borrow_mut();
             cache.programs.retain(|_, program| {
-                compiled += program.ensure_msaa(device, &layouts, use_hdr);
+                compiled += program.ensure_msaa(device, shader_cache, &layouts, use_hdr);
                 true
             });
         }

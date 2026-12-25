@@ -144,7 +144,13 @@ impl Program {
         }
         &self.surface_color(hdr, sample_count).sprite_cutout
     }
-    pub fn ensure_msaa(&mut self, device: &wgpu::Device, layouts: &Layouts<'_>, hdr: bool) -> u32 {
+    pub fn ensure_msaa(
+        &mut self,
+        device: &wgpu::Device,
+        shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+        layouts: &Layouts<'_>,
+        hdr: bool,
+    ) -> u32 {
         if let Some(sprite) = &mut self.sprite {
             let use_hdr = hdr && sprite.hdr.is_some();
             let slot = if use_hdr {
@@ -160,12 +166,9 @@ impl Program {
             } else {
                 wgpu::TextureFormat::Rgba8Unorm
             };
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("MSAA 2D sprite shader program"),
-                source: wgpu::ShaderSource::Wgsl(
-                    program_shader::sprite_domain(&self.compiled.wgsl).into(),
-                ),
-            });
+            let wgsl = program_shader::sprite_domain(&self.compiled.wgsl);
+            let shader =
+                shader_cache.get_or_compile(device, Some("MSAA 2D sprite shader program"), &wgsl);
             *slot = Some(Box::new(build_sprite_color_pipelines(
                 device, &shader, layouts, format, 4,
             )));
@@ -186,10 +189,9 @@ impl Program {
             } else {
                 wgpu::TextureFormat::Rgba8Unorm
             };
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("MSAA authored mesh material"),
-                source: wgpu::ShaderSource::Wgsl(program_shader::mesh(&self.compiled.wgsl).into()),
-            });
+            let wgsl = program_shader::mesh(&self.compiled.wgsl);
+            let shader =
+                shader_cache.get_or_compile(device, Some("MSAA authored mesh material"), &wgsl);
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("MSAA authored mesh material layout"),
                 bind_group_layouts: &[
@@ -202,12 +204,15 @@ impl Program {
             });
             *slot = Some(Box::new(build_surface_color_pipelines(
                 device,
-                &shader,
-                &layout,
-                layouts,
-                &self.compiled.wgsl,
-                format,
-                4,
+                shader_cache,
+                SurfaceColorPipelineParams {
+                    shader: &shader,
+                    layout: &layout,
+                    layouts,
+                    wgsl: &self.compiled.wgsl,
+                    format,
+                    sample_count: 4,
+                },
             )));
             return 12;
         }
@@ -264,17 +269,37 @@ fn build_sprite_color_pipelines(
     }
 }
 
-fn build_surface_color_pipelines(
-    device: &wgpu::Device,
-    shader: &wgpu::ShaderModule,
-    layout: &wgpu::PipelineLayout,
-    layouts: &Layouts<'_>,
-    wgsl: &str,
+struct SurfaceColorPipelineParams<'a> {
+    shader: &'a wgpu::ShaderModule,
+    layout: &'a wgpu::PipelineLayout,
+    layouts: &'a Layouts<'a>,
+    wgsl: &'a str,
     format: wgpu::TextureFormat,
     sample_count: u32,
+}
+
+fn build_surface_color_pipelines(
+    device: &wgpu::Device,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+    params: SurfaceColorPipelineParams<'_>,
 ) -> ColorPipelines {
+    let SurfaceColorPipelineParams {
+        shader,
+        layout,
+        layouts,
+        wgsl,
+        format,
+        sample_count,
+    } = params;
     ColorPipelines {
-        effects: super::effect_programs::color_samples(device, layouts, wgsl, format, sample_count),
+        effects: super::effect_programs::color_samples(
+            device,
+            shader_cache,
+            layouts,
+            wgsl,
+            format,
+            sample_count,
+        ),
         opaque: super::pipelines::geometry_pipeline_mode_samples(
             device,
             shader,
@@ -299,8 +324,9 @@ fn build_surface_color_pipelines(
             super::GeometryPass::Blend,
             sample_count,
         ),
-        sprite: sprites_gpu::pipeline_samples(
+        sprite: sprites_gpu::pipeline_samples_cached(
             device,
+            shader_cache,
             sprites_gpu::Layouts {
                 camera: layouts.camera,
                 texture: layouts.texture,
@@ -316,8 +342,9 @@ fn build_surface_color_pipelines(
             },
             sample_count,
         ),
-        sprite_additive: sprites_gpu::pipeline_samples(
+        sprite_additive: sprites_gpu::pipeline_samples_cached(
             device,
+            shader_cache,
             sprites_gpu::Layouts {
                 camera: layouts.camera,
                 texture: layouts.texture,
@@ -333,8 +360,9 @@ fn build_surface_color_pipelines(
             },
             sample_count,
         ),
-        sprite_cutout: sprites_gpu::cutout_pipeline_samples(
+        sprite_cutout: sprites_gpu::cutout_pipeline_samples_cached(
             device,
+            shader_cache,
             sprites_gpu::Layouts {
                 camera: layouts.camera,
                 texture: layouts.texture,
@@ -381,7 +409,11 @@ pub(super) struct PrepareRequest<'a> {
     pub asset_id: &'a str,
     pub cached_sprite: Option<SpritePipelines>,
 }
-pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Program {
+pub(super) fn prepare(
+    device: &wgpu::Device,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+    request: PrepareRequest<'_>,
+) -> Program {
     let PrepareRequest {
         source,
         compiled,
@@ -409,12 +441,12 @@ pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Pro
     }).to_string();
     if source.domain == ProgramDomain::Sprite {
         let sprite = cached_sprite.unwrap_or_else(|| {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Candidate 2D sprite shader program"),
-                source: wgpu::ShaderSource::Wgsl(
-                    program_shader::sprite_domain(&compiled.wgsl).into(),
-                ),
-            });
+            let wgsl = program_shader::sprite_domain(&compiled.wgsl);
+            let shader = shader_cache.get_or_compile(
+                device,
+                Some("Candidate 2D sprite shader program"),
+                &wgsl,
+            );
             let build_color =
                 |format| build_sprite_color_pipelines(device, &shader, &layouts, format, 1);
             SpritePipelines {
@@ -435,10 +467,8 @@ pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Pro
         };
     }
     if source.domain == ProgramDomain::Post {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Candidate post effect"),
-            source: wgpu::ShaderSource::Wgsl(super::effects::shader(&compiled.wgsl).into()),
-        });
+        let wgsl = super::effects::shader(&compiled.wgsl);
+        let shader = shader_cache.get_or_compile(device, Some("Candidate post effect"), &wgsl);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Post effect layout"),
             bind_group_layouts: &[Some(layouts.post), None, Some(layouts.material)],
@@ -468,10 +498,12 @@ pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Pro
             metadata,
         };
     }
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("Candidate authored mesh/shadow material"),
-        source: wgpu::ShaderSource::Wgsl(program_shader::mesh(&compiled.wgsl).into()),
-    });
+    let mesh_wgsl = program_shader::mesh(&compiled.wgsl);
+    let shader = shader_cache.get_or_compile(
+        device,
+        Some("Candidate authored mesh/shadow material"),
+        &mesh_wgsl,
+    );
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Authored mesh material layout"),
         bind_group_layouts: &[
@@ -492,20 +524,36 @@ pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Pro
         ],
         immediate_size: 0,
     });
-    let color = |format| {
+    let effects_oit = hdr
+        .then(|| super::effect_programs::weighted(device, shader_cache, &layouts, &compiled.wgsl));
+    let ldr = build_surface_color_pipelines(
+        device,
+        shader_cache,
+        SurfaceColorPipelineParams {
+            shader: &shader,
+            layout: &layout,
+            layouts: &layouts,
+            wgsl: &compiled.wgsl,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            sample_count: 1,
+        },
+    );
+    let hdr_color = hdr.then(|| {
         build_surface_color_pipelines(
             device,
-            &shader,
-            &layout,
-            &layouts,
-            &compiled.wgsl,
-            format,
-            1,
+            shader_cache,
+            SurfaceColorPipelineParams {
+                shader: &shader,
+                layout: &layout,
+                layouts: &layouts,
+                wgsl: &compiled.wgsl,
+                format: wgpu::TextureFormat::Rgba16Float,
+                sample_count: 1,
+            },
         )
-    };
+    });
     let surface = SurfacePipelines {
-        effects_oit: hdr
-            .then(|| super::effect_programs::weighted(device, &layouts, &compiled.wgsl)),
+        effects_oit,
         outline_depth: super::geometry_pipeline_mode(
             device,
             &shader,
@@ -545,8 +593,8 @@ pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Pro
             false,
             true,
         ),
-        ldr: color(wgpu::TextureFormat::Rgba8Unorm),
-        hdr: hdr.then(|| color(wgpu::TextureFormat::Rgba16Float)),
+        ldr,
+        hdr: hdr_color,
         msaa_ldr: None,
         msaa_hdr: None,
         shadow: geometry_pipeline(

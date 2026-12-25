@@ -708,6 +708,9 @@ pub struct SceneRenderer {
     texture_lru_evictions: u64,
     gpu_profiler: crate::gpu_profiler::GpuProfiler,
     dynamic_resolution: crate::dynamic_resolution::DynamicResolutionController,
+    material_cache_surgical_invalidations: u64,
+    material_cache_retained_on_update: u64,
+    shader_cache: crate::shader_cache::ShaderModuleCache,
 }
 
 pub(super) struct LoadedVatAtlas {

@@ -8,9 +8,26 @@ use std::ops::{Deref, DerefMut};
 
 pub(super) const MAX_SKIN_BINDINGS: usize = 512;
 pub(super) const MAX_DEFORMED_VERTICES: usize = 2_000_000;
+/// Minimum number of dirty visible skinned rigs required to fan out palette computation
+/// across worker threads (avoiding thread wakeup overhead on small scenes).
+pub(super) const PARALLEL_PALETTE_RIG_THRESHOLD: usize = 16;
 /// Full 256-joint GPU uniform binding size (16 KiB), matching `arena.wgsl` and WebGL2 UBO limits.
 pub(super) const MAX_PALETTE_BYTES: usize =
     engine_assets::MAX_JOINTS * std::mem::size_of::<[[f32; 4]; 4]>();
+
+/// Borrowed inputs for computing one rig's active-joint skinning palette in a batch.
+#[derive(Clone, Copy)]
+pub(super) struct PaletteRigInput<'a> {
+    pub(super) world: Mat4,
+    pub(super) joint_worlds: &'a [[[f32; 4]; 4]],
+    pub(super) inv_binds: &'a [[[f32; 4]; 4]],
+}
+
+/// Computed active-joint palette matrices for one rig, in exact input joint order.
+#[derive(Clone, Debug)]
+pub(super) struct ComputedPalette {
+    pub(super) matrices: Vec<Mat4>,
+}
 
 /// Compact active-joint skinning palette (`1..=MAX_JOINTS` matrices).
 /// Never allocates a full 16 KiB `[Mat4; 256]` array on the stack.
@@ -155,6 +172,54 @@ pub(super) fn write_palette_matrices(
         }
     }
     Ok(())
+}
+
+fn compute_single_palette(rig: PaletteRigInput<'_>) -> Result<ComputedPalette, String> {
+    let mut matrices = Vec::with_capacity(rig.joint_worlds.len());
+    write_palette_matrices(
+        rig.world,
+        rig.joint_worlds,
+        rig.inv_binds,
+        &mut matrices,
+        None,
+    )?;
+    Ok(ComputedPalette { matrices })
+}
+
+/// Compute active-joint skinning palettes for a batch of rigs.
+///
+/// Runs sequentially when `rigs.len() < PARALLEL_PALETTE_RIG_THRESHOLD` (16) or on
+/// `wasm32` / single-worker environments, and fans out deterministically across the
+/// shared `engine_parallel` worker pool when `rigs.len() >= 16`, preserving exact
+/// input order, exact first-error priority, and bit-identical `Mat4` matrices.
+pub(super) fn compute_palettes_batch(
+    rigs: &[PaletteRigInput<'_>],
+) -> Result<Vec<ComputedPalette>, String> {
+    compute_palettes_batch_impl(rigs, true)
+}
+
+fn compute_palettes_batch_impl(
+    rigs: &[PaletteRigInput<'_>],
+    allow_parallel: bool,
+) -> Result<Vec<ComputedPalette>, String> {
+    if rigs.is_empty() {
+        return Ok(Vec::new());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if allow_parallel
+        && rigs.len() >= PARALLEL_PALETTE_RIG_THRESHOLD
+        && crate::parallel::worker_count() > 1
+    {
+        return crate::parallel::try_map_indexed(rigs.len(), 2, |index| {
+            compute_single_palette(rigs[index])
+        });
+    }
+    let _ = allow_parallel;
+    let mut out = Vec::with_capacity(rigs.len());
+    for &rig in rigs {
+        out.push(compute_single_palette(rig)?);
+    }
+    Ok(out)
 }
 
 /// Compute a mathematically conservative world-space AABB enclosing all four-weight convex blends
@@ -692,5 +757,98 @@ mod tests {
             .unwrap();
         assert!(cmin.x <= emin.x && cmin.y <= emin.y && cmin.z <= emin.z);
         assert!(cmax.x >= emax.x && cmax.y >= emax.y && cmax.z >= emax.z);
+    }
+
+    #[test]
+    fn parallel_skin_palette_batch_32_rigs_matches_sequential_bit_for_bit() {
+        const RIG_COUNT: usize = 32;
+        const JOINTS_PER_RIG: usize = 24;
+
+        let mut worlds = Vec::with_capacity(RIG_COUNT);
+        let mut all_joint_worlds: Vec<Vec<[[f32; 4]; 4]>> = Vec::with_capacity(RIG_COUNT);
+        let mut all_inv_binds: Vec<Vec<[[f32; 4]; 4]>> = Vec::with_capacity(RIG_COUNT);
+
+        for rig in 0..RIG_COUNT {
+            let r = rig as f32;
+            let world = Mat4::from_translation(Vec3::new(r * 1.25 - 20.0, r * 0.15, -r * 0.75))
+                * Mat4::from_rotation_y(r * 0.19)
+                * Mat4::from_scale(Vec3::splat(0.85 + (rig % 5) as f32 * 0.1));
+            worlds.push(world);
+
+            let mut jw = Vec::with_capacity(JOINTS_PER_RIG);
+            let mut ib = Vec::with_capacity(JOINTS_PER_RIG);
+            for joint in 0..JOINTS_PER_RIG {
+                let j = joint as f32;
+                let bind_local =
+                    Mat4::from_translation(Vec3::new(0.0, j * 0.2, (joint % 3) as f32 * 0.05));
+                let animated_world = world
+                    * Mat4::from_translation(Vec3::new(
+                        (r * 0.1 + j * 0.05).sin() * 0.25,
+                        j * 0.2,
+                        (r * 0.07 + j * 0.03).cos() * 0.2,
+                    ))
+                    * Mat4::from_rotation_x(0.08 * j + 0.03 * r)
+                    * Mat4::from_rotation_z(-0.05 * j);
+                jw.push(animated_world.to_cols_array_2d());
+                ib.push(bind_local.inverse().to_cols_array_2d());
+            }
+            all_joint_worlds.push(jw);
+            all_inv_binds.push(ib);
+        }
+
+        let inputs: Vec<PaletteRigInput<'_>> = (0..RIG_COUNT)
+            .map(|i| PaletteRigInput {
+                world: worlds[i],
+                joint_worlds: &all_joint_worlds[i],
+                inv_binds: &all_inv_binds[i],
+            })
+            .collect();
+
+        // Full 32-rig batch (>= PARALLEL_PALETTE_RIG_THRESHOLD) must match sequential bit-for-bit.
+        let seq = compute_palettes_batch_impl(&inputs, false).expect("sequential palettes");
+        let par = compute_palettes_batch_impl(&inputs, true).expect("parallel palettes");
+        assert_eq!(par.len(), RIG_COUNT);
+        assert_eq!(seq.len(), RIG_COUNT);
+        for (rig_idx, (p, s)) in par.iter().zip(&seq).enumerate() {
+            assert_eq!(p.matrices.len(), JOINTS_PER_RIG);
+            assert_eq!(s.matrices.len(), JOINTS_PER_RIG);
+            for (joint_idx, (pm, sm)) in p.matrices.iter().zip(&s.matrices).enumerate() {
+                assert_eq!(
+                    pm.to_cols_array().map(f32::to_bits),
+                    sm.to_cols_array().map(f32::to_bits),
+                    "rig {rig_idx} joint {joint_idx} matrix differed between parallel and sequential"
+                );
+            }
+        }
+
+        // Small batch (< PARALLEL_PALETTE_RIG_THRESHOLD) also matches bit-for-bit.
+        let small_seq =
+            compute_palettes_batch_impl(&inputs[..8], false).expect("small sequential palettes");
+        let small_par = compute_palettes_batch(&inputs[..8]).expect("small batch palettes");
+        assert_eq!(small_par.len(), 8);
+        for (p, s) in small_par.iter().zip(&small_seq) {
+            for (pm, sm) in p.matrices.iter().zip(&s.matrices) {
+                assert_eq!(
+                    pm.to_cols_array().map(f32::to_bits),
+                    sm.to_cols_array().map(f32::to_bits)
+                );
+            }
+        }
+
+        // Deterministic first-error priority: singular joint on rigs 19 and 27 must report joint 7
+        // (same exact error string as sequential).
+        all_joint_worlds[19][7] = Mat4::ZERO.to_cols_array_2d();
+        all_joint_worlds[27][2] = Mat4::ZERO.to_cols_array_2d();
+        let bad_inputs: Vec<PaletteRigInput<'_>> = (0..RIG_COUNT)
+            .map(|i| PaletteRigInput {
+                world: worlds[i],
+                joint_worlds: &all_joint_worlds[i],
+                inv_binds: &all_inv_binds[i],
+            })
+            .collect();
+        let seq_err = compute_palettes_batch_impl(&bad_inputs, false).unwrap_err();
+        let par_err = compute_palettes_batch_impl(&bad_inputs, true).unwrap_err();
+        assert_eq!(par_err, seq_err);
+        assert!(par_err.contains("joint 7"));
     }
 }

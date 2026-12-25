@@ -312,6 +312,19 @@ impl SceneRenderer {
         value["mesh_batches"]["lod_culled_entities"] = self.lod_culled.into();
         value["materials"]["active_bindings"] = self.materials.len().into();
         value["materials"]["active_punctual_lights"] = self.light_count.into();
+        value["material_cache"] = serde_json::json!({
+            "active_bindings": self.materials.len(),
+            "surgical_invalidations": self.material_cache_surgical_invalidations,
+            "retained_on_update": self.material_cache_retained_on_update,
+        });
+        let shader_cache_stats = self.shader_cache.stats();
+        value["shader_module_cache"] = serde_json::json!({
+            "hits": shader_cache_stats.hits,
+            "misses": shader_cache_stats.misses,
+            "entries": shader_cache_stats.entries,
+            "capacity": shader_cache_stats.capacity,
+            "evictions": shader_cache_stats.evictions,
+        });
         value["cpu_staging"] = self.cpu_staging.receipt();
         value["cpu_particle_scratch"] = self.particle_scratch.receipt();
         value["render_work"]["material_binding_creations"] = self.material_binding_creations.into();
