@@ -2,6 +2,7 @@
 //! mold-runtime navmesh adapters, and bounded routing jobs.
 #![forbid(unsafe_code)]
 
+pub mod crowd_avoidance;
 pub mod grid;
 pub mod moldpack_nav;
 pub mod navigation;
@@ -9,7 +10,9 @@ pub mod navigation2d;
 mod navigation_links;
 mod navigation_mesh_prepare;
 pub mod navigation_prepare;
+pub mod navmesh_bake;
 
+pub use crowd_avoidance::{CrowdAgent, CrowdAvoidanceConfig, CrowdAvoidanceSolver};
 pub use grid::*;
 pub use moldpack_nav::{MoldNavQuery, navmesh_to_kiln_navigation_mesh};
 pub use navigation::*;
@@ -23,6 +26,9 @@ pub use navigation_mesh_prepare::{
 };
 pub use navigation_prepare::*;
 pub use navigation2d::*;
+pub use navmesh_bake::{
+    BakedNavMesh, BakedNavPortal, BakedNavRegion, NavMeshBakeConfig, bake_navmesh_from_triangles,
+};
 
 struct ByteCounter(usize);
 
