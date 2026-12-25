@@ -505,8 +505,10 @@ jobs:
           match = re.search(r'^entry_scene\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
           assert match, f'Missing entry_scene in {project / "engine.toml"}'
           scene = match.group(1)
+          # Build once in release so `export` reuses the matching production build
+          # (zero second compile) and conformance suites run on optimized native/Wasm.
           for args in [
-              ['build', '--project', str(project), '--profile', 'dev'],
+              ['build', '--project', str(project), '--profile', 'release'],
               ['test', '--project', str(project)],
               ['export', '--project', str(project), '--scene', scene, '--output', str(root / 'test-results/player')],
           ]:
@@ -615,11 +617,6 @@ jobs:
               print('Failed conformance suites:', failures, file=sys.stderr, flush=True)
               sys.exit(1)
           PY
-      - name: Engine Lab controls, directional locomotion and save continuation
-        if: matrix.game == 'engine-lab'
-        run: >-
-          node scripts/browser/check-lab-browser.mjs --project examples/engine-lab
-          --output test-results/lab-browser --backend webgl --software
       - name: Standalone player smoke and measurement artifact
         run: >-
           node scripts/performance-player.mjs --export test-results/player
@@ -627,23 +624,16 @@ jobs:
           --backend webgl --software --runs 1 --warmup 30 --frames 120
           --output test-results/performance/player.json
       - name: Standalone audio and saved device lifecycle
-        if: matrix.game == 'action-game' || matrix.game == 'tactics-game'
+        if: matrix.game == 'tactics-game'
         run: >-
           node scripts/browser/check-audio-export.mjs --package test-results/player
-          --game ${{ matrix.game == 'action-game' && 'signal' || 'tactics' }}
+          --game tactics
           --output test-results/audio-export --backend webgl --software
       - name: Pinned debugger screenshot and rejection evidence
         run: >-
           node scripts/browser/performance-capture-check.mjs --project examples/${{ matrix.game }}
           --scene ${{ matrix.game == 'neon-swarm' && 'scenes/arena.scene.json' || matrix.game == 'sky-citadel' && 'scenes/citadel.scene.json' || 'scenes/main.scene.json' }}
           --output test-results/capture --backend webgl --software
-      - name: Campaign debugger screenshot and rejection evidence
-        if: matrix.game == 'action-game'
-        run: >-
-          node scripts/browser/performance-capture-check.mjs --project examples/action-game
-          --mode session --scene scenes/hub.scene.json --action mission_district
-          --ticks 8 --timeout-ms 10000
-          --output test-results/campaign-capture --backend webgl --software
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
@@ -657,7 +647,7 @@ jobs:
   action-game-browser:
     needs: [build-cli]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -744,6 +734,17 @@ jobs:
           node scripts/browser/check-world-browser.mjs --project examples/action-game
           --export test-results/player --output test-results/world-browser
           --backend webgl --software
+      - name: Standalone audio and saved device lifecycle
+        run: >-
+          node scripts/browser/check-audio-export.mjs --package test-results/player
+          --game signal
+          --output test-results/audio-export --backend webgl --software
+      - name: Campaign debugger screenshot and rejection evidence
+        run: >-
+          node scripts/browser/performance-capture-check.mjs --project examples/action-game
+          --mode session --scene scenes/hub.scene.json --action mission_district
+          --ticks 8 --timeout-ms 10000
+          --output test-results/campaign-capture --backend webgl --software
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
@@ -753,3 +754,89 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/action-game/.engine 2>/dev/null || true
+
+  engine-lab-browser:
+    needs: [build-cli]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: rustup show
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .tools
+          key: game-downloads-v2-engine-lab-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+          restore-keys: |
+            game-downloads-v2-engine-lab-${{ runner.os }}-
+            sdk-browser-downloads-v2-${{ runner.os }}-
+            sdk-downloads-v2-${{ runner.os }}-
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Configure fast Linux linker (lld)
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq clang lld >/dev/null 2>&1 || true
+          fi
+          if command -v clang >/dev/null 2>&1 && clang -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled clang + lld for x86_64-unknown-linux-gnu links"
+          elif command -v cc >/dev/null 2>&1 && cc -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled cc + lld for x86_64-unknown-linux-gnu links"
+          else
+            echo "lld unavailable; falling back to default linker"
+          fi
+      - name: Record fresh runner disk budget
+        run: df -h . "$RUNNER_TEMP"
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Install matching Wasm binding generator
+        run: |
+          if [[ ! -x .tools/bin/wasm-bindgen ]] || [[ "$(.tools/bin/wasm-bindgen --version)" != "wasm-bindgen 0.2.129" ]]; then
+            cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools --force
+          fi
+      - name: Download shared engine_cli binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-cli-linux-x86_64
+          path: target/debug
+      - name: Prepare shared engine_cli executables
+        run: |
+          chmod +x target/debug/engine
+          ln -f target/debug/engine target/debug/kiln
+          test -x target/debug/engine && test -x target/debug/kiln
+      - name: Build engine-lab for browser suite
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          root = pathlib.Path.cwd()
+          project = root / 'examples' / 'engine-lab'
+          engine = root / 'target/debug/engine'
+          output = subprocess.check_output(
+              [str(engine), 'build', '--project', str(project), '--profile', 'release'],
+              text=True,
+          )
+          print(output)
+          result = json.loads(output)
+          assert result['ok'], result
+          PY
+      - name: Engine Lab controls, directional locomotion and save continuation
+        run: >-
+          node scripts/browser/check-lab-browser.mjs --project examples/engine-lab
+          --output test-results/lab-browser --backend webgl --software
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: game-engine-lab-browser-evidence
+          path: test-results/
+          if-no-files-found: ignore
+      - name: Record final disk usage
+        if: always()
+        run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/engine-lab/.engine 2>/dev/null || true

@@ -228,6 +228,7 @@ async function checkShipPage({ browser, kind, backend, viewport, server, timeout
     });
     row.inset_source = await ensureInsets(page);
     record(row, 'splash is visible at load', await page.evaluate(() => window.__splashAtLoad));
+    await page.waitForFunction(() => Boolean(window.enginePlayer), null, { timeout });
     row.ready = await withTimeout(
       page.evaluate(() => enginePlayer.ready),
       timeout,
@@ -501,6 +502,7 @@ async function checkModalBack({ browser, kind, server, timeout }) {
       waitUntil: 'domcontentloaded',
       timeout,
     });
+    await page.waitForFunction(() => Boolean(window.enginePlayer), null, { timeout });
     await withTimeout(
       page.evaluate(() => enginePlayer.ready),
       timeout,

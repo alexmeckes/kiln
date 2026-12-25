@@ -7,7 +7,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { argumentsMap, launchBrowser } from './performance-browser.mjs';
+import { argumentsMap, launchBrowser, withTimeout } from './performance-browser.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const options = argumentsMap();
@@ -182,7 +182,7 @@ try {
   report.checks.push(
     'WAV and source authored through public import/create/audio-preview/apply operations',
   );
-  browser = await launchBrowser();
+  browser = await launchBrowser({ software: options.has('software') });
   for (const backend of backends) {
     const page = await browser.newPage({
       viewport: { width: 1600, height: 1100 },
@@ -194,7 +194,12 @@ try {
     await page.goto(`${base}/?scene=scenes%2Fmain.scene.json&backend=${backend}`, {
       waitUntil: 'networkidle',
     });
-    await page.evaluate(() => window.engineStudio.ready);
+    await page.waitForFunction(() => Boolean(window.engineStudio), { timeout: 60000 });
+    await withTimeout(
+      page.evaluate(() => window.engineStudio.ready),
+      120000,
+      'Studio audio startup',
+    );
     const capabilities = await page.evaluate(() => window.engineStudio.capabilities());
     await page.locator('#play-button').click();
     await page.waitForFunction(
