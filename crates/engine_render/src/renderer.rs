@@ -559,6 +559,7 @@ pub struct SceneRenderer {
     mesh_lod_receipts: Vec<MeshLodReceipt>,
     skin_layout: wgpu::BindGroupLayout,
     skin_pool: skin_pool::SkinPool,
+    morph_gpu: crate::morph_gpu::GpuMorphPool,
     skin_draws: usize,
     /// Toon materials this frame whose authored row + offset lay past the atlas.
     toon_row_clamped: std::cell::Cell<u32>,
@@ -647,6 +648,7 @@ pub struct SceneRenderer {
     morph_pool: Vec<(usize, wgpu::Buffer, UploadCache<Vertex>)>,
     morph_uploads: usize,
     morph_vertices: usize,
+    cpu_morph_vertices: usize,
     camera: Camera,
     camera_revision: u64,
     last_camera_bits: [u32; 11],

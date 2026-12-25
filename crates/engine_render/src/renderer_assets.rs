@@ -174,7 +174,13 @@ impl SceneRenderer {
             .primitives
             .iter()
             .map(|part| {
-                part.morph_weights.capacity() * std::mem::size_of::<f32>()
+                let gpu_delta_bytes = crate::morph_gpu::GpuMorphTable::estimate_gpu_bytes(
+                    part.vertices.len(),
+                    &part.morph_targets,
+                    self.max_dimension,
+                );
+                gpu_delta_bytes
+                    + part.morph_weights.capacity() * std::mem::size_of::<f32>()
                     + part.morph_targets.capacity()
                         * std::mem::size_of::<engine_assets::MorphTarget>()
                     + part
@@ -221,6 +227,7 @@ impl SceneRenderer {
                     aliased: self.view_formats_supported,
                     bc_textures_supported: self.bc_textures_supported,
                     etc2_textures_supported: self.etc2_textures_supported,
+                    max_dimension: self.max_dimension,
                 },
             )
             .map_err(error)?,
@@ -592,6 +599,7 @@ impl SceneRenderer {
         self.materials.clear();
         self.skin_pool.clear();
         self.morph_pool.clear();
+        self.morph_gpu.clear_tables();
         self.skin_pool_generation = self.skin_pool_generation.wrapping_add(1);
         self.morph_pool_generation = self.morph_pool_generation.wrapping_add(1);
         self.morph_data_revision = self.morph_data_revision.wrapping_add(1);

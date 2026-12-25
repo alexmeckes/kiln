@@ -909,7 +909,9 @@ impl SceneRenderer {
         if self.skin_pool.begin_view() {
             self.skin_pool_generation = self.skin_pool_generation.wrapping_add(1);
         }
+        self.morph_gpu.begin_view();
         self.morph_vertices = 0;
+        self.cpu_morph_vertices = 0;
         self.lod_culled = 0;
         self.dither_skipped = 0;
         #[cfg(feature = "allocation-tracing")]
@@ -982,6 +984,7 @@ impl SceneRenderer {
                         item.geometry,
                         item.material,
                         item.skin,
+                        item.morph,
                         item.instance,
                         entities[item.entity_index].id.as_str(),
                         item.part_index,
@@ -1506,6 +1509,7 @@ impl SceneRenderer {
                 &mut prior_view_in_encoder,
             )?;
         }
+        self.finalize_and_upload_gpu_morphs(batches, open_encoder, &mut prior_view_in_encoder);
         self.encode_shadow_passes(
             open_encoder,
             &mut prior_view_in_encoder,
@@ -1752,7 +1756,7 @@ impl SceneRenderer {
                     .iter()
                     .filter(|p| e.mesh_node.is_none_or(|node| p.node == Some(node as usize)))
                 {
-                    let sampled = if work.morphed {
+                    let sampled = if work.morphed && part.gpu_morph.is_none() {
                         morph::vertices(
                             &part.cpu_vertices,
                             &part.morph_targets,
@@ -1787,9 +1791,7 @@ impl SceneRenderer {
             self.flush_open_encoder(open_encoder);
             *prior_view_in_encoder = false;
         }
-        let (bytes_uploaded, resized) =
-            self.skin_pool
-                .flush_dirty(&self.device, &self.queue, &self.skin_layout);
+        let (bytes_uploaded, resized) = self.skin_pool.flush_dirty(&self.device, &self.queue);
         if resized {
             self.skin_pool_generation = self.skin_pool_generation.wrapping_add(1);
         }
@@ -1811,5 +1813,45 @@ impl SceneRenderer {
             .total_skin_bytes_uploaded
             .saturating_add(bytes_uploaded);
         Ok(())
+    }
+
+    fn finalize_and_upload_gpu_morphs(
+        &mut self,
+        batches: &[Batch],
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+        prior_view_in_encoder: &mut bool,
+    ) {
+        if *prior_view_in_encoder && self.morph_gpu.has_pending_writes() {
+            self.flush_open_encoder(open_encoder);
+            *prior_view_in_encoder = false;
+        }
+        let flush = self.morph_gpu.flush(
+            &self.device,
+            &self.queue,
+            &self.skin_layout,
+            self.skin_pool.buffer(),
+            self.skin_pool.buffer_generation(),
+            skin::MAX_PALETTE_BYTES as u64,
+        );
+        if flush.data_changed {
+            self.morph_data_revision = self.morph_data_revision.wrapping_add(1);
+        }
+        if flush.bind_groups_rebuilt {
+            self.morph_pool_generation = self.morph_pool_generation.wrapping_add(1);
+        }
+        for batch in batches {
+            if batch.morph.is_some()
+                && let Geometry::Asset(mesh_id, part_index) = batch.geometry
+                && let Some(table) = &self.assets.by_id(mesh_id).parts[part_index].gpu_morph
+            {
+                self.morph_gpu.ensure_table_bind_group(
+                    &self.device,
+                    &self.skin_layout,
+                    self.skin_pool.buffer(),
+                    skin::MAX_PALETTE_BYTES as u64,
+                    table,
+                );
+            }
+        }
     }
 }

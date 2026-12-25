@@ -119,6 +119,7 @@ pub(super) struct Mesh {
     pub(super) cpu_vertices: Vec<Vertex>,
     pub(super) morph_targets: Vec<engine_assets::MorphTarget>,
     pub(super) morph_weights: Vec<f32>,
+    pub(super) gpu_morph: Option<crate::morph_gpu::GpuMorphTable>,
     pub(super) node: Option<usize>,
     pub(super) source_world: Mat4,
     pub(super) local_bounds: (Vec3, Vec3),
@@ -530,6 +531,7 @@ pub(super) struct Batch {
     /// `None` for skinned, morphed, or vertex-deformed batches (never culled).
     pub(super) world_bounds: Option<(Vec3, Vec3)>,
     pub(super) skin: Option<usize>,
+    pub(super) morph: Option<crate::morph_gpu::GpuMorphBinding>,
     pub(super) material: MaterialKey,
     pub(super) material_slot: usize,
     pub(super) blended: bool,
@@ -580,13 +582,19 @@ pub(super) struct ScenePipelines {
     pub(super) additive_trails_xy: wgpu::RenderPipeline,
 }
 
-pub(super) type GroupKey = (Geometry, MaterialKey, Option<usize>);
+pub(super) type GroupKey = (
+    Geometry,
+    MaterialKey,
+    Option<usize>,
+    Option<crate::morph_gpu::GpuMorphBinding>,
+);
 pub(super) type TransparentPending<'a> = (
     f32,
     (
         Geometry,
         MaterialKey,
         Option<usize>,
+        Option<crate::morph_gpu::GpuMorphBinding>,
         Instance,
         &'a str,
         usize,
@@ -756,6 +764,7 @@ pub(super) struct BatchPassState {
     pub(super) cull_back: Option<bool>,
     pub(super) material_slot: Option<usize>,
     pub(super) skin: Option<Option<usize>>,
+    pub(super) morph: Option<Option<crate::morph_gpu::GpuMorphBinding>>,
     pub(super) instance_source: Option<InstanceBufferSource>,
     pub(super) geometry: Option<Geometry>,
 }
@@ -850,6 +859,7 @@ pub(super) struct ShadowCasterBatchDesc {
     pub(super) camera_eye_bits: [u32; 3],
     pub(super) skin_slot: u32,
     pub(super) skin_pose_revision: u64,
+    pub(super) morph: Option<crate::morph_gpu::GpuMorphBinding>,
     pub(super) alpha_mode_bits: u32,
     pub(super) alpha_cutoff_bits: u32,
     pub(super) base_color_texture: TextureKey,
@@ -1387,6 +1397,7 @@ pub(super) struct SharedTransparentMesh {
     pub(super) geometry: Geometry,
     pub(super) material: MaterialKey,
     pub(super) skin: Option<usize>,
+    pub(super) morph: Option<crate::morph_gpu::GpuMorphBinding>,
     pub(super) instance: Instance,
     pub(super) entity_index: usize,
     pub(super) part_index: usize,

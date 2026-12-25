@@ -670,6 +670,7 @@ mod tests {
             casts_shadow,
             world_bounds: bounds,
             skin: None,
+            morph: None,
             material: MaterialKey::new([TextureKey::White; 5], [0; 52]),
             material_slot: 0,
             blended: false,

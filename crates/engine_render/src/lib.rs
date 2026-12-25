@@ -7,12 +7,24 @@
 
 #[path = "renderer_ibl.rs"]
 pub mod ibl;
+#[path = "renderer_morph_gpu.rs"]
+pub mod morph_gpu;
 pub mod parallel;
 mod source_stamp;
 #[path = "renderer_sprite_programs.rs"]
 pub(crate) mod sprite_programs;
+#[path = "renderer_vat.rs"]
+pub mod vat;
 
+pub use morph_gpu::{
+    GpuMorphBinding, GpuMorphTable, GpuMorphUniforms, MAX_MORPH_TARGETS, PackedMorphAtlas,
+};
 pub use sprite_programs::{DEFAULT_SPRITE_PIPELINE_CACHE_CAPACITY, SpritePipelineCacheStats};
+pub use vat::{
+    VAT_CROWD_WGSL, VAT_DEFAULT_MAX_TEXTURE_DIM, VatBakedAtlas, VatBaker, VatCameraUniforms,
+    VatClipSpec, VatCrowdInstance, VatCrowdPipeline, VatDeformedClip, VatGpuAtlas, VatGpuMesh,
+    VatGpuVertex, VatInstanceBuffer, VatMeshVertex, VatPackedClip, VatPrecision, VatVertexFrame,
+};
 
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod platform;

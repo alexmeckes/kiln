@@ -10,6 +10,7 @@ fn test_batch(bounds: Option<(Vec3, Vec3)>, blended: bool) -> Batch {
         casts_shadow: true,
         world_bounds: bounds,
         skin: None,
+        morph: None,
         material: MaterialKey {
             textures: [TextureKey::White; 5],
             parameters: [0; 52],
@@ -2844,6 +2845,7 @@ fn wave16_packed_opaque_front_to_back_sort_matches_reference_and_reuses_scratch(
         casts_shadow: true,
         world_bounds: bounds,
         skin,
+        morph: None,
         material: MaterialKey::DEFAULT,
         material_slot: 0,
         blended: false,

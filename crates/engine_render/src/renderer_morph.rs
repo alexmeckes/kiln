@@ -1,11 +1,35 @@
-//! Read-only morph sampling. A per-actor vertex upload is used on both backends;
-//! the exact same sampled vertices feed skinning, triangle picking and bounds.
+//! Read-only morph sampling: GPU morph target blending handles rendering without
+//! per-frame CPU vertex deformation, while lazy CPU sampling feeds exact picking & bounds.
 use super::Vertex;
 use glam::Vec3;
 use std::borrow::Cow;
 
 const PARALLEL_MORPH_THRESHOLD: usize = 2_048;
 const PARALLEL_MORPH_MIN_CHUNK: usize = 512;
+
+/// Fast O(MAX_MORPH_TARGETS) weight resolution & validation for the GPU morph path.
+/// Returns `Ok(None)` when all effective weights are zero (no morph deformation needed),
+/// or `Ok(Some(weights))` when at least one morph target is active.
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+pub(super) fn resolve_weights<'a>(
+    targets: &[engine_assets::MorphTarget],
+    defaults: &'a [f32],
+    authored: Option<&'a engine_core::MorphWeights>,
+) -> Result<Option<&'a [f32]>, String> {
+    let weights = authored
+        .map(|value| value.weights.as_slice())
+        .unwrap_or(defaults);
+    if weights.len() != targets.len()
+        || weights.len() > engine_assets::MAX_MORPH_TARGETS
+        || weights.iter().any(|v| !v.is_finite() || v.abs() > 8.)
+    {
+        return Err("Presented morph weight count must match the selected primitive targets; weights are finite [-8,8]".into());
+    }
+    if weights.iter().all(|v| *v == 0.) {
+        return Ok(None);
+    }
+    Ok(Some(weights))
+}
 
 #[inline]
 fn deform_vertex(
