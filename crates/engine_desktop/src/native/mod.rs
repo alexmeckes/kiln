@@ -1,5 +1,6 @@
 //! Native desktop entrypoint: Rust simulation, shared wgpu renderer and OS devices.
 mod admission;
+pub mod async_sim;
 pub mod coop;
 pub mod coop_camera;
 pub mod hot_reload;
@@ -7,6 +8,7 @@ pub mod interpolation;
 #[cfg(feature = "native")]
 mod offscreen;
 mod pages;
+pub mod pipeline_cache_disk;
 pub mod pipelined_frame;
 mod presentation_faults;
 mod resources;
