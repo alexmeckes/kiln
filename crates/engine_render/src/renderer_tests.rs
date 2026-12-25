@@ -3113,3 +3113,20 @@ fn tiled_light_extract_supports_256_sorted_lights_and_preserves_16_light_forward
         "standard extract must still reject 17 lights for WebGL2 UBO safety"
     );
 }
+
+#[test]
+fn gpu_mipmap_blit_and_halfres_contact_shadow_tone_translate_to_webgl2_glsl_es_300() {
+    assert!(crate::gpu_mipmaps::MIPMAP_BLIT_WGSL.contains("fn vs_main("));
+    assert!(crate::gpu_mipmaps::MIPMAP_BLIT_WGSL.contains("fn fs_main("));
+    assert!(crate::gpu_mipmaps::MIPMAP_BLIT_WGSL.contains("textureSample("));
+    validate_shader(crate::gpu_mipmaps::MIPMAP_BLIT_WGSL);
+
+    assert!(program_shader::TONE.contains("fn bilateral_depth_sigma()"));
+    assert!(
+        program_shader::TONE
+            .contains("let clip_start = settings.ssao_vp * vec4<f32>(origin, 1.0);")
+    );
+    assert!(program_shader::TONE.contains("fn sample_contact_shadow("));
+    assert!(program_shader::TONE.contains("fn sample_ssao_upsample("));
+    validate_shader(program_shader::TONE);
+}

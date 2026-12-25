@@ -465,6 +465,12 @@ impl Tone {
         let ssao_active = post.ssao.enabled && post.ssao.intensity > 0.;
         let contact_active = post.contact_shadows.enabled && post.contact_shadows.intensity > 0.;
         if (ssao_active || contact_active) && params.ssao_camera.is_some() {
+            let label = match (ssao_active, contact_active) {
+                (true, true) => "Half-res SSAO + contact shadows pass",
+                (false, true) => "Half-res contact shadows pass",
+                (true, false) => "SSAO pass",
+                (false, false) => unreachable!(),
+            };
             for (pipeline, stage) in self.ssao.iter().zip(&bindings.ssao) {
                 let ts = profiler
                     .as_deref_mut()
@@ -474,7 +480,7 @@ impl Tone {
                     pipeline,
                     &stage.group,
                     &stage.output,
-                    "SSAO pass",
+                    label,
                     ts,
                 );
             }

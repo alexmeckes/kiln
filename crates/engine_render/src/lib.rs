@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod dynamic_resolution;
+pub mod gpu_mipmaps;
 pub mod gpu_profiler;
 #[path = "renderer_ibl.rs"]
 pub mod ibl;
@@ -22,6 +23,7 @@ pub mod tiled_lighting;
 pub mod vat;
 
 pub use dynamic_resolution::{DynamicResolutionConfig, DynamicResolutionStats};
+pub use gpu_mipmaps::{GpuMipmapGenerator, GpuMipmapStats};
 pub use gpu_profiler::GpuPassTimings;
 pub use material_table::{
     GpuMaterialEntry, GpuMaterialTable, GpuMaterialTableStats, MAX_MATERIAL_TABLE_ENTRIES,

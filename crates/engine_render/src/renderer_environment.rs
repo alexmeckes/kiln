@@ -31,7 +31,7 @@ pub(super) fn analyze(image: &Image) -> ImageLighting {
     if !equirectangular {
         return ImageLighting {
             coefficients: [[0.; 4]; 9],
-            max_mip: (image.levels.len() - 1) as f32,
+            max_mip: image.mip_count.saturating_sub(1) as f32,
             equirectangular,
             prefiltered_ggx: false,
             rgbm_range: 0.0,
@@ -75,7 +75,7 @@ pub(super) fn analyze(image: &Image) -> ImageLighting {
     }
     ImageLighting {
         coefficients,
-        max_mip: (image.levels.len() - 1) as f32,
+        max_mip: image.mip_count.saturating_sub(1) as f32,
         equirectangular,
         prefiltered_ggx: false,
         rgbm_range: 0.0,

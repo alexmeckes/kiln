@@ -831,4 +831,34 @@ fn wave17_live_gpu_contact_shadows_darken_occluded_seam_vs_open_floor() {
         seam_luma + 30 < open_luma,
         "contact-shadowed floor seam must darken measurably vs open floor: seam={seam_luma} at ({shadow_x},{shadow_y}), open={open_luma} at ({open_x},{open_y})"
     );
+
+    // Enabling SSAO alongside contact shadows shares the same 3 half-res passes (4 total, zero extra targets).
+    post.ssao.enabled = true;
+    post.ssao.radius = 0.5;
+    post.ssao.intensity = 0.9;
+    let (combined, combined_passes) = run_tone_test_pass(
+        SIZE,
+        &scene_rgba,
+        &depth_rgba,
+        &ToneParams {
+            post: &post,
+            exposure: 1.,
+            hdr: false,
+            time_seconds: 0.,
+            grade: None,
+            ssao_camera: Some(cam),
+        },
+        sun_dir.to_array(),
+        Some(vp.to_cols_array_2d()),
+    );
+    assert_eq!(
+        combined_passes, 4,
+        "SSAO + contact shadows must share the single 3-pass half-res bilateral pipeline + tone pass"
+    );
+    let combined_seam = px(&combined, shadow_x, shadow_y);
+    let combined_open = px(&combined, open_x, open_y);
+    assert!(
+        combined_seam + 30 < combined_open,
+        "combined half-res SSAO + contact shadows must keep seam dark vs open floor: seam={combined_seam}, open={combined_open}"
+    );
 }
