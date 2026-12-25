@@ -237,6 +237,38 @@ impl SceneRenderer {
         } else {
             1
         };
+        self.vat_last_draws = 0;
+        self.vat_last_instances = 0;
+        if !self.vat_prepared_draws.is_empty()
+            && let Some(vat_pipeline) = self.vat_pipeline.as_mut()
+        {
+            vat_pipeline.ensure_color_target(
+                &self.device,
+                self.active_accumulation.format(),
+                pass_samples,
+            );
+            let light_dir = self.light_direction.normalize_or(Vec3::Y);
+            let ambient_intensity = self
+                .ambient
+                .x
+                .max(self.ambient.y)
+                .max(self.ambient.z)
+                .max(0.25);
+            vat_pipeline.update_camera(
+                &self.queue,
+                &crate::vat::VatCameraUniforms {
+                    view_projection: self.view_projection.to_cols_array_2d(),
+                    light_direction: [light_dir.x, light_dir.y, light_dir.z, ambient_intensity],
+                    light_color: [
+                        self.light_color.x,
+                        self.light_color.y,
+                        self.light_color.z,
+                        self.exposure,
+                    ],
+                    ambient_color: [self.ambient.x, self.ambient.y, self.ambient.z, 0.0],
+                },
+            );
+        }
         let (color_view, resolve_target, depth_view) =
             match (&ctx.target.color_msaa, &ctx.target.depth_msaa) {
                 (Some(color_msaa), Some(depth_msaa)) => {
@@ -311,6 +343,27 @@ impl SceneRenderer {
                 }
                 main_culled_draws = main_culled_draws.saturating_add(cd);
                 main_culled_instances = main_culled_instances.saturating_add(ci);
+            }
+            if !self.vat_prepared_draws.is_empty()
+                && let Some(vat_pipeline) = self.vat_pipeline.as_ref()
+            {
+                for draw in &self.vat_prepared_draws {
+                    if draw.instance_count == 0 {
+                        continue;
+                    }
+                    if let Some(loaded) = self.vat_atlases.get(&draw.atlas_id) {
+                        vat_pipeline.draw(
+                            &mut pass,
+                            &loaded.color_bind_group,
+                            &loaded.gpu_mesh,
+                            &self.vat_instance_pool[draw.pool_slot],
+                            draw.instance_count,
+                        );
+                        self.vat_last_draws = self.vat_last_draws.saturating_add(1);
+                        self.vat_last_instances =
+                            self.vat_last_instances.saturating_add(draw.instance_count);
+                    }
+                }
             }
             self.draw_cutout_color(
                 &mut pass,

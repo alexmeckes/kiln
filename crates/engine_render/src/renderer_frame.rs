@@ -254,6 +254,7 @@ impl SceneRenderer {
                         || e.gpu_particle_emitter.is_some()
                         || e.instance_set.is_some()
                         || e.instance_burst.is_some()
+                        || e.vat_crowd.is_some()
                         || e.surface.is_some()
                         || e.sprite.is_some()
                         || e.tilemap.is_some()
@@ -298,6 +299,7 @@ impl SceneRenderer {
             self.hemisphere_ambient,
             self.specular_aa,
             self.contact_shadow,
+            self.edge_glow,
             self.sky_settings,
             self.shadows,
         );
@@ -318,6 +320,7 @@ impl SceneRenderer {
             self.hemisphere_ambient = environment.hemisphere_ambient;
             self.specular_aa = environment.specular_aa;
             self.contact_shadow = environment.contact_shadow;
+            self.edge_glow = environment.edge_glow;
             self.sky_settings = environment.sky;
             self.shadows = environment.shadows;
             self.shadow_settings = environment.shadow;
@@ -493,6 +496,7 @@ impl SceneRenderer {
             self.hemisphere_ambient,
             self.specular_aa,
             self.contact_shadow,
+            self.edge_glow,
             self.sky_settings,
             self.shadows,
         ) = host_environment;

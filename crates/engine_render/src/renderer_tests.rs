@@ -2906,6 +2906,15 @@ fn wave48_arena_wgsl_contact_shadow_translates_to_wgsl_and_webgl2_glsl_es_300() 
 }
 
 #[test]
+fn edge_glow_arena_wgsl_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    let mesh = program_shader::mesh(&program_shader::default_program());
+    assert!(mesh.contains("let edge_glow = _engine_camera.env_fx.w;"));
+    assert!(mesh.contains("if edge_glow > 0.0 {"));
+    assert!(mesh.contains("rim_fresnel * 0.14 * edge_glow * pbr_occlusion"));
+    validate_shader(&mesh);
+}
+
+#[test]
 fn pr3_half_res_ssao_passes_and_early_z_opaque_culled_entry_translate_to_webgl2() {
     // 1. Half-res SSAO + separable bilateral blur replaces the 5x inline compute_ssao loop.
     assert!(!program_shader::TONE.contains("fn compute_ssao("));

@@ -1264,6 +1264,8 @@ fn scripted_project_resolves_entry_scene_and_exports_web_dev_and_ship_without_ga
             scene: None,
             web: Some(web.clone()),
             output: Some(cli_out.clone()),
+            cook: false,
+            cook_profile: None,
             options: ExportOptions::default(),
         },
     })
@@ -1547,4 +1549,210 @@ mod android_export_tests {
             "invalid_platform_bindings"
         );
     }
+}
+
+#[test]
+fn export_cook_web_is_non_destructive_and_keeps_manifest_and_assets_index_consistent() {
+    let (_directory, project, web) = fixture();
+    // Give the fixture a valid Wasm v1 header so `verify_package::verify` validates everything.
+    fs::write(web.join("pkg/engine_web_bg.wasm"), b"\0asm\x01\x00\x00\x00").unwrap();
+
+    // Import a 520x520 opaque PNG texture (> 512px threshold, multiple of 4) so `--cook --cook-profile web`
+    // compresses it into a full-mip BC1 KTX2 inside the exported bundle without mutating the source project!
+    let mut rgba = Vec::with_capacity(520 * 520 * 4);
+    for y in 0..520u32 {
+        for x in 0..520u32 {
+            rgba.extend_from_slice(&[((x * 255) / 520) as u8, ((y * 255) / 520) as u8, 64, 255]);
+        }
+    }
+    let png_bytes = engine_cli::image_diff::encode_png_rgba(520, 520, &rgba).unwrap();
+    let imported_tex = project.import_asset(&png_bytes).unwrap();
+    let png_id = imported_tex["asset_id"].as_str().unwrap().to_owned();
+
+    // Also import a v1 JSON `.rig` clip bank so export repacks it to KRIG2 non-destructively.
+    let mut keys = Vec::new();
+    for tick in 0..=30u32 {
+        keys.push(json!({ "tick": tick, "value": [1.0, 2.0, 0.0] }));
+    }
+    let rig_json = serde_json::to_vec_pretty(&json!({
+        "format": "engine-rig-clips",
+        "version": 1,
+        "clips": {
+            "idle": {
+                "duration_ticks": 30,
+                "looped": true,
+                "markers": [],
+                "tracks": [{ "joint": "root", "property": "translation", "keys": keys }]
+            }
+        }
+    }))
+    .unwrap();
+    let imported_rig = project.import_asset(&rig_json).unwrap();
+    let rig_id = imported_rig["asset_id"].as_str().unwrap().to_owned();
+
+    // Author scene referencing both the PNG texture and the v1 JSON `.rig`.
+    let scene_json = json!({
+        "schema_version": 1,
+        "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "label": "Cook Export Scene",
+        "entities": {
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb": {
+                "label": "Backdrop",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+                    "engine.sprite@1": { "texture": png_id, "size": [10.0, 10.0] }
+                }
+            },
+            "cccccccc-cccc-4ccc-8ccc-cccccccccccc": {
+                "label": "ActorRig",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+                    "engine.rig@1": { "autoplay": "idle", "clips_asset": rig_id }
+                }
+            },
+            "dddddddd-dddd-4ddd-8ddd-dddddddddddd": {
+                "label": "root",
+                "parent": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+                    "engine.joint@1": {
+                        "rig": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                        "name": "root",
+                        "rest": { "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] }
+                    }
+                }
+            }
+        }
+    });
+    fs::write(
+        project.root().join("scene.json"),
+        serde_json::to_string_pretty(&scene_json).unwrap() + "\n",
+    )
+    .unwrap();
+
+    // Snapshot every source file before export so we can prove 100% non-destructive export!
+    let src_scene_before = fs::read(project.root().join("scene.json")).unwrap();
+    let src_png_before = fs::read(project.root().join(format!("assets/{png_id}.png"))).unwrap();
+    let src_rig_before = fs::read(project.root().join(format!("assets/{rig_id}.rig"))).unwrap();
+
+    let output = project.root().join("exports/cooked-web");
+    let cli = engine_cli::Cli::try_parse_from([
+        "kiln",
+        "export",
+        "--project",
+        project.root().to_str().unwrap(),
+        "--scene",
+        "scene.json",
+        "--web",
+        web.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--shell",
+        "ship",
+        "--cook",
+        "--cook-profile",
+        "web",
+    ])
+    .unwrap();
+    let result = engine_cli::execute(cli).unwrap();
+
+    // 1. Source project is 100% untouched byte-for-byte.
+    assert_eq!(
+        fs::read(project.root().join("scene.json")).unwrap(),
+        src_scene_before
+    );
+    assert_eq!(
+        fs::read(project.root().join(format!("assets/{png_id}.png"))).unwrap(),
+        src_png_before
+    );
+    assert_eq!(
+        fs::read(project.root().join(format!("assets/{rig_id}.rig"))).unwrap(),
+        src_rig_before
+    );
+
+    // 2. Structured `cook_report` is embedded in CLI output AND `export-manifest.json`.
+    let cook_report = &result["cook_report"];
+    assert_eq!(cook_report["ok"], true);
+    assert_eq!(cook_report["profile"], "web");
+    assert_eq!(cook_report["budget_audit"]["passed"], true);
+    assert_eq!(cook_report["texture_compression"]["compressed_count"], 1);
+    let ktx2_id = cook_report["texture_compression"]["compressed"][0]["new_id"]
+        .as_str()
+        .unwrap();
+    assert_ne!(ktx2_id, png_id);
+
+    // 3. Exported bundle holds valid KTX2 + KRIG2, rewritten `scene.json`, and consistent hashes.
+    let ktx2_bytes = fs::read(output.join(format!("assets/{ktx2_id}.ktx2"))).unwrap();
+    assert_eq!(digest(&ktx2_bytes), ktx2_id);
+    assert_eq!(
+        fs::read(output.join(format!("assets/{ktx2_id}"))).unwrap(),
+        ktx2_bytes
+    );
+    assert!(!output.join(format!("assets/{png_id}.png")).exists());
+    assert!(!output.join(format!("assets/{png_id}")).exists());
+    let parsed_ktx2 = engine_assets::moldpack::parse_ktx2(&ktx2_bytes).unwrap();
+    assert_eq!((parsed_ktx2.width, parsed_ktx2.height), (520, 520));
+
+    let exported_scene: Value =
+        serde_json::from_slice(&fs::read(output.join("scene.json")).unwrap()).unwrap();
+    assert_eq!(
+        exported_scene["entities"]["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]["components"]["engine.sprite@1"]
+            ["texture"],
+        ktx2_id
+    );
+
+    let assets_index: Vec<Value> =
+        serde_json::from_slice(&fs::read(output.join("assets.index.json")).unwrap()).unwrap();
+    let ktx_row = assets_index
+        .iter()
+        .find(|row| row["asset_id"] == ktx2_id)
+        .expect("assets.index.json must list cooked KTX2 asset");
+    assert_eq!(ktx_row["extension"], "ktx2");
+    assert_eq!(ktx_row["mime"], "image/ktx2");
+    assert_eq!(ktx_row["kind"], "texture");
+    assert_eq!(ktx_row["bytes"], ktx2_bytes.len());
+
+    let disk_manifest: Value =
+        serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap()).unwrap();
+    assert_eq!(disk_manifest["cook_report"]["profile"], "web");
+    assert!(
+        disk_manifest["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == ktx2_id)
+    );
+
+    // 4. Full static package verification (`kiln verify-package`) passes 100%!
+    let verified = engine_cli::verify_package::verify(&output, None).unwrap();
+    assert_eq!(
+        verified["passed"], true,
+        "verify-package must pass on cooked --shell ship export: {verified:#}"
+    );
+}
+
+#[test]
+fn export_rejects_cook_profile_without_cook_flag() {
+    let (_directory, project, web) = fixture();
+    let output = project.root().join("exports/bad");
+    let cli = engine_cli::Cli::try_parse_from([
+        "kiln",
+        "export",
+        "--project",
+        project.root().to_str().unwrap(),
+        "--scene",
+        "scene.json",
+        "--web",
+        web.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--cook-profile",
+        "mobile",
+    ])
+    .unwrap();
+    let err = engine_cli::execute(cli).unwrap_err();
+    assert_eq!(err.code, "invalid_export_options");
+    assert!(!output.exists());
 }

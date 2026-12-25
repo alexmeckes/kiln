@@ -128,6 +128,8 @@ pub struct RenderEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_burst: Option<Box<engine_model::instances::InstanceBurst>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vat_crowd: Option<Box<engine_model::vat_crowd::VatCrowd>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_particle_emitter: Option<Box<engine_model::gpu_particles::GpuParticleEmitter>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_particle_state: Option<Box<engine_model::gpu_particles::GpuParticleState>>,

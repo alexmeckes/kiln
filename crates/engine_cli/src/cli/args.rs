@@ -426,6 +426,12 @@ pub enum Command {
         /// Export output directory (defaults to `<project>/.engine/exports/<target-slug>` when omitted).
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Run production asset cooking (KRIG2 rigs, mesh LODs, KTX2 textures, and budget audit) non-destructively on the exported bundle.
+        #[arg(long)]
+        cook: bool,
+        /// Target platform budget profile for `--cook` (`web`, `mobile`, or `desktop`; defaults from `--target` when omitted).
+        #[arg(long, value_enum)]
+        cook_profile: Option<asset_cook::CookProfile>,
         #[command(flatten)]
         options: export::ExportOptions,
     },

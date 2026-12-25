@@ -285,6 +285,15 @@ impl SceneRenderer {
             serde_json::to_value(&self.instance_set_receipts).expect("instance set receipts");
         value["instance_bursts"] =
             serde_json::to_value(&self.burst_receipts).expect("burst receipts");
+        value["vat_crowds"] = serde_json::json!({
+            "supported": true,
+            "format": "KVAT1",
+            "loaded_atlases": self.vat_atlases.len(),
+            "last_draws": self.vat_last_draws,
+            "last_instances": self.vat_last_instances,
+            "last_shadow_draws": self.vat_last_shadow_draws,
+            "last_shadow_instances": self.vat_last_shadow_instances,
+        });
         value["mesh_batches"]["instances"] = self.mesh_instance_count.into();
         value["mesh_batches"]["draw_batches"] = self.mesh_batch_count.into();
         value["mesh_batches"]["lod_culled_entities"] = self.lod_culled.into();

@@ -199,6 +199,55 @@ are registered and validated by default in `FeaturesTypesPlugin`,
   back to `FollowCamera` targets or `game.player@1`) and is a no-op when no
   `AnimationLod` components exist in the world.
 
+## Scene-driven GPU VAT crowds (`engine.vat_crowd@1` and `KVAT1`)
+
+Large animated character crowds can be authored declaratively with the built-in
+`engine.vat_crowd@1` component (`requires: ["engine.transform3d@1"]`) backed by
+a content-addressed binary `.vat` (`KVAT1`) Vertex Animation Texture atlas:
+
+```json
+{
+  "atlas_asset": "<64-char lowercase SHA-256>",
+  "cast_shadows": true,
+  "instances": [
+    {
+      "translation": [0, 0, 0],
+      "rotation": [0, 0, 0, 1],
+      "scale": [1, 1, 1],
+      "clip_index": 0,
+      "phase": 0.25,
+      "speed": 1.0,
+      "tint": [1, 1, 1, 1],
+      "visible": true
+    }
+  ]
+}
+```
+
+- **Bounds & validation:** Each crowd entity admits up to `16,384` instances
+  (at most `32` crowd entities and `65,536` total instances per scene). All
+  transforms, unit quaternions, positive scales, phases, playback speeds, and
+  tints validate deterministically via `libm`-only math and participate in
+  `canonical_hash` and incremental `OnDemandPresentation` (reusing buffers in
+  place with zero steady-state allocations when unchanged).
+- **Binary `.vat` format (`KVAT1`):** `encode_vat_atlas_v1` /
+  `decode_vat_atlas_v1` in `engine_render::vat` pack the 32-byte `KVAT1` header
+  (magic `b"KVAT1"`, version `1`, `Rgba32Float`/`Rgba16Float` precision, atlas
+  dimensions, vertex/index/row/clip counts), packed clip descriptors (`name`,
+  `row_offset`, `frame_count`, `fps`, `looping`), bind-pose `VatGpuVertex`
+  array, `u32` triangle indices, and raw RGBA32F or IEEE-754 RGBA16F texels.
+  Decoding strictly rejects truncated, oversized (`> 64 MiB`), out-of-bounds,
+  trailing, or non-finite (`NaN`/`Inf`) payloads without panicking.
+- **`SceneRenderer` integration:** Upload `.vat` bytes via
+  `SceneRenderer::load_vat_atlas(id, bytes)` and query unloaded dependencies via
+  `SceneRenderer::missing_vat_assets(entities)`. Each visible crowd entity whose
+  atlas is loaded streams its per-instance `VatCrowdInstance` table into pooled
+  GPU buffers and draws in **1 instanced draw call** inside both the opaque
+  color pass and the directional shadow pass via `VatCrowdPipeline`. Telemetry
+  is exposed additively under `capabilities_json()["vat_crowds"]` (`supported`,
+  `format`, `loaded_atlases`, `last_draws`, `last_instances`,
+  `last_shadow_draws`, `last_shadow_instances`).
+
 ## Verification
 
 ```sh

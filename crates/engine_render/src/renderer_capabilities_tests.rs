@@ -7320,3 +7320,136 @@ fn pr6_adapter_fallback_sequence_and_classification_cover_hardware_and_software(
     let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
     assert_eq!(caps["adapter_kind"], renderer.adapter_kind());
 }
+
+#[test]
+fn edge_glow_defaults_off_and_scales_grazing_silhouette_when_enabled() {
+    use sha2::{Digest, Sha256};
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 4.2,
+                "ortho_height": 6.0,
+                "fov_y": 0.78,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let pixel_rgb = |frame: &CapturedFrame, x: usize, y: usize| -> [u8; 3] {
+        let idx = (y * frame.width as usize + x) * 4;
+        [frame.rgba[idx], frame.rgba[idx + 1], frame.rgba[idx + 2]]
+    };
+
+    let sphere: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8510000-0000-4000-8000-000000000002",
+        "label": "Sphere",
+        "kind": "sphere",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.8, 1.8, 1.8],
+        "color": [0.16, 0.18, 0.22],
+        "roughness": 0.9,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_pipe = |edge_glow: Option<f32>| -> RenderEntity {
+        let mut env = serde_json::json!({
+            "light_direction": [0.0, 0.5, 0.85],
+            "light_color": [2.4, 2.3, 2.1],
+            "ambient": [0.75, 0.78, 0.82],
+            "fog_color": [0.04, 0.05, 0.07],
+            "clear_color": [0.02, 0.02, 0.03],
+            "fog_density": 0.0,
+            "shadows": false
+        });
+        if let Some(eg) = edge_glow {
+            env["edge_glow"] = serde_json::json!(eg);
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8510000-0000-4000-8000-000000000001",
+            "label": "EdgeGlowPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": env,
+                "post": { "exposure": 1.0, "tone_mapping": "aces" }
+            }
+        }))
+        .unwrap()
+    };
+
+    let render = |renderer: &mut SceneRenderer, edge_glow: Option<f32>| -> CapturedFrame {
+        let entities = [make_pipe(edge_glow), sphere.clone()];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    let f_omitted = render(&mut renderer, None);
+    let f_zero = render(&mut renderer, Some(0.0));
+    assert_eq!(
+        sha(&f_omitted),
+        sha(&f_zero),
+        "edge_glow=0.0 must be 100% bit-exact with omitted edge_glow (default OFF)"
+    );
+
+    let f_half = render(&mut renderer, Some(0.5));
+    let f_full = render(&mut renderer, Some(1.0));
+    assert_ne!(sha(&f_zero), sha(&f_full));
+
+    // Center pixel faces the camera directly (N.V ~= 1), so Fresnel edge_glow must leave it unchanged.
+    let center_zero = pixel_rgb(&f_zero, 64, 64);
+    let center_full = pixel_rgb(&f_full, 64, 64);
+    assert!(
+        center_zero[0] > 40,
+        "sanity check: sphere center must be visible and lit: {center_zero:?}"
+    );
+    assert!(
+        i32::from(center_full[0]).abs_diff(i32::from(center_zero[0])) <= 1,
+        "front-facing center pixel should not wash out under edge_glow (zero={center_zero:?}, full={center_full:?})"
+    );
+
+    // Scan horizontal midline y=64 to find the peak grazing silhouette lift.
+    let mut peak_x = 0usize;
+    let mut max_lift_full = 0i32;
+    for x in 10..118usize {
+        let z = pixel_rgb(&f_zero, x, 64);
+        let f = pixel_rgb(&f_full, x, 64);
+        let lift = i32::from(f[0]) - i32::from(z[0]);
+        if lift > max_lift_full {
+            max_lift_full = lift;
+            peak_x = x;
+        }
+    }
+    let lift_half =
+        i32::from(pixel_rgb(&f_half, peak_x, 64)[0]) - i32::from(pixel_rgb(&f_zero, peak_x, 64)[0]);
+    assert!(
+        max_lift_full >= 12,
+        "edge_glow=1.0 must visibly brighten grazing silhouette edges (max_lift_full={max_lift_full})"
+    );
+    assert!(
+        lift_half > 0 && lift_half < max_lift_full,
+        "edge_glow=0.5 must scale smoothly between 0.0 and 1.0 (lift_half={lift_half}, max_lift_full={max_lift_full})"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

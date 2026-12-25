@@ -4,7 +4,7 @@ use crate::{
     Light2dReceiver, Lightmap, Lod, Material, Mesh, MeshLod, MorphWeights, PixelSnap, Presentation,
     ProceduralMesh, ReflectionProbe, RenderEntity, RenderPipeline, Shape, Skin, Sprite,
     SpriteSkin2d, Surface, Terrain, Tilemap, Transform, ViewTexture, instances, parallel, skin,
-    sprite_skin2d, typed_queries,
+    sprite_skin2d, typed_queries, vat_crowd,
 };
 use glam::{Mat4, Quat, Vec3};
 use std::{any::TypeId, sync::Arc};
@@ -42,6 +42,7 @@ const BIT_PIXEL_SNAP: u64 = 1 << 29;
 const BIT_DITHER_FADE: u64 = 1 << 30;
 const BIT_TILEMAP: u64 = 1 << 31;
 const BIT_CAMERA2D: u64 = 1 << 32;
+const BIT_VAT_CROWD: u64 = 1 << 33;
 
 const EXOTIC_PRESENTATION_BITS: u64 = !((1u64 << 5) - 1);
 
@@ -57,7 +58,7 @@ pub(crate) struct PresentationArchCache {
 
 fn build_presentation_arch_masks(ecs: &crate::EcsWorld) -> Arc<[u64]> {
     let components = ecs.components();
-    let specs: [(TypeId, u64); 33] = [
+    let specs: [(TypeId, u64); 34] = [
         (TypeId::of::<Shape>(), BIT_SHAPE),
         (TypeId::of::<Material>(), BIT_MATERIAL),
         (TypeId::of::<Mesh>(), BIT_MESH),
@@ -91,6 +92,7 @@ fn build_presentation_arch_masks(ecs: &crate::EcsWorld) -> Arc<[u64]> {
         (TypeId::of::<DitherFade>(), BIT_DITHER_FADE),
         (TypeId::of::<Tilemap>(), BIT_TILEMAP),
         (TypeId::of::<Camera2d>(), BIT_CAMERA2D),
+        (TypeId::of::<vat_crowd::VatCrowd>(), BIT_VAT_CROWD),
     ];
     let mut present_specs = Vec::with_capacity(specs.len());
     for (ty, bit) in specs {
@@ -467,6 +469,14 @@ impl EngineWorld {
                     None
                 },
             );
+            update_opt_vat_crowd(
+                &mut dst.vat_crowd,
+                if (mask & BIT_VAT_CROWD) != 0 {
+                    entity.get::<vat_crowd::VatCrowd>().map(|v| &v.0)
+                } else {
+                    None
+                },
+            );
             update_opt_box(
                 &mut dst.gpu_particle_emitter,
                 if (mask & BIT_GPU_PARTICLE_EMITTER) != 0 {
@@ -746,6 +756,13 @@ impl EngineWorld {
             } else {
                 None
             },
+            vat_crowd: if has_exotic && (mask & BIT_VAT_CROWD) != 0 {
+                entity
+                    .get::<vat_crowd::VatCrowd>()
+                    .map(|v| Box::new(v.0.clone()))
+            } else {
+                None
+            },
             gpu_particle_emitter: if has_exotic && (mask & BIT_GPU_PARTICLE_EMITTER) != 0 {
                 entity
                     .get::<GpuParticleEmitter>()
@@ -904,6 +921,9 @@ fn clear_exotic_fields(dst: &mut RenderEntity) {
     if dst.instance_burst.is_some() {
         dst.instance_burst = None;
     }
+    if dst.vat_crowd.is_some() {
+        dst.vat_crowd = None;
+    }
     if dst.gpu_particle_emitter.is_some() {
         dst.gpu_particle_emitter = None;
     }
@@ -972,6 +992,23 @@ fn clear_exotic_fields(dst: &mut RenderEntity) {
     }
     if dst.camera2d.is_some() {
         dst.camera2d = None;
+    }
+}
+
+#[inline]
+fn update_opt_vat_crowd(
+    slot: &mut Option<Box<engine_model::vat_crowd::VatCrowd>>,
+    src: Option<&engine_model::vat_crowd::VatCrowd>,
+) {
+    match (slot.as_deref_mut(), src) {
+        (Some(existing), Some(val)) => {
+            existing.atlas_asset.clone_from(&val.atlas_asset);
+            existing.instances.clone_from(&val.instances);
+            existing.cast_shadows = val.cast_shadows;
+        }
+        (None, Some(val)) => *slot = Some(Box::new(val.clone())),
+        (Some(_), None) => *slot = None,
+        (None, None) => {}
     }
 }
 
@@ -1163,6 +1200,7 @@ pub(crate) fn clone_render_entity_in_place(dst: &mut RenderEntity, src: &RenderE
         procedural_mesh,
         instance_set,
         instance_burst,
+        vat_crowd,
         gpu_particle_emitter,
         gpu_particle_state,
         terrain,
@@ -1211,6 +1249,7 @@ pub(crate) fn clone_render_entity_in_place(dst: &mut RenderEntity, src: &RenderE
     update_opt_box(&mut dst.procedural_mesh, procedural_mesh.as_deref());
     update_opt_box(&mut dst.instance_set, instance_set.as_deref());
     update_opt_box(&mut dst.instance_burst, instance_burst.as_deref());
+    update_opt_vat_crowd(&mut dst.vat_crowd, vat_crowd.as_deref());
     update_opt_box(
         &mut dst.gpu_particle_emitter,
         gpu_particle_emitter.as_deref(),

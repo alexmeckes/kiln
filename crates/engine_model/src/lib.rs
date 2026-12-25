@@ -66,6 +66,7 @@ mod render_lut;
 mod render_pipeline;
 mod render_resolution;
 mod stability;
+pub mod vat_crowd;
 pub use render_resolution::{
     RenderResolution, ResolutionFilter, ResolutionFit, ResolvedResolution,
 };

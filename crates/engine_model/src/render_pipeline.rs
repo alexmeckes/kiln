@@ -294,6 +294,9 @@ pub struct EnvironmentSettings {
     /// Near-ground ambient contact shadow attenuation strength (`0..=1`, default `0`).
     #[serde(skip_serializing_if = "is_zero_f32")]
     pub contact_shadow: f32,
+    /// Stylized Fresnel ambient silhouette edge glow strength on non-splatmap PBR meshes (`0..=1`, default `0`).
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub edge_glow: f32,
     pub shadows: bool,
     /// Authored stable shadow box; absent keeps the per-frame scene refit.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -315,6 +318,7 @@ impl Default for EnvironmentSettings {
             hemisphere_ambient: 0.,
             specular_aa: 0.,
             contact_shadow: 0.,
+            edge_glow: 0.,
             shadows: true,
             shadow: None,
         }
@@ -337,8 +341,9 @@ impl EnvironmentSettings {
             || !bounded(self.hemisphere_ambient, 0., 1.)
             || !bounded(self.specular_aa, 0., 1.)
             || !bounded(self.contact_shadow, 0., 1.)
+            || !bounded(self.edge_glow, 0., 1.)
         {
-            return Err("Environment requires nonzero direction in -1..1, linear light/ambient 0..100, fog and sRGB clear RGB 0..1, exposure 0.01..20, fog density 0..1, ibl_specular 0..4, hemisphere_ambient 0..1, specular_aa 0..1, and contact_shadow 0..1".into());
+            return Err("Environment requires nonzero direction in -1..1, linear light/ambient 0..100, fog and sRGB clear RGB 0..1, exposure 0.01..20, fog density 0..1, ibl_specular 0..4, hemisphere_ambient 0..1, specular_aa 0..1, contact_shadow 0..1, and edge_glow 0..1".into());
         }
         self.fog.validate()?;
         self.sky.validate()?;

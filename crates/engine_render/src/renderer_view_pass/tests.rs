@@ -132,6 +132,7 @@ fn static_camera_uniforms_skip_redundant_uploads_and_preserve_pixels() {
         gpu_particle_state: None,
         instance_set: None,
         instance_burst: None,
+        vat_crowd: None,
         procedural_mesh: None,
         terrain: None,
         mesh_id: None,
@@ -254,6 +255,7 @@ fn bvh_culling_and_transparent_coalescing_preserve_pixels_and_reuse_bvh_cache() 
             gpu_particle_state: None,
             instance_set: None,
             instance_burst: None,
+            vat_crowd: None,
             procedural_mesh: None,
             terrain: None,
             mesh_id: None,
@@ -347,6 +349,7 @@ fn render_bundle_cache_hits_on_static_frames_and_invalidates_on_state_changes() 
         gpu_particle_state: None,
         instance_set: None,
         instance_burst: None,
+        vat_crowd: None,
         procedural_mesh: None,
         terrain: None,
         mesh_id: None,
@@ -486,6 +489,7 @@ fn gpu_compute_frustum_culling_matches_cpu_bvh_fallback_bit_for_bit() {
             gpu_particle_state: None,
             instance_set: None,
             instance_burst: None,
+            vat_crowd: None,
             procedural_mesh: None,
             terrain: None,
             mesh_id: None,
@@ -622,6 +626,7 @@ fn shadow_render_bundle_cache_hits_and_invalidates_across_cascades_and_local_fac
         gpu_particle_state: None,
         instance_set: None,
         instance_burst: None,
+        vat_crowd: None,
         procedural_mesh: None,
         terrain: None,
         mesh_id: None,
@@ -920,6 +925,7 @@ fn shadow_gpu_compute_frustum_culling_matches_cpu_fallback_bit_for_bit() {
             gpu_particle_state: None,
             instance_set: None,
             instance_burst: None,
+            vat_crowd: None,
             procedural_mesh: None,
             terrain: None,
             mesh_id: None,
@@ -1781,6 +1787,7 @@ fn static_shadow_map_cache_skips_directional_and_local_passes_and_invalidates_bi
         gpu_particle_state: None,
         instance_set: None,
         instance_burst: None,
+        vat_crowd: None,
         procedural_mesh: None,
         terrain: None,
         mesh_id: None,
@@ -3254,6 +3261,7 @@ fn wave17_msaa_4x_smooths_diagonal_silhouette_and_preserves_1x_bit_exact() {
             gpu_particle_state: None,
             instance_set: None,
             instance_burst: None,
+            vat_crowd: None,
             procedural_mesh: None,
             terrain: None,
             mesh_id: None,
@@ -3474,6 +3482,7 @@ fn wave17_msaa_4x_hdr_sky_shadows_ssao_and_outlines_zero_validation_errors() {
                 gpu_particle_state: None,
                 instance_set: None,
                 instance_burst: None,
+                vat_crowd: None,
                 procedural_mesh: None,
                 terrain: None,
                 mesh_id: None,
@@ -3622,4 +3631,270 @@ fn wave17_msaa_4x_hdr_sky_shadows_ssao_and_outlines_zero_validation_errors() {
         renderer.fault.lock().unwrap().is_none(),
         "all Wave 17 features combined must emit zero wgpu validation errors"
     );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+#[test]
+fn vat_crowd_scene_end_to_end_color_and_shadow_passes_render_576_instances() {
+    use crate::vat::{
+        VatBaker, VatClipSpec, VatGpuVertex, VatMeshVertex, VatPrecision, encode_vat_atlas_v1,
+    };
+    use engine_core::EngineBuilder;
+    use engine_model::Scene;
+    use engine_model::vat_crowd::{VAT_CROWD, VatCrowd, VatCrowdEntry};
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+
+    // 1. Bake a 2-clip skinned quad into a compact KVAT1 .vat asset (Rgba16Float).
+    let vertices = vec![
+        VatMeshVertex {
+            position: [-0.45, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+            joints: [0, 0, 0, 0],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        },
+        VatMeshVertex {
+            position: [0.45, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [1.0, 0.0],
+            joints: [0, 0, 0, 0],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        },
+        VatMeshVertex {
+            position: [0.45, 1.4, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [1.0, 1.0],
+            joints: [0, 1, 0, 0],
+            weights: [0.2, 0.8, 0.0, 0.0],
+        },
+        VatMeshVertex {
+            position: [-0.45, 1.4, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 1.0],
+            joints: [0, 1, 0, 0],
+            weights: [0.2, 0.8, 0.0, 0.0],
+        },
+    ];
+    let indices = vec![0u32, 1, 2, 0, 2, 3];
+    let make_clip = |name: &str, frames: u32, amp: f32| {
+        let mut poses = Vec::with_capacity(frames as usize);
+        for f in 0..frames {
+            let phase = (f as f32 / frames as f32) * std::f32::consts::TAU;
+            let upper = Mat4::from_translation(Vec3::new(
+                phase.sin() * amp,
+                (phase * 2.0).cos() * 0.2 * amp,
+                0.0,
+            )) * Mat4::from_rotation_z(phase.sin() * 0.45 * amp);
+            poses.push(vec![Mat4::IDENTITY, upper]);
+        }
+        (
+            VatClipSpec {
+                name: name.to_owned(),
+                frame_count: frames,
+                fps: 30.0,
+                looping: true,
+            },
+            poses,
+        )
+    };
+    let clips = vec![make_clip("idle", 8, 0.35), make_clip("march", 12, 0.85)];
+    let atlas = VatBaker::bake_from_poses(&vertices, &clips, VatPrecision::Rgba16Float, 2048)
+        .expect("bake VAT atlas");
+    let gpu_verts: Vec<VatGpuVertex> = vertices.iter().map(VatGpuVertex::from).collect();
+    let kvat_bytes = encode_vat_atlas_v1(&gpu_verts, &indices, &atlas).expect("encode KVAT1");
+    let atlas_id = format!("{:x}", Sha256::digest(&kvat_bytes));
+
+    // 2. Build an EngineWorld scene containing a ground plane + one engine.vat_crowd@1 entity with 576 (24x24) instances.
+    const CROWD_SIDE: usize = 24;
+    const CROWD_COUNT: usize = CROWD_SIDE * CROWD_SIDE;
+    let mut crowd_entries = Vec::with_capacity(CROWD_COUNT);
+    for i in 0..CROWD_COUNT {
+        let gx = (i % CROWD_SIDE) as f32 - (CROWD_SIDE as f32 - 1.0) * 0.5;
+        let gz = (i / CROWD_SIDE) as f32 - (CROWD_SIDE as f32 - 1.0) * 0.5;
+        crowd_entries.push(VatCrowdEntry {
+            translation: [gx * 1.4, 0.0, gz * 1.4],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+            clip_index: (i % 2) as u16,
+            phase: ((i as f32) * 0.03125).fract(),
+            speed: 1.0,
+            tint: [
+                0.35 + 0.6 * ((i % 7) as f32 / 6.0),
+                0.3 + 0.6 * (((i / 7) % 5) as f32 / 4.0),
+                0.25 + 0.65 * (((i / 35) % 4) as f32 / 3.0),
+                1.0,
+            ],
+            visible: true,
+        });
+    }
+    let crowd_component = VatCrowd {
+        atlas_asset: atlas_id.clone(),
+        instances: crowd_entries,
+        cast_shadows: true,
+    };
+    let scene = Scene::from_json(
+        &json!({
+            "schema_version": 1,
+            "id": "00000000-0000-4000-8000-000000000900",
+            "label": "vat-scene-e2e",
+            "entities": {
+                "00000000-0000-4000-8000-000000000901": {
+                    "label": "ground",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {
+                            "translation": [0.0, -0.25, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [42.0, 0.5, 42.0]
+                        },
+                        "engine.shape@1": {
+                            "kind": "box",
+                            "color": [0.22, 0.24, 0.26]
+                        }
+                    }
+                },
+                "00000000-0000-4000-8000-000000000902": {
+                    "label": "vat-crowd",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {
+                            "translation": [0.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        VAT_CROWD: crowd_component
+                    }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("valid VAT crowd scene");
+    let engine = EngineBuilder::new()
+        .build(scene, 77)
+        .expect("build engine with VAT crowd");
+    let entities = engine.presentation();
+
+    // 3. Create headless SceneRenderer, verify missing_vat_assets before & after load_vat_atlas.
+    let mut renderer =
+        pollster::block_on(SceneRenderer::create_native_offscreen([192, 192])).unwrap();
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &json!({
+                "projection": "perspective",
+                "target": [0.0, 0.5, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.45,
+                "distance": 32.0,
+                "ortho_height": 20.0,
+                "fov_y": 0.85,
+                "near": 0.2,
+                "far": 200.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let missing_before: Vec<String> =
+        serde_json::from_str(&renderer.missing_vat_assets(&entities)).unwrap();
+    assert_eq!(missing_before, vec![atlas_id.clone()]);
+    assert!(renderer.has_missing_resources(&entities));
+
+    renderer
+        .load_vat_atlas(&atlas_id, &kvat_bytes)
+        .expect("load KVAT1 atlas");
+    let missing_after: Vec<String> =
+        serde_json::from_str(&renderer.missing_vat_assets(&entities)).unwrap();
+    assert!(missing_after.is_empty());
+    assert!(!renderer.has_missing_resources(&entities));
+    assert!(renderer.has_render_asset("vat_atlas", &atlas_id).unwrap());
+
+    // Render baseline without VAT crowd (ground only) for comparison.
+    let ground_only: Vec<RenderEntity> = entities
+        .iter()
+        .filter(|e| e.vat_crowd.is_none())
+        .cloned()
+        .collect();
+    renderer.draw_entities(&ground_only, &[]).unwrap();
+    let baseline = renderer.capture_rgba().unwrap();
+
+    // 4. Render frame with 576 animated VAT crowd instances in 1 color draw + 1 directional shadow draw!
+    renderer.set_presentation_time(0.0).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let frame0 = renderer.capture_rgba().unwrap();
+    let caps0: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps0["vat_crowds"]["supported"], true);
+    assert_eq!(caps0["vat_crowds"]["format"], "KVAT1");
+    assert_eq!(caps0["vat_crowds"]["loaded_atlases"], 1);
+    assert_eq!(caps0["vat_crowds"]["last_draws"], 1);
+    assert_eq!(caps0["vat_crowds"]["last_instances"], CROWD_COUNT as u64);
+    assert!(
+        caps0["vat_crowds"]["last_shadow_draws"].as_u64().unwrap() >= 1,
+        "expected directional shadow pass execution for VAT crowd, caps={}",
+        caps0["vat_crowds"]
+    );
+    assert_eq!(
+        caps0["vat_crowds"]["last_shadow_instances"],
+        CROWD_COUNT as u64
+    );
+    assert!(
+        caps0["shadows"]["shadow_passes_rendered"].as_u64().unwrap() >= 1,
+        "expected directional shadow pass rendered"
+    );
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "VAT crowd draw must emit zero wgpu validation errors"
+    );
+
+    let crowd_diff_pixels = baseline
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(frame0.rgba.as_chunks::<4>().0.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        crowd_diff_pixels > 1_000,
+        "expected substantial rendered pixels from 576 VAT crowd instances, got {crowd_diff_pixels}"
+    );
+
+    // 5. Advance presentation_time so VAT clips animate smoothly; pooled GPU buffer is reused and pixels update.
+    renderer.set_presentation_time(0.22).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let frame1 = renderer.capture_rgba().unwrap();
+    let animated_diff_pixels = frame0
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(frame1.rgba.as_chunks::<4>().0.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        animated_diff_pixels > 150,
+        "expected visible VAT crowd animation across time, only {animated_diff_pixels} pixels changed"
+    );
+    assert_eq!(
+        renderer.vat_instance_pool.len(),
+        1,
+        "pooled GPU instance buffer must be reused across frames"
+    );
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "animated VAT crowd frame must emit zero wgpu validation errors"
+    );
+
+    // 6. Out-of-bounds clip_index must be rejected cleanly on draw without panicking.
+    let mut bad_entities = entities.clone();
+    bad_entities
+        .iter_mut()
+        .find_map(|e| e.vat_crowd.as_deref_mut())
+        .unwrap()
+        .instances[0]
+        .clip_index = 99;
+    assert!(renderer.draw_entities(&bad_entities, &[]).is_err());
 }

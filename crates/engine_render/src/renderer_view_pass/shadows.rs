@@ -95,9 +95,14 @@ impl SceneRenderer {
         // The shadow maps exist from the first frame that samples them.
         let (cascade_count, directional_size, directional_w, directional_h) =
             self.directional_shadow_layout(self.shadow_settings.as_ref());
+        let has_vat_shadow_casters = self
+            .vat_prepared_draws
+            .iter()
+            .any(|d| d.cast_shadows && d.instance_count > 0);
         let casters = batches
             .iter()
-            .any(|batch| !batch.blended && batch.casts_shadow);
+            .any(|batch| !batch.blended && batch.casts_shadow)
+            || has_vat_shadow_casters;
         // An authored box is fixed in the world; without one the box refits to the
         // scene every frame. Skip scene_bounds entirely when no directional shadows cast.
         let (light_projection, light_projection_far) = if !(self.shadows && casters) {
@@ -117,12 +122,16 @@ impl SceneRenderer {
                 )
             }
         } else {
-            let (min, max) = self.scene_bounds_iter(
+            let (mut min, mut max) = self.scene_bounds_iter(
                 entities
                     .iter()
                     .filter(|e| !(exclude_view_textures && e.view_texture.is_some()))
                     .chain(mesh_particles),
             );
+            if has_vat_shadow_casters && let Some((vat_min, vat_max)) = self.vat_shadow_bounds {
+                min = min.min(vat_min);
+                max = max.max(vat_max);
+            }
             let center = (min + max) * 0.5;
             let radius = ((max - min).length() * 0.5).max(2.);
             let light_eye = center + self.light_direction * (radius * 2. + 10.);
@@ -185,7 +194,7 @@ impl SceneRenderer {
                 self.hemisphere_ambient,
                 self.specular_aa,
                 self.contact_shadow,
-                0.0,
+                self.edge_glow,
             ],
             wind_params: self.moldpack_wind.to_uniform_vec4(),
             view_projection: self.view_projection.to_cols_array_2d(),
@@ -472,6 +481,16 @@ impl SceneRenderer {
         self.shadow_culled_instances = 0;
         self.local_shadow_culled_draws = 0;
         self.local_shadow_culled_instances = 0;
+        self.vat_last_shadow_draws = 0;
+        self.vat_last_shadow_instances = 0;
+        let has_vat_shadow_casters = self
+            .vat_prepared_draws
+            .iter()
+            .any(|d| d.cast_shadows && d.instance_count > 0);
+        if self.vat_shadow_revision != self.vat_shadow_cached_revision {
+            self.shadow_cache.invalidate_directional(false);
+            self.vat_shadow_cached_revision = self.vat_shadow_revision;
+        }
         if !self.shadows {
             self.shadow_cache.invalidate_all();
             return;
@@ -856,6 +875,34 @@ impl SceneRenderer {
                     .directional_cascades_skipped_cached
                     .saturating_add(active as u64);
             } else {
+                if has_vat_shadow_casters
+                    && let (Some(vat_pipeline), Some(shadow_cameras)) =
+                        (self.vat_pipeline.as_ref(), self.vat_shadow_cameras.as_ref())
+                {
+                    if *prior_view_in_encoder {
+                        if let Some(enc) = open_encoder.take() {
+                            self.queue.submit([enc.finish()]);
+                            #[cfg(test)]
+                            {
+                                self.queue_submits += 1;
+                            }
+                        }
+                        *prior_view_in_encoder = false;
+                    }
+                    let dir_projections = [plan.light_projection, plan.light_projection_far];
+                    for (c, projection) in dir_projections.iter().take(active).enumerate() {
+                        if dir_miss[c].is_some() {
+                            vat_pipeline.update_camera_buffer(
+                                &self.queue,
+                                &shadow_cameras[c],
+                                &crate::vat::VatCameraUniforms {
+                                    view_projection: projection.to_cols_array_2d(),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                }
                 let full_clear = !self.shadow_cache.directional_initialized || clean_cascades == 0;
                 let encoder = open_encoder.get_or_insert_with(|| {
                     self.device
@@ -926,6 +973,29 @@ impl SceneRenderer {
                         );
                         culled_draws = culled_draws.saturating_add(cd);
                         culled_instances = culled_instances.saturating_add(ci);
+                        if has_vat_shadow_casters
+                            && let Some(vat_pipeline) = self.vat_pipeline.as_ref()
+                        {
+                            for draw in &self.vat_prepared_draws {
+                                if !draw.cast_shadows || draw.instance_count == 0 {
+                                    continue;
+                                }
+                                if let Some(loaded) = self.vat_atlases.get(&draw.atlas_id) {
+                                    vat_pipeline.draw_shadow(
+                                        &mut pass,
+                                        &loaded.shadow_bind_groups[c],
+                                        &loaded.gpu_mesh,
+                                        &self.vat_instance_pool[draw.pool_slot],
+                                        draw.instance_count,
+                                    );
+                                    self.vat_last_shadow_draws =
+                                        self.vat_last_shadow_draws.saturating_add(1);
+                                    self.vat_last_shadow_instances = self
+                                        .vat_last_shadow_instances
+                                        .saturating_add(draw.instance_count);
+                                }
+                            }
+                        }
                         if cache_active {
                             self.shadow_cache.directional_cascades[c] = Some(CachedShadowTile {
                                 key: tile_key,

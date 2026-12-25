@@ -574,14 +574,47 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             scene,
             web,
             output,
+            cook,
+            cook_profile,
             options,
         } => {
+            if cook_profile.is_some() && !cook {
+                return Err(CliError::new(
+                    "invalid_export_options",
+                    "--cook-profile requires --cook",
+                    json!({ "cook_profile": cook_profile }),
+                ));
+            }
             let opened = project::Project::open(&project)?;
             let resolved_scene = export::resolve_export_scene(opened.root(), scene.as_deref())?;
             let resolved_output =
                 export::resolve_export_output(opened.root(), output.as_deref(), &options);
             let resolved_web = export::resolve_export_web(opened.root(), web.as_deref(), &options);
-            opened.export_with_options(&resolved_scene, &resolved_web, &resolved_output, options)
+            if cook {
+                let profile = cook_profile.unwrap_or(match options.target {
+                    export::ExportTarget::Web => asset_cook::CookProfile::Web,
+                    export::ExportTarget::Android | export::ExportTarget::Ios => {
+                        asset_cook::CookProfile::Mobile
+                    }
+                    export::ExportTarget::Macos
+                    | export::ExportTarget::Windows
+                    | export::ExportTarget::Linux => asset_cook::CookProfile::Desktop,
+                });
+                opened.export_with_cook(
+                    &resolved_scene,
+                    &resolved_web,
+                    &resolved_output,
+                    options,
+                    profile,
+                )
+            } else {
+                opened.export_with_options(
+                    &resolved_scene,
+                    &resolved_web,
+                    &resolved_output,
+                    options,
+                )
+            }
         }
         Command::Prefab {
             operation,

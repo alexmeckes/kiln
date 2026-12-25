@@ -347,6 +347,12 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     characters, pillars, and props feel physically grounded even when
     directional shadows are disabled or on lightweight WebGL2 (WebGPU + WebGL2
     GLSL ES 300 portable, 100% bit-exact no-op at `0.0`).
+  - `edge_glow`: `f32` in `0.0..=1.0` (default `0.0`, omitted on serialization
+    at `0.0`, packed into `_engine_Camera.env_fx.w` with zero uniform struct
+    layout changes). Opt-in stylized Fresnel ambient silhouette rim glow on
+    non-splatmap PBR meshes; disabled by default so realistic street, interior,
+    and architectural views are never washed out (WebGPU + WebGL2 GLSL ES 300
+    portable, 100% bit-exact no-op at `0.0`).
 - **3D soft 9-tap PCF shadow radius & 2-cascade directional shadow maps (`environment.shadow`)**:
   - `pcf_radius`: `f32` in `0.0..=4.0` (default `1.0`). Scales the 9-tap
     percentage-closer filter kernel in `arena.wgsl` cleanly while preserving
@@ -465,6 +471,7 @@ provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
 `environment.hemisphere_ambient` (`#fxHemisphereAmbient`),
 `environment.specular_aa` (`#fxSpecularAa`),
 `environment.contact_shadow` (`#fxContactShadow`),
+`environment.edge_glow` (`#fxEdgeGlow`),
 procedural Sky Dome presets (`daylight`, `golden_hour`, `twilight`, `overcast`,
 `starlit_night`), sky cloud & starfield sliders (`#fxSkyCloudCoverage`,
 `#fxSkyCloudDensity`, `#fxSkyCloudSpeed`, `#fxSkyStars`),

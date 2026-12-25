@@ -101,7 +101,7 @@ pub(super) struct Uniforms {
     pub(super) light_projection_far: [[f32; 4]; 4],
     /// `(cascades, cascade_blend, atlas_texel_u, atlas_texel_v)`
     pub(super) shadow_cascade: [f32; 4],
-    /// `(hemisphere_ambient, specular_aa, contact_shadow, 0.0)`
+    /// `(hemisphere_ambient, specular_aa, contact_shadow, edge_glow)`
     pub(super) env_fx: [f32; 4],
     /// `(time_sec, strength, dir_x, dir_z)` for GPU `COLOR_0` foliage wind-sway.
     pub(super) wind_params: [f32; 4],
@@ -678,6 +678,7 @@ pub(super) struct EntityPresence {
     pub(super) decal: bool,
     pub(super) instance_set: bool,
     pub(super) instance_burst: bool,
+    pub(super) vat_crowd: bool,
     pub(super) light: bool,
     pub(super) first_light: usize,
     pub(super) light2d: bool,
@@ -713,6 +714,7 @@ impl EntityPresence {
             p.decal |= e.decal.is_some();
             p.instance_set |= e.instance_set.is_some();
             p.instance_burst |= e.instance_burst.is_some();
+            p.vat_crowd |= e.vat_crowd.is_some();
             if e.light.is_some() {
                 if !p.light {
                     p.first_light = idx;
