@@ -582,6 +582,29 @@ checks.push(
     assert.equal(result.explained.length, 0);
     assert.equal(result.unexplained.length, 1);
   }
+  const aborted = structuredClone(evidence);
+  Object.assign(aborted.records[0], {
+    done: false,
+    error: 'AbortError: signal is aborted without reason',
+    app_aborted_ms: aborted.records[0].started_ms + 5,
+  });
+  const cancelled = assessStreamFailures(aborted);
+  assert.equal(cancelled.cancelled.length, 1);
+  assert.equal(cancelled.unexplained.length, 0);
+  assert.equal(cancelled.transport_clean, false);
+  for (const mutate of [
+    // Aborted, but not by the page's own signal.
+    (record) => delete record.app_aborted_ms,
+    // The fetch had already failed for another reason.
+    (record) => (record.error = 'TypeError: network error'),
+    (record) => (record.started_ms = 2000),
+  ]) {
+    const invalid = structuredClone(aborted);
+    mutate(invalid.records[0]);
+    const result = assessStreamFailures(invalid);
+    assert.equal(result.cancelled.length, 0);
+    assert.equal(result.unexplained.length, 1);
+  }
   checks.push(
     'Browser delivery evidence retains dirty transport and rejects15 partial, mismatched or ambiguously correlated observations',
   );

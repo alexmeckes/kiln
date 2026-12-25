@@ -2,6 +2,28 @@
 // must stay self-contained because Playwright serializes it into the page.
 import assert from 'node:assert/strict';
 
+// The complete reviewed bridge, sorted. Device entries (controller claims, input preferences,
+// simulated device loss) act on the host only. Nothing here may write simulation state.
+export const playerBridgeKeys = Object.freeze([
+  'claimController',
+  'controllers',
+  'inputPreferences',
+  'platform',
+  'profile',
+  'progress',
+  'ready',
+  'recording',
+  'releaseController',
+  'rendererRecovery',
+  'report',
+  'resetProfile',
+  'setInputPreferences',
+  'setProfiling',
+  'simulateDeviceLoss',
+  'snapshot',
+  'uiState',
+]);
+
 export function observePlayerProfileContract(bridge = globalThis.enginePlayer) {
   const before = bridge.snapshot();
   const clockBefore = bridge.progress().clock;
@@ -63,16 +85,7 @@ function assertBoundedProfile(profile) {
 }
 
 export function assertPlayerProfileContract(observation) {
-  assert.deepEqual(observation.keys, [
-    'profile',
-    'progress',
-    'ready',
-    'report',
-    'resetProfile',
-    'setProfiling',
-    'snapshot',
-    'uiState',
-  ]);
+  assert.deepEqual(observation.keys, playerBridgeKeys);
   assert.equal(observation.frozen, true, 'Player observation bridge must be frozen');
   assert.deepEqual(
     observation.after,

@@ -19,7 +19,9 @@ export async function installStreamObserver(page, expectedPaths) {
           location.href,
         );
         const expected = url.origin === location.origin && expectedPaths[url.pathname];
-        if (!expected) return originalFetch(input, options);
+        const signal = options?.signal || input?.signal;
+        // An already aborted fetch rejects without ever issuing a request.
+        if (!expected || signal?.aborted) return originalFetch(input, options);
         const record = {
           document_time_origin: performance.timeOrigin,
           document_url: location.href,
@@ -35,6 +37,13 @@ export async function installStreamObserver(page, expectedPaths) {
           overflow: false,
         };
         records.push(record);
+        signal?.addEventListener(
+          'abort',
+          () => {
+            if (!record.done) record.app_aborted_ms = Date.now();
+          },
+          { once: true },
+        );
         return originalFetch(input, options).then(
           (response) => {
             record.status = response.status;
@@ -132,7 +141,13 @@ export function assessStreamFailures({ events, records, failures, expectedPaths,
   const requests = events.filter((event) => event.event === 'request');
   const documents = requests.filter((event) => event.type === 'Document');
   const failed = events.filter((event) => event.event === 'failed');
-  const result = { transport_clean: false, explained: [], injected: [], unexplained: [] };
+  const result = {
+    transport_clean: false,
+    explained: [],
+    cancelled: [],
+    injected: [],
+    unexplained: [],
+  };
   const usedFailures = new Set();
   for (const failure of failures) {
     try {
@@ -181,6 +196,23 @@ export function assessStreamFailures({ events, records, failures, expectedPaths,
       assert.equal(bodies.length, requestInstances.length, 'Request/body instance counts differ');
       const index = requestInstances.findIndex((entry) => entry.id === request.id);
       const body = bodies[index];
+      // The application aborted its own unfinished fetch, as preloading does when a world is
+      // replaced. The page's AbortSignal is the evidence: no server or network fault fires it.
+      if (body.app_aborted_ms !== undefined && !body.done) {
+        assert(
+          Math.abs(body.started_ms - request.wall * 1000) < 250,
+          'Request/body start times differ',
+        );
+        assert.match(body.error ?? '', /^AbortError/, 'Aborted fetch settled for another reason');
+        assert(body.app_aborted_ms >= body.started_ms);
+        result.cancelled.push({
+          request_id: request.id,
+          failure,
+          body,
+          classification: 'application_aborted_unfinished_fetch',
+        });
+        continue;
+      }
       assert.equal(
         bodies.filter((entry) => Math.abs(entry.started_ms - request.wall * 1000) < 250).length,
         1,
@@ -225,7 +257,10 @@ export function assessStreamFailures({ events, records, failures, expectedPaths,
         reason: 'CDP failure has no matching Playwright request outcome',
       });
   }
-  result.transport_clean = result.explained.length === 0 && result.unexplained.length === 0;
+  result.transport_clean =
+    result.explained.length === 0 &&
+    result.cancelled.length === 0 &&
+    result.unexplained.length === 0;
   return result;
 }
 

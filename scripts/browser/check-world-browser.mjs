@@ -18,6 +18,7 @@ import {
   observePlayerProfileContract,
   assertPlayerProfileContract,
 } from './player-observation-contract.mjs';
+import { hydrateRigClips } from '../dev/rig-clips.mjs';
 
 const { values: args } = parseArgs({
   options: {
@@ -285,6 +286,32 @@ function refs(scene) {
       .filter(Boolean),
   );
 }
+// Export may re-encode rig clips as KRIG2, which renames the asset and so changes the world
+// revision. Everything else, including each clip's structure, must match the source world.
+function rigNeutralWorld(world, assetsDir) {
+  const copy = hydrateRigClips(structuredClone(world), assetsDir);
+  const rigAssets = new Set();
+  for (const scene of Object.values(copy.scenes))
+    for (const entity of Object.values(scene.entities)) {
+      const rig = entity.components['engine.rig@1'];
+      if (!rig?.clips_asset) continue;
+      rigAssets.add(rig.clips_asset);
+      delete rig.clips_asset;
+      rig.clips = Object.fromEntries(
+        Object.entries(rig.clips).map(([name, clip]) => [
+          name,
+          {
+            duration_ticks: clip.duration_ticks,
+            looped: clip.looped ?? false,
+            markers: clip.markers ?? [],
+            tracks: clip.tracks.map(({ joint, property }) => ({ joint, property })),
+          },
+        ]),
+      );
+    }
+  return { world: copy, rigAssets };
+}
+const worldRevisions = {};
 let bundle, manifest, campaign, build, hub, district, isolatedAsset, expectedAssets;
 async function boot(page, surface, backend) {
   await streamObservers.get(page)?.capture();
@@ -391,7 +418,7 @@ async function runMatrix(surface, backend) {
       await boot(page, surface, backend);
       const current = await observation(page, surface);
       assert.equal(current.caps.backend, backend === 'webgpu' ? 'BrowserWebGpu' : 'Gl');
-      assert.equal(current.state.world_revision, manifest.world_revision);
+      assert.equal(current.state.world_revision, worldRevisions[surface]);
       if (surface === 'studio') {
         run.loaded_application = assertLoadedApplicationIdentity(
           await page.evaluate(() => engineStudio.catalog().application_identity),
@@ -422,7 +449,7 @@ async function runMatrix(surface, backend) {
         );
         const result = JSON.parse(await page.locator('#test-report').textContent());
         assert.equal(result.mode, 'session');
-        assert.equal(result.world_revision, manifest.world_revision);
+        assert.equal(result.world_revision, worldRevisions.studio);
         assert.equal(result.native_wasm_match, true);
         assert.equal(result.passed, true);
         await page.locator('[data-bottom="assets"]').click();
@@ -546,7 +573,6 @@ async function runMatrix(surface, backend) {
       run,
       'Delayed destination completion cannot replace a restarted world',
       async () => {
-        await boot(page, surface, backend);
         let release;
         const gate = new Promise((yes) => {
           release = yes;
@@ -559,7 +585,16 @@ async function runMatrix(surface, backend) {
           await gate;
           await route.continue().catch(() => {});
         });
+        // Connected scenes preload as soon as the world starts, so intercept before booting.
+        await boot(page, surface, backend);
         await press(page, 'Digit1');
+        await page.waitForFunction(
+          (kind) =>
+            (kind === 'studio' ? engineStudio : enginePlayer).progress().session.phase ===
+            'prepared',
+          surface,
+          { timeout: 15000 },
+        );
         await withTimeout(
           (async () => {
             while (!entered) await page.waitForTimeout(25);
@@ -596,6 +631,7 @@ async function runMatrix(surface, backend) {
         ownInjectedRequest(route, 'unavailable');
         return route.fulfill({ status: 503, body: 'Injected unavailable candidate asset' });
       });
+      await boot(page, surface, backend);
       await resume(page, surface);
       await press(page, 'Digit1');
       await page.waitForFunction(
@@ -671,6 +707,7 @@ async function runMatrix(surface, backend) {
         requests: run.requests.length,
         transport_clean: run.transport.transport_clean,
         verified_delivery_anomalies: run.transport.explained.length,
+        application_cancelled_fetches: run.transport.cancelled.length,
         injected_failures: run.request_failures.filter((entry) => entry.injected),
       };
     });
@@ -737,7 +774,23 @@ try {
   service = await startService(build);
   const resolved = await request('/api/world', { path: args.scene, op: 'bundle' });
   bundle = resolved.bundle;
-  assert.equal(resolved.world_revision, manifest.world_revision);
+  worldRevisions.studio = resolved.world_revision;
+  worldRevisions.player = manifest.world_revision;
+  if (worldRevisions.studio !== worldRevisions.player) {
+    const source = rigNeutralWorld(bundle, join(project, 'assets'));
+    const packaged = rigNeutralWorld(
+      await json(join(exported, 'world.json')),
+      join(exported, 'assets'),
+    );
+    assert.deepEqual(packaged.world, source.world, 'Export may only re-encode rig clips');
+    assert.notDeepEqual(packaged.rigAssets, source.rigAssets);
+    for (const id of source.rigAssets) {
+      const { byteLength: bytes } = await readFile(join(project, 'assets', `${id}.rig`));
+      const pin = { bytes, sha256: id };
+      expectedAssets[`/assets/${id}`] = pin;
+      expectedAssets[`/assets/${id}.rig`] = pin;
+    }
+  }
   hub = bundle.root_scene;
   district = Object.entries(bundle.scenes).find(([, scene]) =>
     Object.values(scene.entities).some(
@@ -756,6 +809,7 @@ try {
     dev_build_id: build.build_id,
     release_build_id: manifest.application_build.build_id,
     world_revision: manifest.world_revision,
+    source_world_revision: worldRevisions.studio,
     hub,
     district,
     isolated_asset: isolatedAsset,

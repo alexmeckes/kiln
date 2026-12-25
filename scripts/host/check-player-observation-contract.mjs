@@ -23,6 +23,15 @@ function fixture({ sharedUiState = false, uiReadMutatesState = false } = {}) {
   };
   const bridge = Object.freeze({
     ready: Promise.resolve(),
+    claimController: () => {},
+    controllers: () => ({}),
+    inputPreferences: () => ({}),
+    platform: () => null,
+    recording: () => null,
+    releaseController: () => {},
+    rendererRecovery: () => ({}),
+    setInputPreferences: () => {},
+    simulateDeviceLoss: () => {},
     snapshot: () => structuredClone(state),
     uiState: () => {
       if (uiReadMutatesState) state.tick++;
