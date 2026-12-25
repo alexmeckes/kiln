@@ -596,6 +596,10 @@ fn checked_in_texture_fixture_has_two_textured_parts_and_one_shared_image() {
     assert_eq!(asset.primitives.len(), 2);
     assert_eq!(asset.images.len(), 1);
     assert_eq!(asset.textures.len(), 2);
+    assert_eq!(asset.images[&0].mip_count, 7);
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(asset.images[&0].needs_gpu_mipmaps());
+    #[cfg(target_arch = "wasm32")]
     assert_eq!(asset.images[&0].levels.len(), 7);
     assert_eq!(asset.images[&0].bytes(), 21844);
     assert_eq!(asset.primitives[1].color, [0.4, 1., 0.8]);

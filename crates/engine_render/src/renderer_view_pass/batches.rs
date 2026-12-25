@@ -97,6 +97,7 @@ fn push_indirect_op(
     ops: &mut Vec<render_bundle::BundleDrawOp>,
     op_batches: &mut Vec<usize>,
     spec: IndirectDrawSpec,
+    geometry_source: impl Fn(Geometry) -> GeometryBufferSource,
     mdi_active: bool,
     coalesced_draws: &mut u32,
 ) {
@@ -127,7 +128,7 @@ fn push_indirect_op(
         && *prev_material_slot == material_slot
         && *prev_skin == skin
         && *prev_pre_skinned_vertex_offset == pre_skinned_vertex_offset
-        && *prev_geometry == geometry
+        && geometry_source(*prev_geometry) == geometry_source(geometry)
         && *prev_offset + u64::from(*draw_count) * stride == indirect_offset
     {
         *draw_count = draw_count.saturating_add(1);
@@ -1122,6 +1123,7 @@ impl SceneRenderer {
                                     geometry: geom,
                                     indirect_offset: run_slots.offsets[lod],
                                 },
+                                |g| self.geometry_buffer_source(g),
                                 mdi_active,
                                 &mut coalesced_draws,
                             );
@@ -1144,6 +1146,7 @@ impl SceneRenderer {
                         geometry: batch.geometry,
                         indirect_offset: slots.offsets[0],
                     },
+                    |g| self.geometry_buffer_source(g),
                     mdi_active,
                     &mut coalesced_draws,
                 );
@@ -1673,6 +1676,7 @@ impl SceneRenderer {
                                     geometry: geom,
                                     indirect_offset: run_slots.offsets[lod],
                                 },
+                                |g| self.geometry_buffer_source(g),
                                 mdi_active,
                                 &mut coalesced_draws,
                             );
@@ -1694,6 +1698,7 @@ impl SceneRenderer {
                         geometry: batch.geometry,
                         indirect_offset: slots.offsets[0],
                     },
+                    |g| self.geometry_buffer_source(g),
                     mdi_active,
                     &mut coalesced_draws,
                 );
@@ -1932,6 +1937,17 @@ impl SceneRenderer {
         }
     }
 
+    #[inline]
+    fn geometry_buffer_source(&self, geometry: Geometry) -> GeometryBufferSource {
+        if !matches!(geometry, Geometry::Morphed(..))
+            && self.geometry(&geometry).mega_alloc.is_some()
+        {
+            GeometryBufferSource::MegaBuffer
+        } else {
+            GeometryBufferSource::PerMesh(geometry)
+        }
+    }
+
     fn count_mega_buffer_draws(&self, ops: &[render_bundle::BundleDrawOp]) -> u64 {
         let mut total = 0u64;
         for op in ops {
@@ -1943,9 +1959,7 @@ impl SceneRenderer {
                     ..
                 } => (geometry, u64::from(draw_count)),
             };
-            if !matches!(geometry, Geometry::Morphed(..))
-                && self.geometry(&geometry).mega_alloc.is_some()
-            {
+            if self.geometry_buffer_source(geometry) == GeometryBufferSource::MegaBuffer {
                 total = total.saturating_add(draws);
             }
         }

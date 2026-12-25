@@ -349,7 +349,11 @@ impl SceneRenderer {
     }
     /// Import one PNG/JPEG image in color and data representations. Replacement is atomic.
     pub fn import_texture(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, RenderError> {
-        self.import_prepared_texture(asset_id, PreparedTexture::decode(bytes).map_err(error)?)
+        #[cfg(not(target_arch = "wasm32"))]
+        let prepared = PreparedTexture::decode_base_only(bytes).map_err(error)?;
+        #[cfg(target_arch = "wasm32")]
+        let prepared = PreparedTexture::decode(bytes).map_err(error)?;
+        self.import_prepared_texture(asset_id, prepared)
     }
     /// Decode a Radiance `.hdr` (RGBE) equirectangular environment, compute linear HDR
     /// spherical-harmonics irradiance and a GGX importance-sampled roughness mip chain,

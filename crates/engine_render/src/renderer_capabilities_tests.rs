@@ -9030,6 +9030,141 @@ fn gpu_mipmaps_generate_srgb_and_odd_dimension_pyramids_cleanly() {
 }
 
 #[test]
+fn import_texture_and_glb_on_native_generate_gpu_mipmaps_and_render_accurately() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    let mut cpu_ref = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen reference renderer");
+    for r in [&mut renderer, &mut cpu_ref] {
+        r.set_grid(false);
+        r.set_gizmos(false);
+        r.set_camera(
+            r#"{"projection":"perspective","target":[0,0,0],"yaw":0.3,"pitch":0.25,"distance":5.2,"ortho_height":4,"fov_y":0.7853982,"near":0.1,"far":100}"#,
+        )
+        .expect("set camera");
+    }
+
+    let mut checker_rgba = vec![0u8; 256 * 256 * 4];
+    for y in 0..256usize {
+        for x in 0..256usize {
+            let idx = (y * 256 + x) * 4;
+            let light = ((x / 16) + (y / 16)) % 2 == 0;
+            let px = if light {
+                [230, 210, 170, 255]
+            } else {
+                [35, 90, 185, 255]
+            };
+            checker_rgba[idx..idx + 4].copy_from_slice(&px);
+        }
+    }
+    let mut png_buf = std::io::Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut png_buf,
+        &checker_rgba,
+        256,
+        256,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    let checker_png = png_buf.into_inner();
+
+    let tex_id = format!("{:064x}", 0xC101u64);
+    assert_eq!(renderer.gpu_mipmap_stats().generated_textures, 0);
+    assert_eq!(renderer.gpu_mipmap_stats().generated_mips, 0);
+
+    // Live native `import_texture` path must generate mipmaps on the GPU.
+    let meta: serde_json::Value = serde_json::from_str(
+        &renderer
+            .import_texture(&tex_id, &checker_png)
+            .expect("import_texture on native"),
+    )
+    .unwrap();
+    assert_eq!(meta["mip_levels"], 9);
+    let after_tex = renderer.gpu_mipmap_stats();
+    assert!(
+        after_tex.generated_textures >= 1,
+        "import_texture must generate mipmaps on GPU: {after_tex:?}"
+    );
+    assert!(
+        after_tex.generated_mips >= 8,
+        "256x256 import_texture must generate >= 8 mip levels on GPU: {after_tex:?}"
+    );
+
+    // Reference renderer imports the same PNG via explicit CPU mip chain.
+    cpu_ref
+        .import_prepared_texture(&tex_id, PreparedTexture::decode(&checker_png).unwrap())
+        .expect("import CPU-mipmapped reference texture");
+    assert_eq!(cpu_ref.gpu_mipmap_stats().generated_textures, 0);
+
+    let box_entity: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8960000-0000-4000-8000-000000000001",
+        "label": "ImportTextureBox",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.8, 1.8, 1.8],
+        "color": [1.0, 1.0, 1.0],
+        "color_texture": tex_id,
+        "roughness": 0.65,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    renderer
+        .draw_entities(std::slice::from_ref(&box_entity), &[])
+        .expect("draw GPU-mipmapped box");
+    cpu_ref
+        .draw_entities(std::slice::from_ref(&box_entity), &[])
+        .expect("draw CPU-mipmapped reference box");
+    let gpu_frame = renderer.capture_rgba().expect("capture GPU mip frame");
+    let cpu_frame = cpu_ref.capture_rgba().expect("capture CPU mip frame");
+
+    let bright_pixels = gpu_frame
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] > 40 || px[1] > 40 || px[2] > 40)
+        .count();
+    assert!(
+        bright_pixels > 1000,
+        "expected visible rendered textured box (bright_pixels={bright_pixels})"
+    );
+    let mean_diff: f64 = gpu_frame
+        .rgba
+        .iter()
+        .zip(&cpu_frame.rgba)
+        .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+        .sum::<f64>()
+        / gpu_frame.rgba.len() as f64;
+    assert!(
+        mean_diff < 1.5,
+        "GPU-mipmapped import_texture must match CPU mip rendering closely (mean_diff={mean_diff:.4})"
+    );
+
+    // Embedded GLB textures imported via `import_glb` must also generate mipmaps on the GPU.
+    let glb_bytes = include_bytes!(
+        "../../../assets/775e4782601308d3727fa42c96802fefd184f1d64a4910381eb8dd3f8f2a6b79.glb"
+    );
+    let glb_id = format!("{:064x}", 0xC102u64);
+    renderer
+        .import_glb(&glb_id, glb_bytes)
+        .expect("import textured GLB");
+    let after_glb = renderer.gpu_mipmap_stats();
+    assert!(
+        after_glb.generated_textures > after_tex.generated_textures,
+        "import_glb with embedded 64x64 texture must generate GPU mipmaps ({after_tex:?} -> {after_glb:?})"
+    );
+    assert!(
+        after_glb.generated_mips >= after_tex.generated_mips + 6,
+        "64x64 embedded GLB texture must generate >= 6 mip levels on GPU ({after_tex:?} -> {after_glb:?})"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[test]
 fn z_prepass_and_tiled_forward_plus_compose_cleanly_together() {
     let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([256, 192]))
         .expect("native offscreen renderer");
