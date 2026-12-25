@@ -406,6 +406,7 @@ pub(crate) fn step_solver(
     plan: &Option<StepCommands>,
     dt: f32,
 ) {
+    crate::parallel::ensure_rapier_thread_pool(&mut state.world);
     let rotating = plan.as_ref().is_some_and(|p| {
         p.batches.active()
             || p.bodies
