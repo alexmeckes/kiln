@@ -463,7 +463,10 @@ pub(crate) fn validate_rig_with_dense(
     }
     if rig.clips.is_empty() {
         if rig.clips_asset.is_none() {
-            return Err("A rig requires 1..32 named clips".into());
+            return Err(format!(
+                "A rig requires 1..={} named clips",
+                super::MAX_RIG_CLIPS
+            ));
         }
         if rig.autoplay.as_ref().is_some_and(|name| !valid_name(name)) {
             return Err("Autoplay must name a valid rig clip".into());

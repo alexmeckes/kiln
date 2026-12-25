@@ -617,6 +617,9 @@ pub(super) fn run(
         surface,
         [surface_size.width.max(1), surface_size.height.max(1)],
     ))?;
+    if let Some(limits) = package.config.limits {
+        renderer.set_resource_limits(limits)?;
+    }
     renderer.set_present_mode(requested_present_mode(options.present_mode));
     renderer.set_grid(false);
     renderer.set_gizmos(false);

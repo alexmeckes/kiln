@@ -44,6 +44,7 @@ pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
         ));
     }
     manifest.build.validate()?;
+    manifest.limits.validate()?;
     manifest_input(&root, "entry_scene", &manifest.entry_scene)?;
     if manifest.runtime == ManifestRuntime::Scripted {
         for (index, test) in manifest.tests.iter().enumerate() {
@@ -794,6 +795,7 @@ pub fn build_profile_with_verifier(
             ready["rebuild_plan"] = identity::rebuild_plan(&ready, &inputs);
             ready["stale_domains"] = json!([]);
             save_profile_status(&root, profile, &ready, select)?;
+            let _ = super::cache_gc::auto_prune_project_builds(&root);
             Ok(ready)
         })();
         if result.is_err() {

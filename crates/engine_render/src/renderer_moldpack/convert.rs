@@ -214,20 +214,24 @@ pub(in super::super) fn convert_pack_asset(
     let (nodes, skins, skin_joints, skin_weights, mut morph_targets) = match &asset.skin {
         Some(skin) if lod_index == 0 => {
             let (nodes, skins) = build_skin_nodes(&asset.name, skin)?;
+            let vert_count = mesh.positions.len();
             let morphs = skin
                 .morph_targets
                 .iter()
+                .take(engine_assets::MAX_MORPH_TARGETS)
                 .map(|mt| {
-                    let count = mt.position_deltas.len();
-                    let normals = if mt.normal_deltas.is_empty() {
-                        vec![[0.0; 3]; count]
-                    } else {
-                        mt.normal_deltas.clone()
-                    };
+                    let mut positions = vec![[0.0_f32; 3]; vert_count];
+                    for (dst, &src) in positions.iter_mut().zip(mt.position_deltas.iter()) {
+                        *dst = src;
+                    }
+                    let mut normals = vec![[0.0_f32; 3]; vert_count];
+                    for (dst, &src) in normals.iter_mut().zip(mt.normal_deltas.iter()) {
+                        *dst = src;
+                    }
                     engine_assets::MorphTarget {
-                        positions: mt.position_deltas.clone(),
+                        positions,
                         normals,
-                        tangents: vec![[0.0; 3]; count],
+                        tangents: vec![[0.0_f32; 3]; vert_count],
                     }
                 })
                 .collect();
@@ -429,10 +433,10 @@ pub(in super::super) fn convert_pack_asset(
             &mesh.colors,
             asset.skin.is_some(),
         );
-        let prim_morphs = if sub_idx == 0 {
+        let prim_morphs = if sub_idx + 1 == total_submeshes {
             std::mem::take(&mut morph_targets)
         } else {
-            Vec::new()
+            morph_targets.clone()
         };
         let morph_weights = vec![0.0; prim_morphs.len()];
         let vertices = if sub_idx + 1 == total_submeshes {

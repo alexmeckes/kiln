@@ -320,6 +320,7 @@ pub fn scaffold_with_options(
         engine_git,
         tests: vec!["tests/advance.scenario.json".into()],
         build: template.build_settings(),
+        limits: Default::default(),
     };
     let toml_quoted = |value: String| -> String {
         toml::to_string(&BTreeMap::from([("v", value)]))

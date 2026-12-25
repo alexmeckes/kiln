@@ -252,7 +252,11 @@ pub fn build_android_player(
                     .as_deref(),
             ),
         );
-    super::cargo::target_dir(&mut command, &target);
+    if independent {
+        super::cargo::mobile_target_dir(&mut command, &project, &sdk, &target);
+    } else {
+        super::cargo::target_dir(&mut command, &target);
+    }
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;

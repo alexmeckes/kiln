@@ -715,6 +715,7 @@ mod tests {
             engine_git: None,
             tests: vec![],
             build: Default::default(),
+            limits: Default::default(),
         };
         for (phase, expected_both, expected_p3d, expected_p2d) in [
             (
@@ -851,6 +852,7 @@ mod tests {
                 physics2d: false,
                 ..Default::default()
             },
+            limits: Default::default(),
         };
         let graph = metadata(false);
         assert_eq!(
@@ -990,6 +992,7 @@ mod tests {
             engine_git: None,
             tests: vec![],
             build: Default::default(),
+            limits: Default::default(),
         };
         let sel = detect_wasm_features(root, &manifest).unwrap();
         assert!(sel.app_web_prunable);

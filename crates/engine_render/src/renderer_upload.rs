@@ -291,7 +291,7 @@ impl PendingUpload {
             } => {
                 // Recheck against live caches: another public operation may have
                 // imported assets between steps. Never evict active data to fit.
-                renderer.check_texture_budget(asset.texture_bytes, descriptors.len())?;
+                renderer.check_texture_budget(asset.texture_bytes, descriptors.len(), None)?;
                 let (mut resident, mut source, mut parts) = (0usize, 0usize, 0usize);
                 for (id, existing) in renderer.assets.iter() {
                     resident += existing.resident_bytes;
@@ -300,9 +300,11 @@ impl PendingUpload {
                     }
                     parts += existing.parts.len();
                 }
-                if resident + asset.resident_bytes > 128 * 1024 * 1024
-                    || source + asset.bytes > 128 * 1024 * 1024
-                    || parts + asset.parts.len() > 8192
+                let mesh_budget = renderer.resource_limits.mesh_cache_bytes();
+                let max_parts = renderer.resource_limits.max_mesh_parts as usize;
+                if resident + asset.resident_bytes > mesh_budget
+                    || source + asset.bytes > mesh_budget
+                    || parts + asset.parts.len() > max_parts
                 {
                     return Err(error("Mesh cache changed during staged admission"));
                 }
@@ -341,7 +343,7 @@ impl PendingUpload {
                 environment,
                 bytes,
             } => {
-                renderer.check_texture_budget(bytes, 3)?;
+                renderer.check_texture_budget(bytes, 3, Some(&self.id))?;
                 let mut views = self.views;
                 let srgb_view = views.remove(&(0, true)).expect("staged sRGB texture view");
                 let linear_view = views
@@ -374,6 +376,7 @@ impl PendingUpload {
                     },
                     sprite_nearest,
                     sprite_linear,
+                    last_used_frame: std::cell::Cell::new(renderer.texture_lru_clock),
                 };
                 renderer.textures.insert(self.id, asset);
                 renderer.textures_generation = renderer.textures_generation.wrapping_add(1);

@@ -64,9 +64,26 @@ struct SkyVertexOutput {
     let ray = delta * inverseSqrt(max(dot(delta, delta), 1e-12));
 
     let up = clamp(ray.y, -1.0, 1.0);
-    let sky_t = smoothstep(0.0, 0.75, up);
-    let ground_t = smoothstep(0.0, -0.55, up);
+    let sky_t = smoothstep(0.0, 0.48, up);
+    let ground_t = smoothstep(0.0, -0.45, up);
     var color = mix(mix(sky.horizon.rgb, sky.zenith.rgb, sky_t), sky.ground.rgb, ground_t);
+
+    // Subtle atmospheric distant mountain ridge silhouette along the horizon band when
+    // procedural clouds/atmosphere are active (seamless 2D ring sample, WebGL2-safe).
+    if sky.clouds.x > 0.0 && up > -0.06 && up < 0.14 {
+        let horiz_len2 = max(dot(ray.xz, ray.xz), 1e-6);
+        let dir_xz = ray.xz * inverseSqrt(horiz_len2);
+        let ridge_far = 0.025 + 0.055 * cloud_fbm(dir_xz * 1.9 + vec2<f32>(3.1, 7.7));
+        let ridge_near = 0.010 + 0.036 * cloud_fbm(dir_xz * 3.4 + vec2<f32>(19.4, 5.2));
+        let far_mask = (1.0 - smoothstep(ridge_far - 0.008, ridge_far + 0.008, up))
+            * smoothstep(-0.05, 0.0, up);
+        let near_mask = (1.0 - smoothstep(ridge_near - 0.007, ridge_near + 0.007, up))
+            * smoothstep(-0.05, 0.0, up);
+        let far_col = mix(sky.zenith.rgb * 0.55 + sky.horizon.rgb * 0.45, sky.horizon.rgb, 0.45);
+        let near_col = mix(sky.ground.rgb * 0.85 + sky.zenith.rgb * 0.25, sky.horizon.rgb, 0.28);
+        color = mix(color, far_col, far_mask * 0.72);
+        color = mix(color, near_col, near_mask * 0.86);
+    }
 
     let sun_intensity = sky.sun_dir_intensity.w;
     let sun_cos = sky.eye_sun_cos.w;

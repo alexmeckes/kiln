@@ -248,6 +248,14 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                 )
                 || matches!(
                     &parsed.command,
+                    Command::Cache {
+                        action: crate::cli::CacheAction::Status { compact: true, .. }
+                            | crate::cli::CacheAction::Prune { compact: true, .. }
+                            | crate::cli::CacheAction::Clean { compact: true, .. },
+                    }
+                )
+                || matches!(
+                    &parsed.command,
                     Command::SceneDiff { compact: true, .. }
                         | Command::ScriptCheck { compact: true, .. }
                         | Command::Context { compact: true, .. }
@@ -398,6 +406,7 @@ pub(crate) fn execute_with_application(
                 action: Some(crate::asset_cook::AssetsAction::Cook(_)),
                 ..
             }
+            | Command::Cache { .. }
             | Command::Health { .. }
             | Command::SceneTree { .. }
             | Command::Budget { .. }
@@ -834,6 +843,77 @@ mod tests {
         assert!(matches!(
             parsed.command,
             Command::Assets { action: None, .. }
+        ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "cache",
+            "prune",
+            "--project",
+            ".",
+            "--days",
+            "5",
+            "--keep-builds",
+            "2",
+            "--keep-evidence",
+            "3",
+            "--max-gb",
+            "6",
+            "--shared",
+            "--dry-run",
+            "--compact",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Cache {
+                action: crate::cli::CacheAction::Prune {
+                    days: 5,
+                    keep_builds: 2,
+                    keep_evidence: 3,
+                    max_gb: Some(gb),
+                    shared: true,
+                    dry_run: true,
+                    compact: true,
+                    ..
+                }
+            } if (gb - 6.0).abs() < 1e-6
+        ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "cache",
+            "status",
+            "--project",
+            ".",
+            "--include-sdk-target",
+            "--compact",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Cache {
+                action: crate::cli::CacheAction::Status {
+                    include_sdk_target: true,
+                    compact: true,
+                    ..
+                }
+            }
+        ));
+
+        let parsed =
+            EntryCli::try_parse_from(["kiln", "cache", "clean", "--all", "--dry-run", "--compact"])
+                .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Cache {
+                action: crate::cli::CacheAction::Clean {
+                    all: true,
+                    dry_run: true,
+                    compact: true,
+                    ..
+                }
+            }
         ));
 
         let parsed = EntryCli::try_parse_from([

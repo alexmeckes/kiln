@@ -1221,6 +1221,9 @@ impl SceneRenderer {
             moldpack_wind: moldpack::MoldPackWindParams::default(),
             sky_settings: engine_model::SkySettings::default(),
             sky_pass,
+            resource_limits: engine_model::ResourceLimits::default(),
+            texture_lru_clock: 1,
+            texture_lru_evictions: 0,
         };
         result.update_camera();
         Ok(result)

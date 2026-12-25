@@ -3384,6 +3384,7 @@ mod changes_suite_coordinator_tests {
             engine_git: None,
             tests: paths,
             build: Default::default(),
+            limits: Default::default(),
         };
         fs::write(
             project.root().join("engine.toml"),
@@ -4206,6 +4207,7 @@ mod changes_suite_tests {
             engine_git: None,
             tests: tests.iter().map(|path| (*path).into()).collect(),
             build: Default::default(),
+            limits: Default::default(),
         };
         fs::write(
             root.join("engine.toml"),

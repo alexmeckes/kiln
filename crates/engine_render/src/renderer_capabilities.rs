@@ -125,6 +125,15 @@ impl SceneRenderer {
         value["morphs"]["gpu_weight_upload_bytes"] = self.morph_gpu.last_upload_bytes().into();
         value["cached_meshes"] = self.assets.len().into();
         value["cached_textures"] = self.textures.len().into();
+        value["textures"]["max_dimension"] = self
+            .max_dimension
+            .min(self.resource_limits.max_texture_dimension)
+            .into();
+        value["textures"]["max_decoded_bytes"] =
+            self.resource_limits.max_decoded_texture_bytes().into();
+        value["textures"]["cache_budget_bytes"] = self.resource_limits.texture_cache_bytes().into();
+        value["textures"]["lru_evictions"] = self.texture_lru_evictions.into();
+        value["limits"] = serde_json::to_value(self.resource_limits).unwrap_or_default();
         value["texture_resident_bytes"] = (self
             .textures
             .values()

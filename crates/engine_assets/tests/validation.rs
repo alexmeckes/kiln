@@ -159,10 +159,11 @@ fn duplicate_times_and_large_bakes_are_rejected() {
     );
     assert_eq!(error(duplicate), "animation_times");
     let mut overlong = Fixture::new();
+    let overlong_secs = (engine_assets::MAX_CLIP_TICKS as f32 / 60.0) + 1.0;
     overlong.animation(
         "LINEAR",
         "translation",
-        &[0., 601.],
+        &[0., overlong_secs],
         &[0., 0., 0., 1., 1., 1.],
     );
     assert_eq!(error(overlong), "animation_times");

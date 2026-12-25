@@ -31,6 +31,7 @@ pub(crate) mod scripted_runtime {
 }
 
 pub mod identity;
+pub mod limits;
 pub mod mini_toml;
 pub mod settings;
 pub mod source_inputs;
@@ -39,6 +40,8 @@ pub mod source_inputs;
 pub mod android;
 #[cfg(feature = "full")]
 pub mod build_ops;
+#[cfg(feature = "full")]
+pub mod cache_gc;
 #[cfg(feature = "full")]
 pub mod cache_seed;
 #[cfg(feature = "full")]
@@ -90,6 +93,7 @@ pub mod prerequisites {
     }
 }
 
+pub use limits::{LimitsPreset, LimitsSettings, ResolvedLimits};
 pub use settings::BuildSettings;
 #[cfg(feature = "full")]
 pub use source_inputs::{
@@ -219,6 +223,8 @@ pub struct Manifest {
     pub tests: Vec<String>,
     #[serde(default)]
     pub build: BuildSettings,
+    #[serde(default, skip_serializing_if = "LimitsSettings::is_default")]
+    pub limits: LimitsSettings,
 }
 
 pub fn has_manifest(root: &Path) -> bool {
@@ -241,6 +247,7 @@ pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
         ));
     }
     manifest.build.validate()?;
+    manifest.limits.validate()?;
     manifest_input(&root, "entry_scene", &manifest.entry_scene)?;
     if manifest.runtime == ManifestRuntime::Scripted {
         for (index, test) in manifest.tests.iter().enumerate() {

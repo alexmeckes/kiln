@@ -43,12 +43,18 @@ pub(crate) fn ensure_writable_cache_dir(dir: &Path) -> Option<PathBuf> {
     ensure_writable_dir(dir)
 }
 
-pub(crate) fn resolve_os_cache_subdir(canonical_sdk: &Path, suffix: &str) -> Option<PathBuf> {
+/// Resolve the platform-native OS cache directory root for Kiln build caches
+/// (`~/Library/Caches/kiln/build-cache` on macOS, `$XDG_CACHE_HOME/kiln/build-cache`
+/// or `~/.cache/kiln/build-cache` on Linux, `%LOCALAPPDATA%/kiln/build-cache` on Windows).
+pub fn resolve_os_cache_root() -> Option<PathBuf> {
     let xdg = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let cache_root =
-        os_cache_root_from(xdg.as_deref(), home.as_deref(), local_app_data.as_deref())?;
+    os_cache_root_from(xdg.as_deref(), home.as_deref(), local_app_data.as_deref())
+}
+
+pub(crate) fn resolve_os_cache_subdir(canonical_sdk: &Path, suffix: &str) -> Option<PathBuf> {
+    let cache_root = resolve_os_cache_root()?;
     let mut os_dir = os_cache_build_dir(canonical_sdk, &cache_root);
     let name = os_dir
         .file_name()
@@ -296,6 +302,70 @@ fn resolve_desktop_build_dir_with(
 pub fn desktop_target_dir(command: &mut Process, project: &Path, sdk: &Path, target: &Path) {
     target_dir(command, target);
     let resolution = resolve_desktop_build_dir(project, sdk);
+    if let BuildDirResolution::SharedSdk(shared) = &resolution {
+        let arg = format!(
+            "build.build-dir={}",
+            toml::Value::String(shared.to_string_lossy().into_owned())
+        );
+        command.args(["--config", &arg]);
+    }
+    command
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env_remove(ISOLATED_BUILD_DIR_ENV)
+        .env_remove(DISABLE_FAST_LINKER_ENV)
+        .env_remove(super::settings::DYLIB_OVERRIDE);
+}
+
+/// Resolve the shared SDK-scoped Cargo `build.build-dir` for Android/iOS mobile
+/// player builds (`<sdk>/.engine-cache/build-mobile`, falling back to OS cache
+/// or `<project>/.engine/desktop-target`). Honors `ENGINE_ISOLATED_BUILD_DIR=1`.
+pub fn resolve_mobile_build_dir(project: &Path, sdk: &Path) -> BuildDirResolution {
+    let isolated = env_flag_enabled(std::env::var_os(ISOLATED_BUILD_DIR_ENV).as_deref());
+    let os_cache = resolve_os_cache_root();
+    resolve_mobile_build_dir_with(project, sdk, isolated, os_cache.as_deref())
+}
+
+fn resolve_mobile_build_dir_with(
+    project: &Path,
+    sdk: &Path,
+    isolated: bool,
+    os_cache_root: Option<&Path>,
+) -> BuildDirResolution {
+    let private = project.join(".engine/desktop-target");
+    if isolated || sdk.as_os_str().is_empty() {
+        return BuildDirResolution::ProjectPrivate(private);
+    }
+    let Ok(canonical_sdk) = fs::canonicalize(sdk) else {
+        return BuildDirResolution::ProjectPrivate(private);
+    };
+    if let Ok(canonical_project) = fs::canonicalize(project)
+        && canonical_sdk == canonical_project
+    {
+        return BuildDirResolution::ProjectPrivate(private);
+    }
+    if let Some(dir) = ensure_writable_dir(&canonical_sdk.join(".engine-cache/build-mobile")) {
+        return BuildDirResolution::SharedSdk(dir);
+    }
+    if let Some(cache_root) = os_cache_root {
+        let mut os_dir = os_cache_build_dir(&canonical_sdk, cache_root);
+        let name = os_dir
+            .file_name()
+            .map(|n| format!("{}-mobile", n.to_string_lossy()))
+            .unwrap_or_else(|| "mobile".to_owned());
+        os_dir.set_file_name(name);
+        if let Some(dir) = ensure_writable_dir(&os_dir) {
+            return BuildDirResolution::SharedSdk(dir);
+        }
+    }
+    BuildDirResolution::ProjectPrivate(private)
+}
+
+/// Configure `--target-dir` (keeping final mobile libraries/binaries in `target`)
+/// and a shared SDK-scoped `build.build-dir` (`<sdk>/.engine-cache/build-mobile`)
+/// so Android/iOS builds reuse compiled `wgpu`/`engine_render`/engine crates across games.
+pub fn mobile_target_dir(command: &mut Process, project: &Path, sdk: &Path, target: &Path) {
+    target_dir(command, target);
+    let resolution = resolve_mobile_build_dir(project, sdk);
     if let BuildDirResolution::SharedSdk(shared) = &resolution {
         let arg = format!(
             "build.build-dir={}",
@@ -1875,6 +1945,61 @@ mod tests {
         let mut cmd = Process::new("cargo");
         let target = game_a.join(".engine/desktop-target");
         desktop_target_dir(&mut cmd, &game_a, &sdk, &target);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--target-dir" && w[1] == target.to_string_lossy())
+        );
+        assert!(args.iter().any(|a| a.starts_with("build.build-dir=")));
+    }
+
+    #[test]
+    fn mobile_build_dir_shares_sdk_cache_across_projects_and_honors_isolation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sdk = tmp.path().join("sdk");
+        let game_a = tmp.path().join("game_a");
+        let game_b = tmp.path().join("game_b");
+        let os_cache = tmp.path().join("os_cache");
+        fs::create_dir_all(&sdk).unwrap();
+        fs::create_dir_all(&game_a).unwrap();
+        fs::create_dir_all(&game_b).unwrap();
+
+        let res_a = resolve_mobile_build_dir_with(&game_a, &sdk, false, Some(&os_cache));
+        let res_b = resolve_mobile_build_dir_with(&game_b, &sdk, false, Some(&os_cache));
+        assert_eq!(res_a, res_b);
+        assert_eq!(
+            res_a,
+            BuildDirResolution::SharedSdk(
+                fs::canonicalize(sdk.join(".engine-cache/build-mobile")).unwrap()
+            )
+        );
+
+        let isolated = resolve_mobile_build_dir_with(&game_a, &sdk, true, Some(&os_cache));
+        assert_eq!(
+            isolated,
+            BuildDirResolution::ProjectPrivate(game_a.join(".engine/desktop-target"))
+        );
+
+        let ro_sdk = tmp.path().join("ro_sdk");
+        fs::create_dir_all(&ro_sdk).unwrap();
+        fs::write(ro_sdk.join(".engine-cache"), b"file").unwrap();
+        let os_res = resolve_mobile_build_dir_with(&game_a, &ro_sdk, false, Some(&os_cache));
+        assert!(matches!(os_res, BuildDirResolution::SharedSdk(_)));
+        assert!(
+            os_res
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("-mobile")
+        );
+
+        let mut cmd = Process::new("cargo");
+        let target = game_a.join(".engine/desktop-target");
+        mobile_target_dir(&mut cmd, &game_a, &sdk, &target);
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())

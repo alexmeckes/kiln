@@ -30,6 +30,7 @@ mod server;
 pub mod steam_host;
 mod storage;
 
+pub use engine_model::{LimitsPreset, ResourceLimits};
 #[cfg(feature = "player")]
 pub use package::verify_native_package;
 pub use package::{

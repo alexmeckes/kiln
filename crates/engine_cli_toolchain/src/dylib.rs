@@ -523,6 +523,7 @@ mod tests {
                 physics3d: true,
                 dylib: true,
             },
+            limits: Default::default(),
         };
         assert_eq!(
             engine_dylib_features(&manifest).unwrap(),

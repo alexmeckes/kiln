@@ -158,7 +158,11 @@ pub fn build_ios_player(
             selected.as_ref().map_or("", |s| s.authoring.as_str()),
         )
         .env("IPHONEOS_DEPLOYMENT_TARGET", "16.0");
-    super::cargo::target_dir(&mut command, &target);
+    if independent {
+        super::cargo::mobile_target_dir(&mut command, &project, &sdk, &target);
+    } else {
+        super::cargo::target_dir(&mut command, &target);
+    }
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;

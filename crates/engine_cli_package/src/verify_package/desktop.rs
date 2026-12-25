@@ -511,6 +511,7 @@ mod tests {
             height: 720,
             ui_raster: Default::default(),
             restore: Default::default(),
+            limits: None,
             payloads: vec![
                 engine_desktop::DesktopPayload {
                     path: "assets.index.json".into(),
@@ -708,6 +709,7 @@ mod tests {
             height: 720,
             ui_raster: Default::default(),
             restore: Default::default(),
+            limits: None,
             payloads: vec![
                 engine_desktop::DesktopPayload {
                     path: "assets.index.json".into(),

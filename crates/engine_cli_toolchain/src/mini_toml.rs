@@ -2,7 +2,7 @@
 //! (`not(feature = "full")`), removing `toml`, `toml_parser`, `toml_writer`,
 //! `toml_datetime`, and `winnow` from the per-game native worker dependency graph.
 
-use super::{BuildSettings, Manifest, ManifestRuntime};
+use super::{BuildSettings, LimitsPreset, LimitsSettings, Manifest, ManifestRuntime};
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +98,7 @@ pub fn parse_manifest(input: &str) -> Result<Manifest, String> {
     let mut engine_git: Option<String> = None;
     let mut tests: Vec<String> = Vec::new();
     let mut build = BuildSettings::default();
+    let mut limits = LimitsSettings::default();
 
     for (key, value) in table {
         match key.as_str() {
@@ -203,6 +204,74 @@ pub fn parse_manifest(input: &str) -> Result<Manifest, String> {
                     }
                 }
             }
+            "limits" => {
+                let limits_table = value
+                    .as_table()
+                    .ok_or_else(|| "[limits] must be a table".to_owned())?;
+                let parse_u32 = |field: &str, v: &Value| -> Result<u32, String> {
+                    let n = v
+                        .as_integer()
+                        .ok_or_else(|| format!("limits.{field} must be an integer"))?;
+                    u32::try_from(n).map_err(|_| format!("limits.{field} out of u32 range"))
+                };
+                for (lkey, lval) in limits_table {
+                    match lkey.as_str() {
+                        "preset" => {
+                            let s = lval
+                                .as_str()
+                                .ok_or_else(|| "limits.preset must be a string".to_owned())?;
+                            limits.preset = Some(LimitsPreset::parse_name(s)?);
+                        }
+                        "texture_cache_mb" => {
+                            limits.texture_cache_mb = Some(parse_u32("texture_cache_mb", lval)?);
+                        }
+                        "mesh_cache_mb" => {
+                            limits.mesh_cache_mb = Some(parse_u32("mesh_cache_mb", lval)?);
+                        }
+                        "max_texture_dimension" => {
+                            limits.max_texture_dimension =
+                                Some(parse_u32("max_texture_dimension", lval)?);
+                        }
+                        "max_decoded_texture_mb" => {
+                            limits.max_decoded_texture_mb =
+                                Some(parse_u32("max_decoded_texture_mb", lval)?);
+                        }
+                        "max_material_bindings" => {
+                            limits.max_material_bindings =
+                                Some(parse_u32("max_material_bindings", lval)?);
+                        }
+                        "max_mesh_parts" => {
+                            limits.max_mesh_parts = Some(parse_u32("max_mesh_parts", lval)?);
+                        }
+                        "lru_evict_textures" => {
+                            limits.lru_evict_textures = Some(lval.as_bool().ok_or_else(|| {
+                                "limits.lru_evict_textures must be a boolean".to_owned()
+                            })?);
+                        }
+                        "max_rig_clips" => {
+                            limits.max_rig_clips = Some(parse_u32("max_rig_clips", lval)?);
+                        }
+                        "max_rig_joints" => {
+                            limits.max_rig_joints = Some(parse_u32("max_rig_joints", lval)?);
+                        }
+                        "max_rig_keys" => {
+                            limits.max_rig_keys = Some(parse_u32("max_rig_keys", lval)?);
+                        }
+                        "max_entities" => {
+                            limits.max_entities = Some(parse_u32("max_entities", lval)?);
+                        }
+                        "max_glb_mb" => {
+                            limits.max_glb_mb = Some(parse_u32("max_glb_mb", lval)?);
+                        }
+                        "max_export_mb" => {
+                            limits.max_export_mb = Some(parse_u32("max_export_mb", lval)?);
+                        }
+                        unknown => {
+                            return Err(format!("unknown field `{unknown}` in [limits]"));
+                        }
+                    }
+                }
+            }
             unknown => {
                 return Err(format!("unknown field `{unknown}` in engine.toml"));
             }
@@ -221,6 +290,7 @@ pub fn parse_manifest(input: &str) -> Result<Manifest, String> {
         engine_git,
         tests,
         build,
+        limits,
     })
 }
 
@@ -845,6 +915,32 @@ physics3d = true
         assert_eq!(manifest.build.jobs, Some(4));
         assert!(!manifest.build.physics2d);
         assert!(manifest.build.physics3d);
+        assert!(manifest.limits.is_default());
+
+        let with_limits = parse_manifest(
+            r#"
+format_version = 1
+name = "Big World"
+entry_scene = "scenes/main.scene.json"
+game_crate = "game"
+engine_path = "../.."
+
+[limits]
+preset = "high"
+texture_cache_mb = 2048
+mesh_cache_mb = 1024
+max_rig_clips = 256
+lru_evict_textures = false
+"#,
+        )
+        .unwrap();
+        assert!(with_limits.limits.validate().is_ok());
+        let resolved = with_limits.limits.resolve();
+        assert_eq!(resolved.preset, LimitsPreset::High);
+        assert_eq!(resolved.texture_cache_mb, 2048);
+        assert_eq!(resolved.mesh_cache_mb, 1024);
+        assert_eq!(resolved.max_rig_clips, 256);
+        assert!(!resolved.lru_evict_textures);
 
         let scripted = parse_manifest(
             "format_version = 1\nname = 'Ember'\nruntime = 'scripted'\nentry_scene = 'scenes/main.scene.json'\n",

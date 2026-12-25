@@ -1411,3 +1411,48 @@ fn krig2_encoder_rejects_tracks_whose_quantization_error_exceeds_tolerance() {
         Err(RigEncodeError::Invalid(_))
     ));
 }
+
+#[test]
+fn rig_supports_over_32_clips_and_over_128_joints_in_json_and_krig2() {
+    let mut clips = BTreeMap::new();
+    for clip_idx in 0..64usize {
+        let mut tracks = Vec::new();
+        // Clip 0 exercises 160 distinct joints (> old 128 joint cap), matching the 256-joint GPU UBO.
+        let joint_count = if clip_idx == 0 { 160 } else { 2 };
+        for j in 0..joint_count {
+            tracks.push(JointTrack {
+                joint: format!("bone_{j:03}"),
+                property: AnimationProperty::Translation,
+                keys: vec![
+                    Keyframe {
+                        tick: 0,
+                        value: vec![0.0, 0.0, 0.0],
+                    },
+                    Keyframe {
+                        tick: 30,
+                        value: vec![0.1 * (j as f32), 0.25, -0.1],
+                    },
+                ],
+            });
+        }
+        clips.insert(
+            format!("clip_{clip_idx:03}"),
+            RigClip {
+                duration_ticks: 30,
+                looped: true,
+                markers: vec![],
+                tracks,
+            },
+        );
+    }
+    validate_rig_clips(&clips).unwrap();
+    let asset = RigClipsAsset {
+        format: RIG_CLIPS_FORMAT.into(),
+        version: RIG_CLIPS_VERSION,
+        clips,
+    };
+    let v2 = encode_rig_clips_v2(&asset, RigCompressConfig::default()).unwrap();
+    let decoded = parse_rig_clips_asset(&v2).unwrap();
+    assert_eq!(decoded.clips.len(), 64);
+    assert_eq!(decoded.clips["clip_000"].tracks.len(), 160);
+}

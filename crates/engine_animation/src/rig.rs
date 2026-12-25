@@ -28,9 +28,10 @@ pub const JOINT: &str = "engine.joint@1";
 pub const RIG_STATE: &str = "engine.rig_state@1";
 pub const RIG_CLIPS_FORMAT: &str = "engine-rig-clips";
 pub const RIG_CLIPS_VERSION: u32 = 1;
-pub const MAX_RIG_CLIPS_ASSET_BYTES: usize = 16 * 1024 * 1024;
-const MAX_JOINTS: usize = 128;
-pub const MAX_RIG_KEYS: usize = 128 * 1024;
+pub const MAX_RIG_CLIPS_ASSET_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_JOINTS: usize = 256;
+pub const MAX_RIG_CLIPS: usize = 256;
+pub const MAX_RIG_KEYS: usize = 1024 * 1024;
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

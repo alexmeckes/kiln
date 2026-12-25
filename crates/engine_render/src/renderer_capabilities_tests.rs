@@ -7453,3 +7453,108 @@ fn edge_glow_defaults_off_and_scales_grazing_silhouette_when_enabled() {
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn resource_limits_and_lru_texture_eviction_honor_budget_and_active_frame() {
+    use std::io::Cursor;
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    // Configure a tight 16 MiB texture cache budget with LRU eviction enabled.
+    let mut limits = engine_model::ResourceLimits::for_preset(engine_model::LimitsPreset::Web);
+    limits.texture_cache_mb = 16;
+    limits.lru_evict_textures = true;
+    renderer.set_resource_limits(limits).unwrap();
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["textures"]["cache_budget_bytes"], 16 * 1024 * 1024);
+    assert_eq!(caps["limits"]["texture_cache_mb"], 16);
+
+    // Build a 1024x1024 solid PNG (~5.33 MiB GPU mip pyramid, or ~10.67 MiB if view-aliasing unsupported).
+    let make_1k_png = |r: u8, g: u8, b: u8| -> Vec<u8> {
+        let mut rgba = vec![0u8; 1024 * 1024 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[r, g, b, 255]);
+        }
+        let mut buf = Cursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut buf,
+            &rgba,
+            1024,
+            1024,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        buf.into_inner()
+    };
+
+    let png_a = make_1k_png(200, 40, 40);
+    let png_b = make_1k_png(40, 200, 40);
+    let png_c = make_1k_png(40, 40, 200);
+    let png_d = make_1k_png(200, 200, 40);
+
+    let id_a = format!("{:064x}", 0xA001u64);
+    let id_b = format!("{:064x}", 0xA002u64);
+    let id_c = format!("{:064x}", 0xA003u64);
+    let id_d = format!("{:064x}", 0xA004u64);
+
+    // Load A on frame 1, advance frame with a draw referencing B after loading B,
+    // then load C and D across subsequent frames so oldest inactive textures evict automatically.
+    renderer
+        .import_prepared_texture(&id_a, PreparedTexture::decode(&png_a).unwrap())
+        .unwrap();
+    renderer.draw_entities(&[], &[]).unwrap();
+
+    renderer
+        .import_prepared_texture(&id_b, PreparedTexture::decode(&png_b).unwrap())
+        .unwrap();
+    renderer.draw_entities(&[], &[]).unwrap();
+
+    renderer
+        .import_prepared_texture(&id_c, PreparedTexture::decode(&png_c).unwrap())
+        .unwrap();
+    renderer.draw_entities(&[], &[]).unwrap();
+
+    renderer
+        .import_prepared_texture(&id_d, PreparedTexture::decode(&png_d).unwrap())
+        .unwrap();
+
+    let caps_after: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert!(
+        caps_after["textures"]["lru_evictions"].as_u64().unwrap() >= 1,
+        "LRU texture cache must evict inactive textures when exceeding 16 MiB budget: {caps_after}"
+    );
+    assert!(
+        !renderer.has_render_asset("texture", &id_a).unwrap(),
+        "oldest unused texture A should have been evicted first"
+    );
+    assert!(
+        renderer.has_render_asset("texture", &id_d).unwrap(),
+        "most recently imported texture D must remain resident"
+    );
+
+    // Disabling LRU eviction makes exceeding the 16 MiB budget return an actionable engine.toml error.
+    let mut strict = limits;
+    strict.lru_evict_textures = false;
+    renderer.set_resource_limits(strict).unwrap();
+    let mut hit_budget_err = false;
+    for i in 0..6u64 {
+        let id = format!("{:064x}", 0xB000u64 + i);
+        let res = renderer.import_prepared_texture(&id, PreparedTexture::decode(&png_a).unwrap());
+        if let Err(err) = res {
+            let msg = err.to_string();
+            assert!(
+                msg.contains("texture_cache_mb") && msg.contains("engine.toml"),
+                "budget error must explain how to raise limit in engine.toml, got: {msg}"
+            );
+            hit_budget_err = true;
+            break;
+        }
+    }
+    assert!(
+        hit_budget_err,
+        "strict non-LRU 16 MiB cache must eventually reject excess textures"
+    );
+}

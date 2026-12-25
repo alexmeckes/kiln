@@ -602,6 +602,7 @@ pub(super) fn derive_mobile_app_id(
                 height: 720,
                 ui_raster: engine_desktop::UiRaster::default(),
                 restore: engine_desktop::RestorePolicy::Exact,
+                limits: None,
                 payloads: Vec::new(),
             };
             crate::export::validate_metadata(&probe)?;
@@ -636,6 +637,7 @@ pub(super) fn derive_mobile_app_id(
         height: 720,
         ui_raster: engine_desktop::UiRaster::default(),
         restore: engine_desktop::RestorePolicy::Exact,
+        limits: None,
         payloads: Vec::new(),
     };
     crate::export::validate_metadata(&probe)?;

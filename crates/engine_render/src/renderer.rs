@@ -72,9 +72,10 @@ mod material_gpu;
 #[path = "renderer_moldpack/mod.rs"]
 mod moldpack;
 pub use moldpack::{
-    BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose, MoldPackAnimBlender,
-    MoldPackBatchCache, MoldPackBoneSockets, MoldPackImportedLod, MoldPackLodSelector,
-    MoldPackLodSet, MoldPackPoseEvaluator, MoldPackReloadReport, MoldPackWindParams,
+    BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose,
+    MOLD_Z_UP_TO_KILN_Y_UP, MoldPackAnimBlender, MoldPackBatchCache, MoldPackBoneSockets,
+    MoldPackImportedLod, MoldPackLiveActor, MoldPackLiveZone, MoldPackLodSelector, MoldPackLodSet,
+    MoldPackPoseEvaluator, MoldPackReloadReport, MoldPackWindParams, MoldPackZoneInstance,
     ResolvedSocketTransform, build_moldpack_character_entities, moldpack_skinned_render_entity,
     moldpack_socket_render_entities,
 };
@@ -702,6 +703,9 @@ pub struct SceneRenderer {
     moldpack_wind: moldpack::MoldPackWindParams,
     sky_settings: engine_model::SkySettings,
     sky_pass: sky::Sky,
+    resource_limits: engine_model::ResourceLimits,
+    texture_lru_clock: u64,
+    texture_lru_evictions: u64,
 }
 
 pub(super) struct LoadedVatAtlas {

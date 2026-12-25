@@ -90,6 +90,7 @@ mod tests {
             engine_git: None,
             tests: tests.clone(),
             build: Default::default(),
+            limits: Default::default(),
         };
         std::fs::write(
             root.path().join("engine.toml"),
