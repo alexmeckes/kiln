@@ -21,6 +21,8 @@ pub(super) enum ShadowBundleSlot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum BundlePassMode {
     Color(post::Accumulation),
+    ColorDepthEqual(post::Accumulation),
+    DepthPrepass,
     SoftDepth,
     Outline { normals: bool },
     Shadow(ShadowBundleSlot),
@@ -48,12 +50,16 @@ impl BundlePassMode {
             Some(wgpu::TextureFormat::Rgba8Unorm),
         ];
         match self {
-            Self::Color(post::Accumulation::Rgba8Unorm) | Self::SoftDepth => COLOR_LDR,
-            Self::Color(post::Accumulation::Rgba8UnormSrgb) => COLOR_SRGB,
-            Self::Color(post::Accumulation::Rgba16Float) => COLOR_HDR,
+            Self::Color(post::Accumulation::Rgba8Unorm)
+            | Self::ColorDepthEqual(post::Accumulation::Rgba8Unorm)
+            | Self::SoftDepth => COLOR_LDR,
+            Self::Color(post::Accumulation::Rgba8UnormSrgb)
+            | Self::ColorDepthEqual(post::Accumulation::Rgba8UnormSrgb) => COLOR_SRGB,
+            Self::Color(post::Accumulation::Rgba16Float)
+            | Self::ColorDepthEqual(post::Accumulation::Rgba16Float) => COLOR_HDR,
             Self::Outline { normals: false } => OUTLINE_2,
             Self::Outline { normals: true } => OUTLINE_3,
-            Self::Shadow(_) => SHADOW_DEPTH_ONLY,
+            Self::DepthPrepass | Self::Shadow(_) => SHADOW_DEPTH_ONLY,
         }
     }
 

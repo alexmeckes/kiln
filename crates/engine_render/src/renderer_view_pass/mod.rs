@@ -1577,6 +1577,8 @@ impl SceneRenderer {
                 frustum: camera_frustum.as_ref(),
                 camera_eye: view_camera.eye(),
                 has_outline_pass: target.outline.is_some(),
+                target_size: target.size,
+                has_msaa: target.depth_msaa.is_some(),
             },
         );
         if presence.gpu_particles && prior_view_in_encoder {
@@ -1689,6 +1691,22 @@ impl SceneRenderer {
         self.main_culled_draws = main_culled_draws;
         self.main_culled_instances = main_culled_instances;
         self.opaque_front_to_back_draws = opaque_front_to_back_draws;
+        if self.active_camera_slot == 0
+            && self.hi_z.enabled()
+            && self.gpu_cull.as_ref().is_some_and(|c| c.enabled)
+        {
+            if target.depth_msaa.is_none() {
+                self.hi_z.build(
+                    &self.device,
+                    &mut encoder,
+                    &target.depth,
+                    target.size,
+                    self.view_projection,
+                );
+            } else {
+                self.hi_z.invalidate();
+            }
+        }
         self.encode_post_and_overlay_passes(
             &mut encoder,
             target,

@@ -8318,3 +8318,276 @@ fn material_table_interns_dedups_and_skips_unchanged_steady_state_frames() {
     assert_eq!(stats.skipped_unchanged_frames, 3);
     assert_eq!(stats.gpu_bytes, stats.capacity * entry_bytes as usize);
 }
+
+#[test]
+fn z_prepass_matches_standard_opaque_render_bit_for_bit() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.4, 0.0],
+                "yaw": 0.25,
+                "pitch": 0.22,
+                "distance": 6.5,
+                "ortho_height": 6.0,
+                "fov_y": 0.78,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    assert!(
+        !renderer.depth_prepass_enabled(),
+        "depth pre-pass must default to false"
+    );
+    let initial_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(initial_caps["z_prepass"]["enabled"], false);
+    assert_eq!(initial_caps["z_prepass"]["frames"], 0);
+    assert_eq!(initial_caps["z_prepass"]["draws"], 0);
+
+    let make_obj = |id: &str, kind: &str, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| {
+        serde_json::from_value::<RenderEntity>(serde_json::json!({
+            "id": id,
+            "label": kind,
+            "kind": kind,
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": scale,
+            "color": color,
+            "roughness": 0.45,
+            "metallic": 0.15,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+
+    let entities = vec![
+        make_obj(
+            "e8900000-0000-4000-8000-000000000001",
+            "box",
+            [0.0, -0.5, 0.0],
+            [12.0, 1.0, 12.0],
+            [0.55, 0.58, 0.62],
+        ),
+        make_obj(
+            "e8900000-0000-4000-8000-000000000002",
+            "box",
+            [0.0, 1.2, -2.5],
+            [7.0, 4.0, 0.6],
+            [0.2, 0.35, 0.85],
+        ),
+        make_obj(
+            "e8900000-0000-4000-8000-000000000003",
+            "sphere",
+            [-0.4, 0.9, -0.5],
+            [1.6, 1.6, 1.6],
+            [0.2, 0.78, 0.32],
+        ),
+        make_obj(
+            "e8900000-0000-4000-8000-000000000004",
+            "box",
+            [0.35, 0.8, 1.2],
+            [1.5, 1.6, 1.2],
+            [0.88, 0.22, 0.18],
+        ),
+    ];
+
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let baseline = renderer.capture_rgba().unwrap();
+
+    renderer.set_depth_prepass_enabled(true);
+    assert!(renderer.depth_prepass_enabled());
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let with_zprepass_frame1 = renderer.capture_rgba().unwrap();
+    // Second frame exercises cached RenderBundle replay for both DepthPrepass and ColorDepthEqual.
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let with_zprepass_frame2 = renderer.capture_rgba().unwrap();
+
+    assert_eq!(baseline.rgba.len(), with_zprepass_frame1.rgba.len());
+    let max_diff_1 = baseline
+        .rgba
+        .iter()
+        .zip(&with_zprepass_frame1.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    let max_diff_2 = baseline
+        .rgba
+        .iter()
+        .zip(&with_zprepass_frame2.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff_1 <= 1,
+        "z-prepass frame 1 must match standard opaque render within <= 1 LSB (max_diff={max_diff_1})"
+    );
+    assert!(
+        max_diff_2 <= 1,
+        "z-prepass frame 2 must match standard opaque render within <= 1 LSB (max_diff={max_diff_2})"
+    );
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["z_prepass"]["enabled"], true);
+    assert!(
+        caps["z_prepass"]["frames"].as_u64().unwrap() >= 2,
+        "expected z_prepass.frames >= 2, got {}",
+        caps["z_prepass"]
+    );
+    assert!(
+        caps["z_prepass"]["draws"].as_u64().unwrap() >= 2,
+        "expected z_prepass.draws >= 2, got {}",
+        caps["z_prepass"]
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[test]
+fn hi_z_pyramid_and_gpu_occlusion_culling_builds_and_renders_cleanly() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 5.5,
+                "ortho_height": 6.0,
+                "fov_y": 0.78,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    assert!(
+        !renderer.hi_z_occlusion_enabled(),
+        "Hi-Z occlusion culling must default to false"
+    );
+    let initial_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(initial_caps["hi_z_occlusion"]["enabled"], false);
+    assert_eq!(initial_caps["hi_z_occlusion"]["pyramid_ready"], false);
+    assert_eq!(initial_caps["hi_z_occlusion"]["frames_built"], 0);
+
+    let make_box = |id: &str, label: &str, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| {
+        serde_json::from_value::<RenderEntity>(serde_json::json!({
+            "id": id,
+            "label": label,
+            "kind": "box",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": scale,
+            "color": color,
+            "roughness": 0.5,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+
+    // Large wall occluder at z=0, hidden box strictly behind it at z=-3, visible box in front at z=+1.8.
+    let entities = vec![
+        make_box(
+            "e8910000-0000-4000-8000-000000000001",
+            "OccluderWall",
+            [0.0, 0.0, 0.0],
+            [8.0, 8.0, 0.4],
+            [0.45, 0.48, 0.52],
+        ),
+        make_box(
+            "e8910000-0000-4000-8000-000000000002",
+            "HiddenBoxBehindWall",
+            [0.0, 0.0, -3.0],
+            [1.6, 1.6, 1.6],
+            [0.95, 0.1, 0.95],
+        ),
+        make_box(
+            "e8910000-0000-4000-8000-000000000003",
+            "VisibleFrontBox",
+            [0.0, 0.0, 1.8],
+            [1.2, 1.2, 1.2],
+            [0.15, 0.85, 0.25],
+        ),
+    ];
+
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let baseline = renderer.capture_rgba().unwrap();
+
+    // Verify visible green box is clearly rendered at the center pixel of baseline.
+    let center_idx = (64 * 128 + 64) * 4;
+    assert!(
+        baseline.rgba[center_idx + 1] > baseline.rgba[center_idx] + 40
+            && baseline.rgba[center_idx + 1] > baseline.rgba[center_idx + 2] + 40,
+        "center pixel must show the visible front green box: {:?}",
+        &baseline.rgba[center_idx..center_idx + 4]
+    );
+
+    renderer.set_gpu_culling_enabled(true);
+    renderer.set_hi_z_occlusion_enabled(true);
+
+    // Render 3 frames: frame 0 builds pyramid, frames 1..2 execute GPU Hi-Z occlusion culling.
+    renderer.draw_entities(&entities, &[]).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let with_hiz = renderer.capture_rgba().unwrap();
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    if renderer.gpu_culling_supported() {
+        assert!(renderer.hi_z_occlusion_enabled());
+        assert_eq!(caps["hi_z_occlusion"]["supported"], true);
+        assert_eq!(caps["hi_z_occlusion"]["enabled"], true);
+        assert_eq!(caps["hi_z_occlusion"]["pyramid_ready"], true);
+        assert_eq!(caps["hi_z_occlusion"]["pyramid_mips"], 8);
+        assert!(
+            caps["hi_z_occlusion"]["frames_built"].as_u64().unwrap() >= 3,
+            "expected hi_z_occlusion.frames_built >= 3, got {}",
+            caps["hi_z_occlusion"]
+        );
+        assert!(
+            renderer.gpu_cull_dispatches() >= 1,
+            "GPU occlusion cull compute pass must have dispatched after Hi-Z pyramid became ready"
+        );
+    }
+
+    let max_diff = baseline
+        .rgba
+        .iter()
+        .zip(&with_hiz.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff <= 1,
+        "Hi-Z occlusion culling must render visible front box and wall identically (max_diff={max_diff})"
+    );
+
+    // Also exercise odd-dimension depth pyramid generation (127x95 -> 7 mips) cleanly,
+    // and verify Z-prepass + Hi-Z occlusion culling compose cleanly together.
+    renderer.resize(127, 95).unwrap();
+    renderer.set_depth_prepass_enabled(true);
+    renderer.draw_entities(&entities, &[]).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let odd_caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    if renderer.gpu_culling_supported() {
+        assert_eq!(odd_caps["hi_z_occlusion"]["pyramid_ready"], true);
+        assert_eq!(odd_caps["hi_z_occlusion"]["pyramid_mips"], 7);
+    }
+    assert!(odd_caps["z_prepass"]["frames"].as_u64().unwrap() >= 2);
+
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
