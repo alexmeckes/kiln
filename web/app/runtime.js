@@ -359,10 +359,11 @@ export function createRuntime(deps) {
       }
       if (state.game !== owner) throw new Error('World step was superseded by another runtime');
       syncState();
-      updateTransport();
       return JSON.parse(owner.state_json());
     } finally {
       if (state.runtimeStepping === owner) state.runtimeStepping = null;
+      // Pause and Step stay disabled while stepping, so refresh them only once it has ended.
+      updateTransport();
     }
   }
   function prepareStudioTransition() {
