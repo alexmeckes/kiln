@@ -73,6 +73,9 @@ impl SceneRenderer {
         bundle_op_batches: &mut Vec<usize>,
     ) {
         if let Some(outlines) = &ctx.target.outline {
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Opaque);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Opaque outline packed-depth and identity prepass"),
                 color_attachments: &[
@@ -116,6 +119,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
@@ -161,6 +165,9 @@ impl SceneRenderer {
         {
             // Reuse opaque geometry, mask/program discard, skin and LOD with packed depth output.
             // A color texture avoids unsupported noncomparison depth sampling on WebGL.
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Opaque);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Opaque particle intersection depth"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -180,6 +187,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
@@ -277,6 +285,18 @@ impl SceneRenderer {
                 _ => (&ctx.target.scene, None, &ctx.target.depth),
             };
         {
+            let sky_only = self.sky_settings.enabled
+                && ctx.grid_count == 0
+                && ctx.visible_opaque.is_empty()
+                && self.vat_prepared_draws.is_empty()
+                && ctx.cutout_batches.is_empty()
+                && merged_transparent.is_none();
+            let pass_category = if sky_only {
+                crate::gpu_profiler::PassCategory::Sky
+            } else {
+                crate::gpu_profiler::PassCategory::Opaque
+            };
+            let timestamp_writes = self.gpu_profiler.begin_pass(pass_category);
             // The scene target decodes/encodes sRGB around blending on both browser backends.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lit scene and editor overlays"),
@@ -302,6 +322,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
@@ -398,6 +419,9 @@ impl SceneRenderer {
                 self.world_viewport(ctx.target.size),
                 &self.render_camera,
             );
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Opaque);
             self.post_passes.outline.draw(
                 &self.queue,
                 encoder,
@@ -408,6 +432,7 @@ impl SceneRenderer {
                     params: &params,
                     accumulation: self.active_accumulation,
                 },
+                timestamp_writes,
             );
             self.outline_params = Some(params);
             self.outline_pass_count += 1;
@@ -420,7 +445,7 @@ impl SceneRenderer {
     }
 
     pub(super) fn encode_oit_passes(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         ctx: &TransparentPassContext<'_>,
     ) -> (u32, u32) {
@@ -444,6 +469,9 @@ impl SceneRenderer {
                 wgpu::Color::WHITE,
             ),
         ] {
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Transparent);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Weighted transparent accumulation/revealage"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -463,6 +491,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
@@ -575,15 +604,18 @@ impl SceneRenderer {
                 },
             );
         }
+        let timestamp_writes = self
+            .gpu_profiler
+            .begin_pass(crate::gpu_profiler::PassCategory::Transparent);
         self.oit
             .as_ref()
             .unwrap()
-            .resolve(encoder, ctx.target, self.active_hdr);
+            .resolve(encoder, ctx.target, self.active_hdr, timestamp_writes);
         (culled_draws, culled_instances)
     }
 
     pub(super) fn encode_sorted_transparent_and_xy_pass<'t, 'xy>(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         ctx: &TransparentPassContext<'t>,
         xy_draws: &mut Vec<trails::XyDraw<'xy>>,
@@ -598,6 +630,9 @@ impl SceneRenderer {
         if !has_sorted_pass_draws {
             return (0, 0);
         }
+        let timestamp_writes = self
+            .gpu_profiler
+            .begin_pass(crate::gpu_profiler::PassCategory::Transparent);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Sorted or additive transparency and XY overlays"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -617,6 +652,7 @@ impl SceneRenderer {
                 }),
                 stencil_ops: None,
             }),
+            timestamp_writes,
             ..Default::default()
         });
         self.set_world_viewport(&mut pass, ctx.target.size);
@@ -837,12 +873,16 @@ impl SceneRenderer {
                 } else {
                     &program.ldr
                 };
+                let timestamp_writes = self
+                    .gpu_profiler
+                    .begin_pass(crate::gpu_profiler::PassCategory::Post);
                 effects.encode(
                     encoder,
                     pipeline,
                     &self.materials.binding(material_slot).group,
                     index,
                     post_materials.len(),
+                    timestamp_writes,
                 );
             }
             self.post_pass_count += post_materials.len();
@@ -864,7 +904,7 @@ impl SceneRenderer {
             (None, None)
         };
         let sun_dir = (-self.light_direction).normalize_or_zero().to_array();
-        self.post_pass_count += self.post_passes.tone.process_with_lighting(
+        self.post_pass_count += self.post_passes.tone.process_with_lighting_profiled(
             &self.queue,
             encoder,
             &target.post,
@@ -878,11 +918,15 @@ impl SceneRenderer {
             },
             sun_dir,
             post_vp,
+            Some(&mut self.gpu_profiler),
         );
         let has_overlay_lines = line_counts.debug_depth_end > line_counts.editor_count
             || line_counts.editor_count > line_counts.grid_count
             || line_counts.total_lines > line_counts.debug_depth_end;
         if has_overlay_lines {
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Post);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Editor overlays after tone mapping"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -902,6 +946,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, target.size);

@@ -7473,7 +7473,7 @@ fn resource_limits_and_lru_texture_eviction_honor_budget_and_active_frame() {
     // Build a 1024x1024 solid PNG (~5.33 MiB GPU mip pyramid, or ~10.67 MiB if view-aliasing unsupported).
     let make_1k_png = |r: u8, g: u8, b: u8| -> Vec<u8> {
         let mut rgba = vec![0u8; 1024 * 1024 * 4];
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[r, g, b, 255]);
         }
         let mut buf = Cursor::new(Vec::new());
@@ -7556,5 +7556,159 @@ fn resource_limits_and_lru_texture_eviction_honor_budget_and_active_frame() {
     assert!(
         hit_budget_err,
         "strict non-LRU 16 MiB cache must eventually reject excess textures"
+    );
+}
+
+#[test]
+fn gpu_profiler_and_dynamic_resolution_headless_lifecycle_and_bit_exactness() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([160, 120]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    let box_entity: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e7990000-0000-4000-8000-000000000001",
+        "label": "ProfilerDrsBox",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.5, 1.5, 1.5],
+        "color": [0.8, 0.35, 0.2],
+        "role": "prop",
+        "active": true
+    }))
+    .expect("box entity");
+    let entities = [box_entity];
+
+    // Baseline frame with DRS disabled: capture hash for bit-exactness check.
+    assert_eq!(renderer.dynamic_resolution_scale(), 1.0);
+    assert_eq!(renderer.primary_resolution().internal, [160, 120]);
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("draw baseline #1");
+    let baseline_a = renderer.capture_rgba().expect("capture baseline #1");
+
+    // Feeding heavy frame times while DRS is disabled must keep scale at 1.0 and output bit-exact.
+    for _ in 0..20 {
+        assert_eq!(renderer.record_frame_time_ms(33.0), 1.0);
+    }
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("draw baseline #2");
+    let baseline_b = renderer.capture_rgba().expect("capture baseline #2");
+    assert_eq!(
+        baseline_a.pixel_sha256(),
+        baseline_b.pixel_sha256(),
+        "disabled DRS must remain 100% bit-exact"
+    );
+
+    // Draw a third frame to ensure double-buffered non-blocking timestamp readback harvests cleanly
+    // on adapters that support TIMESTAMP_QUERY, without ever stalling or faulting.
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("draw baseline #3");
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "GpuProfiler must never trigger GPU validation faults: {:?}",
+        renderer.gpu_failure()
+    );
+
+    let timings = renderer.gpu_pass_timings();
+    let caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("capabilities JSON");
+    assert!(
+        caps["gpu_timings_ms"].is_object(),
+        "capabilities_json must report gpu_timings_ms"
+    );
+    assert!(
+        caps["dynamic_resolution"].is_object(),
+        "capabilities_json must report dynamic_resolution"
+    );
+    let parsed_timings: crate::GpuPassTimings =
+        serde_json::from_value(caps["gpu_timings_ms"].clone()).expect("deserialize gpu_timings_ms");
+    assert_eq!(parsed_timings, timings);
+    assert!(timings.total_ms.is_finite() && timings.total_ms >= 0.0);
+    if timings.supported {
+        assert!(
+            timings.samples >= 1,
+            "supported TIMESTAMP_QUERY adapter should harvest at least one sample after 3 frames: {timings:?}"
+        );
+    }
+
+    // Opt in to DRS, drive scale down under sustained heavy load, and verify internal resolution shrinks cleanly.
+    renderer.set_dynamic_resolution(crate::DynamicResolutionConfig {
+        enabled: true,
+        min_scale: 0.70,
+        max_scale: 1.0,
+        target_frame_ms: 14.5,
+        step_down: 0.10,
+        step_up: 0.05,
+        cooldown_frames: 2,
+    });
+    for _ in 0..10 {
+        renderer.record_frame_time_ms(28.0);
+    }
+    let scaled = renderer.dynamic_resolution_scale();
+    assert!(
+        (0.70..1.0).contains(&scaled),
+        "expected DRS to scale down into [0.70, 1.0), got {scaled}"
+    );
+    let resolved = renderer.primary_resolution();
+    assert!(
+        resolved.internal[0] < 160 && resolved.internal[1] < 120,
+        "expected scaled internal resolution < [160, 120], got {:?}",
+        resolved.internal
+    );
+    assert_eq!(resolved.viewport, [0, 0, 160, 120]);
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("draw DRS scaled");
+    let scaled_capture = renderer.capture_rgba().expect("capture DRS scaled");
+    assert_eq!([scaled_capture.width, scaled_capture.height], [160, 120]);
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "DRS draw must produce zero GPU validation faults: {:?}",
+        renderer.gpu_failure()
+    );
+
+    let caps_drs: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("capabilities JSON with DRS");
+    let drs_stats: crate::DynamicResolutionStats =
+        serde_json::from_value(caps_drs["dynamic_resolution"].clone())
+            .expect("deserialize dynamic_resolution");
+    assert!(drs_stats.enabled);
+    assert!((drs_stats.current_scale - scaled).abs() < 1e-5);
+    assert!(drs_stats.adjustments_down >= 1);
+
+    // Fixed explicit resolution with integer fit must NOT be overridden by DRS.
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline(r#"{"resolution":{"size":[80,60],"fit":"integer"}}"#)
+            .expect("stage integer fit"),
+    )
+    .expect("admit integer fit");
+    assert_eq!(renderer.primary_resolution().internal, [80, 60]);
+
+    // Returning to default pipeline and disabling DRS restores exact 1.0x output bit-for-bit.
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline("{}")
+            .expect("stage default pipeline"),
+    )
+    .expect("admit default pipeline");
+    renderer.set_dynamic_resolution(crate::DynamicResolutionConfig {
+        enabled: false,
+        ..Default::default()
+    });
+    assert_eq!(renderer.dynamic_resolution_scale(), 1.0);
+    assert_eq!(renderer.primary_resolution().internal, [160, 120]);
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("draw restored baseline");
+    let restored = renderer.capture_rgba().expect("capture restored baseline");
+    assert_eq!(
+        baseline_a.pixel_sha256(),
+        restored.pixel_sha256(),
+        "disabling DRS must restore bit-exact baseline output"
     );
 }

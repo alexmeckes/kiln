@@ -1703,3 +1703,50 @@ fn tick_timing_hud_line_formats_compact_summary_omits_empty_and_wires_player_run
     assert_eq!(live_summary.sample_count, 5);
     assert!(live_summary.p50_total_us > 0);
 }
+
+#[test]
+fn gpu_timing_hud_line_formats_pass_breakdown_and_drs_scale() {
+    let unsupported = engine_render::GpuPassTimings::default();
+    assert_eq!(format_gpu_timing_hud_line(&unsupported, None), None);
+    assert_eq!(
+        format_gpu_timing_hud_line(&unsupported, Some(f32::NAN)),
+        None
+    );
+    assert_eq!(
+        format_gpu_timing_hud_line(&unsupported, Some(0.85)).as_deref(),
+        Some("DRS 0.85x")
+    );
+
+    let timings = engine_render::GpuPassTimings {
+        supported: true,
+        total_ms: 4.2,
+        shadows_ms: 1.1,
+        opaque_ms: 2.0,
+        sky_ms: 0.1,
+        transparent_ms: 0.1,
+        post_ms: 0.9,
+        samples: 12,
+    };
+    assert_eq!(
+        format_gpu_timing_hud_line(&timings, None).as_deref(),
+        Some("GPU 4.2ms (shd 1.1 · opq 2.0 · post 0.9)")
+    );
+    assert_eq!(
+        format_gpu_timing_hud_line(&timings, Some(0.90)).as_deref(),
+        Some("GPU 4.2ms (shd 1.1 · opq 2.0 · post 0.9) · DRS 0.90x")
+    );
+
+    // Non-finite/negative timing fields sanitize cleanly to 0.0 without NaN text.
+    let bad = engine_render::GpuPassTimings {
+        supported: true,
+        total_ms: f32::NAN,
+        shadows_ms: -2.0,
+        opaque_ms: f32::INFINITY,
+        post_ms: 0.5,
+        ..Default::default()
+    };
+    assert_eq!(
+        format_gpu_timing_hud_line(&bad, Some(1.0)).as_deref(),
+        Some("GPU 0.0ms (shd 0.0 · opq 0.0 · post 0.5) · DRS 1.00x")
+    );
+}

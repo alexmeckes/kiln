@@ -706,6 +706,8 @@ pub struct SceneRenderer {
     resource_limits: engine_model::ResourceLimits,
     texture_lru_clock: u64,
     texture_lru_evictions: u64,
+    gpu_profiler: crate::gpu_profiler::GpuProfiler,
+    dynamic_resolution: crate::dynamic_resolution::DynamicResolutionController,
 }
 
 pub(super) struct LoadedVatAtlas {
@@ -1207,6 +1209,38 @@ impl SceneRenderer {
     /// Whether this renderer initialized on a `"hardware"` or `"software"` wgpu adapter.
     pub fn adapter_kind(&self) -> &'static str {
         self.adapter_kind
+    }
+
+    /// Latest non-blocking GPU timestamp pass timings (zero-overhead default when unsupported).
+    pub fn gpu_pass_timings(&self) -> crate::GpuPassTimings {
+        self.gpu_profiler.timings()
+    }
+
+    /// Configure opt-in dynamic resolution scaling (`enabled: false` by default).
+    pub fn set_dynamic_resolution(&mut self, config: crate::DynamicResolutionConfig) {
+        self.dynamic_resolution.set_config(config);
+        self.update_camera();
+    }
+
+    /// Current effective dynamic resolution scale (`1.0` when disabled).
+    pub fn dynamic_resolution_scale(&self) -> f32 {
+        self.dynamic_resolution.scale()
+    }
+
+    /// Snapshot of dynamic resolution controller state and adjustment counters.
+    pub fn dynamic_resolution_stats(&self) -> crate::DynamicResolutionStats {
+        self.dynamic_resolution.stats()
+    }
+
+    /// Feed a measured frame time in milliseconds to the dynamic resolution controller
+    /// and return the updated active render scale factor.
+    pub fn record_frame_time_ms(&mut self, ms: f32) -> f32 {
+        let prev = self.dynamic_resolution.scale();
+        let next = self.dynamic_resolution.record_frame_time_ms(ms);
+        if (next - prev).abs() > f32::EPSILON {
+            self.update_camera();
+        }
+        next
     }
 }
 

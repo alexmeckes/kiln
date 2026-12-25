@@ -5,6 +5,8 @@
 //! Its source can therefore change independently of simulation compatibility.
 #![forbid(unsafe_code)]
 
+pub mod dynamic_resolution;
+pub mod gpu_profiler;
 #[path = "renderer_ibl.rs"]
 pub mod ibl;
 #[path = "renderer_morph_gpu.rs"]
@@ -16,6 +18,8 @@ pub(crate) mod sprite_programs;
 #[path = "renderer_vat.rs"]
 pub mod vat;
 
+pub use dynamic_resolution::{DynamicResolutionConfig, DynamicResolutionStats};
+pub use gpu_profiler::GpuPassTimings;
 pub use morph_gpu::{
     GpuMorphBinding, GpuMorphTable, GpuMorphUniforms, MAX_MORPH_TARGETS, PackedMorphAtlas,
 };

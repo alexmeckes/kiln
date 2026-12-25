@@ -457,6 +457,11 @@ impl SceneRenderer {
         if etc2_textures_supported {
             required_features |= wgpu::Features::TEXTURE_COMPRESSION_ETC2;
         }
+        let timestamp_queries_supported = info.backend != wgpu::Backend::Gl
+            && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        if timestamp_queries_supported {
+            required_features |= wgpu::Features::TIMESTAMP_QUERY;
+        }
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Scene renderer"),
@@ -927,6 +932,9 @@ impl SceneRenderer {
             1,
         );
         let sky_pass = sky::Sky::new(&device, hdr_supported);
+        let gpu_profiler =
+            crate::gpu_profiler::GpuProfiler::new(&device, timestamp_queries_supported);
+        let dynamic_resolution = crate::dynamic_resolution::DynamicResolutionController::default();
         let pipeline_failure = pipeline_validation.pop().await;
         let allocation_failure = pipeline_oom.pop().await;
         if let Some(failure) = pipeline_failure.or(allocation_failure) {
@@ -1224,6 +1232,8 @@ impl SceneRenderer {
             resource_limits: engine_model::ResourceLimits::default(),
             texture_lru_clock: 1,
             texture_lru_evictions: 0,
+            gpu_profiler,
+            dynamic_resolution,
         };
         result.update_camera();
         Ok(result)

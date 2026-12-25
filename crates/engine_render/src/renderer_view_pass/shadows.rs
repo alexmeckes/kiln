@@ -910,6 +910,9 @@ impl SceneRenderer {
                             label: Some("Scene frame"),
                         })
                 });
+                let timestamp_writes = self
+                    .gpu_profiler
+                    .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Directional shadow depth"),
                     color_attachments: &[],
@@ -925,6 +928,7 @@ impl SceneRenderer {
                         }),
                         stencil_ops: None,
                     }),
+                    timestamp_writes,
                     ..Default::default()
                 });
                 let mut culled_draws = 0u32;
@@ -1024,6 +1028,9 @@ impl SceneRenderer {
                         label: Some("Scene frame"),
                     })
             });
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Directional shadow depth"),
                 color_attachments: &[],
@@ -1035,6 +1042,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.shadow_depth_dirty = false;
@@ -1074,6 +1082,9 @@ impl SceneRenderer {
                                 label: Some("Scene frame"),
                             })
                     });
+                    let timestamp_writes = self
+                        .gpu_profiler
+                        .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("Point, spot and rectangular shadow atlas"),
                         color_attachments: &[],
@@ -1089,6 +1100,7 @@ impl SceneRenderer {
                             }),
                             stencil_ops: None,
                         }),
+                        timestamp_writes,
                         ..Default::default()
                     });
                     let mut local_culled_draws = 0u32;
@@ -1160,6 +1172,9 @@ impl SceneRenderer {
                             label: Some("Scene frame"),
                         })
                 });
+                let timestamp_writes = self
+                    .gpu_profiler
+                    .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
                 let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Point, spot and rectangular shadow atlas"),
                     color_attachments: &[],
@@ -1171,6 +1186,7 @@ impl SceneRenderer {
                         }),
                         stencil_ops: None,
                     }),
+                    timestamp_writes,
                     ..Default::default()
                 });
                 self.local_shadow_depth_dirty = false;

@@ -153,6 +153,10 @@ impl SceneRenderer {
             .into();
         value["desired_maximum_frame_latency"] = self.config.desired_maximum_frame_latency.into();
         value["anisotropy_clamp"] = self.anisotropy_clamp.into();
+        value["gpu_timings_ms"] =
+            serde_json::to_value(self.gpu_profiler.timings()).expect("gpu timings");
+        value["dynamic_resolution"] = serde_json::to_value(self.dynamic_resolution.stats())
+            .expect("dynamic resolution stats");
         value["culling"] = serde_json::json!({
             "main_culled_draws": self.main_culled_draws,
             "main_culled_instances": self.main_culled_instances,
@@ -385,7 +389,8 @@ impl SceneRenderer {
         {
             let live = &cache.active_config;
             let hdr_fallback = matches!(live.hdr, engine_model::HdrMode::Auto) && !active.key.hdr;
-            let resolved = post::resolved(live, active.key.surface);
+            let resolved =
+                self.apply_dynamic_resolution(live, post::resolved(live, active.key.surface));
             // Without pixel mode: direct single-pass encode when the primary view fills the
             // surface with no secondary views; otherwise blend into the composition target
             // and encode it. Pixel mode: pixel views, compose pass, then `rect` views.
