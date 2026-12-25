@@ -194,7 +194,7 @@ try {
     await page.goto(`${base}/?scene=scenes%2Fmain.scene.json&backend=${backend}`, {
       waitUntil: 'networkidle',
     });
-    await page.waitForFunction(() => Boolean(window.engineStudio), { timeout: 60000 });
+    await page.waitForFunction(() => Boolean(window.engineStudio), null, { timeout: 120000 });
     await withTimeout(
       page.evaluate(() => window.engineStudio.ready),
       120000,

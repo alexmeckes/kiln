@@ -227,7 +227,11 @@ async function capture(page, run, label, observation) {
   const stem = `${run.backend}-${label}`;
   const state = snapshots.write(resolve(output, `${stem}.json`), observation);
   const screenshot = resolve(output, `${stem}.png`);
-  await page.screenshot({ path: screenshot, timeout: 30000 });
+  await page.screenshot({
+    path: screenshot,
+    animations: 'disabled',
+    timeout: options.has('software') ? 120000 : 30000,
+  });
   run.captures.push({
     label,
     state,
