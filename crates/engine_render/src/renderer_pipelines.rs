@@ -109,16 +109,21 @@ pub(super) fn mesh(
     metallic: f32,
 ) -> Mesh {
     Mesh {
-        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Mesh vertices"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        }),
-        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Mesh indices"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
-        }),
+        vertices: Some(
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Mesh vertices"),
+                contents: bytemuck::cast_slice(&vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+        ),
+        indices: Some(
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Mesh indices"),
+                contents: bytemuck::cast_slice(&indices),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+        ),
+        mega_alloc: None,
         count: indices.len() as u32,
         local_bounds: skin::bounds(vertices.iter().map(|v| Vec3::from_array(v.position))).unwrap(),
         cpu_vertices: vertices,

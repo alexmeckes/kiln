@@ -32,6 +32,7 @@ pub(crate) struct Vertex {
 const _: () = assert!(
     cfg!(target_endian = "little")
         && std::mem::size_of::<Vertex>() == 88
+        && std::mem::size_of::<Vertex>() == crate::mega_buffer::DEFAULT_VERTEX_STRIDE
         && std::mem::size_of::<Vertex>() == crate::gpu_skinning::SKIN_VERTEX_STRIDE
         && std::mem::size_of::<Vertex>()
             == std::mem::size_of::<crate::gpu_skinning::GpuSkinVertex>()
@@ -135,8 +136,9 @@ pub(super) struct LineVertex {
     pub(super) color: [f32; 3],
 }
 pub(super) struct Mesh {
-    pub(super) vertices: wgpu::Buffer,
-    pub(super) indices: wgpu::Buffer,
+    pub(super) vertices: Option<wgpu::Buffer>,
+    pub(super) indices: Option<wgpu::Buffer>,
+    pub(super) mega_alloc: Option<crate::mega_buffer::MegaMeshAllocation>,
     pub(super) count: u32,
     pub(super) cpu_vertices: Vec<Vertex>,
     pub(super) morph_targets: Vec<engine_assets::MorphTarget>,
@@ -808,6 +810,13 @@ pub(super) enum InstanceBufferSource {
     GpuCulled,
 }
 
+/// Which vertex/index buffer pair is currently bound to slot 0 and the index slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GeometryBufferSource {
+    MegaBuffer,
+    PerMesh(Geometry),
+}
+
 /// Deduplicates redundant pipeline, bind-group, and buffer binds within one render pass.
 #[derive(Default)]
 pub(super) struct BatchPassState {
@@ -817,7 +826,7 @@ pub(super) struct BatchPassState {
     pub(super) skin: Option<Option<usize>>,
     pub(super) morph: Option<Option<crate::morph_gpu::GpuMorphBinding>>,
     pub(super) instance_source: Option<InstanceBufferSource>,
-    pub(super) geometry: Option<Geometry>,
+    pub(super) geometry_source: Option<GeometryBufferSource>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

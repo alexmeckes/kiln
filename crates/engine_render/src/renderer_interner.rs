@@ -149,9 +149,12 @@ impl<K, V> AssetMap<K, V> {
 
 impl<K: Handle, V> AssetMap<K, V> {
     pub fn insert(&mut self, key: String, value: V) -> K {
+        self.insert_replace(key, value).0
+    }
+    pub fn insert_replace(&mut self, key: String, value: V) -> (K, Option<V>) {
         if let Some(&id) = self.index.get(&key) {
-            self.slots[id.index()] = Some((key, value));
-            return id;
+            let prev = self.slots[id.index()].replace((key, value)).map(|(_, v)| v);
+            return (id, prev);
         }
         let id = if let Some(slot) = self.free.pop() {
             let id = K::from_index(slot as usize);
@@ -164,7 +167,7 @@ impl<K: Handle, V> AssetMap<K, V> {
         };
         self.index.insert(key, id);
         self.len += 1;
-        id
+        (id, None)
     }
     pub fn remove(&mut self, key: &str) -> Option<V> {
         let id = self.index.remove(key)?;

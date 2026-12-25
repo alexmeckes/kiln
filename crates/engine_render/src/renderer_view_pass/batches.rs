@@ -370,11 +370,37 @@ macro_rules! record_opaque_ops_impl {
                 }
                 state.instance_source = Some(source);
             }
-            if state.geometry != Some(geometry) {
-                let mesh = $renderer.geometry(&geometry);
-                $enc.set_vertex_buffer(0, $renderer.vertex_buffer(&geometry).slice(..));
-                $enc.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                state.geometry = Some(geometry);
+            let mesh = $renderer.geometry(&geometry);
+            let mega_alloc = (!matches!(geometry, Geometry::Morphed(..)))
+                .then_some(mesh.mega_alloc)
+                .flatten();
+            let geom_source = if mega_alloc.is_some() {
+                GeometryBufferSource::MegaBuffer
+            } else {
+                GeometryBufferSource::PerMesh(geometry)
+            };
+            if state.geometry_source != Some(geom_source) {
+                match geom_source {
+                    GeometryBufferSource::MegaBuffer => {
+                        let (vb, ib) = $renderer
+                            .mega_buffer
+                            .buffers()
+                            .expect("mega-buffer allocation requires initialized GPU buffers");
+                        $enc.set_vertex_buffer(0, vb.slice(..));
+                        $enc.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    GeometryBufferSource::PerMesh(_) => {
+                        $enc.set_vertex_buffer(0, $renderer.vertex_buffer(&geometry).slice(..));
+                        $enc.set_index_buffer(
+                            mesh.indices
+                                .as_ref()
+                                .expect("per-mesh fallback has index buffer")
+                                .slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                    }
+                }
+                state.geometry_source = Some(geom_source);
             }
             match op {
                 render_bundle::BundleDrawOp::Direct {
@@ -383,9 +409,13 @@ macro_rules! record_opaque_ops_impl {
                     instance_count,
                     ..
                 } => {
+                    let (index_start, base_vertex) = match mega_alloc {
+                        Some(alloc) => (alloc.index_offset, alloc.vertex_offset),
+                        None => (0u32, 0i32),
+                    };
                     $enc.draw_indexed(
-                        0..index_count,
-                        0,
+                        index_start..index_start + index_count,
+                        base_vertex,
                         first_instance..first_instance + instance_count,
                     );
                 }
@@ -500,11 +530,37 @@ macro_rules! record_shadow_ops_impl {
                 }
                 state.instance_source = Some(source);
             }
-            if state.geometry != Some(geometry) {
-                let mesh = $renderer.geometry(&geometry);
-                $enc.set_vertex_buffer(0, $renderer.vertex_buffer(&geometry).slice(..));
-                $enc.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                state.geometry = Some(geometry);
+            let mesh = $renderer.geometry(&geometry);
+            let mega_alloc = (!matches!(geometry, Geometry::Morphed(..)))
+                .then_some(mesh.mega_alloc)
+                .flatten();
+            let geom_source = if mega_alloc.is_some() {
+                GeometryBufferSource::MegaBuffer
+            } else {
+                GeometryBufferSource::PerMesh(geometry)
+            };
+            if state.geometry_source != Some(geom_source) {
+                match geom_source {
+                    GeometryBufferSource::MegaBuffer => {
+                        let (vb, ib) = $renderer
+                            .mega_buffer
+                            .buffers()
+                            .expect("mega-buffer allocation requires initialized GPU buffers");
+                        $enc.set_vertex_buffer(0, vb.slice(..));
+                        $enc.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    GeometryBufferSource::PerMesh(_) => {
+                        $enc.set_vertex_buffer(0, $renderer.vertex_buffer(&geometry).slice(..));
+                        $enc.set_index_buffer(
+                            mesh.indices
+                                .as_ref()
+                                .expect("per-mesh fallback has index buffer")
+                                .slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                    }
+                }
+                state.geometry_source = Some(geom_source);
             }
             match op {
                 render_bundle::BundleDrawOp::Direct {
@@ -513,9 +569,13 @@ macro_rules! record_shadow_ops_impl {
                     instance_count,
                     ..
                 } => {
+                    let (index_start, base_vertex) = match mega_alloc {
+                        Some(alloc) => (alloc.index_offset, alloc.vertex_offset),
+                        None => (0u32, 0i32),
+                    };
                     $enc.draw_indexed(
-                        0..index_count,
-                        0,
+                        index_start..index_start + index_count,
+                        base_vertex,
                         first_instance..first_instance + instance_count,
                     );
                 }
@@ -862,7 +922,7 @@ impl SceneRenderer {
                 has_outline_pass: request.has_outline_pass,
                 hiz: hiz_binding,
             },
-            |geometry| self.geometry(&geometry).count,
+            |geometry| self.geometry_draw_range(&geometry),
         );
         self.gpu_cull = Some(culler);
     }
@@ -1105,6 +1165,8 @@ impl SceneRenderer {
         if bundle_ops.is_empty() {
             return (drawn_batches, culled_draws, culled_instances);
         }
+        let shared_draws = self.count_mega_buffer_draws(bundle_ops);
+        self.mega_buffer.record_shared_draws(shared_draws);
         let pass_sample_count = if matches!(
             ctx.mode,
             CameraOpaquePass::Color
@@ -1254,12 +1316,45 @@ impl SceneRenderer {
             state.instance_source = Some(InstanceBufferSource::Dynamic);
         }
         let mesh = self.geometry(&batch.geometry);
-        if state.geometry != Some(batch.geometry) {
-            pass.set_vertex_buffer(0, self.vertex_buffer(&batch.geometry).slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            state.geometry = Some(batch.geometry);
+        let mega_alloc = (!matches!(batch.geometry, Geometry::Morphed(..)))
+            .then_some(mesh.mega_alloc)
+            .flatten();
+        let geom_source = if mega_alloc.is_some() {
+            GeometryBufferSource::MegaBuffer
+        } else {
+            GeometryBufferSource::PerMesh(batch.geometry)
+        };
+        if state.geometry_source != Some(geom_source) {
+            match geom_source {
+                GeometryBufferSource::MegaBuffer => {
+                    let (vb, ib) = self
+                        .mega_buffer
+                        .buffers()
+                        .expect("mega-buffer allocation requires initialized GPU buffers");
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                GeometryBufferSource::PerMesh(_) => {
+                    pass.set_vertex_buffer(0, self.vertex_buffer(&batch.geometry).slice(..));
+                    pass.set_index_buffer(
+                        mesh.indices
+                            .as_ref()
+                            .expect("per-mesh fallback has index buffer")
+                            .slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                }
+            }
+            state.geometry_source = Some(geom_source);
         }
-        pass.draw_indexed(0..mesh.count, 0, range);
+        let (index_start, index_count, base_vertex) = match mega_alloc {
+            Some(alloc) => {
+                self.mega_buffer.record_shared_draws(1);
+                (alloc.index_offset, alloc.index_count, alloc.vertex_offset)
+            }
+            None => (0u32, mesh.count, 0i32),
+        };
+        pass.draw_indexed(index_start..index_start + index_count, base_vertex, range);
     }
 
     fn shadow_camera_group(&self, slot: render_bundle::ShadowBundleSlot) -> &wgpu::BindGroup {
@@ -1336,7 +1431,7 @@ impl SceneRenderer {
                 },
                 camera_eye,
             },
-            |geometry| self.geometry(&geometry).count,
+            |geometry| self.geometry_draw_range(&geometry),
         );
         self.gpu_cull = Some(culler);
     }
@@ -1566,6 +1661,8 @@ impl SceneRenderer {
         if bundle_ops.is_empty() {
             return (culled_draws, culled_instances);
         }
+        let shared_draws = self.count_mega_buffer_draws(bundle_ops);
+        self.mega_buffer.record_shared_draws(shared_draws);
 
         if self.opaque_bundles.enabled {
             let pass_mode = render_bundle::BundlePassMode::Shadow(work.slot);
@@ -1646,10 +1743,45 @@ impl SceneRenderer {
         }
         (culled_draws, culled_instances)
     }
+    fn geometry_draw_range(&self, geometry: &Geometry) -> (u32, u32, i32) {
+        let mesh = self.geometry(geometry);
+        if !matches!(geometry, Geometry::Morphed(..))
+            && let Some(alloc) = mesh.mega_alloc
+        {
+            (alloc.index_count, alloc.index_offset, alloc.vertex_offset)
+        } else {
+            (mesh.count, 0, 0)
+        }
+    }
+
+    fn count_mega_buffer_draws(&self, ops: &[render_bundle::BundleDrawOp]) -> u64 {
+        let mut total = 0u64;
+        for op in ops {
+            let (geometry, draws) = match *op {
+                render_bundle::BundleDrawOp::Direct { geometry, .. } => (geometry, 1u64),
+                render_bundle::BundleDrawOp::Indirect {
+                    geometry,
+                    draw_count,
+                    ..
+                } => (geometry, u64::from(draw_count)),
+            };
+            if !matches!(geometry, Geometry::Morphed(..))
+                && self.geometry(&geometry).mega_alloc.is_some()
+            {
+                total = total.saturating_add(draws);
+            }
+        }
+        total
+    }
+
     fn vertex_buffer(&self, geometry: &Geometry) -> &wgpu::Buffer {
         match geometry {
             Geometry::Morphed(_, _, slot) => &self.morph_pool[*slot as usize].1,
-            _ => &self.geometry(geometry).vertices,
+            _ => self
+                .geometry(geometry)
+                .vertices
+                .as_ref()
+                .expect("per-mesh fallback has vertex buffer"),
         }
     }
     pub(super) fn geometry(&self, key: &Geometry) -> &Mesh {

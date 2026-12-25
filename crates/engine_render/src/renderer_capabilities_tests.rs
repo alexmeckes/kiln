@@ -9482,3 +9482,422 @@ fn gpu_pre_skinning_capabilities_auto_enable_and_toggle_on_native_renderer() {
     renderer.set_gpu_pre_skinning_enabled(true);
     assert!(renderer.gpu_pre_skinning_stats().enabled);
 }
+
+#[test]
+fn mega_buffer_renders_static_meshes_identically_and_reuses_freed_slots() {
+    use engine_assets::moldpack::{PackAsset, PackMaterial, PackMesh, PackSubMesh};
+
+    let build_box_asset = |name: &str, half: [f32; 3], color: [f32; 4]| -> PackAsset {
+        let [hx, hy, hz] = half;
+        // 6 faces * 4 vertices = 24 vertices, 36 indices (outward CCW).
+        let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
+            (
+                [0.0, 0.0, 1.0],
+                [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]],
+            ),
+            (
+                [0.0, 0.0, -1.0],
+                [
+                    [hx, -hy, -hz],
+                    [-hx, -hy, -hz],
+                    [-hx, hy, -hz],
+                    [hx, hy, -hz],
+                ],
+            ),
+            (
+                [1.0, 0.0, 0.0],
+                [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]],
+            ),
+            (
+                [-1.0, 0.0, 0.0],
+                [
+                    [-hx, -hy, -hz],
+                    [-hx, -hy, hz],
+                    [-hx, hy, hz],
+                    [-hx, hy, -hz],
+                ],
+            ),
+            (
+                [0.0, 1.0, 0.0],
+                [[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]],
+            ),
+            (
+                [0.0, -1.0, 0.0],
+                [
+                    [-hx, -hy, -hz],
+                    [hx, -hy, -hz],
+                    [hx, -hy, hz],
+                    [-hx, -hy, hz],
+                ],
+            ),
+        ];
+        let mut positions = Vec::with_capacity(24);
+        let mut normals = Vec::with_capacity(24);
+        let mut indices = Vec::with_capacity(36);
+        for (face_i, (n, verts)) in faces.iter().enumerate() {
+            let base = (face_i * 4) as u32;
+            for &p in verts {
+                positions.push(p);
+                normals.push(*n);
+            }
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        PackAsset {
+            name: name.into(),
+            materials: vec![PackMaterial {
+                name: Some(format!("{name}_mat")),
+                base_color: color,
+                metallic: 0.1,
+                roughness: 0.55,
+                ..PackMaterial::default()
+            }],
+            textures: Vec::new(),
+            lods: vec![PackMesh {
+                name: format!("{name}_mesh"),
+                lod_level: 0,
+                positions,
+                normals,
+                uvs: vec![[0.0, 0.0]; 24],
+                tangents: vec![[1.0, 0.0, 0.0, 1.0]; 24],
+                colors: Vec::new(),
+                indices,
+                submeshes: vec![PackSubMesh {
+                    material_index: 0,
+                    material_slot: 0,
+                    index_offset: 0,
+                    index_count: 36,
+                }],
+                bounds: ([-hx, -hy, -hz], [hx, hy, hz]),
+                max_distance_error: 0.0,
+                max_normal_error_deg: 0.0,
+            }],
+            colliders: Vec::new(),
+            skin: None,
+        }
+    };
+
+    // Multi-part static asset (2 submeshes with distinct materials -> 2 mega-buffer parts).
+    let build_two_part_asset = |name: &str| -> PackAsset {
+        let positions = vec![
+            // Part 0: front quad (4 verts, 6 indices)
+            [-0.7, -0.7, 0.3],
+            [0.7, -0.7, 0.3],
+            [0.7, 0.7, 0.3],
+            [-0.7, 0.7, 0.3],
+            // Part 1: raised diamond triangle (3 verts, 3 indices)
+            [-0.5, 0.7, 0.3],
+            [0.5, 0.7, 0.3],
+            [0.0, 1.5, 0.3],
+        ];
+        let normals = vec![[0.0, 0.0, 1.0]; 7];
+        let indices = vec![0, 1, 2, 0, 2, 3, 4, 5, 6];
+        PackAsset {
+            name: name.into(),
+            materials: vec![
+                PackMaterial {
+                    name: Some("part0".into()),
+                    base_color: [0.25, 0.85, 0.35, 1.0],
+                    metallic: 0.0,
+                    roughness: 0.6,
+                    ..PackMaterial::default()
+                },
+                PackMaterial {
+                    name: Some("part1".into()),
+                    base_color: [0.95, 0.75, 0.15, 1.0],
+                    metallic: 0.2,
+                    roughness: 0.4,
+                    ..PackMaterial::default()
+                },
+            ],
+            textures: Vec::new(),
+            lods: vec![PackMesh {
+                name: format!("{name}_mesh"),
+                lod_level: 0,
+                positions,
+                normals,
+                uvs: vec![[0.0, 0.0]; 7],
+                tangents: vec![[1.0, 0.0, 0.0, 1.0]; 7],
+                colors: Vec::new(),
+                indices,
+                submeshes: vec![
+                    PackSubMesh {
+                        material_index: 0,
+                        material_slot: 0,
+                        index_offset: 0,
+                        index_count: 6,
+                    },
+                    PackSubMesh {
+                        material_index: 1,
+                        material_slot: 1,
+                        index_offset: 6,
+                        index_count: 3,
+                    },
+                ],
+                bounds: ([-0.7, -0.7, 0.2], [0.7, 1.5, 0.4]),
+                max_distance_error: 0.0,
+                max_normal_error_deg: 0.0,
+            }],
+            colliders: Vec::new(),
+            skin: None,
+        }
+    };
+
+    let mut renderer_mega = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("mega-buffer renderer");
+    let mut renderer_per_mesh =
+        pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+            .expect("per-mesh fallback renderer");
+
+    // Verify lazy GPU buffer creation: zero allocations and zero VRAM before any mesh upload.
+    let init_stats = renderer_mega.mega_buffer_stats();
+    assert!(init_stats.supported);
+    assert!(init_stats.enabled);
+    assert!(!init_stats.gpu_allocated);
+    assert_eq!(init_stats.allocations, 0);
+    assert_eq!(init_stats.vertex_bytes_used, 0);
+    assert_eq!(init_stats.index_bytes_used, 0);
+    assert_eq!(init_stats.shared_buffer_draws, 0);
+    let init_caps: serde_json::Value =
+        serde_json::from_str(&renderer_mega.capabilities_json()).unwrap();
+    assert_eq!(
+        init_caps["mega_buffer"],
+        serde_json::to_value(init_stats).unwrap()
+    );
+
+    renderer_per_mesh.set_mega_buffer_enabled(false);
+    assert!(!renderer_per_mesh.mega_buffer_stats().enabled);
+
+    for r in [&mut renderer_mega, &mut renderer_per_mesh] {
+        r.set_grid(false);
+        r.set_gizmos(false);
+        r.set_camera(
+            r#"{"projection":"perspective","target":[0,0.2,0],"yaw":0,"pitch":0.25,"distance":7.5,"ortho_height":6,"fov_y":0.7853982,"near":0.1,"far":100}"#,
+        )
+        .expect("set camera");
+    }
+
+    let id_a = format!("{:064x}", 0xA001u64);
+    let id_b = format!("{:064x}", 0xA002u64);
+    let id_c = format!("{:064x}", 0xA003u64);
+    let asset_a = build_box_asset("red_box", [0.8, 0.8, 0.8], [0.9, 0.2, 0.2, 1.0]);
+    let asset_b = build_box_asset("blue_pillar", [0.6, 1.2, 0.6], [0.2, 0.4, 0.95, 1.0]);
+    let asset_c = build_two_part_asset("green_gold_badge");
+
+    for r in [&mut renderer_mega, &mut renderer_per_mesh] {
+        r.import_prepared_mesh(
+            &id_a,
+            PreparedMesh::from_moldpack_asset(&asset_a, 0, &[], false).unwrap(),
+        )
+        .unwrap();
+        r.import_prepared_mesh(
+            &id_b,
+            PreparedMesh::from_moldpack_asset(&asset_b, 0, &[], false).unwrap(),
+        )
+        .unwrap();
+        r.import_prepared_mesh(
+            &id_c,
+            PreparedMesh::from_moldpack_asset(&asset_c, 0, &[], false).unwrap(),
+        )
+        .unwrap();
+    }
+
+    // 4 static parts admitted into mega-buffer (1 + 1 + 2), 0 into disabled renderer.
+    let expected_vertex_bytes: usize = renderer_mega
+        .assets
+        .values()
+        .flat_map(|a| a.parts.iter())
+        .map(|p| p.cpu_vertices.len() * crate::mega_buffer::DEFAULT_VERTEX_STRIDE)
+        .sum();
+    let expected_index_bytes: usize = renderer_mega
+        .assets
+        .values()
+        .flat_map(|a| a.parts.iter())
+        .map(|p| p.triangles.len() * std::mem::size_of::<u32>())
+        .sum();
+    let loaded_stats = renderer_mega.mega_buffer_stats();
+    assert!(loaded_stats.gpu_allocated);
+    assert_eq!(loaded_stats.allocations, 4);
+    assert_eq!(loaded_stats.vertex_bytes_used, expected_vertex_bytes);
+    assert_eq!(loaded_stats.index_bytes_used, expected_index_bytes);
+    assert_eq!(loaded_stats.free_vertex_blocks, 1);
+    assert_eq!(loaded_stats.free_index_blocks, 1);
+
+    let per_mesh_stats = renderer_per_mesh.mega_buffer_stats();
+    assert!(!per_mesh_stats.gpu_allocated);
+    assert_eq!(per_mesh_stats.allocations, 0);
+    assert_eq!(per_mesh_stats.vertex_bytes_used, 0);
+    assert_eq!(per_mesh_stats.index_bytes_used, 0);
+
+    let make_mesh_entity = |id: &str, pos: [f32; 3], mesh_id: &str| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "mesh",
+            "mesh_id": mesh_id,
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "prop",
+            "active": true
+        }))
+        .unwrap()
+    };
+
+    let entities = vec![
+        make_mesh_entity(
+            "m0000000-0000-4000-8000-000000000001",
+            [-2.1, 0.0, 0.0],
+            &id_a,
+        ),
+        make_mesh_entity(
+            "m0000000-0000-4000-8000-000000000002",
+            [0.0, 0.0, 0.0],
+            &id_b,
+        ),
+        make_mesh_entity(
+            "m0000000-0000-4000-8000-000000000003",
+            [2.1, 0.0, 0.0],
+            &id_c,
+        ),
+    ];
+
+    // Frame 1 (bundle build + shadows + color) and Frame 2 (cached RenderBundle hit).
+    renderer_mega.draw_entities(&entities, &[]).unwrap();
+    let draws_after_f1 = renderer_mega.mega_buffer_stats().shared_buffer_draws;
+    assert!(
+        draws_after_f1 >= 4,
+        "expected >= 4 shared-buffer draws on frame 1 (got {draws_after_f1})"
+    );
+    renderer_mega.draw_entities(&entities, &[]).unwrap();
+    let draws_after_f2 = renderer_mega.mega_buffer_stats().shared_buffer_draws;
+    assert!(
+        draws_after_f2 > draws_after_f1,
+        "shared_buffer_draws must advance on cached RenderBundle hits too ({draws_after_f1} -> {draws_after_f2})"
+    );
+    let frame_mega = renderer_mega.capture_rgba().expect("capture mega frame");
+
+    renderer_per_mesh.draw_entities(&entities, &[]).unwrap();
+    renderer_per_mesh.draw_entities(&entities, &[]).unwrap();
+    assert_eq!(renderer_per_mesh.mega_buffer_stats().shared_buffer_draws, 0);
+    let frame_per_mesh = renderer_per_mesh
+        .capture_rgba()
+        .expect("capture per-mesh frame");
+
+    let lit_pixels = frame_mega
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] > 40 || px[1] > 40 || px[2] > 40)
+        .count();
+    assert!(
+        lit_pixels > 500,
+        "expected visible rendered static meshes (lit_pixels={lit_pixels})"
+    );
+    assert_eq!(
+        frame_mega.rgba, frame_per_mesh.rgba,
+        "mega-buffer rendering must be pixel-identical to per-mesh buffers"
+    );
+
+    // Also verify Z-prepass parity with mega-buffer vs per-mesh buffers.
+    renderer_mega.set_depth_prepass_enabled(true);
+    renderer_per_mesh.set_depth_prepass_enabled(true);
+    renderer_mega.draw_entities(&entities, &[]).unwrap();
+    renderer_per_mesh.draw_entities(&entities, &[]).unwrap();
+    let frame_mega_z = renderer_mega
+        .capture_rgba()
+        .expect("capture mega Z-prepass frame");
+    let frame_per_mesh_z = renderer_per_mesh
+        .capture_rgba()
+        .expect("capture per-mesh Z-prepass frame");
+    assert_eq!(
+        frame_mega_z.rgba, frame_per_mesh_z.rgba,
+        "Z-prepass mega-buffer rendering must be pixel-identical to per-mesh buffers"
+    );
+
+    let caps_after: serde_json::Value =
+        serde_json::from_str(&renderer_mega.capabilities_json()).unwrap();
+    assert_eq!(caps_after["mega_buffer"]["enabled"], true);
+    assert_eq!(caps_after["mega_buffer"]["allocations"], 4);
+    assert!(
+        caps_after["mega_buffer"]["shared_buffer_draws"]
+            .as_u64()
+            .unwrap()
+            > draws_after_f2
+    );
+
+    // Free middle mesh (id_b) -> creates a coalescable hole between id_a and id_c.
+    renderer_mega.remove_mesh(&id_b);
+    let mid_stats = renderer_mega.mega_buffer_stats();
+    assert_eq!(mid_stats.allocations, 3);
+    assert_eq!(mid_stats.free_vertex_blocks, 2);
+    assert_eq!(mid_stats.free_index_blocks, 2);
+
+    // Re-import id_b -> reuses the exact freed middle hole (free blocks collapse back to 1).
+    renderer_mega
+        .import_prepared_mesh(
+            &id_b,
+            PreparedMesh::from_moldpack_asset(&asset_b, 0, &[], false).unwrap(),
+        )
+        .unwrap();
+    let reused_stats = renderer_mega.mega_buffer_stats();
+    assert_eq!(reused_stats.allocations, 4);
+    assert_eq!(
+        reused_stats.vertex_bytes_used,
+        loaded_stats.vertex_bytes_used
+    );
+    assert_eq!(reused_stats.index_bytes_used, loaded_stats.index_bytes_used);
+    assert_eq!(reused_stats.free_vertex_blocks, 1);
+    assert_eq!(reused_stats.free_index_blocks, 1);
+
+    // Replace an existing mesh in-place without leaking its prior allocation.
+    renderer_mega
+        .import_prepared_mesh(
+            &id_a,
+            PreparedMesh::from_moldpack_asset(&asset_a, 0, &[], false).unwrap(),
+        )
+        .unwrap();
+    let replaced_stats = renderer_mega.mega_buffer_stats();
+    assert_eq!(replaced_stats.allocations, 4);
+    assert_eq!(
+        replaced_stats.vertex_bytes_used,
+        loaded_stats.vertex_bytes_used
+    );
+    assert_eq!(
+        replaced_stats.index_bytes_used,
+        loaded_stats.index_bytes_used
+    );
+
+    // Evict all assets via retain_render_asset_refs -> zero leaks, single coalesced free block.
+    renderer_mega
+        .retain_render_asset_refs(&RenderAssetRefs::default())
+        .unwrap();
+    let empty_stats = renderer_mega.mega_buffer_stats();
+    assert_eq!(empty_stats.allocations, 0);
+    assert_eq!(empty_stats.vertex_bytes_used, 0);
+    assert_eq!(empty_stats.index_bytes_used, 0);
+    assert_eq!(empty_stats.free_vertex_blocks, 1);
+    assert_eq!(empty_stats.free_index_blocks, 1);
+
+    // Cancelled staged upload must also release its mega-buffer allocation cleanly.
+    renderer_mega
+        .begin_mesh_upload(
+            &id_a,
+            PreparedMesh::from_moldpack_asset(&asset_a, 0, &[], false).unwrap(),
+        )
+        .unwrap();
+    let _ = renderer_mega.advance_upload(16 * 1024).unwrap();
+    assert_eq!(renderer_mega.mega_buffer_stats().allocations, 1);
+    renderer_mega.cancel_upload();
+    let cancelled_stats = renderer_mega.mega_buffer_stats();
+    assert_eq!(cancelled_stats.allocations, 0);
+    assert_eq!(cancelled_stats.vertex_bytes_used, 0);
+    assert_eq!(cancelled_stats.index_bytes_used, 0);
+    assert_eq!(cancelled_stats.free_vertex_blocks, 1);
+    assert_eq!(cancelled_stats.free_index_blocks, 1);
+    assert!(
+        renderer_mega.fault.lock().unwrap().is_none(),
+        "mega-buffer test must produce 0 GPU faults"
+    );
+}
