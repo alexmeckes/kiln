@@ -1,12 +1,12 @@
 // Compare the real public native scenario with the matching Wasm campaign.
 // Saves cross scene boundaries; input tapes contain no direct state mutations.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { hydrateRigClips } from '../../../scripts/dev/rig-clips.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const status = JSON.parse(readFileSync(resolve(project, '.engine/build-status.json'), 'utf8'));
@@ -38,24 +38,7 @@ const { initSync, WasmSimulation } = await import(
   pathToFileURL(resolve(status.web, 'pkg/engine_web.js'))
 );
 initSync({ module: readFileSync(resolve(status.web, 'pkg/engine_web_bg.wasm')) });
-const rigClipCache = new Map();
-for (const scene of Object.values(bundle.scenes || {})) {
-  for (const entity of Object.values(scene?.entities || {})) {
-    const rig = entity?.components?.['engine.rig@1'];
-    if (rig && rig.clips == null && typeof rig.clips_asset === 'string') {
-      if (!rigClipCache.has(rig.clips_asset)) {
-        const bytes = readFileSync(resolve(project, 'assets', `${rig.clips_asset}.rig`));
-        assert.equal(createHash('sha256').update(bytes).digest('hex'), rig.clips_asset);
-        const asset = JSON.parse(bytes.toString('utf8'));
-        assert.equal(asset.format, 'engine-rig-clips');
-        assert.equal(asset.version, 1);
-        rigClipCache.set(rig.clips_asset, asset.clips);
-      }
-      rig.clips = rigClipCache.get(rig.clips_asset);
-    }
-  }
-}
-const source = JSON.stringify(bundle);
+const source = JSON.stringify(hydrateRigClips(bundle, resolve(project, 'assets')));
 const original = new WasmSimulation(source, request.seed);
 let restored = null;
 const saves = [];

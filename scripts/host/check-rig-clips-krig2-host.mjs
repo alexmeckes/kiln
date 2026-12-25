@@ -1,8 +1,12 @@
 // Pure-JS KRIG2 binary `.rig` v2 decoder parity & hydrateRigClips host checks.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { decodeKrig2RigClips, hydrateRigClips, isKrig2RigBytes } from '../../web/player-runtime.js';
+import { hydrateRigClipsJson } from '../dev/rig-clips.mjs';
 
 // Real Rust-generated `encode_rig_clips_v2` fixture (pinned in `crates/engine_web/src/lib.rs`).
 // Exercises: two clips (`long_idle` with u32 ticks > 65535 + constant rotation; `walk` with
@@ -176,4 +180,24 @@ test('decodeKrig2RigClips rejects truncated, trailing, bad header, and corrupt i
   badClips[8] = 0;
   badClips[9] = 0;
   assert.throws(() => decodeKrig2RigClips(badClips), /clips/i);
+});
+
+test('Node verification helper hydrates KRIG2 binary and legacy v1 JSON rig files', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'kiln-rig-clips-'));
+  try {
+    const krig2 = hexToBytes(RUST_KRIG2_FIXTURE_HEX);
+    const v1 = Buffer.from(JSON.stringify({ ...RUST_DECODED_EXPECTED, version: 1 }));
+    for (const bytes of [krig2, v1]) {
+      const id = sha256Hex(bytes);
+      writeFileSync(join(directory, `${id}.rig`), bytes);
+      const scene = { entities: { a: { components: { 'engine.rig@1': { clips_asset: id } } } } };
+      const hydrated = JSON.parse(hydrateRigClipsJson(JSON.stringify(scene), directory));
+      assert.deepEqual(
+        hydrated.entities.a.components['engine.rig@1'].clips,
+        RUST_DECODED_EXPECTED.clips,
+      );
+    }
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
 });
