@@ -1219,7 +1219,7 @@ impl GpuCuller {
         input: ViewCullInput<'_>,
         draw_range_for: F,
     ) where
-        F: Fn(Geometry) -> (u32, u32, i32),
+        F: Fn(Geometry, Option<usize>) -> (u32, u32, i32),
     {
         let ViewCullInput {
             batches,
@@ -1303,7 +1303,8 @@ impl GpuCuller {
                         .take(chain.count as usize)
                         .enumerate()
                     {
-                        let (idx_count, first_index, base_vertex) = draw_range_for(*geom);
+                        let (idx_count, first_index, base_vertex) =
+                            draw_range_for(*geom, batch.skin);
                         if idx_count == 0 {
                             valid = false;
                             break;
@@ -1325,7 +1326,8 @@ impl GpuCuller {
                         bases,
                     )
                 } else {
-                    let (idx_count, first_index, base_vertex) = draw_range_for(batch.geometry);
+                    let (idx_count, first_index, base_vertex) =
+                        draw_range_for(batch.geometry, batch.skin);
                     if idx_count == 0 {
                         continue;
                     }
@@ -1587,7 +1589,7 @@ impl GpuCuller {
         input: ShadowCullInput<'_>,
         draw_range_for: F,
     ) where
-        F: Fn(Geometry) -> (u32, u32, i32),
+        F: Fn(Geometry, Option<usize>) -> (u32, u32, i32),
     {
         let ShadowCullInput {
             batches,
@@ -1659,7 +1661,8 @@ impl GpuCuller {
                             .take(chain.count as usize)
                             .enumerate()
                         {
-                            let (idx_count, first_index, base_vertex) = draw_range_for(*geom);
+                            let (idx_count, first_index, base_vertex) =
+                                draw_range_for(*geom, batch.skin);
                             if idx_count == 0 {
                                 valid = false;
                                 break;
@@ -1681,7 +1684,8 @@ impl GpuCuller {
                             bases,
                         )
                     } else {
-                        let (idx_count, first_index, base_vertex) = draw_range_for(batch.geometry);
+                        let (idx_count, first_index, base_vertex) =
+                            draw_range_for(batch.geometry, batch.skin);
                         if idx_count == 0 {
                             continue;
                         }

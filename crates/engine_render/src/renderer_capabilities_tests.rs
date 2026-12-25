@@ -9484,6 +9484,317 @@ fn gpu_pre_skinning_capabilities_auto_enable_and_toggle_on_native_renderer() {
 }
 
 #[test]
+fn gpu_pre_skinning_live_frame_reuses_slices_across_shadow_z_prepass_and_color_with_lsb_parity() {
+    use engine_assets::moldpack::{
+        PackAsset, PackBone, PackMaterial, PackMesh, PackSkin, PackSubMesh,
+    };
+    use engine_core::RenderSkin;
+    use glam::{Mat4, Vec3};
+
+    let build_rigged_character = |name: &str, joint_count: usize| -> PackAsset {
+        let rings = 10usize;
+        let segments = 12usize;
+        let height = 2.4f32;
+        let radius = 0.38f32;
+        let max_used = joint_count.max(1) - 1;
+        let mut positions = Vec::with_capacity(rings * segments);
+        let mut normals = Vec::with_capacity(rings * segments);
+        let mut uvs = Vec::with_capacity(rings * segments);
+        let mut tangents = Vec::with_capacity(rings * segments);
+        let mut joints = Vec::with_capacity(rings * segments);
+        let mut weights = Vec::with_capacity(rings * segments);
+        for r in 0..rings {
+            let t = r as f32 / (rings - 1) as f32;
+            let y = t * height;
+            let j0 = ((r * max_used) / (rings - 1)) as u16;
+            let j1 = ((j0 as usize + 1).min(max_used)) as u16;
+            let j2 = j0.saturating_sub(1);
+            let j3 = ((j0 as usize + 2).min(max_used)) as u16;
+            let w = if r == 0 || r + 1 == rings {
+                [1.0, 0.0, 0.0, 0.0]
+            } else {
+                [0.45, 0.30, 0.15, 0.10]
+            };
+            for s in 0..segments {
+                let angle = s as f32 * (std::f32::consts::TAU / segments as f32);
+                let (sin_a, cos_a) = (angle.sin(), angle.cos());
+                positions.push([cos_a * radius, y, sin_a * radius]);
+                normals.push([cos_a, 0.0, sin_a]);
+                uvs.push([s as f32 / segments as f32, t]);
+                tangents.push([-sin_a, 0.0, cos_a, 1.0]);
+                joints.push([j0, j1, j2, j3]);
+                weights.push(w);
+            }
+        }
+        let mut indices = Vec::with_capacity((rings - 1) * segments * 6);
+        for r in 0..(rings - 1) {
+            let row0 = (r * segments) as u32;
+            let row1 = ((r + 1) * segments) as u32;
+            for s in 0..segments {
+                let next = ((s + 1) % segments) as u32;
+                let s = s as u32;
+                indices.extend_from_slice(&[
+                    row0 + s,
+                    row1 + s,
+                    row1 + next,
+                    row0 + s,
+                    row1 + next,
+                    row0 + next,
+                ]);
+            }
+        }
+        let mut bones = Vec::with_capacity(joint_count);
+        for i in 0..joint_count {
+            let world_y = if joint_count > 1 {
+                height * (i as f32 / max_used.max(1) as f32)
+            } else {
+                0.0
+            };
+            bones.push(PackBone {
+                index: i as u32,
+                name: format!("bone_{i}"),
+                parent: if i == 0 { None } else { Some((i - 1) as u32) },
+                rest_translation: [0.0, 0.0, 0.0],
+                rest_rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                inverse_bind_matrix: Mat4::from_translation(Vec3::new(0.0, -world_y, 0.0))
+                    .to_cols_array(),
+            });
+        }
+        let icount = indices.len() as u32;
+        PackAsset {
+            name: name.into(),
+            materials: vec![PackMaterial {
+                name: Some("hero_skin_mat".into()),
+                base_color: [0.82, 0.36, 0.24, 1.0],
+                metallic: 0.12,
+                roughness: 0.45,
+                ..PackMaterial::default()
+            }],
+            textures: Vec::new(),
+            lods: vec![PackMesh {
+                name: format!("{name}_lod0"),
+                lod_level: 0,
+                positions,
+                normals,
+                uvs,
+                tangents,
+                colors: Vec::new(),
+                indices,
+                submeshes: vec![PackSubMesh {
+                    material_index: 0,
+                    material_slot: 0,
+                    index_offset: 0,
+                    index_count: icount,
+                }],
+                bounds: ([-radius, 0.0, -radius], [radius, height, radius]),
+                max_distance_error: 0.0,
+                max_normal_error_deg: 0.0,
+            }],
+            colliders: Vec::new(),
+            skin: Some(PackSkin {
+                bones,
+                joints,
+                weights,
+                morph_targets: Vec::new(),
+                clips: Vec::new(),
+                ragdoll_capsules: Vec::new(),
+                sockets: Vec::new(),
+            }),
+        }
+    };
+
+    let build_pose = |joint_count: usize, bend_z: f32, twist_y: f32| -> Vec<[[f32; 4]; 4]> {
+        let max_used = joint_count.max(1) - 1;
+        let height = 2.4f32;
+        (0..joint_count)
+            .map(|i| {
+                let frac = i as f32 / max_used.max(1) as f32;
+                let y = height * frac;
+                let m = Mat4::from_translation(Vec3::new(0.0, y, 0.0))
+                    * Mat4::from_rotation_z(bend_z * frac)
+                    * Mat4::from_rotation_y(twist_y * frac)
+                    * Mat4::from_translation(Vec3::new(bend_z * 0.2 * frac, 0.0, 0.0));
+                m.to_cols_array_2d()
+            })
+            .collect()
+    };
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    let validation_scope = renderer
+        .device
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    let oom_scope = renderer
+        .device
+        .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer.set_depth_prepass_enabled(true);
+    renderer
+        .set_camera(
+            r#"{"projection":"perspective","target":[0,1.0,0],"yaw":0.35,"pitch":0.28,"distance":5.8,"ortho_height":5,"fov_y":0.7853982,"near":0.1,"far":60}"#,
+        )
+        .expect("set camera");
+    renderer
+        .set_environment(
+            r#"{"light_direction":[0.55,0.85,0.35],"light_color":[1.0,0.96,0.9],"ambient":[0.18,0.2,0.24],"fog_color":[0.08,0.09,0.12],"clear_color":[0.08,0.09,0.12],"exposure":1.0,"fog_density":0.0,"shadows":true}"#,
+        )
+        .expect("set environment with directional shadows");
+
+    let joint_count = 12usize;
+    let mesh_id = format!("{:064x}", 0x5E1Du64);
+    let asset = build_rigged_character("preskin_hero", joint_count);
+    let expected_vertices = asset.lods[0].positions.len() as u64;
+    renderer
+        .import_prepared_mesh(
+            &mesh_id,
+            PreparedMesh::from_moldpack_asset(&asset, 0, &[], false).unwrap(),
+        )
+        .expect("import rigged character");
+
+    // Verify skinned source vertex buffer received STORAGE usage on native compute adapter.
+    let src_vb = renderer.assets.get(&mesh_id).expect("imported asset").parts[0]
+        .vertices
+        .as_ref()
+        .expect("skinned part vertex buffer");
+    assert!(
+        src_vb.usage().contains(wgpu::BufferUsages::STORAGE),
+        "skinned mesh source vertex buffer must include STORAGE on native compute adapters"
+    );
+
+    let floor: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "floor-shadow-receiver",
+        "label": "floor",
+        "kind": "box",
+        "translation": [0.0, -0.25, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [8.0, 0.5, 8.0],
+        "color": [0.72, 0.74, 0.76],
+        "roughness": 0.85,
+        "metallic": 0.0,
+        "role": "environment",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_character = |pose: Vec<[[f32; 4]; 4]>| -> RenderEntity {
+        RenderEntity {
+            id: "rigged-hero".into(),
+            label: "rigged-hero".into(),
+            kind: "mesh".into(),
+            translation: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+            color: [1.0, 1.0, 1.0],
+            role: "character".into(),
+            active: true,
+            mesh_id: Some(mesh_id.clone()),
+            mesh_node: Some(0),
+            skin: Some(Box::new(RenderSkin {
+                skin_index: 0,
+                joint_world_matrices: pose,
+            })),
+            roughness: 0.45,
+            metallic: 0.12,
+            material_override: false,
+            ..serde_json::from_str(
+                r#"{"id":"","label":"","kind":"","translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1],"color":[1,1,1],"role":"character","active":true}"#,
+            )
+            .unwrap()
+        }
+    };
+
+    let scene_pose_a = vec![
+        floor.clone(),
+        make_character(build_pose(joint_count, 0.35, 0.4)),
+    ];
+    let scene_pose_b = vec![floor, make_character(build_pose(joint_count, -0.55, -0.75))];
+
+    // Frame 1 (Pose A) with GPU pre-skinning enabled: shadow + Z-prepass + main color pass.
+    assert!(renderer.gpu_pre_skinning_stats().enabled);
+    renderer.draw_entities(&scene_pose_a, &[]).unwrap();
+    let stats_f1 = renderer.gpu_pre_skinning_stats();
+    assert_eq!(
+        stats_f1.dispatches, 1,
+        "expected exactly 1 compute dispatch for 1 visible rigged mesh on frame 1 (got {stats_f1:?})"
+    );
+    assert_eq!(stats_f1.vertices_skinned, expected_vertices);
+    assert!(
+        stats_f1.reused_pass_draws >= 3,
+        "expected >= 3 reused pass draws across shadow + Z-prepass + main color (got {stats_f1:?})"
+    );
+    assert!(stats_f1.buffer_bytes > 0);
+    let pre_skin_pose_a = renderer.capture_rgba().expect("capture pre-skin pose A");
+
+    // Frame 2 (animated Pose B) with GPU pre-skinning enabled.
+    renderer.draw_entities(&scene_pose_b, &[]).unwrap();
+    let stats_f2 = renderer.gpu_pre_skinning_stats();
+    assert_eq!(stats_f2.dispatches, 2);
+    assert_eq!(stats_f2.vertices_skinned, expected_vertices * 2);
+    assert!(
+        stats_f2.reused_pass_draws >= stats_f1.reused_pass_draws + 3,
+        "animated pose must invalidate shadow cache and reuse across shadow + Z-prepass + color ({stats_f1:?} -> {stats_f2:?})"
+    );
+    let pre_skin_pose_b = renderer.capture_rgba().expect("capture pre-skin pose B");
+    assert_ne!(
+        pre_skin_pose_a.rgba, pre_skin_pose_b.rgba,
+        "animated joint pose must visibly deform rendered pixels"
+    );
+
+    // Disable GPU pre-skinning and compare Pose A and Pose B against vertex-shader skinning.
+    renderer.set_gpu_pre_skinning_enabled(false);
+    assert!(!renderer.gpu_pre_skinning_stats().enabled);
+
+    renderer.draw_entities(&scene_pose_a, &[]).unwrap();
+    let vs_skin_pose_a = renderer.capture_rgba().expect("capture vs-skin pose A");
+
+    renderer.draw_entities(&scene_pose_b, &[]).unwrap();
+    let vs_skin_pose_b = renderer.capture_rgba().expect("capture vs-skin pose B");
+
+    let stats_after_disabled = renderer.gpu_pre_skinning_stats();
+    assert_eq!(
+        stats_after_disabled.dispatches, stats_f2.dispatches,
+        "dispatches must not advance while gpu_pre_skinning is disabled"
+    );
+    assert_eq!(
+        stats_after_disabled.reused_pass_draws, stats_f2.reused_pass_draws,
+        "reused_pass_draws must not advance while gpu_pre_skinning is disabled"
+    );
+
+    let max_channel_diff = |a: &[u8], b: &[u8]| -> u8 {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b.iter())
+            .map(|(&x, &y)| x.abs_diff(y))
+            .max()
+            .unwrap_or(0)
+    };
+    let diff_a = max_channel_diff(&pre_skin_pose_a.rgba, &vs_skin_pose_a.rgba);
+    let diff_b = max_channel_diff(&pre_skin_pose_b.rgba, &vs_skin_pose_b.rgba);
+    assert!(
+        diff_a <= 1,
+        "Pose A GPU pre-skinning vs vertex-shader skinning max channel diff {diff_a} > 1 LSB"
+    );
+    assert!(
+        diff_b <= 1,
+        "Pose B GPU pre-skinning vs vertex-shader skinning max channel diff {diff_b} > 1 LSB"
+    );
+
+    let oom_err = pollster::block_on(oom_scope.pop());
+    let validation_err = pollster::block_on(validation_scope.pop());
+    assert!(
+        validation_err.is_none(),
+        "unexpected wgpu validation error: {validation_err:?}"
+    );
+    assert!(oom_err.is_none(), "unexpected wgpu OOM error: {oom_err:?}");
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "GPU pre-skinning live frame test must produce zero GPU faults"
+    );
+}
+
+#[test]
 fn mega_buffer_renders_static_meshes_identically_and_reuses_freed_slots() {
     use engine_assets::moldpack::{PackAsset, PackMaterial, PackMesh, PackSubMesh};
 

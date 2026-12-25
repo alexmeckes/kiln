@@ -235,6 +235,7 @@ impl SceneRenderer {
                     bc_textures_supported: self.bc_textures_supported,
                     etc2_textures_supported: self.etc2_textures_supported,
                     max_dimension: self.max_dimension,
+                    gpu_pre_skin_storage: self.gpu_pre_skinning.is_supported(),
                 },
             )
             .map_err(error)?,
