@@ -1219,6 +1219,7 @@ impl EngineWorld {
         self.presentation_reset_epoch = self.presentation_reset_epoch.wrapping_add(1);
         self.presentation_entity_versions.clear();
         self.tick_dirty.mark_world_swapped();
+        self.bump_world_swap_epochs();
         let meta = SnapshotCacheMeta {
             topology_token: &self.topology_token,
             ecs_id: self.ecs.id(),

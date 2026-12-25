@@ -96,6 +96,18 @@ impl ExtractedFrameBuffer {
         self.frame_seq = 0;
     }
 
+    /// Reset transient metadata while retaining existing `entities`, `particles`, and `trails`
+    /// elements so the next `populate_from_slices` / `extract_from_world` overwrites them
+    /// in-place via `clone_from` without dropping and reallocating inner `String`/`Vec` buffers.
+    fn reset_for_reuse(&mut self) {
+        self.camera = None;
+        self.sprite_batches = None;
+        self.tick = 0;
+        self.presentation_alpha = 0.0;
+        self.presentation_time = 0.0;
+        self.frame_seq = 0;
+    }
+
     /// Populate this buffer from read-only presentation slices while preserving existing
     /// `Vec` capacities so steady-state frames perform zero outer `Vec` reallocations.
     #[allow(clippy::too_many_arguments)]
@@ -361,7 +373,7 @@ impl PipelinedFrameChannel {
         state.stats.published_frames = state.stats.published_frames.saturating_add(1);
         if let Some(mut stale) = state.pending.replace(buffer) {
             state.stats.dropped_stale_frames = state.stats.dropped_stale_frames.saturating_add(1);
-            stale.clear_preserving_capacity();
+            stale.reset_for_reuse();
             state.push_recycled(stale);
             self.inner.producer_ready.notify_one();
         }
@@ -397,11 +409,11 @@ impl PipelinedFrameChannel {
         }
     }
 
-    /// Clear `buffer` preserving its `Vec` capacities and return it to the recycle pool,
-    /// waking any producer waiting in [`Self::acquire_write`].
+    /// Return `buffer` to the recycle pool while preserving outer and inner `Vec`/`String`
+    /// capacities for in-place `clone_from` reuse, waking any producer waiting in [`Self::acquire_write`].
     pub fn recycle(&self, mut buffer: ExtractedFrameBuffer) {
         let mut state = self.lock_state();
-        buffer.clear_preserving_capacity();
+        buffer.reset_for_reuse();
         state.push_recycled(buffer);
         self.inner.producer_ready.notify_one();
     }

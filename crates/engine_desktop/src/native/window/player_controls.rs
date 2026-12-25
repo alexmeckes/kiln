@@ -563,43 +563,26 @@ impl Player {
             self.recover_renderer()?;
         }
         let engine = self.runtime.engine();
-        let presentation = self
-            .runtime
-            .coop_presentation()
-            .unwrap_or(&self.presentation);
-        let ui_world_key = {
-            let world = engine.world();
-            let status = presentation.status();
-            let mut h = 0xcbf2_9ce4_8422_2325u64;
-            for word in [
-                self.runtime_ui_generation,
-                engine.tick(),
-                status.snaps,
-                world.presentation_epoch(),
-                world.presentation_reset_epoch(),
-            ] {
-                h = (h ^ word).wrapping_mul(0x1000_0000_01b3);
-            }
-            for byte in engine
-                .scene_revision()
-                .as_bytes()
-                .iter()
-                .chain(world.scene_id().as_bytes())
-            {
-                h = (h ^ u64::from(*byte)).wrapping_mul(0x1000_0000_01b3);
-            }
-            h
-        };
-        if self.last_validated_input_key != Some(ui_world_key) {
-            NativeInput::validate(engine.world())?;
-            self.last_validated_input_key = Some(ui_world_key);
+        let world = engine.world();
+        let coop_presentation = self.runtime.coop_presentation();
+        let coop_snaps = coop_presentation.map_or(0, |coop| coop.status().snaps);
+        let ui_world_key =
+            self.ui_world_key
+                .compute(engine, self.runtime_ui_generation, coop_snaps);
+        let input_validation_key = (
+            self.runtime_ui_generation,
+            world.world_instance_id(),
+            world.world_swap_epoch(),
+            world.topology_epoch(),
+            world.input_map_epoch(),
+        );
+        if self.last_validated_input_key != Some(input_validation_key) {
+            NativeInput::validate(world)?;
+            self.last_validated_input_key = Some(input_validation_key);
         }
         let device = self.cached_ui_device();
         let overlay_surface = device.surface;
-        let has_anchors = engine
-            .world()
-            .has_component_type::<engine_features::UiWorldAnchor>();
-        let coop_presentation = self.runtime.coop_presentation();
+        let has_anchors = world.has_component_type::<engine_features::UiWorldAnchor>();
         let (coop_entities, coop_matrices, mut camera) = if let Some(coop) = coop_presentation {
             let camera = coop.camera(engine, self.presentation_alpha)?;
             if has_anchors {
@@ -621,20 +604,23 @@ impl Player {
                 .sample_camera(engine, self.presentation_alpha)?;
             (None, None, camera)
         };
-        let local_matrices = if coop_presentation.is_none() && has_anchors {
-            Some(
-                self.presentation
-                    .world_matrices(engine, self.presentation_alpha)?,
-            )
-        } else {
-            None
-        };
-        let entities: &[engine_core::RenderEntity] = if let Some(sampled) = coop_entities.as_deref()
-        {
-            sampled
+        let sprite_bracket = if let Some(coop) = coop_presentation {
+            coop.sprite_batches_bracket(engine, self.presentation_alpha)?
         } else {
             self.interpolator
-                .sample_entities(engine, self.presentation_alpha)?
+                .sprite_batches_bracket(engine, self.presentation_alpha)?
+        };
+        let (entities, local_matrices): (
+            &[engine_core::RenderEntity],
+            Option<engine_runtime::presentation::PresentationMatrices>,
+        ) = if let Some(sampled) = coop_entities.as_deref() {
+            (sampled, None)
+        } else {
+            self.interpolator.sample_entities_with_matrices(
+                engine,
+                self.presentation_alpha,
+                has_anchors,
+            )?
         };
         if let Some(local_peer) = self.runtime.coop_peer() {
             camera = self.coop_camera.resolve_for_world(
@@ -778,8 +764,23 @@ impl Player {
             }
         }
         self.input.set_keyboard_captured(self.ui.input_captured());
-        self.particle_trail_cache
-            .sync(engine.world(), ui_world_key)?;
+        let particle_trail_key = {
+            let has_pt = world.has_component_type::<engine_features::ParticleEmitter>()
+                || world.has_component_type::<engine_features::TrailEmitter>()
+                || world.has_component_type::<engine_features::TrailState>();
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for word in [
+                self.runtime_ui_generation,
+                world.world_instance_id(),
+                world.world_swap_epoch(),
+                world.particle_trail_epoch(),
+                if has_pt { engine.tick() } else { 0 },
+            ] {
+                h = (h ^ word).wrapping_mul(0x1000_0000_01b3);
+            }
+            h
+        };
+        self.particle_trail_cache.sync(world, particle_trail_key)?;
         let presentation_tick = engine.tick().saturating_sub(1);
         let presentation_alpha = if engine.tick() == 0 {
             0.
@@ -787,68 +788,41 @@ impl Player {
             self.presentation_alpha
         };
         let presentation_time = (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32;
-        let mut frame_buf = self
-            .pipelined_frames
-            .try_acquire_write()
-            .unwrap_or_default();
-        frame_buf.populate_from_slices(
-            entities,
-            self.particle_trail_cache.particles(),
-            self.particle_trail_cache.trails(),
-            presentation_tick,
-            presentation_alpha,
-            presentation_time,
-            0,
-        );
-        self.pipelined_frames.publish(frame_buf);
-        let frame_snapshot = self
-            .pipelined_frames
-            .try_take()
-            .ok_or("Pipelined frame channel missing published snapshot")?;
-        let setup_result = (|| -> Result<()> {
-            self.renderer
-                .set_presentation_tick(frame_snapshot.tick, frame_snapshot.presentation_alpha)?;
-            self.renderer
-                .set_presentation_time(frame_snapshot.presentation_time)?;
-            match presentation.sprite_batches_bracket(engine, self.presentation_alpha)? {
-                Some(engine_runtime::presentation::SpriteBatchesBracket::Shared(batches)) => {
-                    self.renderer.set_sprite_batches_shared(batches)?;
-                }
-                Some(engine_runtime::presentation::SpriteBatchesBracket::Interpolate {
-                    previous,
-                    current,
-                    alpha,
-                }) => {
-                    self.renderer
-                        .set_interpolated_sprite_batches_shared(previous, current, alpha)?;
-                }
-                None => {
-                    self.renderer.clear_sprite_batches();
-                }
+        self.renderer
+            .set_presentation_tick(presentation_tick, presentation_alpha)?;
+        self.renderer.set_presentation_time(presentation_time)?;
+        match sprite_bracket {
+            Some(engine_runtime::presentation::SpriteBatchesBracket::Shared(batches)) => {
+                self.renderer.set_sprite_batches_shared(batches)?;
             }
-            if !self
-                .renderer
-                .render_pipeline_ready(engine.presentation_ref())
-            {
-                pollster::block_on(
-                    self.renderer
-                        .prepare_scene_render_pipeline(engine.presentation_ref())?,
-                )?;
-                self.pixel_fit_stale = true;
+            Some(engine_runtime::presentation::SpriteBatchesBracket::Interpolate {
+                previous,
+                current,
+                alpha,
+            }) => {
+                self.renderer
+                    .set_interpolated_sprite_batches_shared(previous, current, alpha)?;
             }
-            Ok(())
-        })();
-        if let Err(err) = setup_result {
-            self.pipelined_frames.recycle(frame_snapshot);
-            return Err(err);
+            None => {
+                self.renderer.clear_sprite_batches();
+            }
+        }
+        if !self
+            .renderer
+            .render_pipeline_ready(engine.presentation_ref())
+        {
+            pollster::block_on(
+                self.renderer
+                    .prepare_scene_render_pipeline(engine.presentation_ref())?,
+            )?;
+            self.pixel_fit_stale = true;
         }
         let presented = self.renderer.frame_count();
         let result = self.renderer.draw_entities_with_trails(
-            &frame_snapshot.entities,
-            &frame_snapshot.particles,
-            &frame_snapshot.trails,
+            entities,
+            self.particle_trail_cache.particles(),
+            self.particle_trail_cache.trails(),
         );
-        self.pipelined_frames.recycle(frame_snapshot);
         if pixel_fit_refresh_due(
             self.pixel_fit_stale,
             result.is_ok(),

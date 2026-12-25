@@ -2058,3 +2058,149 @@ fn async_sim_session_end_to_end_input_consumption_recycling_and_shutdown() {
         sync_engine.state_hash().expect("sync hash")
     );
 }
+
+#[test]
+fn ui_world_key_stays_stable_across_unchanged_ticks_and_invalidates_on_ui_or_resource_write() {
+    use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};
+    use engine_features::{FeaturesPlugin, UI, UiElement};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Default, Serialize, Deserialize)]
+    struct HudScore {
+        value: u32,
+    }
+
+    const MOVER: &str = "f1000000-0000-4000-8000-000000000001";
+    const LABEL: &str = "f1000000-0000-4000-8000-000000000002";
+
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder
+        .register_resource("game.hud_score@1", HudScore::default(), |_| Ok(()))
+        .unwrap();
+    builder
+        .add_system(
+            SystemDescriptor::new("step_world_only")
+                .before("features.ui")
+                .writes(engine_model::TRANSFORM)
+                .writes(UI)
+                .writes("game.hud_score@1"),
+            |world, ctx| {
+                // Every tick moves a 3D entity; tick 3 updates game resource; tick 5 updates UiElement.
+                if let Some(t) = world.get_mut::<Transform>(MOVER) {
+                    t.translation[0] += 0.5;
+                }
+                if ctx.tick == 3 {
+                    world.resource_mut::<HudScore>().unwrap().value += 100;
+                }
+                if ctx.tick == 5
+                    && let Some(ui) = world.get_mut::<UiElement>(LABEL)
+                {
+                    ui.text = "Updated HUD".into();
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    let scene: engine_model::Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "f1000000-0000-4000-8000-000000000099",
+        "label": "UI world key stability fixture",
+        "entities": {
+            MOVER: {
+                "label": "Mover",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}
+                }
+            },
+            LABEL: {
+                "label": "Score Label",
+                "parent": null,
+                "components": {
+                    UI: {
+                        "kind": "text",
+                        "text": "Score: {value}",
+                        "rect": [10, 10, 200, 32],
+                        "binding": {"resource": "game.hud_score@1", "pointer": "/value", "format": "Score: {value}"}
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+
+    let mut engine = builder.build(scene, 1).unwrap();
+    let mut tracker = UiWorldKeyTracker::default();
+    let mut ui = NativeUi::new();
+    let images = crate::native_ui::NativeUiImages::new();
+    let projections = engine_features::UiWorldProjections::default();
+
+    let key0 = tracker.compute(&engine, 0, 0);
+    let paint_key0 = ui
+        .render_with_projected_images_cached_dirty(
+            engine.world(),
+            [320, 180],
+            &images,
+            &projections,
+            key0,
+            None,
+        )
+        .unwrap()
+        .0
+        .paint_key;
+    let layout_misses_initial = ui.layout_cache_stats().misses;
+
+    // Ticks 0, 1, 2: Transform mutates and engine.tick() advances, but UI & resources do not change.
+    for expected_tick in 1..=3 {
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(engine.tick(), expected_tick);
+        let key = tracker.compute(&engine, 0, 0);
+        assert_eq!(
+            key, key0,
+            "ui_world_key must stay stable on tick {expected_tick} when no UI/resource mutated"
+        );
+        let (frame, dirty) = ui
+            .render_with_projected_images_cached_dirty(
+                engine.world(),
+                [320, 180],
+                &images,
+                &projections,
+                key,
+                Some(paint_key0),
+            )
+            .unwrap();
+        assert_eq!(frame.paint_key, paint_key0);
+        assert_eq!(
+            dirty,
+            Some(&[][..]),
+            "NativeUi steady_cache must hit with zero dirty rects on tick {expected_tick}"
+        );
+        assert_eq!(
+            ui.layout_cache_stats().misses,
+            layout_misses_initial,
+            "UiLayoutCache must not miss on unchanged tick {expected_tick}"
+        );
+    }
+
+    // Tick 3 (4th step): HudScore resource mutates -> ui_world_key MUST change immediately!
+    engine.step(InputState::default()).unwrap();
+    let key_after_res = tracker.compute(&engine, 0, 0);
+    assert_ne!(
+        key_after_res, key0,
+        "ui_world_key must invalidate immediately when a bound resource mutates"
+    );
+
+    // Tick 4 (5th step): idle again -> key stays stable at key_after_res.
+    engine.step(InputState::default()).unwrap();
+    assert_eq!(tracker.compute(&engine, 0, 0), key_after_res);
+
+    // Tick 5 (6th step): UiElement mutates -> ui_world_key MUST change immediately!
+    engine.step(InputState::default()).unwrap();
+    let key_after_ui = tracker.compute(&engine, 0, 0);
+    assert_ne!(
+        key_after_ui, key_after_res,
+        "ui_world_key must invalidate immediately when a Ui* component mutates"
+    );
+}
