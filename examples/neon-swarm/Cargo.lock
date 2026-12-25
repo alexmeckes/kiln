@@ -931,6 +931,7 @@ dependencies = [
  "engine_assets",
  "engine_features",
  "engine_model",
+ "engine_platform_host",
  "fs2",
  "jni",
  "libc",
