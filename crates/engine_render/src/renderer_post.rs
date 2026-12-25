@@ -766,6 +766,7 @@ impl Passes {
         device: &wgpu::Device,
         surface: wgpu::TextureFormat,
         hdr_supported: bool,
+        hdr_filterable: bool,
         soft_layout: wgpu::BindGroupLayout,
         oit_layout: wgpu::BindGroupLayout,
         pipeline_cache: Option<&wgpu::PipelineCache>,
@@ -775,7 +776,13 @@ impl Passes {
             soft_layout,
             soft_sampler: super::soft_particles::sampler(device),
             oit_layout,
-            tone: tone::Tone::new(device, hdr_supported, pipeline_cache),
+            tone: tone::Tone::new(
+                device,
+                surface,
+                hdr_supported,
+                hdr_filterable,
+                pipeline_cache,
+            ),
             compose: compose::Compose::new(device, surface, pipeline_cache),
             outline: outline::Passes::new(device, hdr_supported, pipeline_cache),
             msaa_ldr: None,
@@ -796,6 +803,26 @@ pub(super) fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         },
+        count: None,
+    }
+}
+pub(super) fn texture_layout_filterable(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+pub(super) fn linear_sampler_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
         count: None,
     }
 }
