@@ -7,6 +7,307 @@ use std::cell::RefCell;
 
 const MAX_NAV3D_SCRATCH_CAP: usize = MAX_NAVIGATION_AGENTS;
 
+/// Dual-lane 128-bit deterministic structural hasher for fast cache validation.
+/// Returns `None` on any NaN float so IEEE `NaN != NaN` equality semantics are preserved.
+struct FastHash128 {
+    h1: u64,
+    h2: u64,
+    has_nan: bool,
+}
+
+impl FastHash128 {
+    #[inline]
+    fn new(seed: u64) -> Self {
+        Self {
+            h1: 0xcbf2_9ce4_8422_2325 ^ seed,
+            h2: 0x9e37_79b9_7f4a_7c15 ^ seed.rotate_left(17),
+            has_nan: false,
+        }
+    }
+
+    #[inline]
+    fn mix_u64(&mut self, v: u64) {
+        self.h1 = (self.h1 ^ v).wrapping_mul(0x1000_0000_01b3);
+        self.h2 = (self.h2.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn mix_f32(&mut self, v: f32) {
+        if v.is_nan() {
+            self.has_nan = true;
+            return;
+        }
+        let bits = if v == 0.0 { 0u32 } else { v.to_bits() };
+        self.mix_u64(u64::from(bits));
+    }
+
+    #[inline]
+    fn mix_str(&mut self, s: &str) {
+        self.mix_u64(s.len() as u64);
+        let (chunks, rem) = s.as_bytes().as_chunks::<8>();
+        for &chunk in chunks {
+            self.mix_u64(u64::from_le_bytes(chunk));
+        }
+        if !rem.is_empty() {
+            let mut tail = 0u64;
+            for (i, &b) in rem.iter().enumerate() {
+                tail |= u64::from(b) << (i * 8);
+            }
+            self.mix_u64(tail);
+        }
+    }
+
+    #[inline]
+    fn finish(self) -> Option<(u64, u64)> {
+        (!self.has_nan).then_some((self.h1, self.h2))
+    }
+}
+
+fn mesh_fingerprint(mesh: &NavigationMesh) -> Option<(u64, u64)> {
+    let mut h = FastHash128::new(0x4d45_5348_3344_0001);
+    h.mix_u64(mesh.regions.len() as u64);
+    for (id, region) in &mesh.regions {
+        h.mix_str(id);
+        h.mix_u64(region.vertices.len() as u64);
+        for v in &region.vertices {
+            h.mix_f32(v[0]);
+            h.mix_f32(v[1]);
+            h.mix_f32(v[2]);
+        }
+        h.mix_f32(region.clearance.radius);
+        h.mix_f32(region.clearance.height);
+    }
+    h.mix_u64(mesh.portals.len() as u64);
+    for (id, portal) in &mesh.portals {
+        h.mix_str(id);
+        h.mix_str(&portal.from);
+        h.mix_str(&portal.to);
+        for p in &portal.endpoints {
+            h.mix_f32(p[0]);
+            h.mix_f32(p[1]);
+            h.mix_f32(p[2]);
+        }
+        h.mix_u64(u64::from(portal.bidirectional));
+    }
+    h.mix_u64(mesh.links.len() as u64);
+    for (id, link) in &mesh.links {
+        h.mix_str(id);
+        h.mix_str(&link.from);
+        h.mix_str(&link.to);
+        for v in link.entry {
+            h.mix_f32(v);
+        }
+        for v in link.exit {
+            h.mix_f32(v);
+        }
+        h.mix_u64(match link.kind {
+            engine_features::NavigationLinkKind::Jump => 1,
+            engine_features::NavigationLinkKind::Drop => 2,
+            engine_features::NavigationLinkKind::Ride => 3,
+        });
+        h.mix_f32(link.clearance.radius);
+        h.mix_f32(link.clearance.height);
+        h.mix_u64(u64::from(link.enabled));
+        h.mix_f32(link.extra_cost);
+    }
+    h.finish()
+}
+
+fn mix_projection_report(
+    h: &mut FastHash128,
+    report: &engine_features::NavigationProjectionReport,
+) {
+    h.mix_u64(match report.status {
+        engine_features::NavigationProjectionStatus::Projected => 1,
+        engine_features::NavigationProjectionStatus::NoEligibleRegion => 2,
+        engine_features::NavigationProjectionStatus::OutsideProjectionLimit => 3,
+    });
+    match &report.projection {
+        Some(proj) => {
+            h.mix_u64(1);
+            h.mix_str(&proj.region);
+            for v in proj.point {
+                h.mix_f32(v);
+            }
+            h.mix_f32(proj.distance);
+        }
+        None => h.mix_u64(0),
+    }
+    match report.closest_distance {
+        Some(d) => {
+            h.mix_u64(1);
+            h.mix_f32(d);
+        }
+        None => h.mix_u64(0),
+    }
+    h.mix_u64(u64::from(report.eligible_regions));
+}
+
+fn route_fingerprint(route: &NavigationRoute) -> Option<(u64, u64)> {
+    let mut h = FastHash128::new(0x524f_5554_4533_0001);
+    h.mix_str(&route.source_hash);
+    match &route.request.traversal {
+        Some(t) => {
+            h.mix_u64(1);
+            h.mix_f32(t.speed);
+            h.mix_f32(t.jump_speed);
+            h.mix_f32(t.gravity);
+            h.mix_f32(t.max_drop);
+        }
+        None => h.mix_u64(0),
+    }
+    h.mix_u64(route.request.excluded_links.len() as u64);
+    for l in &route.request.excluded_links {
+        h.mix_str(l);
+    }
+    for v in route.request.start {
+        h.mix_f32(v);
+    }
+    for v in route.request.goal {
+        h.mix_f32(v);
+    }
+    h.mix_f32(route.request.profile.radius);
+    h.mix_f32(route.request.profile.height);
+    h.mix_f32(route.request.profile.max_slope_degrees);
+    h.mix_f32(route.request.max_projection_distance);
+    h.mix_u64(u64::from(route.request.max_visited));
+    h.mix_u64(route.request.excluded_regions.len() as u64);
+    for r in &route.request.excluded_regions {
+        h.mix_str(r);
+    }
+    h.mix_u64(match route.status {
+        NavigationRouteStatus::Found => 1,
+        NavigationRouteStatus::StartNotFound => 2,
+        NavigationRouteStatus::GoalNotFound => 3,
+        NavigationRouteStatus::Disconnected => 4,
+        NavigationRouteStatus::BudgetExceeded => 5,
+    });
+    h.mix_str(&route.reason);
+    mix_projection_report(&mut h, &route.start);
+    mix_projection_report(&mut h, &route.goal);
+    h.mix_u64(route.waypoints.len() as u64);
+    for wp in &route.waypoints {
+        h.mix_f32(wp[0]);
+        h.mix_f32(wp[1]);
+        h.mix_f32(wp[2]);
+    }
+    h.mix_u64(route.regions.len() as u64);
+    for r in &route.regions {
+        h.mix_str(r);
+    }
+    h.mix_u64(route.portals.len() as u64);
+    for p in &route.portals {
+        h.mix_str(p);
+    }
+    h.mix_u64(route.traversals.len() as u64);
+    for (&k, v) in &route.traversals {
+        h.mix_u64(k as u64);
+        h.mix_str(v);
+    }
+    h.mix_f32(route.distance);
+    h.mix_u64(u64::from(route.visited));
+    h.finish()
+}
+
+#[inline]
+fn nav3d_cell_coord(value: f32, inv_cell_size: f32) -> i32 {
+    (value * inv_cell_size)
+        .floor()
+        .clamp(-1_000_000_000.0, 1_000_000_000.0) as i32
+}
+
+/// Deterministic per-tick XZ spatial hash over UUID-ordered [`NavigationNeighbor`] entries.
+struct NeighborSpatialGrid3d {
+    inv_cell_size: f32,
+    entries: Vec<(i32, i32, usize)>,
+}
+
+impl NeighborSpatialGrid3d {
+    fn new() -> Self {
+        Self {
+            inv_cell_size: 1.0,
+            entries: Vec::new(),
+        }
+    }
+
+    fn build(&mut self, neighbors: &[NavigationNeighbor], max_neighbor_dist: f32) {
+        self.entries.clear();
+        if neighbors.is_empty() {
+            return;
+        }
+        let cell_size = max_neighbor_dist.clamp(1.0, 16.0);
+        self.inv_cell_size = 1.0 / cell_size;
+        self.entries.reserve(neighbors.len());
+        for (idx, n) in neighbors.iter().enumerate() {
+            let cx = nav3d_cell_coord(n.foot[0], self.inv_cell_size);
+            let cz = nav3d_cell_coord(n.foot[2], self.inv_cell_size);
+            self.entries.push((cx, cz, idx));
+        }
+        self.entries.sort_unstable();
+    }
+
+    fn query_relevant_indices(
+        &self,
+        neighbors: &[NavigationNeighbor],
+        owner_idx: usize,
+        settings: &NavigationAvoidance,
+        out_indices: &mut Vec<usize>,
+    ) {
+        out_indices.clear();
+        let owner = &neighbors[owner_idx];
+        let limit = settings.neighbor_distance;
+        let pad = limit * 1.0001 + 1e-4;
+        let min_cx = nav3d_cell_coord(owner.foot[0] - pad, self.inv_cell_size);
+        let max_cx = nav3d_cell_coord(owner.foot[0] + pad, self.inv_cell_size);
+        let min_cz = nav3d_cell_coord(owner.foot[2] - pad, self.inv_cell_size);
+        let max_cz = nav3d_cell_coord(owner.foot[2] + pad, self.inv_cell_size);
+        let cell_count = (i64::from(max_cx) - i64::from(min_cx) + 1)
+            .saturating_mul(i64::from(max_cz) - i64::from(min_cz) + 1);
+        if neighbors.len() <= 8 || cell_count >= neighbors.len() as i64 {
+            for (nb_idx, n) in neighbors.iter().enumerate() {
+                if nb_idx != owner_idx && avoidance::relevant_neighbor(owner, n, settings) {
+                    out_indices.push(nb_idx);
+                }
+            }
+            return;
+        }
+        for cx in min_cx..=max_cx {
+            for cz in min_cz..=max_cz {
+                let start = self
+                    .entries
+                    .partition_point(|&(gx, gz, _)| (gx, gz) < (cx, cz));
+                for &(gx, gz, nb_idx) in &self.entries[start..] {
+                    if (gx, gz) != (cx, cz) {
+                        break;
+                    }
+                    if nb_idx != owner_idx
+                        && avoidance::relevant_neighbor(owner, &neighbors[nb_idx], settings)
+                    {
+                        out_indices.push(nb_idx);
+                    }
+                }
+            }
+        }
+        // `neighbors` is strictly UUID-ordered, so sorting by index restores exact ascending UUID order.
+        out_indices.sort_unstable();
+    }
+
+    fn clear_and_cap(&mut self, max_cap: usize) {
+        cap_vec_clear(&mut self.entries, max_cap);
+    }
+}
+
+fn copy_neighbor_in_place(dst: &mut NavigationNeighbor, src: &NavigationNeighbor) {
+    if dst.entity != src.entity {
+        dst.entity.clear();
+        dst.entity.push_str(&src.entity);
+    }
+    dst.foot = src.foot;
+    dst.radius = src.radius;
+    dst.height = src.height;
+    dst.velocity = src.velocity;
+}
+
 fn cap_vec_clear<T>(vec: &mut Vec<T>, max_cap: usize) {
     vec.clear();
     if vec.capacity() > max_cap {
@@ -47,12 +348,15 @@ struct Follow3dScratch {
     bakes: Vec<(String, Arc<PreparedNavigation>)>,
     followers: Vec<FollowerEntry3d>,
     neighbors: Vec<NavigationNeighbor>,
+    neighbor_grid: NeighborSpatialGrid3d,
+    neighbor_candidates: Vec<usize>,
     mesh_obstacles: Vec<(String, Vec<NavigationObstacleSample>)>,
     deferred_samples: Vec<(
         EntityHandle,
         String,
         NavigationAgentState,
         NavigationSample,
+        bool,
         bool,
     )>,
     steering_slots: Vec<Option<usize>>,
@@ -66,6 +370,8 @@ impl Follow3dScratch {
             bakes: Vec::new(),
             followers: Vec::new(),
             neighbors: Vec::new(),
+            neighbor_grid: NeighborSpatialGrid3d::new(),
+            neighbor_candidates: Vec::new(),
             mesh_obstacles: Vec::new(),
             deferred_samples: Vec::new(),
             steering_slots: Vec::new(),
@@ -78,6 +384,8 @@ impl Follow3dScratch {
         cap_vec_clear(&mut self.bakes, MAX_NAV3D_SCRATCH_CAP);
         cap_vec_retain(&mut self.followers, MAX_NAV3D_SCRATCH_CAP);
         cap_vec_retain(&mut self.neighbors, MAX_NAV3D_SCRATCH_CAP);
+        self.neighbor_grid.clear_and_cap(MAX_NAV3D_SCRATCH_CAP);
+        cap_vec_clear(&mut self.neighbor_candidates, MAX_NAV3D_SCRATCH_CAP);
         cap_vec_clear(&mut self.mesh_obstacles, MAX_NAV3D_SCRATCH_CAP);
         cap_vec_clear(&mut self.deferred_samples, MAX_NAV3D_SCRATCH_CAP);
         cap_vec_clear(&mut self.steering_slots, MAX_NAV3D_SCRATCH_CAP);
@@ -215,6 +523,9 @@ fn mesh_bakes_into(
             .meshes
             .retain(|id, _| meshes_slice.iter().any(|m| m == id));
         cache
+            .mesh_fingerprints
+            .retain(|id, _| meshes_slice.iter().any(|m| m == id));
+        cache
             .carved
             .retain(|id, _| agents_slice.binary_search(id).is_ok());
         cache
@@ -225,15 +536,25 @@ fn mesh_bakes_into(
         }
     }
     for mesh_id in meshes_slice {
-        let cached_bake = {
+        let (cached_bake, fp) = {
             let mesh = world
                 .get::<NavigationMesh>(mesh_id)
                 .ok_or("Navigation mesh reference is missing")?;
-            world
-                .resource::<NavigationCache>()
-                .and_then(|cache| cache.meshes.get(mesh_id))
-                .filter(|(source, _)| source == mesh)
-                .map(|(_, bake)| Arc::clone(bake))
+            let fp = mesh_fingerprint(mesh);
+            let hit = world.resource::<NavigationCache>().and_then(|cache| {
+                let (source, bake) = cache.meshes.get(mesh_id)?;
+                let matched = match (fp, cache.mesh_fingerprints.get(mesh_id).copied()) {
+                    (Some(cur), Some(cached)) => {
+                        cur == cached
+                            && source.regions.len() == mesh.regions.len()
+                            && source.portals.len() == mesh.portals.len()
+                            && source.links.len() == mesh.links.len()
+                    }
+                    _ => source == mesh,
+                };
+                matched.then(|| Arc::clone(bake))
+            });
+            (hit, fp)
         };
         let bake = if let Some(bake) = cached_bake {
             bake
@@ -243,11 +564,17 @@ fn mesh_bakes_into(
                 .ok_or("Navigation mesh reference is missing")?
                 .clone();
             let bake = Arc::new(PreparedNavigation::from_mesh(&mesh).map_err(|e| e.to_string())?);
-            world
+            let cache = world
                 .resource_mut::<NavigationCache>()
-                .ok_or("Missing navigation cache")?
+                .ok_or("Missing navigation cache")?;
+            cache
                 .meshes
                 .insert(mesh_id.clone(), (mesh, Arc::clone(&bake)));
+            if let Some(fp) = fp {
+                cache.mesh_fingerprints.insert(mesh_id.clone(), fp);
+            } else {
+                cache.mesh_fingerprints.remove(mesh_id);
+            }
             bake
         };
         bakes.push((mesh_id.clone(), bake));
@@ -397,14 +724,16 @@ fn follow_with_scratch(
     }
     let mut follower_count = 0usize;
     let mut any_avoidance = false;
+    let mut max_neighbor_dist = 0.0_f32;
     for (view, agent) in world.iter_views_with::<NavigationAgent>() {
         if !view.is_active() {
             continue;
         }
         let handle = view.handle();
         let id = view.id();
-        if agent.avoidance.is_some() {
+        if let Some(avoid) = &agent.avoidance {
             any_avoidance = true;
+            max_neighbor_dist = max_neighbor_dist.max(avoid.neighbor_distance);
         }
         let (dimensions, transform) = profile_and_transform_for_view(world, &view, agent)?;
         let foot = [
@@ -465,6 +794,9 @@ fn follow_with_scratch(
         }
     }
     let neighbors = &scratch.neighbors[..neighbor_count];
+    if any_avoidance && neighbor_count > 0 {
+        scratch.neighbor_grid.build(neighbors, max_neighbor_dist);
+    }
     budgeted::order_by_id(world, &mut scratch.followers[..follower_count], |e| {
         e.id.as_str()
     });
@@ -543,13 +875,12 @@ fn follow_with_scratch(
             .unwrap_or_default();
         validate_state(&state)?;
         if let Some(route) = &state.route {
+            let fp = route_fingerprint(route);
             let cache = world
                 .resource::<NavigationCache>()
                 .ok_or("Navigation cache missing")?;
-            if cache
-                .routes
-                .get(id)
-                .is_some_and(|canonical| canonical == route)
+            if let Some(cur_fp) = fp
+                && cache.routes.get(id).copied() == Some(cur_fp)
             {
                 route_cached_ok = true;
             } else {
@@ -558,12 +889,14 @@ fn follow_with_scratch(
                 {
                     return Err("Live navigation route differs from its source query".into());
                 }
-                world
-                    .resource_mut::<NavigationCache>()
-                    .unwrap()
-                    .routes
-                    .insert(id.to_owned(), route.clone());
-                route_cached_ok = true;
+                if let Some(cur_fp) = fp {
+                    world
+                        .resource_mut::<NavigationCache>()
+                        .unwrap()
+                        .routes
+                        .insert(id.to_owned(), cur_fp);
+                    route_cached_ok = true;
+                }
             }
         }
         if state
@@ -816,24 +1149,48 @@ fn follow_with_scratch(
         if state.settings.as_ref() != Some(&agent) {
             state.settings = Some(agent.clone());
         }
+        let prev_steering = state.sample.as_mut().and_then(|s| s.steering.take());
         let steering = if state.traversal.is_none() && target.is_some() {
             agent.avoidance.as_ref().and_then(|settings| {
                 let owner_idx = neighbors
                     .binary_search_by(|n| n.entity.as_str().cmp(id))
                     .ok()?;
                 let owner = &neighbors[owner_idx];
-                state.route.as_ref().map(|route| NavigationSteeringSample {
-                    owner: owner.clone(),
-                    settings: settings.clone(),
-                    corridor: bake.regions[&route.regions[state.waypoint - 1]].clone(),
-                    neighbors: neighbors
-                        .iter()
-                        .filter(|n| {
-                            n.entity.as_str() != id
-                                && avoidance::relevant_neighbor(owner, n, settings)
-                        })
-                        .cloned()
-                        .collect(),
+                state.route.as_ref().map(|route| {
+                    let target_corridor = &bake.regions[&route.regions[state.waypoint - 1]];
+                    scratch.neighbor_grid.query_relevant_indices(
+                        neighbors,
+                        owner_idx,
+                        settings,
+                        &mut scratch.neighbor_candidates,
+                    );
+                    let mut sample = match prev_steering {
+                        Some(mut prev) => {
+                            copy_neighbor_in_place(&mut prev.owner, owner);
+                            prev.settings = settings.clone();
+                            if prev.corridor != *target_corridor {
+                                prev.corridor.clone_from(target_corridor);
+                            }
+                            prev
+                        }
+                        None => NavigationSteeringSample {
+                            owner: owner.clone(),
+                            settings: settings.clone(),
+                            corridor: target_corridor.clone(),
+                            neighbors: Vec::with_capacity(scratch.neighbor_candidates.len()),
+                        },
+                    };
+                    let matched_count = scratch.neighbor_candidates.len();
+                    for (slot_idx, &nb_idx) in scratch.neighbor_candidates.iter().enumerate() {
+                        let nb = &neighbors[nb_idx];
+                        if slot_idx < sample.neighbors.len() {
+                            copy_neighbor_in_place(&mut sample.neighbors[slot_idx], nb);
+                        } else {
+                            sample.neighbors.push(nb.clone());
+                        }
+                    }
+                    sample.neighbors.truncate(matched_count);
+                    sample
                 })
             })
         } else {
@@ -857,9 +1214,14 @@ fn follow_with_scratch(
             requested: displacement(foot, target, agent.speed),
         };
         if defer_steering {
-            scratch
-                .deferred_samples
-                .push((handle, id.to_owned(), state, sample, jump));
+            scratch.deferred_samples.push((
+                handle,
+                id.to_owned(),
+                state,
+                sample,
+                jump,
+                route_cached_ok,
+            ));
         } else {
             sample.requested = sampled_displacement(&sample)?;
             let motor_jump = world
@@ -882,12 +1244,15 @@ fn follow_with_scratch(
                 },
             )?;
             state.sample = Some(sample);
-            if !route_cached_ok && let Some(route) = &state.route {
+            if !route_cached_ok
+                && let Some(route) = &state.route
+                && let Some(cur_fp) = route_fingerprint(route)
+            {
                 let cache = world
                     .resource_mut::<NavigationCache>()
                     .ok_or("Navigation cache missing")?;
-                if cache.routes.get(id) != Some(route) {
-                    cache.routes.insert(id.to_owned(), route.clone());
+                if cache.routes.get(id).copied() != Some(cur_fp) {
+                    cache.routes.insert(id.to_owned(), cur_fp);
                 }
             }
             if let Some(existing) = world.get_mut_by_handle::<NavigationAgentState>(handle) {
@@ -901,7 +1266,7 @@ fn follow_with_scratch(
         let mut steering_reqs: Vec<([f32; 3], &NavigationSteeringSample)> =
             Vec::with_capacity(scratch.deferred_samples.len());
         scratch.steering_slots.clear();
-        for (_, _, _, sample, _) in &scratch.deferred_samples {
+        for (_, _, _, sample, _, _) in &scratch.deferred_samples {
             if let Some(steering) = &sample.steering {
                 scratch.steering_slots.push(Some(steering_reqs.len()));
                 steering_reqs.push((sample.requested, steering));
@@ -910,7 +1275,7 @@ fn follow_with_scratch(
             }
         }
         let steered = avoidance::steer_batch_refs(&steering_reqs)?;
-        for (slot, (handle, id, mut state, mut sample, jump)) in scratch
+        for (slot, (handle, id, mut state, mut sample, jump, route_cached_ok)) in scratch
             .steering_slots
             .drain(..)
             .zip(scratch.deferred_samples.drain(..))
@@ -937,19 +1302,23 @@ fn follow_with_scratch(
                 },
             )?;
             state.sample = Some(sample);
-            if let Some(route) = &state.route {
+            if !route_cached_ok
+                && let Some(route) = &state.route
+                && let Some(cur_fp) = route_fingerprint(route)
+            {
                 let needs_insert = world
                     .resource::<NavigationCache>()
                     .ok_or("Navigation cache missing")?
                     .routes
                     .get(&id)
-                    != Some(route);
+                    .copied()
+                    != Some(cur_fp);
                 if needs_insert {
                     world
                         .resource_mut::<NavigationCache>()
                         .ok_or("Navigation cache missing")?
                         .routes
-                        .insert(id.clone(), route.clone());
+                        .insert(id.clone(), cur_fp);
                 }
             }
             if let Some(existing) = world.get_mut_by_handle::<NavigationAgentState>(handle) {
@@ -1054,10 +1423,21 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                 // This validator also runs after ordinary ticks. Reuse only exact
                 // source/route matches from the private derived cache; restored caches
                 // are empty, so a save always receives full geometric reconstruction.
-                let cached_bake = cache
-                    .and_then(|cache| cache.meshes.get(&agent.mesh))
-                    .filter(|(source, _)| source == mesh)
-                    .map(|(_, bake)| bake);
+                let mesh_fp = mesh_fingerprint(mesh);
+                let cached_bake = cache.and_then(|cache| {
+                    let (source, bake) = cache.meshes.get(&agent.mesh)?;
+                    let matched = match (mesh_fp, cache.mesh_fingerprints.get(&agent.mesh).copied())
+                    {
+                        (Some(cur), Some(cached)) => {
+                            cur == cached
+                                && source.regions.len() == mesh.regions.len()
+                                && source.portals.len() == mesh.portals.len()
+                                && source.links.len() == mesh.links.len()
+                        }
+                        _ => source == mesh,
+                    };
+                    matched.then_some(bake)
+                });
                 let (cached_hit, prepared) = if let Some(prepared) = cached_bake {
                     (true, Arc::clone(prepared))
                 } else {
@@ -1263,7 +1643,10 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                         || &route.request.excluded_links != expected_links
                         || route.request.traversal != capabilities(settings, controller)
                         || (!(from_cache
-                            && cache.and_then(|cache| cache.routes.get(id)) == Some(route))
+                            && route_fingerprint(route).is_some_and(|cur_fp| {
+                                cache.and_then(|cache| cache.routes.get(id).copied())
+                                    == Some(cur_fp)
+                            }))
                             && !shared::route_matches(world, id, derived, route)?)
                     {
                         return Err(
@@ -1548,5 +1931,48 @@ mod tests {
             engine.step(InputState::default()).unwrap();
         }
         assert_eq!(engine.state_hash().unwrap(), hash_at_32);
+    }
+
+    #[test]
+    fn spatial_hash_3d_neighbor_gathering_matches_bruteforce_bit_exact() {
+        let mut neighbors = Vec::new();
+        for i in 0..96usize {
+            let x = (i % 12) as f32 * 2.1 - 11.0;
+            let z = (i / 12) as f32 * 2.1 - 8.0;
+            let y = if i % 5 == 0 { 2.5 } else { 0.0 };
+            neighbors.push(NavigationNeighbor {
+                entity: format!("99000000-0000-4000-8000-{i:012x}"),
+                foot: [x, y, z],
+                radius: 0.4,
+                height: 1.8,
+                velocity: [(i % 3) as f32 - 1.0, (i % 5) as f32 * 0.3 - 0.6],
+            });
+        }
+        let mut grid = NeighborSpatialGrid3d::new();
+        grid.build(&neighbors, 6.0);
+        let mut found = Vec::new();
+        for limit in [0.5_f32, 2.1, 4.2, 6.0, 25.0] {
+            let settings = NavigationAvoidance {
+                neighbor_distance: limit,
+                horizon_seconds: 1.2,
+                margin: 0.15,
+            };
+            for owner_idx in 0..neighbors.len() {
+                let owner = &neighbors[owner_idx];
+                grid.query_relevant_indices(&neighbors, owner_idx, &settings, &mut found);
+                let expected: Vec<usize> = neighbors
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, n)| {
+                        j != owner_idx && avoidance::relevant_neighbor(owner, n, &settings)
+                    })
+                    .map(|(j, _)| j)
+                    .collect();
+                assert_eq!(
+                    found, expected,
+                    "3D spatial hash mismatch for owner_idx={owner_idx}, limit={limit}"
+                );
+            }
+        }
     }
 }

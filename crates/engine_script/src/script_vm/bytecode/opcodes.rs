@@ -675,6 +675,30 @@ pub(crate) struct BytecodeChunk {
     pub(crate) name_str: u32,
 }
 
+/// Compile-time purity and hazard classification for deterministic parallel `SelfOnly`
+/// script batch execution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ScriptPurity {
+    /// True iff the script performs no world-mutating host ops (`spawn`/`despawn`,
+    /// `set_global`/`game_set`/`game_add`, `set_entity_pos`, `emit_event`, `emit_signal`,
+    /// `play_cue`, shared `state.rng`, visual/UI/activation/camera writes).
+    pub(crate) self_only: bool,
+    /// True iff the script may mutate its own `Transform` (`set_pos`, `translate`, etc.).
+    pub(crate) writes_own_transform: bool,
+    /// True iff the script may read another entity's `Transform` (including spatial queries).
+    pub(crate) reads_other_transform: bool,
+    /// True iff the script invokes `cooldown_ready`.
+    pub(crate) writes_cooldown: bool,
+    /// True iff the script may read `"__cd:*"` global keys (or dynamic global keys).
+    pub(crate) reads_cd_global: bool,
+    /// True iff the script invokes a spatial index query (`find_nearest*`, `*_in_radius`).
+    pub(crate) uses_spatial_index: bool,
+    /// True iff the script invokes `find_entity_by_label`.
+    pub(crate) uses_label_index: bool,
+    /// True iff the script may read from `DenseGlobalsStore` (globals or cooldowns).
+    pub(crate) reads_globals: bool,
+}
+
 /// Complete compiled bytecode module attached to [`crate::script_vm::parser::Program`].
 #[derive(Clone, Debug)]
 pub(crate) struct BytecodeProgram {
@@ -685,6 +709,7 @@ pub(crate) struct BytecodeProgram {
     pub(crate) top: BytecodeChunk,
     pub(crate) has_top_statements: bool,
     pub(crate) on_tick_fn: Option<u16>,
+    pub(crate) purity: ScriptPurity,
 }
 
 impl BytecodeProgram {

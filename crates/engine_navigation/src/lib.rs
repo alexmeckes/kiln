@@ -12,7 +12,10 @@ mod navigation_mesh_prepare;
 pub mod navigation_prepare;
 pub mod navmesh_bake;
 
-pub use crowd_avoidance::{CrowdAgent, CrowdAvoidanceConfig, CrowdAvoidanceSolver};
+pub use crowd_avoidance::{
+    CrowdAgent, CrowdAvoidanceConfig, CrowdAvoidanceSolver, CrowdAvoidanceWorkspace,
+    PARALLEL_CROWD_AVOIDANCE_THRESHOLD,
+};
 pub use grid::*;
 pub use moldpack_nav::{MoldNavQuery, navmesh_to_kiln_navigation_mesh};
 pub use navigation::*;

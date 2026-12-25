@@ -38,6 +38,8 @@ struct FollowScratch {
     followers: Vec<FollowerSnapshot>,
     prepared: Vec<Arc<PreparedNavigation2d>>,
     crowd_frame: Vec<crowd::CrowdFrameEntry>,
+    crowd_spatial: crowd::CrowdSpatialIndex2d,
+    crowd_candidates: Vec<usize>,
     invalidate_indices: Vec<usize>,
     active_indices: Vec<usize>,
     deferred: Vec<DeferredCrowdEntry>,
@@ -50,6 +52,8 @@ impl FollowScratch {
             followers: Vec::new(),
             prepared: Vec::new(),
             crowd_frame: Vec::new(),
+            crowd_spatial: crowd::CrowdSpatialIndex2d::new(),
+            crowd_candidates: Vec::new(),
             invalidate_indices: Vec::new(),
             active_indices: Vec::new(),
             deferred: Vec::new(),
@@ -61,6 +65,8 @@ impl FollowScratch {
         cap_vec_retain(&mut self.followers, MAX_NAV2D_SCRATCH_CAP);
         cap_vec_clear(&mut self.prepared, MAX_NAV2D_SCRATCH_CAP);
         cap_vec_retain(&mut self.crowd_frame, MAX_NAV2D_SCRATCH_CAP);
+        self.crowd_spatial.clear_and_cap(MAX_NAV2D_SCRATCH_CAP);
+        cap_vec_clear(&mut self.crowd_candidates, MAX_NAV2D_SCRATCH_CAP);
         cap_vec_clear(&mut self.invalidate_indices, MAX_NAV2D_SCRATCH_CAP);
         cap_vec_clear(&mut self.active_indices, MAX_NAV2D_SCRATCH_CAP);
         cap_vec_clear(&mut self.deferred, MAX_NAV2D_SCRATCH_CAP);
@@ -475,7 +481,7 @@ fn follow_with_scratch(
     if follower_count == 0 {
         return Ok(());
     }
-    let neighbor_count = crowd::capture_with_followers_into(
+    let (neighbor_count, max_neighbor_dist) = crowd::capture_with_followers_into(
         world,
         &scratch.followers[..follower_count],
         &mut scratch.crowd_frame,
@@ -483,6 +489,9 @@ fn follow_with_scratch(
     let followers = &scratch.followers[..follower_count];
     let prepared_list = &scratch.prepared[..follower_count];
     let neighbors = &scratch.crowd_frame[..neighbor_count];
+    if !neighbors.is_empty() {
+        scratch.crowd_spatial.build(neighbors, max_neighbor_dist);
+    }
     let shared_on = shared::enabled(world);
     let budgeted_on = budgeted::enabled(world);
     if !shared_on && !budgeted_on {
@@ -875,7 +884,8 @@ fn follow_with_scratch(
                     scratch.eval_slots.push(None);
                 }
             }
-            let eval_result = crowd::sample_and_resolve_batch(&eval_inputs, neighbors);
+            let eval_result =
+                crowd::sample_and_resolve_batch(&eval_inputs, neighbors, &scratch.crowd_spatial);
             let mut eval_outputs = match eval_result {
                 Ok(out) => out.into_iter().map(Some).collect::<Vec<_>>(),
                 Err(err) => {
@@ -1035,7 +1045,9 @@ fn follow_with_scratch(
                         desired,
                         grid: prepared,
                         frame: neighbors,
+                        spatial: &scratch.crowd_spatial,
                     },
+                    &mut scratch.crowd_candidates,
                     reusable_crowd,
                 )?;
                 let velocity = if let Some(sample) = &crowd {
@@ -1276,7 +1288,9 @@ fn follow_with_scratch(
                     desired,
                     grid: prepared,
                     frame: neighbors,
+                    spatial: &scratch.crowd_spatial,
                 },
+                &mut scratch.crowd_candidates,
                 reusable_crowd,
             )?;
             let velocity = if let Some(sample) = &crowd {
