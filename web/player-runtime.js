@@ -817,13 +817,17 @@ export async function loadAssetBytes(id, url, signal, maximum = 32 * 1024 * 1024
 
 const KRIG2_MAGIC = [0x4b, 0x52, 0x49, 0x47, 0x32];
 const KRIG2_HEADER_BYTES = 14;
-const KRIG2_MAX_BYTES = 16 * 1024 * 1024;
-const KRIG2_MAX_CLIPS = 32;
-const KRIG2_MAX_DURATION_TICKS = 216000;
-const KRIG2_MAX_TRACK_KEYS = 4096;
-const KRIG2_MAX_CLIP_MARKERS = 128;
-const KRIG2_MAX_TRACKS_PER_CLIP = 128 * 3;
-const KRIG2_MAX_RIG_KEYS = 128 * 1024;
+// Mirrors engine_animation's rig limits; check-rig-clips-krig2-host.mjs compares them.
+export const KRIG2_LIMITS = Object.freeze({
+  bytes: 64 * 1024 * 1024,
+  joints: 256,
+  clips: 256,
+  durationTicks: 216000,
+  trackKeys: 16384,
+  clipMarkers: 512,
+  rigKeys: 1024 * 1024,
+});
+const KRIG2_MAX_TRACKS_PER_CLIP = KRIG2_LIMITS.joints * 3;
 const KRIG2_TRACK_FLAG_CONSTANT = 1 << 0;
 const KRIG2_TRACK_FLAG_U32_TICKS = 1 << 1;
 const KRIG2_QUAT_QUANT_MAX = 16383;
@@ -924,8 +928,8 @@ export function decodeKrig2RigClips(input) {
   if (!bytes) {
     throw new Error('KRIG2 rig clips input must be a Uint8Array or ArrayBuffer');
   }
-  if (bytes.byteLength > KRIG2_MAX_BYTES) {
-    throw new Error('KRIG2 rig clips asset exceeds 16 MiB limit');
+  if (bytes.byteLength > KRIG2_LIMITS.bytes) {
+    throw new Error('KRIG2 rig clips asset exceeds 64 MiB limit');
   }
   if (bytes.byteLength < KRIG2_HEADER_BYTES) {
     throw new Error('KRIG2 rig clips asset is truncated before header end');
@@ -976,8 +980,8 @@ export function decodeKrig2RigClips(input) {
     throw new Error(`Unsupported KRIG2 header flags 0x${flags.toString(16).padStart(4, '0')}`);
   }
   const clipCount = readU16();
-  if (clipCount === 0 || clipCount > KRIG2_MAX_CLIPS) {
-    throw new Error('KRIG2 rig clips asset requires 1..32 named clips');
+  if (clipCount === 0 || clipCount > KRIG2_LIMITS.clips) {
+    throw new Error(`KRIG2 rig clips asset requires 1..=${KRIG2_LIMITS.clips} named clips`);
   }
   const stringTableLen = readU32();
   if (stringTableLen > remaining()) {
@@ -1033,7 +1037,7 @@ export function decodeKrig2RigClips(input) {
       throw new Error(`KRIG2 duplicate clip name '${clipName}'`);
     }
     const durationTicks = readU32();
-    if (durationTicks === 0 || durationTicks > KRIG2_MAX_DURATION_TICKS) {
+    if (durationTicks === 0 || durationTicks > KRIG2_LIMITS.durationTicks) {
       throw new Error('KRIG2 clip duration outside 1..216000 ticks');
     }
     const loopedByte = readU8();
@@ -1044,7 +1048,7 @@ export function decodeKrig2RigClips(input) {
     const useU32ClipTicks = durationTicks > 0xffff;
 
     const markerCount = readU16();
-    if (markerCount > KRIG2_MAX_CLIP_MARKERS) {
+    if (markerCount > KRIG2_LIMITS.clipMarkers) {
       throw new Error('KRIG2 clip exceeds 128 markers');
     }
     const markerBytes = useU32ClipTicks ? 6 : 4;
@@ -1096,14 +1100,14 @@ export function decodeKrig2RigClips(input) {
       }
 
       const keyCount = readU32();
-      if (keyCount === 0 || keyCount > KRIG2_MAX_TRACK_KEYS) {
+      if (keyCount === 0 || keyCount > KRIG2_LIMITS.trackKeys) {
         throw new Error('KRIG2 track requires 1..4096 keyframes');
       }
       if (isConstant && keyCount !== 1) {
         throw new Error('KRIG2 constant track must store exactly 1 keyframe');
       }
       totalKeys += keyCount;
-      if (totalKeys > KRIG2_MAX_RIG_KEYS) {
+      if (totalKeys > KRIG2_LIMITS.rigKeys) {
         throw new Error('KRIG2 asset exceeds 131072 total keyframes');
       }
 
@@ -1228,7 +1232,7 @@ export async function hydrateRigClips(parsed, assetUrl, signal) {
   await Promise.all(
     [...ids].map(async (id) => {
       const bytes = new Uint8Array(
-        await loadAssetBytes(id, assetUrl(id), signal, 16 * 1024 * 1024),
+        await loadAssetBytes(id, assetUrl(id), signal, KRIG2_LIMITS.bytes),
       );
       const asset = isKrig2RigBytes(bytes)
         ? decodeKrig2RigClips(bytes)

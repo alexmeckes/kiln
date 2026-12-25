@@ -1,11 +1,16 @@
 // Pure-JS KRIG2 binary `.rig` v2 decoder parity & hydrateRigClips host checks.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { decodeKrig2RigClips, hydrateRigClips, isKrig2RigBytes } from '../../web/player-runtime.js';
+import {
+  KRIG2_LIMITS,
+  decodeKrig2RigClips,
+  hydrateRigClips,
+  isKrig2RigBytes,
+} from '../../web/player-runtime.js';
 import { hydrateRigClipsJson } from '../dev/rig-clips.mjs';
 
 // Real Rust-generated `encode_rig_clips_v2` fixture (pinned in `crates/engine_web/src/lib.rs`).
@@ -225,4 +230,29 @@ test('Node verification helper hydrates KRIG2 binary and legacy v1 JSON rig file
   } finally {
     rmSync(directory, { recursive: true });
   }
+});
+
+test('KRIG2 limits match the native decoder', () => {
+  const source = ['rig.rs', 'rig/binary.rs']
+    .map((name) =>
+      readFileSync(new URL(`../../crates/engine_animation/src/${name}`, import.meta.url), 'utf8'),
+    )
+    .join('\n');
+  const native = (name) => {
+    const match = source.match(new RegExp(`const ${name}: \\w+ = ([\\d_ *]+);`));
+    assert.ok(match, `Missing native limit ${name}`);
+    return match[1]
+      .replaceAll('_', '')
+      .split('*')
+      .reduce((product, factor) => product * Number(factor), 1);
+  };
+  assert.deepEqual(KRIG2_LIMITS, {
+    bytes: native('MAX_RIG_CLIPS_ASSET_BYTES'),
+    joints: native('MAX_JOINTS'),
+    clips: native('MAX_RIG_CLIPS'),
+    durationTicks: native('MAX_CLIP_DURATION_TICKS'),
+    trackKeys: native('MAX_TRACK_KEYS'),
+    clipMarkers: native('MAX_CLIP_MARKERS'),
+    rigKeys: native('MAX_RIG_KEYS'),
+  });
 });
