@@ -1104,7 +1104,11 @@ impl SceneRenderer {
         let gpu_profiler =
             crate::gpu_profiler::GpuProfiler::new(&device, timestamp_queries_supported);
         let dynamic_resolution = crate::dynamic_resolution::DynamicResolutionController::default();
-        let material_table = crate::material_table::GpuMaterialTable::new(&device);
+        let material_table = if bindless_textures.is_supported() {
+            crate::material_table::GpuMaterialTable::new(&device)
+        } else {
+            crate::material_table::GpuMaterialTable::disabled()
+        };
         let mega_buffer = crate::mega_buffer::GeometryMegaBuffer::with_capacity(
             mega_buffer_supported,
             mega_buffer_supported,
@@ -1439,6 +1443,8 @@ impl SceneRenderer {
             material_table,
             material_table_flushed_dirty_this_frame: false,
             bindless_textures,
+            #[cfg(not(target_arch = "wasm32"))]
+            bindless_pipelines: pipelines::BindlessMaterialPipelines::default(),
             mega_buffer,
         };
         result.update_camera();

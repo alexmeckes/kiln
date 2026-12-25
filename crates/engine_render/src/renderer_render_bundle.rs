@@ -87,6 +87,7 @@ pub(super) struct BundleHeader {
     pub(super) tiled_lighting_generation: u64,
     pub(super) instance_buffer_generation: u64,
     pub(super) materials_generation: u64,
+    pub(super) bindless_generation: u64,
     pub(super) skin_pool_generation: u64,
     pub(super) gpu_pre_skin_buffer_generation: u64,
     pub(super) morph_pool_generation: u64,
@@ -115,6 +116,7 @@ pub(super) enum BundleDrawOp {
     Direct {
         program: Option<ProgramId>,
         cull_back: bool,
+        bindless: bool,
         material_slot: usize,
         skin: Option<usize>,
         pre_skinned_vertex_offset: Option<u32>,
@@ -130,6 +132,7 @@ pub(super) enum BundleDrawOp {
     Indirect {
         program: Option<ProgramId>,
         cull_back: bool,
+        bindless: bool,
         material_slot: usize,
         skin: Option<usize>,
         pre_skinned_vertex_offset: Option<u32>,
@@ -300,6 +303,7 @@ mod tests {
             tiled_lighting_generation: 0,
             instance_buffer_generation: 0,
             materials_generation: mat_gen,
+            bindless_generation: 0,
             skin_pool_generation: 0,
             gpu_pre_skin_buffer_generation: 0,
             morph_pool_generation: 0,
@@ -419,6 +423,7 @@ mod tests {
         let op_a = BundleDrawOp::Direct {
             program: None,
             cull_back: true,
+            bindless: false,
             material_slot: 0,
             skin: None,
             pre_skinned_vertex_offset: None,

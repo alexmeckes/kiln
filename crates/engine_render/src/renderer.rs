@@ -780,6 +780,8 @@ pub struct SceneRenderer {
     material_table: crate::material_table::GpuMaterialTable,
     material_table_flushed_dirty_this_frame: bool,
     bindless_textures: crate::bindless_textures::BindlessTextureTable,
+    #[cfg(not(target_arch = "wasm32"))]
+    bindless_pipelines: pipelines::BindlessMaterialPipelines,
     mega_buffer: crate::mega_buffer::GeometryMegaBuffer,
 }
 
@@ -813,7 +815,7 @@ impl SceneRenderer {
     #[inline]
     pub(super) fn flush_open_encoder(&mut self, open_encoder: &mut Option<wgpu::CommandEncoder>) {
         if let Some(encoder) = open_encoder.take() {
-            if self.material_table.has_dirty() {
+            if self.bindless_textures.is_enabled() && self.material_table.has_dirty() {
                 self.material_table.flush(&self.queue);
                 self.material_table_flushed_dirty_this_frame = true;
             }
@@ -1401,7 +1403,11 @@ impl SceneRenderer {
     /// Enable or disable the opt-in bindless 2D texture descriptor table when supported by the
     /// active adapter (gracefully stays disabled on `wasm32`, WebGL2, or unsupported adapters).
     pub fn set_bindless_textures_enabled(&mut self, enabled: bool) {
+        let was_enabled = self.bindless_textures.is_enabled();
         self.bindless_textures.set_enabled(enabled);
+        if self.bindless_textures.is_enabled() != was_enabled {
+            self.opaque_bundles.invalidate();
+        }
     }
 
     /// Resolve the bindless texture descriptor slot index (`1..capacity`) for a currently loaded
@@ -1417,14 +1423,89 @@ impl SceneRenderer {
         self.bindless_textures.stats()
     }
 
-    /// Lazily build (or reuse) the bindless 2D texture descriptor `wgpu::BindGroup`, padding
-    /// reserved slot `0` and all vacant slots with the renderer's 1x1 white fallback texture.
+    /// Lazily build (or reuse) the bindless material + 2D texture descriptor `wgpu::BindGroup`,
+    /// padding reserved slot `0` and all vacant slots with the renderer's 1x1 white fallback
+    /// texture.
     pub fn ensure_bindless_textures_bind_group(&mut self) -> Option<&wgpu::BindGroup> {
-        self.bindless_textures.ensure_bind_group(
-            &self.device,
-            &self.white_texture.srgb,
-            &self.white_texture.sampler,
-        )
+        if let Some(material_buffer) = self.material_table.buffer() {
+            self.bindless_textures.ensure_material_bind_group(
+                &self.device,
+                material_buffer,
+                &self.white_texture.srgb,
+                &self.white_texture.sampler,
+            )
+        } else {
+            self.bindless_textures.ensure_bind_group(
+                &self.device,
+                &self.white_texture.srgb,
+                &self.white_texture.sampler,
+            )
+        }
+    }
+
+    /// Lazily prepare the native bindless PBR pipeline variant and combined `@group(2)`
+    /// bind group before recording an opaque color pass. Returns `true` when ready.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn ensure_bindless_material_pass_resources(
+        &mut self,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        need_equal: bool,
+    ) -> bool {
+        if !self.bindless_textures.is_enabled() || !self.material_table.is_supported() {
+            return false;
+        }
+        let Some(material_buffer) = self.material_table.buffer() else {
+            return false;
+        };
+        if self
+            .bindless_textures
+            .ensure_material_bind_group(
+                &self.device,
+                material_buffer,
+                &self.white_texture.srgb,
+                &self.white_texture.sampler,
+            )
+            .is_none()
+        {
+            return false;
+        }
+        let capacity = self.bindless_textures.capacity();
+        let Some(bindless_material_layout) = self
+            .bindless_textures
+            .ensure_material_bind_group_layout(&self.device)
+        else {
+            return false;
+        };
+        let compiled = self.bindless_pipelines.ensure(
+            pipelines::BindlessMaterialPipelineInputs {
+                device: &self.device,
+                shader_cache: &mut self.shader_cache,
+                camera_layout: &self.camera_layout,
+                shadow_layout: &self.shadow_layout,
+                bindless_material_layout,
+                skin_layout: &self.skin_layout,
+                pipeline_cache: self.pipeline_cache.as_ref(),
+                capacity,
+            },
+            format,
+            sample_count,
+            need_equal,
+        );
+        self.pipeline_prepares += compiled;
+        true
+    }
+
+    #[inline]
+    pub(super) fn bindless_bundle_generation(&self) -> u64 {
+        if self.bindless_textures.is_enabled() {
+            self.bindless_textures
+                .material_bind_group_generation()
+                .wrapping_mul(2)
+                .wrapping_add(1)
+        } else {
+            0
+        }
     }
 
     /// Enable or disable the GPU pre-skinning compute pass when supported by the adapter.

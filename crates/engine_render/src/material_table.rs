@@ -22,9 +22,9 @@ pub const MATERIAL_PARAMETER_WORDS: usize = 52;
 /// Number of `u32` words in `toon::part_parameters` (`renderer_toon::PARAMETER_COUNT`, 224 bytes).
 pub const TOON_PARAMETER_WORDS: usize = 56;
 
-/// Reserved trailing `u32` words padding [`GpuMaterialEntry`] to 512 bytes
+/// Number of trailing `u32` words padding [`GpuMaterialEntry`] to 512 bytes
 /// (16-byte WGSL storage stride aligned and 256-byte uniform/storage offset aligned).
-pub const MATERIAL_RESERVED_WORDS: usize = 20;
+pub const MATERIAL_RESERVED_WORDS: usize = 12;
 
 /// Packed 512-byte GPU material parameter entry (16-byte and 256-byte aligned).
 #[repr(C)]
@@ -34,7 +34,13 @@ pub struct GpuMaterialEntry {
     pub parameters: [u32; MATERIAL_PARAMETER_WORDS],
     /// Packed toon threshold, band, palette, dither, and glint parameter lanes (224 bytes).
     pub toon_parameters: [u32; TOON_PARAMETER_WORDS],
-    /// Reserved zero-initialized extension lanes padding the entry to 512 bytes.
+    /// Bindless texture descriptor array slot indices (16 bytes):
+    /// `[base_color_slot, normal_slot, metallic_roughness_slot, emissive_slot]`.
+    pub tex_slots: [u32; 4],
+    /// Auxiliary bindless descriptor metadata (16 bytes):
+    /// `[occlusion_slot, flags, 0, 0]`.
+    pub tex_aux: [u32; 4],
+    /// Reserved zero-initialized extension lanes padding the entry to 512 bytes (48 bytes).
     pub reserved: [u32; MATERIAL_RESERVED_WORDS],
 }
 
@@ -42,6 +48,11 @@ const ENTRY_BYTES: usize = std::mem::size_of::<GpuMaterialEntry>();
 const _: () = assert!(ENTRY_BYTES == 512);
 const _: () = assert!(ENTRY_BYTES.is_multiple_of(16));
 const _: () = assert!(ENTRY_BYTES.is_multiple_of(256));
+const _: () = assert!(std::mem::offset_of!(GpuMaterialEntry, parameters) == 0);
+const _: () = assert!(std::mem::offset_of!(GpuMaterialEntry, toon_parameters) == 208);
+const _: () = assert!(std::mem::offset_of!(GpuMaterialEntry, tex_slots) == 432);
+const _: () = assert!(std::mem::offset_of!(GpuMaterialEntry, tex_aux) == 448);
+const _: () = assert!(std::mem::offset_of!(GpuMaterialEntry, reserved) == 464);
 
 impl Default for GpuMaterialEntry {
     #[inline]
@@ -51,17 +62,70 @@ impl Default for GpuMaterialEntry {
 }
 
 impl GpuMaterialEntry {
-    /// Build a canonical material table entry from packed PBR and toon parameter lanes.
+    /// Build a canonical material table entry from packed PBR and toon parameter lanes
+    /// with all bindless texture slots defaulted to fallback slot `0`.
     #[inline]
     pub const fn new(
         parameters: [u32; MATERIAL_PARAMETER_WORDS],
         toon_parameters: [u32; TOON_PARAMETER_WORDS],
     ) -> Self {
+        Self::with_textures(parameters, toon_parameters, [0; 4], 0, 0)
+    }
+
+    /// Build a canonical material table entry packing PBR parameters, toon parameters,
+    /// `[base_color, normal, metallic_roughness, emissive]` bindless texture slots,
+    /// `occlusion_slot`, and `flags`.
+    #[inline]
+    pub const fn with_textures(
+        parameters: [u32; MATERIAL_PARAMETER_WORDS],
+        toon_parameters: [u32; TOON_PARAMETER_WORDS],
+        tex_slots: [u32; 4],
+        occlusion_slot: u32,
+        flags: u32,
+    ) -> Self {
         Self {
             parameters,
             toon_parameters,
+            tex_slots,
+            tex_aux: [occlusion_slot, flags, 0, 0],
             reserved: [0; MATERIAL_RESERVED_WORDS],
         }
+    }
+
+    /// Bindless slot index for the base-color map (`0` = white fallback).
+    #[inline]
+    pub const fn base_color_slot(&self) -> u32 {
+        self.tex_slots[0]
+    }
+
+    /// Bindless slot index for the normal map (`0` = fallback).
+    #[inline]
+    pub const fn normal_slot(&self) -> u32 {
+        self.tex_slots[1]
+    }
+
+    /// Bindless slot index for the metallic-roughness map (`0` = white fallback).
+    #[inline]
+    pub const fn metallic_roughness_slot(&self) -> u32 {
+        self.tex_slots[2]
+    }
+
+    /// Bindless slot index for the emissive map (`0` = white fallback).
+    #[inline]
+    pub const fn emissive_slot(&self) -> u32 {
+        self.tex_slots[3]
+    }
+
+    /// Bindless slot index for the ambient-occlusion map (`0` = white fallback).
+    #[inline]
+    pub const fn occlusion_slot(&self) -> u32 {
+        self.tex_aux[0]
+    }
+
+    /// Packed bindless material flags lane.
+    #[inline]
+    pub const fn flags(&self) -> u32 {
+        self.tex_aux[1]
     }
 }
 
@@ -136,6 +200,18 @@ impl MaterialTableStore {
             self.slots.get(index)
         } else {
             None
+        }
+    }
+
+    #[inline]
+    fn lookup(&self, entry: &GpuMaterialEntry) -> Option<u32> {
+        self.dedup.get(entry).copied()
+    }
+
+    #[inline]
+    fn note_unchanged_frame(&mut self) {
+        if self.capacity > 0 && self.dirty_count == 0 {
+            self.skipped_unchanged_frames = self.skipped_unchanged_frames.saturating_add(1);
         }
     }
 
@@ -356,6 +432,21 @@ impl GpuMaterialTable {
         self.store.get(slot)
     }
 
+    /// Look up the already-interned slot index for `entry` without mutating dirty or dedup stats.
+    #[inline]
+    pub fn lookup(&self, entry: &GpuMaterialEntry) -> Option<u32> {
+        self.store.lookup(entry)
+    }
+
+    /// Record a steady-state frame where the active bindless table had zero dirty slots
+    /// without invoking `queue.write_buffer`.
+    #[inline]
+    pub fn note_unchanged_frame(&mut self) {
+        if self.buffer.is_some() {
+            self.store.note_unchanged_frame();
+        }
+    }
+
     /// Intern `entry` by exact bit-content equality, returning its dense slot index.
     ///
     /// Identical entries reuse their existing slot (`dedup_hits += 1`) without marking
@@ -382,12 +473,14 @@ impl GpuMaterialTable {
     /// Upload all dirty slots to the persistent GPU buffer, coalescing contiguous dirty
     /// ranges into minimal `queue.write_buffer` calls.
     ///
-    /// On unchanged frames with zero dirty slots, uploads 0 bytes and increments
-    /// `skipped_unchanged_frames`.
+    /// True no-op (zero `queue.write_buffer` calls) when disabled or when `!self.has_dirty()`.
     pub fn flush(&mut self, queue: &wgpu::Queue) -> u64 {
         let Some(buffer) = &self.buffer else {
             return 0;
         };
+        if !self.store.has_dirty() {
+            return 0;
+        }
         self.store.flush_with(|byte_offset, bytes| {
             queue.write_buffer(buffer, byte_offset, bytes);
         })
@@ -419,9 +512,59 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuMaterialEntry>(), 512);
         assert_eq!(std::mem::size_of::<GpuMaterialEntry>() % 16, 0);
         assert_eq!(std::mem::size_of::<GpuMaterialEntry>() % 256, 0);
+        assert_eq!(std::mem::offset_of!(GpuMaterialEntry, parameters), 0);
+        assert_eq!(std::mem::offset_of!(GpuMaterialEntry, toon_parameters), 208);
+        assert_eq!(std::mem::offset_of!(GpuMaterialEntry, tex_slots), 432);
+        assert_eq!(std::mem::offset_of!(GpuMaterialEntry, tex_aux), 448);
+        assert_eq!(std::mem::offset_of!(GpuMaterialEntry, reserved), 464);
         let zero = GpuMaterialEntry::default();
         assert_eq!(bytemuck::bytes_of(&zero).len(), 512);
         assert!(bytemuck::bytes_of(&zero).iter().all(|&b| b == 0));
+
+        let packed = GpuMaterialEntry::with_textures(
+            [1u32; MATERIAL_PARAMETER_WORDS],
+            [2u32; TOON_PARAMETER_WORDS],
+            [11, 22, 33, 44],
+            55,
+            0x0000_00a5,
+        );
+        assert_eq!(packed.base_color_slot(), 11);
+        assert_eq!(packed.normal_slot(), 22);
+        assert_eq!(packed.metallic_roughness_slot(), 33);
+        assert_eq!(packed.emissive_slot(), 44);
+        assert_eq!(packed.occlusion_slot(), 55);
+        assert_eq!(packed.flags(), 0x0000_00a5);
+        let raw = bytemuck::bytes_of(&packed);
+        assert_eq!(u32::from_le_bytes(raw[432..436].try_into().unwrap()), 11);
+        assert_eq!(u32::from_le_bytes(raw[436..440].try_into().unwrap()), 22);
+        assert_eq!(u32::from_le_bytes(raw[440..444].try_into().unwrap()), 33);
+        assert_eq!(u32::from_le_bytes(raw[444..448].try_into().unwrap()), 44);
+        assert_eq!(u32::from_le_bytes(raw[448..452].try_into().unwrap()), 55);
+        assert_eq!(
+            u32::from_le_bytes(raw[452..456].try_into().unwrap()),
+            0x0000_00a5
+        );
+        assert!(raw[456..512].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn material_table_distinguishes_distinct_texture_slots_and_dedups_matching_slots() {
+        let mut store = MaterialTableStore::new(16);
+        let params = [7u32; MATERIAL_PARAMETER_WORDS];
+        let toon = [0u32; TOON_PARAMETER_WORDS];
+        let e_tex1 = GpuMaterialEntry::with_textures(params, toon, [1, 0, 0, 0], 0, 0);
+        let e_tex2 = GpuMaterialEntry::with_textures(params, toon, [2, 0, 0, 0], 0, 0);
+        let e_emissive = GpuMaterialEntry::with_textures(params, toon, [1, 0, 0, 3], 0, 0);
+        let e_occl = GpuMaterialEntry::with_textures(params, toon, [1, 0, 0, 0], 4, 0);
+
+        let s0 = store.intern(e_tex1).unwrap();
+        let s1 = store.intern(e_tex2).unwrap();
+        let s2 = store.intern(e_emissive).unwrap();
+        let s3 = store.intern(e_occl).unwrap();
+        assert_eq!((s0, s1, s2, s3), (0, 1, 2, 3));
+        assert_eq!(store.lookup(&e_tex2), Some(1));
+        assert_eq!(store.intern(e_tex1), Some(0));
+        assert_eq!(store.stats(true, 16 * ENTRY_BYTES).dedup_hits, 1);
     }
 
     #[test]

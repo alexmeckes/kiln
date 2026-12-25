@@ -83,6 +83,7 @@ pub struct BindlessTextureStats {
     pub active_slots: u32,
     pub rebuilds: u64,
     pub overflow_fallbacks: u64,
+    pub bindless_material_draws: u64,
 }
 
 /// Pure-CPU deterministic slot allocator backing [`BindlessTextureTable`].
@@ -206,7 +207,12 @@ pub struct BindlessTextureTable {
     table: SlotTable<wgpu::TextureView>,
     bind_group_layout: Option<wgpu::BindGroupLayout>,
     bind_group: Option<wgpu::BindGroup>,
+    material_bind_group_layout: Option<wgpu::BindGroupLayout>,
+    material_bind_group: Option<wgpu::BindGroup>,
+    material_dirty: bool,
+    material_bind_group_generation: u64,
     rebuilds: u64,
+    bindless_material_draws: u64,
 }
 
 impl BindlessTextureTable {
@@ -228,7 +234,12 @@ impl BindlessTextureTable {
             table: SlotTable::new(capacity),
             bind_group_layout: None,
             bind_group: None,
+            material_bind_group_layout: None,
+            material_bind_group: None,
+            material_dirty: supported,
+            material_bind_group_generation: 0,
             rebuilds: 0,
+            bindless_material_draws: 0,
         }
     }
 
@@ -257,9 +268,13 @@ impl BindlessTextureTable {
         }
         if self.enabled != enabled {
             self.enabled = enabled;
+            self.material_bind_group_generation =
+                self.material_bind_group_generation.wrapping_add(1);
             if !enabled {
                 self.bind_group = None;
+                self.material_bind_group = None;
                 self.table.dirty = true;
+                self.material_dirty = true;
             }
         }
     }
@@ -291,7 +306,11 @@ impl BindlessTextureTable {
         if !self.supported {
             return None;
         }
-        self.table.register(id, view)
+        let slot = self.table.register(id, view);
+        if slot.is_some() {
+            self.material_dirty = true;
+        }
+        slot
     }
 
     /// Replace the `wgpu::TextureView` for an already-registered `id` in place.
@@ -301,7 +320,11 @@ impl BindlessTextureTable {
         if !self.supported {
             return None;
         }
-        self.table.update(id, view)
+        let slot = self.table.update(id, view);
+        if slot.is_some() {
+            self.material_dirty = true;
+        }
+        slot
     }
 
     /// Unregister `id` and return its freed slot to the deterministic lowest-slot free list.
@@ -309,7 +332,11 @@ impl BindlessTextureTable {
         if !self.supported {
             return None;
         }
-        self.table.unregister(id)
+        let slot = self.table.unregister(id);
+        if slot.is_some() {
+            self.material_dirty = true;
+        }
+        slot
     }
 
     /// Clear all registered textures and drop the cached GPU bind group while retaining the
@@ -317,6 +344,9 @@ impl BindlessTextureTable {
     pub fn clear(&mut self) {
         self.table.clear();
         self.bind_group = None;
+        self.material_bind_group = None;
+        self.material_dirty = self.table.capacity > 0;
+        self.material_bind_group_generation = self.material_bind_group_generation.wrapping_add(1);
     }
 
     /// Resolve the bindless slot index for `id`, returning `None` when disabled, unsupported,
@@ -417,7 +447,128 @@ impl BindlessTextureTable {
         self.bind_group.as_ref()
     }
 
-    /// Snapshot of capability, occupancy, rebuild, and overflow fallback counters.
+    /// Lazily create and return the combined bindless material + texture-array
+    /// `wgpu::BindGroupLayout` used by native bindless PBR pipelines:
+    /// - `binding 0`: read-only storage buffer (`array<GpuMaterialEntry>`)
+    /// - `binding 1`: `Texture { sample_type: Float { filterable: true }, view_dimension: D2, count: Some(capacity) }`
+    /// - `binding 2`: `Sampler(Filtering)`
+    pub fn ensure_material_bind_group_layout(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> Option<&wgpu::BindGroupLayout> {
+        if !self.supported || self.table.capacity == 0 {
+            return None;
+        }
+        let count = NonZeroU32::new(self.table.capacity)?;
+        let min_entry =
+            wgpu::BufferSize::new(std::mem::size_of::<crate::GpuMaterialEntry>() as u64);
+        let layout = self.material_bind_group_layout.get_or_insert_with(|| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Bindless material table + 2D texture array layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: min_entry,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: Some(count),
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            })
+        });
+        Some(layout)
+    }
+
+    /// Lazily build (or return cached) combined bindless material + texture-array
+    /// `wgpu::BindGroup`, padding reserved slot `0` and every vacant slot with `fallback_view`.
+    pub fn ensure_material_bind_group(
+        &mut self,
+        device: &wgpu::Device,
+        material_buffer: &wgpu::Buffer,
+        fallback_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> Option<&wgpu::BindGroup> {
+        if !self.supported || !self.enabled || self.table.capacity == 0 {
+            return None;
+        }
+        if self.material_bind_group.is_none() || self.material_dirty {
+            let _ = self.ensure_material_bind_group_layout(device)?;
+            let layout = self
+                .material_bind_group_layout
+                .as_ref()
+                .expect("bindless material layout initialized");
+            let views = self.table.padded_entries(fallback_view);
+            debug_assert_eq!(views.len(), self.table.capacity as usize);
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Bindless material table + 2D texture array"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: material_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureViewArray(&views),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            });
+            self.material_bind_group = Some(bind_group);
+            self.material_dirty = false;
+            self.material_bind_group_generation =
+                self.material_bind_group_generation.wrapping_add(1);
+            self.rebuilds = self.rebuilds.saturating_add(1);
+        }
+        self.material_bind_group.as_ref()
+    }
+
+    /// Cached combined bindless material + texture-array `wgpu::BindGroup` (if built and enabled).
+    #[inline]
+    pub fn material_bind_group(&self) -> Option<&wgpu::BindGroup> {
+        if self.supported && self.enabled {
+            self.material_bind_group.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// Monotonic generation incremented whenever the combined bindless material bind group is
+    /// rebuilt, cleared, or toggled (for `RenderBundle` invalidation).
+    #[inline]
+    pub fn material_bind_group_generation(&self) -> u64 {
+        self.material_bind_group_generation
+    }
+
+    /// Record `count` opaque mesh draws executed through the native bindless material path.
+    #[inline]
+    pub fn record_material_draws(&mut self, count: u64) {
+        self.bindless_material_draws = self.bindless_material_draws.saturating_add(count);
+    }
+
+    /// Snapshot of capability, occupancy, rebuild, overflow, and bindless draw counters.
     #[inline]
     pub fn stats(&self) -> BindlessTextureStats {
         BindlessTextureStats {
@@ -427,6 +578,7 @@ impl BindlessTextureTable {
             active_slots: self.table.active_slots(),
             rebuilds: self.rebuilds,
             overflow_fallbacks: self.table.overflow_fallbacks,
+            bindless_material_draws: self.bindless_material_draws,
         }
     }
 }
@@ -624,6 +776,7 @@ mod tests {
                 active_slots: 0,
                 rebuilds: 0,
                 overflow_fallbacks: 0,
+                bindless_material_draws: 0,
             }
         );
     }

@@ -133,6 +133,7 @@ impl SceneRenderer {
                         morph: None,
                         material,
                         material_slot: 0,
+                        bindless_material_slot: None,
                         blended: false,
                         cull_back,
                         geometry: Geometry::Asset(mesh_id, index),

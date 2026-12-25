@@ -8162,6 +8162,12 @@ fn material_table_interns_dedups_and_skips_unchanged_steady_state_frames() {
     let initial_caps: serde_json::Value =
         serde_json::from_str(&renderer.capabilities_json()).unwrap();
     let initial_mt = &initial_caps["material_table"];
+    if !renderer.bindless_textures_stats().supported {
+        assert_eq!(initial_mt["supported"].as_bool(), Some(false));
+        assert_eq!(initial_mt["gpu_bytes"].as_u64(), Some(0));
+        assert_eq!(initial_mt["uploads"].as_u64(), Some(0));
+        return;
+    }
     assert_eq!(initial_mt["supported"].as_bool(), Some(true));
     let capacity = initial_mt["capacity"].as_u64().unwrap();
     assert!(
@@ -8194,8 +8200,8 @@ fn material_table_interns_dedups_and_skips_unchanged_steady_state_frames() {
         .import_texture(&tex_b, &make_png(40, 220, 40))
         .unwrap();
 
-    // e_a and e_b use distinct color textures (distinct MaterialKeys) with identical
-    // PBR + toon material parameters -> must deduplicate to the same GPU table slot.
+    // e_a and e_b use distinct color textures (distinct bindless tex_slots[0]) so they occupy
+    // distinct GPU material table slots alongside e_emissive (slot 0 fallback + emissive/clearcoat).
     let e_a: RenderEntity = serde_json::from_value(serde_json::json!({
         "id": "mt_ent_a",
         "label": "mt_ent_a",
@@ -8242,20 +8248,20 @@ fn material_table_interns_dedups_and_skips_unchanged_steady_state_frames() {
 
     let entry_bytes = std::mem::size_of::<crate::GpuMaterialEntry>() as u64;
 
-    // Frame 1: 3 distinct MaterialKeys intern into 2 unique GPU slots with 1 dedup hit,
-    // coalesced into a single contiguous write_buffer upload.
+    // Frame 1: 3 distinct bindless materials intern into 3 unique GPU slots, coalesced into a
+    // single contiguous write_buffer upload.
     let scene = vec![e_a.clone(), e_b.clone(), e_emissive.clone()];
     renderer.draw_entities(&scene, &[]).unwrap();
 
     let caps_f1: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
     let mt_f1 = &caps_f1["material_table"];
     assert_eq!(mt_f1["supported"].as_bool(), Some(true));
-    assert_eq!(mt_f1["entries"].as_u64(), Some(2), "frame 1: {mt_f1}");
-    assert_eq!(mt_f1["dedup_hits"].as_u64(), Some(1), "frame 1: {mt_f1}");
+    assert_eq!(mt_f1["entries"].as_u64(), Some(3), "frame 1: {mt_f1}");
+    assert_eq!(mt_f1["dedup_hits"].as_u64(), Some(0), "frame 1: {mt_f1}");
     assert_eq!(mt_f1["uploads"].as_u64(), Some(1), "frame 1: {mt_f1}");
     assert_eq!(
         mt_f1["uploaded_bytes"].as_u64(),
-        Some(2 * entry_bytes),
+        Some(3 * entry_bytes),
         "frame 1: {mt_f1}"
     );
     assert_eq!(
@@ -8270,13 +8276,26 @@ fn material_table_interns_dedups_and_skips_unchanged_steady_state_frames() {
 
     let caps_f3: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
     let mt_f3 = &caps_f3["material_table"];
-    assert_eq!(mt_f3["entries"].as_u64(), Some(2));
-    assert_eq!(mt_f3["dedup_hits"].as_u64(), Some(1));
+    assert_eq!(mt_f3["entries"].as_u64(), Some(3));
+    assert_eq!(mt_f3["dedup_hits"].as_u64(), Some(0));
     assert_eq!(mt_f3["uploads"].as_u64(), Some(1));
-    assert_eq!(mt_f3["uploaded_bytes"].as_u64(), Some(2 * entry_bytes));
+    assert_eq!(mt_f3["uploaded_bytes"].as_u64(), Some(3 * entry_bytes));
     assert_eq!(mt_f3["skipped_unchanged_frames"].as_u64(), Some(2));
 
-    // Frame 4: adding a 4th entity with new sheen parameters uploads ONLY the 1 new slot.
+    // Retiring e_a from the live view and re-admitting it hits the GPU material table dedup
+    // cache without issuing any GPU upload.
+    renderer
+        .draw_entities(&[e_b.clone(), e_emissive.clone()], &[])
+        .unwrap();
+    renderer.draw_entities(&scene, &[]).unwrap();
+    let stats_after_dedup = renderer.material_table_stats();
+    assert_eq!(stats_after_dedup.entries, 3);
+    assert_eq!(stats_after_dedup.dedup_hits, 1);
+    assert_eq!(stats_after_dedup.uploads, 1);
+    assert_eq!(stats_after_dedup.uploaded_bytes, 3 * entry_bytes);
+    assert_eq!(stats_after_dedup.skipped_unchanged_frames, 4);
+
+    // Frame 6: adding a 4th entity with new sheen parameters uploads ONLY the 1 new slot.
     let e_sheen: RenderEntity = serde_json::from_value(serde_json::json!({
         "id": "mt_ent_sheen",
         "label": "mt_ent_sheen",
@@ -8296,26 +8315,26 @@ fn material_table_interns_dedups_and_skips_unchanged_steady_state_frames() {
     let scene_extended = vec![e_a, e_b, e_emissive, e_sheen];
     renderer.draw_entities(&scene_extended, &[]).unwrap();
 
-    let caps_f4: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
-    let mt_f4 = &caps_f4["material_table"];
-    assert_eq!(mt_f4["entries"].as_u64(), Some(3), "frame 4: {mt_f4}");
-    assert_eq!(mt_f4["uploads"].as_u64(), Some(2), "frame 4: {mt_f4}");
+    let caps_f6: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let mt_f6 = &caps_f6["material_table"];
+    assert_eq!(mt_f6["entries"].as_u64(), Some(4), "frame 6: {mt_f6}");
+    assert_eq!(mt_f6["uploads"].as_u64(), Some(2), "frame 6: {mt_f6}");
     assert_eq!(
-        mt_f4["uploaded_bytes"].as_u64(),
-        Some(3 * entry_bytes),
-        "frame 4: {mt_f4}"
+        mt_f6["uploaded_bytes"].as_u64(),
+        Some(4 * entry_bytes),
+        "frame 6: {mt_f6}"
     );
-    assert_eq!(mt_f4["skipped_unchanged_frames"].as_u64(), Some(2));
+    assert_eq!(mt_f6["skipped_unchanged_frames"].as_u64(), Some(4));
 
-    // Frame 5 (steady state with 4 entities): skips upload again and matches Rust stats API.
+    // Frame 7 (steady state with 4 entities): skips upload again and matches Rust stats API.
     renderer.draw_entities(&scene_extended, &[]).unwrap();
     let stats = renderer.material_table_stats();
     assert!(stats.supported);
-    assert_eq!(stats.entries, 3);
+    assert_eq!(stats.entries, 4);
     assert_eq!(stats.dedup_hits, 1);
     assert_eq!(stats.uploads, 2);
-    assert_eq!(stats.uploaded_bytes, 3 * entry_bytes);
-    assert_eq!(stats.skipped_unchanged_frames, 3);
+    assert_eq!(stats.uploaded_bytes, 4 * entry_bytes);
+    assert_eq!(stats.skipped_unchanged_frames, 5);
     assert_eq!(stats.gpu_bytes, stats.capacity * entry_bytes as usize);
 }
 
@@ -10397,5 +10416,291 @@ fn capabilities_pipeline_cache_reports_status_and_shader_fingerprint() {
     assert!(
         renderer.fault.lock().unwrap().is_none(),
         "pipeline cache hook initialization must produce 0 GPU faults"
+    );
+}
+
+#[test]
+fn bindless_materials_render_multiple_textured_pbr_meshes_with_parity_and_zero_disabled_uploads() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.25,
+                "distance": 7.5,
+                "ortho_height": 6.0,
+                "fov_y": 0.78,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .expect("set camera");
+
+    let make_checker_png = |a: [u8; 4], b: [u8; 4]| -> (String, Vec<u8>) {
+        let side = 16u32;
+        let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+        for y in 0..side {
+            for x in 0..side {
+                let px = if ((x / 4) + (y / 4)) % 2 == 0 { a } else { b };
+                rgba.extend_from_slice(&px);
+            }
+        }
+        let png = CapturedFrame {
+            width: side,
+            height: side,
+            rgba,
+        }
+        .png_bytes()
+        .expect("encode checkerboard PNG");
+        let id = format!("{:x}", Sha256::digest(&png));
+        (id, png)
+    };
+
+    let (tex_red, png_red) = make_checker_png([235, 45, 35, 255], [120, 20, 20, 255]);
+    let (tex_green, png_green) = make_checker_png([40, 225, 65, 255], [20, 100, 35, 255]);
+    let (tex_blue, png_blue) = make_checker_png([45, 95, 240, 255], [20, 40, 125, 255]);
+    let (tex_emissive, png_emissive) = make_checker_png([255, 190, 60, 255], [80, 40, 15, 255]);
+
+    renderer
+        .import_texture(&tex_red, &png_red)
+        .expect("import red");
+    renderer
+        .import_texture(&tex_green, &png_green)
+        .expect("import green");
+    renderer
+        .import_texture(&tex_blue, &png_blue)
+        .expect("import blue");
+    renderer
+        .import_texture(&tex_emissive, &png_emissive)
+        .expect("import emissive");
+
+    let make_box = |id: &str,
+                    pos: [f32; 3],
+                    color: [f32; 3],
+                    roughness: f32,
+                    metallic: f32,
+                    color_tex: Option<&str>,
+                    features: Option<serde_json::Value>|
+     -> RenderEntity {
+        let mut obj = serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "box",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.3, 1.3, 1.3],
+            "color": color,
+            "roughness": roughness,
+            "metallic": metallic,
+            "role": "prop",
+            "active": true,
+        });
+        if let Some(tex) = color_tex {
+            obj["color_texture"] = serde_json::json!(tex);
+        }
+        if let Some(feat) = features {
+            obj["material_features"] = feat;
+        }
+        serde_json::from_value(obj).expect("valid RenderEntity")
+    };
+
+    let scene = vec![
+        make_box(
+            "bindless_red",
+            [-2.4, 0.0, 0.0],
+            [1.0, 0.92, 0.9],
+            0.2,
+            0.1,
+            Some(&tex_red),
+            None,
+        ),
+        make_box(
+            "bindless_green",
+            [-0.8, 0.0, 0.0],
+            [0.9, 1.0, 0.92],
+            0.65,
+            0.0,
+            Some(&tex_green),
+            None,
+        ),
+        make_box(
+            "bindless_blue",
+            [0.8, 0.0, 0.0],
+            [0.95, 0.95, 1.0],
+            0.35,
+            0.85,
+            Some(&tex_blue),
+            Some(serde_json::json!({
+                "clearcoat": 0.5,
+                "clearcoat_roughness": 0.2
+            })),
+        ),
+        make_box(
+            "bindless_emissive",
+            [2.4, 0.0, 0.0],
+            [0.8, 0.75, 0.7],
+            0.5,
+            0.0,
+            None,
+            Some(serde_json::json!({
+                "emissive": [0.45, 0.25, 0.1],
+                "emissive_texture": tex_emissive
+            })),
+        ),
+    ];
+
+    let validation_scope = renderer
+        .device
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+
+    // 1. Render with native bindless materials enabled (default on supported adapters).
+    renderer.draw_entities(&scene, &[]).expect("bindless draw");
+    let frame_bindless = renderer.capture_rgba().expect("capture bindless frame");
+
+    let stats_enabled = renderer.bindless_textures_stats();
+    let mt_enabled = renderer.material_table_stats();
+    let caps_enabled: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("valid capabilities json");
+    assert_eq!(
+        caps_enabled["bindless_textures"]["bindless_material_draws"].as_u64(),
+        Some(stats_enabled.bindless_material_draws)
+    );
+
+    if stats_enabled.supported {
+        assert!(stats_enabled.enabled);
+        assert!(
+            stats_enabled.bindless_material_draws >= 4,
+            "expected >= 4 bindless material draws, got {:?}",
+            stats_enabled
+        );
+        assert!(
+            mt_enabled.uploads >= 1,
+            "expected >= 1 GPU material table upload when bindless enabled, got {:?}",
+            mt_enabled
+        );
+        assert!(mt_enabled.entries >= 4);
+    }
+
+    // 2. Disable bindless materials and render the exact same scene -> must match within <= 2 LSB.
+    renderer.set_bindless_textures_enabled(false);
+    let uploads_before_disabled = renderer.material_table_stats().uploads;
+    let bytes_before_disabled = renderer.material_table_stats().uploaded_bytes;
+    let draws_before_disabled = renderer.bindless_textures_stats().bindless_material_draws;
+
+    renderer
+        .draw_entities(&scene, &[])
+        .expect("non-bindless draw");
+    let frame_standard = renderer.capture_rgba().expect("capture standard frame");
+
+    assert_eq!(frame_bindless.width, frame_standard.width);
+    assert_eq!(frame_bindless.height, frame_standard.height);
+    assert_eq!(frame_bindless.rgba.len(), frame_standard.rgba.len());
+
+    let mut max_diff = 0u8;
+    let mut non_bg_pixels = 0usize;
+    let bg: [u8; 4] = frame_standard.rgba[0..4].try_into().unwrap();
+    for (a, b) in frame_bindless
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(frame_standard.rgba.as_chunks::<4>().0)
+    {
+        if *b != bg {
+            non_bg_pixels += 1;
+        }
+        for c in 0..4 {
+            let d = a[c].abs_diff(b[c]);
+            if d > max_diff {
+                max_diff = d;
+            }
+        }
+    }
+    assert!(
+        non_bg_pixels > 200,
+        "expected visible rendered meshes, got only {non_bg_pixels} non-background pixels"
+    );
+    assert!(
+        max_diff <= 2,
+        "bindless PBR output diverged from standard PBR by {max_diff} LSB (limit <= 2)"
+    );
+
+    // 3. Adding a brand-new material while bindless is disabled MUST perform ZERO GPU uploads
+    //    to GpuMaterialTable and ZERO bindless draws!
+    let mut scene_with_new_mat = scene.clone();
+    scene_with_new_mat.push(make_box(
+        "disabled_new_mat",
+        [0.0, 1.8, 0.0],
+        [0.85, 0.4, 0.75],
+        0.4,
+        0.2,
+        None,
+        Some(serde_json::json!({
+            "sheen": 0.9,
+            "sheen_roughness": 0.25,
+            "rim": 0.6
+        })),
+    ));
+    renderer
+        .draw_entities(&scene_with_new_mat, &[])
+        .expect("disabled draw with new material 1");
+    renderer
+        .draw_entities(&scene_with_new_mat, &[])
+        .expect("disabled draw with new material 2");
+
+    let mt_after_disabled = renderer.material_table_stats();
+    let bt_after_disabled = renderer.bindless_textures_stats();
+    assert_eq!(
+        mt_after_disabled.uploads, uploads_before_disabled,
+        "disabled bindless path must issue zero material_table uploads"
+    );
+    assert_eq!(
+        mt_after_disabled.uploaded_bytes, bytes_before_disabled,
+        "disabled bindless path must upload zero material_table bytes"
+    );
+    assert_eq!(
+        bt_after_disabled.bindless_material_draws, draws_before_disabled,
+        "disabled bindless path must record zero bindless material draws"
+    );
+
+    // 4. Re-enabling bindless materials interns & uploads the new 5th material and draws all 5!
+    if stats_enabled.supported {
+        renderer.set_bindless_textures_enabled(true);
+        renderer
+            .draw_entities(&scene_with_new_mat, &[])
+            .expect("re-enabled bindless draw");
+        let mt_reenabled = renderer.material_table_stats();
+        let bt_reenabled = renderer.bindless_textures_stats();
+        assert!(
+            mt_reenabled.uploads > uploads_before_disabled,
+            "re-enabling bindless must upload newly added material"
+        );
+        assert!(
+            bt_reenabled.bindless_material_draws >= draws_before_disabled + 5,
+            "expected >= 5 new bindless draws after re-enabling, got {:?}",
+            bt_reenabled
+        );
+    }
+
+    let validation_err = pollster::block_on(validation_scope.pop());
+    assert!(
+        validation_err.is_none(),
+        "expected zero wgpu validation errors, got: {validation_err:?}"
+    );
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "expected zero renderer GPU failures"
+    );
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "expected zero renderer GPU faults"
     );
 }

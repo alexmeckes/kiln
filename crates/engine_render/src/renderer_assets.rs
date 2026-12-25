@@ -437,6 +437,8 @@ impl SceneRenderer {
                     1,
                 ),
             },
+            #[cfg(not(target_arch = "wasm32"))]
+            default_sampler: false,
             sprite_nearest,
             sprite_linear,
             last_used_frame: std::cell::Cell::new(self.texture_lru_clock),
@@ -1353,28 +1355,104 @@ impl SceneRenderer {
             && used.iter().all(|key| self.materials.contains_key(key))
     }
 
-    fn intern_material_table_entry(&mut self, key: &MaterialKey, used: &FastSet<MaterialKey>) {
+    pub(super) fn build_gpu_material_entry(
+        &self,
+        key: &MaterialKey,
+    ) -> crate::material_table::GpuMaterialEntry {
+        let slot_for = |tex: TextureKey| -> u32 {
+            match tex {
+                TextureKey::External(id) => self.bindless_textures.slot_or_fallback(Some(id.0)),
+                _ => crate::bindless_textures::FALLBACK_TEXTURE_SLOT,
+            }
+        };
+        crate::material_table::GpuMaterialEntry::with_textures(
+            key.parameters,
+            key.toon_parameters,
+            [
+                slot_for(key.textures[0]),
+                slot_for(key.textures[1]),
+                slot_for(key.textures[2]),
+                slot_for(key.textures[3]),
+            ],
+            slot_for(key.textures[4]),
+            0,
+        )
+    }
+
+    pub(super) fn is_batch_bindless_eligible(&self, batch: &Batch) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = batch;
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.bindless_textures.is_enabled() || !self.material_table.is_supported() {
+                return false;
+            }
+            if batch.blended
+                || batch.static_instances.is_some()
+                || matches!(batch.geometry, Geometry::Terrain(..))
+            {
+                return false;
+            }
+            let mat = &batch.material;
+            // Require standard opaque PBR without custom surface programs, toon, alpha-mask/blend,
+            // image-based lighting probes, or lightmaps.
+            if mat.program.is_some()
+                || mat.parameters[4] != 0
+                || mat.parameters[9] != 0
+                || mat.environment_texture != TextureKey::White
+                || mat.lightmap_texture != TextureKey::White
+            {
+                return false;
+            }
+            // Linear data maps (normal, metallic-roughness, occlusion) must be White fallback so
+            // sRGB-view texture sampling in the bindless descriptor array matches standard PBR.
+            if mat.textures[1] != TextureKey::White
+                || mat.textures[2] != TextureKey::White
+                || mat.textures[4] != TextureKey::White
+            {
+                return false;
+            }
+            let valid_srgb_bindless = |tex: TextureKey| -> bool {
+                match tex {
+                    TextureKey::White => true,
+                    TextureKey::External(id) => {
+                        self.bindless_textures.slot_for(id.0).is_some()
+                            && self.textures.by_id(id).default_sampler
+                    }
+                    TextureKey::Embedded(_, _) | TextureKey::View(_) => false,
+                }
+            };
+            valid_srgb_bindless(mat.textures[0]) && valid_srgb_bindless(mat.textures[3])
+        }
+    }
+
+    pub(super) fn intern_material_table_entry(
+        &mut self,
+        key: &MaterialKey,
+        used: &FastSet<MaterialKey>,
+    ) -> Option<u32> {
         const _: () = assert!(
             crate::material_table::TOON_PARAMETER_WORDS == toon::PARAMETER_COUNT,
             "GpuMaterialEntry toon parameter count must match renderer_toon::PARAMETER_COUNT"
         );
-        if !self.material_table.is_supported() {
-            return;
+        if !self.bindless_textures.is_enabled() || !self.material_table.is_supported() {
+            return None;
         }
-        let entry =
-            crate::material_table::GpuMaterialEntry::new(key.parameters, key.toon_parameters);
-        if self.material_table.intern(entry).is_none() {
-            // Table reached 4096 historical entries (e.g. animated uv_scroll): compact down
-            // to the currently active view material set (`<= 2048` entries).
-            self.material_table.clear();
-            for live_key in used {
-                let live_entry = crate::material_table::GpuMaterialEntry::new(
-                    live_key.parameters,
-                    live_key.toon_parameters,
-                );
-                let _ = self.material_table.intern(live_entry);
-            }
+        let entry = self.build_gpu_material_entry(key);
+        if let Some(slot) = self.material_table.intern(entry) {
+            return Some(slot);
         }
+        // Table reached 4096 historical entries (e.g. animated uv_scroll): compact down
+        // to the currently active view material set (`<= 2048` entries).
+        self.material_table.clear();
+        for live_key in used {
+            let live_entry = self.build_gpu_material_entry(live_key);
+            let _ = self.material_table.intern(live_entry);
+        }
+        self.material_table.lookup(&entry)
     }
 
     pub(super) fn admit_materials(
