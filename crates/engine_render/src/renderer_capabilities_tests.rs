@@ -9220,3 +9220,225 @@ fn z_prepass_and_tiled_forward_plus_compose_cleanly_together() {
         "composed frame 2 must match tiled-only baseline within <= 1 LSB (max_diff={max_diff_2})"
     );
 }
+
+#[test]
+fn bindless_textures_lifecycle_lazy_bind_group_and_capabilities() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    let initial_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("valid capabilities JSON");
+    let initial_stats = renderer.bindless_textures_stats();
+    assert_eq!(
+        initial_caps["bindless_textures"],
+        serde_json::to_value(initial_stats).unwrap()
+    );
+    assert_eq!(initial_stats.active_slots, 0);
+    assert_eq!(initial_stats.rebuilds, 0);
+    assert_eq!(initial_stats.overflow_fallbacks, 0);
+
+    let make_png = |r: u8, g: u8, b: u8, side: u32| -> (String, Vec<u8>) {
+        let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+        for _ in 0..(side * side) {
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+        let png = CapturedFrame {
+            width: side,
+            height: side,
+            rgba,
+        }
+        .png_bytes()
+        .expect("encode test PNG");
+        let id = format!("{:x}", Sha256::digest(&png));
+        (id, png)
+    };
+
+    let (tex_a, png_a) = make_png(255, 40, 20, 4);
+    let (tex_b, png_b) = make_png(20, 240, 60, 4);
+    let (tex_c, png_c) = make_png(30, 80, 255, 4);
+    let (_, png_a_replaced) = make_png(255, 220, 10, 4);
+
+    renderer
+        .import_texture(&tex_a, &png_a)
+        .expect("import tex_a");
+    renderer
+        .import_texture(&tex_b, &png_b)
+        .expect("import tex_b");
+
+    if !initial_stats.supported {
+        assert!(!initial_stats.enabled);
+        assert_eq!(initial_stats.capacity, 0);
+        assert_eq!(renderer.bindless_texture_slot(&tex_a), None);
+        assert!(renderer.ensure_bindless_textures_bind_group().is_none());
+        renderer.set_bindless_textures_enabled(true);
+        assert!(!renderer.bindless_textures_stats().enabled);
+        assert!(renderer.gpu_failure().is_none());
+        return;
+    }
+
+    assert!(initial_stats.enabled);
+    assert!(initial_stats.capacity >= crate::MIN_BINDLESS_TEXTURES);
+    assert!(initial_stats.capacity <= crate::MAX_BINDLESS_TEXTURES);
+
+    // Slot 0 is permanently reserved for the 1x1 white fallback texture.
+    assert_eq!(renderer.bindless_texture_slot(&tex_a), Some(1));
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), Some(2));
+    assert_eq!(renderer.bindless_textures_stats().active_slots, 2);
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 0);
+
+    // Build lazy bind group padded with fallback white texture across 0..capacity;
+    // verify zero wgpu validation errors.
+    let validation_scope = renderer
+        .device
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 1);
+
+    // Steady-state second call reuses cached bind group with zero rebuilds.
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 1);
+
+    // Replacing tex_a under the same ID updates slot 1 in place and triggers one lazy rebuild.
+    renderer
+        .import_texture(&tex_a, &png_a_replaced)
+        .expect("replace tex_a in place");
+    assert_eq!(renderer.bindless_texture_slot(&tex_a), Some(1));
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), Some(2));
+    assert_eq!(renderer.bindless_textures_stats().active_slots, 2);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 2);
+
+    // Removing tex_a frees slot 1; importing tex_c reuses lowest free slot 1 deterministically.
+    renderer.remove_texture(&tex_a);
+    assert_eq!(renderer.bindless_texture_slot(&tex_a), None);
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), Some(2));
+    assert_eq!(renderer.bindless_textures_stats().active_slots, 1);
+
+    renderer
+        .import_texture(&tex_c, &png_c)
+        .expect("import tex_c into freed slot 1");
+    assert_eq!(renderer.bindless_texture_slot(&tex_c), Some(1));
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), Some(2));
+    assert_eq!(renderer.bindless_textures_stats().active_slots, 2);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 3);
+
+    // Toggle disabled -> hides slots and skips bind group build, then re-enables cleanly.
+    renderer.set_bindless_textures_enabled(false);
+    assert!(!renderer.bindless_textures_stats().enabled);
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), None);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_none());
+    let disabled_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(disabled_caps["bindless_textures"]["enabled"], false);
+
+    renderer.set_bindless_textures_enabled(true);
+    assert!(renderer.bindless_textures_stats().enabled);
+    assert_eq!(renderer.bindless_texture_slot(&tex_c), Some(1));
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), Some(2));
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 4);
+
+    // retain_render_asset_refs clearing all textures syncs bindless table back to 0 active slots
+    // and still builds a valid all-fallback padded bind group.
+    renderer
+        .retain_render_asset_refs(&RenderAssetRefs::default())
+        .expect("retain empty refs");
+    assert_eq!(renderer.bindless_textures_stats().active_slots, 0);
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), None);
+    assert_eq!(renderer.bindless_texture_slot(&tex_c), None);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 5);
+
+    let validation_err = pollster::block_on(validation_scope.pop());
+    assert!(
+        validation_err.is_none(),
+        "expected zero wgpu validation errors for bindless texture table, got: {validation_err:?}"
+    );
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "expected zero renderer GPU faults"
+    );
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "expected empty fault slot"
+    );
+
+    let final_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(final_caps["bindless_textures"]["supported"], true);
+    assert_eq!(final_caps["bindless_textures"]["enabled"], true);
+    assert_eq!(final_caps["bindless_textures"]["active_slots"], 0);
+    assert_eq!(final_caps["bindless_textures"]["rebuilds"], 5);
+}
+
+#[test]
+fn bindless_textures_syncs_slots_across_lru_eviction() {
+    use std::io::Cursor;
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+    if !renderer.bindless_textures_stats().supported {
+        return;
+    }
+
+    let mut limits = engine_model::ResourceLimits::for_preset(engine_model::LimitsPreset::Web);
+    limits.texture_cache_mb = 16;
+    limits.lru_evict_textures = true;
+    renderer.set_resource_limits(limits).unwrap();
+
+    let make_1k_png = |r: u8, g: u8, b: u8| -> Vec<u8> {
+        let mut rgba = vec![0u8; 1024 * 1024 * 4];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[r, g, b, 255]);
+        }
+        let mut buf = Cursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut buf,
+            &rgba,
+            1024,
+            1024,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        buf.into_inner()
+    };
+
+    let ids: Vec<String> = (1u64..=4).map(|i| format!("{:064x}", 0xB000 + i)).collect();
+    let colors = [(220, 40, 40), (40, 220, 40), (40, 40, 220), (220, 220, 40)];
+    for (id, (r, g, b)) in ids.iter().zip(colors) {
+        let png = make_1k_png(r, g, b);
+        renderer
+            .import_prepared_texture(id, PreparedTexture::decode(&png).unwrap())
+            .unwrap();
+        renderer.draw_entities(&[], &[]).unwrap();
+    }
+
+    assert!(!renderer.has_render_asset("texture", &ids[0]).unwrap());
+    assert_eq!(
+        renderer.bindless_texture_slot(&ids[0]),
+        None,
+        "LRU-evicted texture must be unregistered from bindless table"
+    );
+    assert!(
+        renderer.bindless_texture_slot(&ids[3]).is_some(),
+        "resident texture must retain a valid bindless slot"
+    );
+    assert_eq!(
+        renderer.bindless_textures_stats().active_slots as usize,
+        renderer.textures.len(),
+        "bindless active_slots must match resident external textures after LRU eviction"
+    );
+
+    let validation_scope = renderer
+        .device
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert!(
+        pollster::block_on(validation_scope.pop()).is_none(),
+        "expected zero wgpu validation errors after LRU eviction rebuild"
+    );
+}

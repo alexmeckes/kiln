@@ -478,6 +478,31 @@ impl SceneRenderer {
         if timestamp_queries_supported {
             required_features |= wgpu::Features::TIMESTAMP_QUERY;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let (limits, bindless_requested) = {
+            let mut limits = limits;
+            let requested = if info.backend != wgpu::Backend::Gl {
+                let support = crate::bindless_textures::detect_bindless_support(
+                    adapter.features(),
+                    &adapter_limits,
+                );
+                if support.supported {
+                    required_features |= crate::bindless_textures::REQUIRED_BINDLESS_FEATURES;
+                    limits.max_binding_array_elements_per_shader_stage =
+                        adapter_limits.max_binding_array_elements_per_shader_stage;
+                    limits.max_binding_array_sampler_elements_per_shader_stage =
+                        adapter_limits.max_binding_array_sampler_elements_per_shader_stage;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            (limits, requested)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let bindless_requested = false;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Scene renderer"),
@@ -487,6 +512,13 @@ impl SceneRenderer {
             })
             .await
             .map_err(error)?;
+        let bindless_support = if bindless_requested {
+            crate::bindless_textures::detect_bindless_support(device.features(), &device.limits())
+        } else {
+            crate::bindless_textures::BindlessSupport::default()
+        };
+        let bindless_textures =
+            crate::bindless_textures::BindlessTextureTable::new(bindless_support);
         let fault = Arc::new(Mutex::new(None));
         let validation_fault = fault.clone();
         device.on_uncaptured_error(Arc::new(move |gpu_error| {
@@ -1271,6 +1303,7 @@ impl SceneRenderer {
             gpu_mipmaps: crate::gpu_mipmaps::GpuMipmapGenerator::new(),
             material_table,
             material_table_flushed_dirty_this_frame: false,
+            bindless_textures,
         };
         result.update_camera();
         Ok(result)
