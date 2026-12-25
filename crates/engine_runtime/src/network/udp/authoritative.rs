@@ -226,7 +226,7 @@ struct AuthoritativePeerState {
 /// Authoritative UDP game host coupling [`NetworkServer`] with [`UdpNetworkHost`].
 pub struct AuthoritativeUdpHost {
     server: NetworkServer,
-    host: UdpNetworkHost,
+    pub(super) host: UdpNetworkHost,
     peers: BTreeMap<String, AuthoritativePeerState>,
     interest_radius: Option<f32>,
     metrics: AuthoritativeUdpMetrics,

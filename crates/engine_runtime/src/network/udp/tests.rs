@@ -1041,3 +1041,22 @@ fn second_join_from_one_socket_does_not_stop_the_authoritative_host() {
     assert_eq!(host.server().connected_peers(), vec!["bob"]);
     assert_eq!(host.metrics().disconnects, 1);
 }
+
+#[test]
+fn broadcast_drops_a_peer_the_transport_lost_without_an_event() {
+    let (tickets, cfg, socket) = shared_socket_fixture();
+    let server = crate::network::NetworkServer::new(
+        authoritative_udp_fixture_sim(),
+        "udp-lost-peer".into(),
+        tickets.clone(),
+    )
+    .unwrap();
+    let mut host = AuthoritativeUdpHost::bind(server, cfg).unwrap();
+    let now = Instant::now();
+    send_raw_join(&socket, host.local_addr(), "alice", &tickets["alice"], 1);
+    host.step_and_broadcast(now).unwrap();
+    assert!(host.host.disconnect_peer("alice"));
+    assert_eq!(host.step_and_broadcast(now), Ok(0));
+    assert!(host.connected_peers().is_empty());
+    assert!(host.server().connected_peers().is_empty());
+}
