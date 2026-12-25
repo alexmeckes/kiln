@@ -33,3 +33,9 @@ pub use host::{
     LiveOps, LoggedRequest, PlatformHost, config_revision, durable_view_of_progress, peek_live_ops,
     transaction_id,
 };
+pub use steam::{
+    MockSteamBackend, MockSteamFailureOp, SteamAppConfig, SteamAppManifest, SteamBackend,
+    SteamBackendError, SteamCloudBridge, SteamEvent, SteamLobbyId, SteamLobbyInvite,
+    SteamLobbyState, SteamLobbyType, SteamOverlayDialog, SteamPlatformProvider, SteamSessionDriver,
+    SteamSessionFrame, SteamworksRuntimePlan,
+};
