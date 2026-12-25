@@ -84,11 +84,12 @@ pub(crate) fn validate_track_keys(
     if duration == 0
         || duration > 216000
         || keys.is_empty()
-        || keys.len() > 4096
+        || keys.len() > 16_384
         || keys[0].tick != 0
     {
         return Err(
-            "Animation tracks require duration1..216000 and1..4096 keys beginning at tick0".into(),
+            "Animation tracks require duration 1..=216000 and 1..=16384 keys beginning at tick 0"
+                .into(),
         );
     }
     let (length, bounds) = match property {
@@ -145,8 +146,8 @@ pub(crate) fn validate_markers(markers: &[AnimationMarker], duration: u32) -> Re
     if markers.is_empty() {
         return Ok(());
     }
-    if markers.len() > 128 {
-        return Err("Animation exceeds 128 markers".into());
+    if markers.len() > 512 {
+        return Err("Animation exceeds 512 markers".into());
     }
     let mut unique = std::collections::BTreeSet::new();
     for marker in markers {

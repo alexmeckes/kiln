@@ -19,6 +19,7 @@ impl SceneRenderer {
         if let Some(message) = self.lost_message() {
             return Err(error(message));
         }
+        self.texture_lru_clock = self.texture_lru_clock.wrapping_add(1).max(1);
         let presence = EntityPresence::scan(entities);
         let mut surface_cache = std::mem::take(&mut self.surface_cache);
         surface_cache.clear();

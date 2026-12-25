@@ -2,8 +2,9 @@ use crate::*;
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use std::{collections::BTreeSet, io::Cursor};
 
-const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
-const MAX_TEXTURE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TEXTURE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 4096;
 
 #[cold]
@@ -18,10 +19,14 @@ fn image_decode_err(index: usize, error: image::ImageError) -> Diagnostic {
 
 fn check_reserved(bytes: usize) -> ParseResult<()> {
     if bytes > MAX_TEXTURE_BYTES {
-        return Err(Diagnostic::new(
+        return Err(Diagnostic::owned(
             "decoded_texture_budget",
-            "/images",
-            "Decoded image mip pyramids exceed 128 MiB",
+            "/images".to_owned(),
+            format!(
+                "Decoded image mip pyramids ({:.1} MiB) exceed {} MiB",
+                bytes as f64 / (1024.0 * 1024.0),
+                MAX_TEXTURE_BYTES / (1024 * 1024)
+            ),
         ));
     }
     Ok(())
@@ -189,14 +194,14 @@ pub(crate) fn read(
                     "image_encoding",
                     "images",
                     index,
-                    "Image exceeds 16 MiB or bytes do not match declared MIME",
+                    "Image exceeds 32 MiB or bytes do not match declared MIME",
                 ));
             }
             let mut reader = ImageReader::with_format(Cursor::new(bytes), expected);
             let mut limits = image::Limits::default();
             limits.max_image_width = Some(MAX_DIMENSION);
             limits.max_image_height = Some(MAX_DIMENSION);
-            limits.max_alloc = Some(64 * 1024 * 1024);
+            limits.max_alloc = Some(128 * 1024 * 1024);
             reader.limits(limits);
             let decoder = reader
                 .into_decoder()
@@ -206,13 +211,13 @@ pub(crate) fn read(
                 || height == 0
                 || width > MAX_DIMENSION
                 || height > MAX_DIMENSION
-                || u64::from(width) * u64::from(height) * 4 > MAX_IMAGE_BYTES as u64
+                || u64::from(width) * u64::from(height) * 4 > MAX_DECODED_BYTES as u64
             {
                 return Err(Diagnostic::indexed(
                     "image_dimensions",
                     "images",
                     index,
-                    "Image exceeds 4096 dimension or 4194304 pixels",
+                    "Image exceeds 4096 dimension or 16,777,216 pixels (64 MiB RGBA8)",
                 ));
             }
             // Reserve the entire eventual mip pyramid before decoding even though

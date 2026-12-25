@@ -703,6 +703,9 @@ pub struct SceneRenderer {
     moldpack_wind: moldpack::MoldPackWindParams,
     sky_settings: engine_model::SkySettings,
     sky_pass: sky::Sky,
+    resource_limits: engine_model::ResourceLimits,
+    texture_lru_clock: u64,
+    texture_lru_evictions: u64,
 }
 
 pub(super) struct LoadedVatAtlas {

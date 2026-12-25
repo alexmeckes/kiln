@@ -104,6 +104,7 @@ impl Fixture {
             engine_git: None,
             tests: vec![],
             build: Default::default(),
+            limits: Default::default(),
         }
     }
     fn with(
@@ -304,6 +305,7 @@ fn one_source_observation_derives_profiles_but_next_observation_reads_edits() {
         engine_git: None,
         tests: vec![],
         build: Default::default(),
+        limits: Default::default(),
     };
     let sources = observe_sources(&fixture.root, &manifest).unwrap();
     let dev = sources.with_environment(BuildProfile::Dev, BTreeMap::new());
@@ -1113,6 +1115,7 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
             engine_git: None,
             tests: vec![],
             build: Default::default(),
+            limits: Default::default(),
         },
         BuildProfile::Dev,
         BTreeMap::new(),

@@ -91,10 +91,13 @@ impl SceneRenderer {
             .filter(|(id, _)| id.as_str() != asset_id)
             .map(|(_, a)| a.bytes)
             .sum();
-        if total + prepared.source_bytes > 128 * 1024 * 1024 {
-            return Err(error(
-                "Renderer asset cache exceeds 128 MiB of source GLB data; remove unused meshes first",
-            ));
+        let mesh_budget = self.resource_limits.mesh_cache_bytes();
+        if total + prepared.source_bytes > mesh_budget {
+            return Err(error(format!(
+                "Renderer asset cache ({:.1} MiB) exceeds {} MiB limit of source GLB data; raise [limits] mesh_cache_mb or preset = \"desktop\" / \"high\" in engine.toml, or remove unused meshes",
+                (total + prepared.source_bytes) as f64 / (1024.0 * 1024.0),
+                self.resource_limits.mesh_cache_mb
+            )));
         }
         let PreparedMesh {
             source_bytes,
@@ -127,7 +130,7 @@ impl SceneRenderer {
             })
             .sum();
         let texture_bytes = rgba_texture_bytes + compressed_texture_bytes;
-        self.check_texture_budget(texture_bytes, parsed.textures.len())?;
+        self.check_texture_budget(texture_bytes, parsed.textures.len(), None)?;
         if parsed.images.values().any(|image| {
             image.levels[0].width > self.max_dimension
                 || image.levels[0].height > self.max_dimension
@@ -143,10 +146,12 @@ impl SceneRenderer {
         let vertices: usize = parsed.primitives.iter().map(|p| p.vertices.len()).sum();
         let indices: usize = parsed.primitives.iter().map(|p| p.indices.len()).sum();
         let current_parts: usize = self.assets.values().map(|a| a.parts.len()).sum();
-        if current_parts.saturating_add(parsed.primitives.len()) > 8192 {
-            return Err(error(
-                "Mesh cache including staged import exceeds 8,192 primitive parts",
-            ));
+        let max_parts = self.resource_limits.max_mesh_parts as usize;
+        if current_parts.saturating_add(parsed.primitives.len()) > max_parts {
+            return Err(error(format!(
+                "Mesh cache including staged import ({}) exceeds {max_parts} primitive parts; raise [limits] max_mesh_parts in engine.toml",
+                current_parts.saturating_add(parsed.primitives.len())
+            )));
         }
         // Account for GPU vertex/index data plus retained CPU picking geometry. Source size alone
         // is insufficient: many scene nodes can instance a compact accessor into expanded geometry.
@@ -200,10 +205,12 @@ impl SceneRenderer {
             + metadata_bytes
             + morph_bytes;
         let prior_resident: usize = self.assets.values().map(|a| a.resident_bytes).sum();
-        if resident_bytes + prior_resident > 128 * 1024 * 1024 {
-            return Err(error(
-                "Renderer mesh cache exceeds 128 MiB of resident CPU/GPU geometry; remove unused meshes first",
-            ));
+        if resident_bytes + prior_resident > mesh_budget {
+            return Err(error(format!(
+                "Renderer mesh cache ({:.1} MiB) exceeds {} MiB of resident CPU/GPU geometry; raise [limits] mesh_cache_mb or preset = \"desktop\" / \"high\" in engine.toml",
+                (resident_bytes + prior_resident) as f64 / (1024.0 * 1024.0),
+                self.resource_limits.mesh_cache_mb
+            )));
         }
         let metadata = serde_json::json!({
             "asset_id":asset_id, "node_selection":!parsed.nodes.is_empty(),
@@ -374,14 +381,14 @@ impl SceneRenderer {
         let (view, gpu_bytes, rgbm_range, format_label) = if self.hdr_filterable {
             let mips = prefiltered.to_rgba16f_mips();
             let gpu_bytes: usize = mips.iter().map(|(_, _, data)| data.len()).sum();
-            self.check_texture_budget(gpu_bytes, 3)?;
+            self.check_texture_budget(gpu_bytes, 3, Some(id))?;
             let view = texture_gpu::upload_rgba16f_mips(&self.device, &self.queue, &mips);
             (view, gpu_bytes, 0.0f32, "Rgba16Float GGX prefiltered HDR")
         } else {
             let range = prefiltered.peak_radiance().clamp(1.0, 1024.0);
             let mips = prefiltered.to_rgbm_rgba8_mips(range);
             let gpu_bytes: usize = mips.iter().map(|(_, _, data)| data.len()).sum();
-            self.check_texture_budget(gpu_bytes, 3)?;
+            self.check_texture_budget(gpu_bytes, 3, Some(id))?;
             let view = texture_gpu::upload_rgba8_mips(
                 &self.device,
                 &self.queue,
@@ -426,6 +433,7 @@ impl SceneRenderer {
             },
             sprite_nearest,
             sprite_linear,
+            last_used_frame: std::cell::Cell::new(self.texture_lru_clock),
         };
         self.textures.insert(id.to_owned(), asset);
         self.textures_generation = self.textures_generation.wrapping_add(1);
@@ -518,9 +526,15 @@ impl SceneRenderer {
                 },
             ),
         };
-        self.check_texture_budget(gpu_bytes, 3)?;
-        if width > self.max_dimension || height > self.max_dimension {
-            return Err(error("Texture exceeds this adapter's maximum dimension"));
+        self.check_texture_budget(gpu_bytes, 3, Some(asset_id))?;
+        let effective_max_dim = self
+            .max_dimension
+            .min(self.resource_limits.max_texture_dimension);
+        if width > effective_max_dim || height > effective_max_dim {
+            return Err(error(format!(
+                "Texture ({width}x{height}) exceeds active maximum dimension {effective_max_dim} (adapter max {}); raise [limits] max_texture_dimension in engine.toml if supported by your GPU",
+                self.max_dimension
+            )));
         }
         let metadata = serde_json::json!({"asset_id":asset_id,"width":width,"height":height,"mip_levels":mip_levels,"gpu_bytes":gpu_bytes,"color_space":color_space,"has_alpha":has_alpha,"compressed":prepared.is_compressed(),"warnings":[]}).to_string();
         self.pending_upload = Some(
@@ -1099,36 +1113,103 @@ impl SceneRenderer {
         }
         Ok(())
     }
+    /// Configure active GPU/CPU resource budgets (from `engine.toml` `[limits]` or host presets).
+    pub fn set_resource_limits(
+        &mut self,
+        limits: engine_model::ResourceLimits,
+    ) -> Result<(), RenderError> {
+        limits.validate().map_err(error)?;
+        self.resource_limits = limits;
+        Ok(())
+    }
+
+    /// Return the renderer's active resource budgets.
+    pub fn resource_limits(&self) -> engine_model::ResourceLimits {
+        self.resource_limits
+    }
+
     pub(super) fn check_texture_budget(
-        &self,
+        &mut self,
         additional: usize,
         bindings: usize,
+        keep_id: Option<&str>,
     ) -> Result<(), RenderError> {
+        let budget = self.resource_limits.texture_cache_bytes();
+        let max_bindings = self.resource_limits.max_material_bindings as usize;
         // Include replaced entries: old resources stay alive until the new import is complete.
-        let current: usize = self.textures.values().map(|a| a.bytes).sum::<usize>()
+        let mut current: usize = self.textures.values().map(|a| a.bytes).sum::<usize>()
             + self.assets.values().map(|a| a.texture_bytes).sum::<usize>();
-        if additional.saturating_add(current) > texture::MAX_TEXTURE_CACHE_BYTES {
-            return Err(error(
-                "Texture GPU cache including staged replacement exceeds 128 MiB; remove unused assets first",
-            ));
-        }
-        let current_bindings = self.textures.len() * 3
+        let mut current_bindings = self.textures.len() * 3
             + self
                 .assets
                 .values()
                 .map(|a| a.textures.len())
                 .sum::<usize>();
-        if bindings.saturating_add(current_bindings) > 2048 {
-            return Err(error(
-                "Texture cache including staged import exceeds 2,048 material bindings",
-            ));
+
+        if self.resource_limits.lru_evict_textures
+            && (additional.saturating_add(current) > budget
+                || bindings.saturating_add(current_bindings) > max_bindings)
+        {
+            // Evict least-recently-used inactive external textures (never those drawn this frame
+            // or the texture currently being replaced).
+            let mut candidates: Vec<(u64, String, usize)> = self
+                .textures
+                .iter()
+                .filter(|(id, asset)| {
+                    keep_id.is_none_or(|keep| id.as_str() != keep)
+                        && asset.last_used_frame.get() < self.texture_lru_clock
+                })
+                .map(|(id, asset)| (asset.last_used_frame.get(), id.clone(), asset.bytes))
+                .collect();
+            candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let mut evicted_any = false;
+            for (_, id, bytes) in candidates {
+                if additional.saturating_add(current) <= budget
+                    && bindings.saturating_add(current_bindings) <= max_bindings
+                {
+                    break;
+                }
+                if self.textures.remove(&id).is_some() {
+                    current = current.saturating_sub(bytes);
+                    current_bindings = current_bindings.saturating_sub(3);
+                    self.texture_lru_evictions = self.texture_lru_evictions.saturating_add(1);
+                    evicted_any = true;
+                }
+            }
+            if evicted_any {
+                self.textures_generation = self.textures_generation.wrapping_add(1);
+                self.material_alpha_test_generation =
+                    self.material_alpha_test_generation.wrapping_add(1);
+                self.materials.clear();
+                self.shadow_cache.invalidate_all();
+            }
+        }
+
+        if additional.saturating_add(current) > budget {
+            return Err(error(format!(
+                "Texture GPU cache including staged replacement ({:.1} MiB) exceeds {} MiB limit; raise [limits] texture_cache_mb or preset = \"desktop\" / \"high\" in engine.toml, or remove unused assets",
+                additional.saturating_add(current) as f64 / (1024.0 * 1024.0),
+                self.resource_limits.texture_cache_mb
+            )));
+        }
+        if bindings.saturating_add(current_bindings) > max_bindings {
+            return Err(error(format!(
+                "Texture cache including staged import ({}) exceeds {max_bindings} material bindings; raise [limits] max_material_bindings in engine.toml",
+                bindings.saturating_add(current_bindings)
+            )));
         }
         Ok(())
     }
     fn external_texture(&self, id: Option<&str>) -> Result<TextureKey, RenderError> {
         match id {
             Some(id) => match self.textures.get_id(id) {
-                Some(handle) => Ok(TextureKey::External(handle)),
+                Some(handle) => {
+                    self.textures
+                        .by_id(handle)
+                        .last_used_frame
+                        .set(self.texture_lru_clock);
+                    Ok(TextureKey::External(handle))
+                }
                 None => Err(texture_not_loaded_error(id)),
             },
             None => Ok(TextureKey::White),
@@ -1137,7 +1218,11 @@ impl SceneRenderer {
     fn texture_maps(&self, key: TextureKey) -> &GpuTexture {
         match key {
             TextureKey::White => &self.white_texture,
-            TextureKey::External(id) => &self.textures.by_id(id).maps,
+            TextureKey::External(id) => {
+                let asset = self.textures.by_id(id);
+                asset.last_used_frame.set(self.texture_lru_clock);
+                &asset.maps
+            }
             TextureKey::Embedded(id, index) => &self.assets.by_id(id).textures[&(index as usize)],
             TextureKey::View(id) => &self.view_textures[id.0 as usize].1,
         }
@@ -1152,7 +1237,8 @@ impl SceneRenderer {
         &mut self,
         used: &FastSet<MaterialKey>,
     ) -> Result<(), RenderError> {
-        if used.len() > 2048 {
+        let max_bindings = self.resource_limits.max_material_bindings as usize;
+        if used.len() > max_bindings {
             return Err(error("Draw exceeds 2,048 distinct material bindings"));
         }
         // Warm static views (including repeated secondary views) need neither a

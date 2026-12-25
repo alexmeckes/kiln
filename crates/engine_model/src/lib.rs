@@ -24,12 +24,19 @@ pub use asset_references::{
 pub use convex2d::validate_convex_polygon2d;
 pub use tile_collision::{TileCollisionShape, validate_tile_collision_shape};
 mod lighting2d;
+mod limits;
 mod material;
 pub use lighting2d::{
     LIGHT2D, LIGHT2D_ENVIRONMENT, LIGHT2D_OCCLUDER, LIGHT2D_RECEIVER, Light2dDefinition,
     Light2dEnvironment, Light2dOccluder, Light2dReceiver, MAX_LIGHTS2D, MAX_OCCLUDER_EDGES2D,
     MAX_OCCLUDERS2D, lighting2d_occluder_vertices, validate_lighting2d_matrix,
     validate_lighting2d_scene,
+};
+pub use limits::{
+    HARD_MAX_DECODED_TEXTURE_MB, HARD_MAX_ENTITIES, HARD_MAX_EXPORT_MB, HARD_MAX_GLB_MB,
+    HARD_MAX_MATERIAL_BINDINGS, HARD_MAX_MESH_CACHE_MB, HARD_MAX_MESH_PARTS, HARD_MAX_RIG_CLIPS,
+    HARD_MAX_RIG_JOINTS, HARD_MAX_RIG_KEYS, HARD_MAX_TEXTURE_CACHE_MB, HARD_MAX_TEXTURE_DIMENSION,
+    LimitsPreset, ResourceLimits,
 };
 mod presentation2d;
 pub use material::{

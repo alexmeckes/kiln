@@ -223,6 +223,7 @@ mod tests {
             engine_git: None,
             tests: vec![],
             build: Default::default(),
+            limits: Default::default(),
         };
         let err = bindgen_missing(&manifest, "not found");
         assert_eq!(err.code, "bindgen_missing");
@@ -251,6 +252,7 @@ mod tests {
             engine_git: None,
             tests: vec![],
             build: Default::default(),
+            limits: Default::default(),
         };
         let make_exec = |path: &Path| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

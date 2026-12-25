@@ -4,8 +4,8 @@ use super::dense::{
     take_dense_rig_table,
 };
 use super::{
-    JOINT, Joint, MAX_JOINTS, MAX_RIG_CLIPS_ASSET_BYTES, MAX_RIG_KEYS, RIG, RIG_CLIPS_FORMAT,
-    RIG_CLIPS_VERSION, RIG_STATE, Rig, RigClip, RigClipsAsset, RigState,
+    JOINT, Joint, MAX_JOINTS, MAX_RIG_CLIPS, MAX_RIG_CLIPS_ASSET_BYTES, MAX_RIG_KEYS, RIG,
+    RIG_CLIPS_FORMAT, RIG_CLIPS_VERSION, RIG_STATE, Rig, RigClip, RigClipsAsset, RigState,
 };
 use crate::AnimationProperty;
 use engine_core::{EngineBuilder, EngineWorld, Transform};
@@ -75,8 +75,11 @@ fn rig_state_runtime_eligible(state: &RigState) -> bool {
 }
 
 pub fn validate_rig_clips(clips: &BTreeMap<String, RigClip>) -> Result<(), String> {
-    if clips.is_empty() || clips.len() > 32 {
-        return Err("A rig requires 1..32 named clips".into());
+    if clips.is_empty() || clips.len() > MAX_RIG_CLIPS {
+        return Err(format!(
+            "A rig requires 1..={MAX_RIG_CLIPS} named clips (got {})",
+            clips.len()
+        ));
     }
     let mut total_keys = 0;
     let mut indices = RIG_VALIDATE_TRACK_INDICES.with(|cell| {
@@ -111,7 +114,9 @@ pub fn validate_rig_clips(clips: &BTreeMap<String, RigClip>) -> Result<(), Strin
                 }
                 total_keys += track.keys.len();
                 if total_keys > MAX_RIG_KEYS {
-                    return Err("Rig exceeds 131072 authored keyframes; the scene's 8 MiB input limit also applies".into());
+                    return Err(format!(
+                        "Rig exceeds {MAX_RIG_KEYS} authored keyframes (got {total_keys})"
+                    ));
                 }
                 crate::animation::validate_track_keys(
                     track.property,
@@ -254,7 +259,7 @@ pub fn validate_rig(rig: &Rig) -> Result<(), String> {
     }
     if rig.clips.is_empty() {
         if rig.clips_asset.is_none() {
-            return Err("A rig requires 1..32 named clips".into());
+            return Err(format!("A rig requires 1..={MAX_RIG_CLIPS} named clips"));
         }
         if rig.autoplay.as_ref().is_some_and(|name| !valid_name(name)) {
             return Err("Autoplay must name a valid rig clip".into());
@@ -561,7 +566,7 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             errors.push(Diagnostic::new(
                 "rig_clips_empty",
                 format!("/entities/{id}/components/{RIG}"),
-                "A rig requires 1..32 named clips",
+                format!("A rig requires 1..={MAX_RIG_CLIPS} named clips"),
             ));
         }
         let names = joint_names.get(id);

@@ -6,8 +6,8 @@
 
 use super::validation::{valid_name, validate_rig_clips};
 use super::{
-    JointTrack, MAX_JOINTS, MAX_RIG_CLIPS_ASSET_BYTES, MAX_RIG_KEYS, RIG_CLIPS_FORMAT,
-    RIG_CLIPS_VERSION, RigClip, RigClipsAsset,
+    JointTrack, MAX_JOINTS, MAX_RIG_CLIPS, MAX_RIG_CLIPS_ASSET_BYTES, MAX_RIG_KEYS,
+    RIG_CLIPS_FORMAT, RIG_CLIPS_VERSION, RigClip, RigClipsAsset,
 };
 use crate::{AnimationMarker, AnimationProperty, Keyframe};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,10 +26,9 @@ const PROP_TRANSLATION: u8 = 0;
 const PROP_ROTATION: u8 = 1;
 const PROP_SCALE: u8 = 2;
 
-const MAX_RIG_CLIPS: usize = 32;
 const MAX_CLIP_DURATION_TICKS: u32 = 216_000;
-const MAX_TRACK_KEYS: usize = 4096;
-const MAX_CLIP_MARKERS: usize = 128;
+const MAX_TRACK_KEYS: usize = 16_384;
+const MAX_CLIP_MARKERS: usize = 512;
 const MAX_TRACKS_PER_CLIP: usize = MAX_JOINTS * 3;
 
 const QUAT_QUANT_MAX: i32 = 16383;
@@ -706,7 +705,11 @@ fn encode_compressed_clips_v2(clips: &BTreeMap<String, RigClip>) -> Result<Vec<u
     }
 
     if out.len() > MAX_RIG_CLIPS_ASSET_BYTES {
-        return Err("Encoded KRIG2 rig clips asset exceeds 16 MiB limit".into());
+        return Err(format!(
+            "Encoded KRIG2 rig clips asset ({} bytes) exceeds {} MiB limit",
+            out.len(),
+            MAX_RIG_CLIPS_ASSET_BYTES / (1024 * 1024)
+        ));
     }
     Ok(out)
 }
@@ -813,7 +816,11 @@ impl<'a> ByteReader<'a> {
 /// Strictly bounded decoder for compact binary `.rig` v2 (`KRIG2`) clip banks.
 pub fn decode_rig_clips_v2(bytes: &[u8]) -> Result<RigClipsAsset, String> {
     if bytes.len() > MAX_RIG_CLIPS_ASSET_BYTES {
-        return Err("KRIG2 rig clips asset exceeds 16 MiB limit".into());
+        return Err(format!(
+            "KRIG2 rig clips asset ({} bytes) exceeds {} MiB limit",
+            bytes.len(),
+            MAX_RIG_CLIPS_ASSET_BYTES / (1024 * 1024)
+        ));
     }
     if bytes.len() < HEADER_BYTES {
         return Err("KRIG2 rig clips asset is truncated before header end".into());
@@ -833,7 +840,9 @@ pub fn decode_rig_clips_v2(bytes: &[u8]) -> Result<RigClipsAsset, String> {
     }
     let clip_count = reader.read_u16()? as usize;
     if clip_count == 0 || clip_count > MAX_RIG_CLIPS {
-        return Err("KRIG2 rig clips asset requires 1..32 named clips".into());
+        return Err(format!(
+            "KRIG2 rig clips asset requires 1..={MAX_RIG_CLIPS} named clips (got {clip_count})"
+        ));
     }
     let string_table_len = reader.read_u32()? as usize;
     if string_table_len > reader.remaining() {

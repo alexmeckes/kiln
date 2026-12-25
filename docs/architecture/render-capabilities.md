@@ -499,3 +499,21 @@ Wave 17 extends the portable WebGPU + WebGL2 GLSL ES 300 pipeline with five opt-
   - `transmission` (`0.0..=1.0`, default `0.0`) & `ior` (`1.0..=2.5`, default `1.5`): physical dielectric Fresnel `F0 = ((ior - 1)/(ior + 1))^2`, refracted environment/sky sampling (`refract(-V, N, 1/ior)`) with Beer-Lambert color absorption, and grazing Fresnel alpha modulation.
 - **Linear-HDR Bokeh Depth of Field (`post.dof`)**: `DofSettings { enabled, focus_distance, focus_range, max_blur }` performs a 12-tap IGN-rotated Vogel-disc bokeh gather in linear HDR space before tone mapping with depth-aware foreground-bleed protection.
 - **Depth-Raymarched Screen-Space Contact Shadows (`post.contact_shadows`)**: `ContactShadowSettings { enabled, length, thickness, intensity }` marches 8 IGN-jittered depth-buffer steps from each visible surface toward the active directional sun (`-light_direction`), grounding characters and props across elevated decks, stairs, and terrain without shadow-map peter-panning.
+
+## Configurable Resource Limits (`[limits]`) & GPU Texture LRU Eviction
+
+Projects can tune texture, mesh, export, and animation authoring budgets in `engine.toml` via target-aware presets (`web`, `desktop`, `high`) plus optional per-field overrides — keeping true GPU/UBO hardware limits (`MAX_LIGHTS = 16`, 256-joint skinning UBO, adapter `max_texture_dimension_2d`) separate from content budgets:
+
+```toml
+[limits]
+preset = "desktop"        # "web" | "desktop" | "high"
+texture_cache_mb = 512    # 16..=4096 (default: 256 web, 512 desktop, 1024 high)
+mesh_cache_mb = 512       # 16..=4096
+max_texture_dimension = 4096 # 256..=8192 (clamped to adapter max)
+max_decoded_texture_mb = 64  # 4..=256 (fits 4096x4096 RGBA8 = 64 MiB)
+lru_evict_textures = true    # evict inactive textures automatically when full
+max_export_mb = 1024         # 16..=4096
+```
+
+- **Unified 4K texture & 256-joint/256-clip rig limits**: `engine_assets` and `engine_render` align 4096×4096 RGBA8 decoded limits (`16,777,216` pixels / 64 MiB), and `engine_animation` aligns `MAX_JOINTS = 256`, `MAX_RIG_CLIPS = 256`, and `MAX_RIG_KEYS = 1,048,576` across JSON and `KRIG2` binary clip banks.
+- **Automatic LRU texture eviction**: `SceneRenderer::set_resource_limits` applies budgets at runtime and, when `lru_evict_textures` is enabled (default), automatically evicts least-recently-used inactive external textures (never touching textures drawn in the active frame) before rejecting an import. Active budgets and `textures.lru_evictions` are observable via `capabilities_json()`.

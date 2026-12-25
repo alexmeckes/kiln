@@ -280,6 +280,7 @@ pub(super) struct TextureAsset {
     pub(super) sprite_nearest: wgpu::BindGroup,
     pub(super) sprite_linear: wgpu::BindGroup,
     pub(super) bytes: usize,
+    pub(super) last_used_frame: std::cell::Cell<u64>,
 }
 /// Deferred per-character skinning work queued during `collect_mesh_draws` and
 /// finalized/uploaded only if visible in the main camera or any active shadow frustum.

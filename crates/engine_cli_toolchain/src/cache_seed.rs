@@ -548,6 +548,7 @@ mod tests {
             engine_git: None,
             tests: vec![],
             build: Default::default(),
+            limits: Default::default(),
         }
     }
 

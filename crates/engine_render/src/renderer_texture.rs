@@ -2,9 +2,13 @@
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use std::{io::Cursor, sync::OnceLock};
 
-pub(super) const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
-pub(super) const MAX_DECODED_BYTES: usize = 16 * 1024 * 1024;
-pub(super) const MAX_TEXTURE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+pub(super) const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
+pub(super) const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(target_pointer_width = "32")]
+pub(super) const MAX_TEXTURE_CACHE_BYTES: usize = 2048 * 1024 * 1024;
+#[cfg(not(target_pointer_width = "32"))]
+pub(super) const MAX_TEXTURE_CACHE_BYTES: usize =
+    (engine_model::HARD_MAX_TEXTURE_CACHE_MB as usize) * 1024 * 1024;
 pub(super) const MAX_DIMENSION: u32 = 4096;
 
 pub(super) struct Mip {
@@ -166,7 +170,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Image, String> {
 }
 pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, String> {
     if bytes.len() > MAX_SOURCE_BYTES {
-        return Err("Texture exceeds 16 MiB encoded limit".into());
+        return Err("Texture exceeds 32 MiB encoded limit".into());
     }
     let format = image::guess_format(bytes).map_err(|e| image_err("Invalid texture", e))?;
     if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
@@ -176,7 +180,7 @@ pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, S
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
     limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
     let decoder = reader
         .into_decoder()
@@ -189,7 +193,9 @@ pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, S
         || height > MAX_DIMENSION
         || rgba_bytes > MAX_DECODED_BYTES as u64
     {
-        return Err("Texture exceeds 4096 dimension or 4,194,304 pixel limit".into());
+        return Err(
+            "Texture exceeds 4096 dimension or 16,777,216 pixel (64 MiB RGBA8) limit".into(),
+        );
     }
     let mut mip_bytes = 0usize;
     let (mut w, mut h) = (width, height);

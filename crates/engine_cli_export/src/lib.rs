@@ -668,6 +668,38 @@ pub fn desktop_config(
         }
     };
     validate_bundle_name(&name)?;
+    let limits = if engine_cli_toolchain::has_manifest(project.root()) {
+        let parsed = engine_cli_toolchain::manifest(project.root())?.1.limits;
+        if parsed.is_default() {
+            None
+        } else {
+            let r = parsed.resolve();
+            Some(engine_desktop::ResourceLimits {
+                preset: match r.preset {
+                    engine_cli_toolchain::LimitsPreset::Web => engine_desktop::LimitsPreset::Web,
+                    engine_cli_toolchain::LimitsPreset::Desktop => {
+                        engine_desktop::LimitsPreset::Desktop
+                    }
+                    engine_cli_toolchain::LimitsPreset::High => engine_desktop::LimitsPreset::High,
+                },
+                texture_cache_mb: r.texture_cache_mb,
+                mesh_cache_mb: r.mesh_cache_mb,
+                max_texture_dimension: r.max_texture_dimension,
+                max_decoded_texture_mb: r.max_decoded_texture_mb,
+                max_material_bindings: r.max_material_bindings,
+                max_mesh_parts: r.max_mesh_parts,
+                lru_evict_textures: r.lru_evict_textures,
+                max_rig_clips: r.max_rig_clips,
+                max_rig_joints: r.max_rig_joints,
+                max_rig_keys: r.max_rig_keys,
+                max_entities: r.max_entities,
+                max_glb_mb: r.max_glb_mb,
+                max_export_mb: r.max_export_mb,
+            })
+        }
+    } else {
+        None
+    };
     let config = engine_desktop::DesktopConfig {
         format: "engine-desktop".into(),
         version: 1,
@@ -690,6 +722,7 @@ pub fn desktop_config(
             Some(RestoreOption::ProgressOnly) => engine_desktop::RestorePolicy::ProgressOnly,
             Some(RestoreOption::Exact) | None => engine_desktop::RestorePolicy::Exact,
         },
+        limits,
         payloads: Vec::new(),
     };
     // Payload membership is checked after staging. Validate metadata here using
@@ -1685,6 +1718,7 @@ mod tests {
                 height: 720,
                 ui_raster: Default::default(),
                 restore: Default::default(),
+                limits: None,
                 payloads: Vec::new(),
             };
             cfg.validate_metadata().unwrap();
