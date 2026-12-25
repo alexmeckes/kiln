@@ -4401,3 +4401,89 @@ set_var("sc", sc);
     assert!((tb.translation[0] - 5.0).abs() < 1e-5);
     assert!((tb.translation[1] - 1.5).abs() < 1e-5);
 }
+
+#[test]
+fn oversized_call_argument_lists_are_parse_errors() {
+    let args = |n: usize| vec!["1"; n].join(",");
+    let params = |n: usize| {
+        let names: Vec<String> = (0..n).map(|i| format!("p{i}")).collect();
+        names.join(",")
+    };
+
+    // Every call emission path (statement, store, and nested expression) rejects 256 arguments
+    // at the first excess argument.
+    for (prefix, suffix) in [
+        ("max(", ");"),
+        ("set_pos(", ");"),
+        ("set_var(", ");"),
+        ("let x = max(", ");"),
+        ("let x = missing(", ");"),
+        ("let x = 1 + max(", ");"),
+        ("fn f() { return 1; } let x = f(", ");"),
+    ] {
+        let err = parse_program(&format!("\n{prefix}{}{suffix}", args(256))).unwrap_err();
+        assert!(err.message.contains("maximum of 255 arguments"), "{err}");
+        assert_eq!(
+            (err.line, err.col as usize),
+            (2, prefix.len() + 2 * MAX_CALL_ARGS + 1),
+            "{prefix}"
+        );
+    }
+    let p = params(256);
+    parse_program(&format!("fn f({p}) {{ return f({p}); }}")).unwrap_err();
+
+    // Exactly 255 arguments still compile and run.
+    let program = parse_program(&format!(
+        "fn f({}) {{ return p254; }} set_var(\"r\", f({}));",
+        params(255),
+        args(255)
+    ))
+    .unwrap();
+    let mut host = MockHost::default();
+    evaluate_program(&program, &mut host, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert_eq!(host.vars.get("r"), Some(&ScriptValue::Int(1)));
+}
+
+#[test]
+fn maximum_size_sources_compile_without_overflowing_bytecode_indices() {
+    let fill = |unit: &str| unit.repeat(MAX_SCRIPT_SOURCE_BYTES / unit.len());
+    let numbered = |make: &dyn Fn(usize) -> String| {
+        let mut src = String::new();
+        for i in 0.. {
+            let next = make(i);
+            if src.len() + next.len() > MAX_SCRIPT_SOURCE_BYTES {
+                break;
+            }
+            src.push_str(&next);
+        }
+        src
+    };
+    let params = numbered(&|i| format!("p{i},"));
+    let params = &params[..params[..MAX_SCRIPT_SOURCE_BYTES - 10].rfind(',').unwrap()];
+    let fused_loop = "while 1{a=a+1;break;}";
+    let sources = [
+        fill("a;"),
+        fill("-a;"),
+        fill("!!!!!!!!a;"),
+        fill("a||a;"),
+        fill("a.x;"),
+        fill("f();"),
+        fill("if a{}else{}"),
+        fill("for i in a..a{break;continue;}"),
+        format!("let a=1;{}", &fill(fused_loop)[..fused_loop.len() * 700]),
+        format!("for i in 0..1{{{}}}", &fill("break;")[..6 * 2700]),
+        numbered(&|i| format!("let v{i}=1;")),
+        numbered(&|i| format!("v{i};")),
+        numbered(&|i| format!("\"{i}\";")),
+        numbered(&|i| format!("{};", 32_768 + i)),
+        numbered(&|i| format!("{i}.5;")),
+        numbered(&|i| format!("fn f{i}(){{}}")),
+        format!("fn f({params}){{}}"),
+    ];
+    for source in sources {
+        assert!(source.len() <= MAX_SCRIPT_SOURCE_BYTES);
+        if let Err(err) = parse_program(&source) {
+            panic!("{err} in {}", &source[..40]);
+        }
+    }
+}

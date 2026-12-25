@@ -6,7 +6,9 @@
 
 use super::bytecode::{BytecodeProgram, compile_bytecode};
 use super::compiler::compile_program;
-use super::{MAX_AST_DEPTH, MAX_SAFE_INT, MAX_SCRIPT_SOURCE_BYTES, MAX_SCRIPT_STRING_BYTES};
+use super::{
+    MAX_AST_DEPTH, MAX_CALL_ARGS, MAX_SAFE_INT, MAX_SCRIPT_SOURCE_BYTES, MAX_SCRIPT_STRING_BYTES,
+};
 use std::fmt;
 
 /// 1-based source position recorded on AST nodes and syntax diagnostics.
@@ -1205,6 +1207,14 @@ impl Parser {
                     let mut args = Vec::new();
                     if self.peek().kind != TokenKind::RParen {
                         loop {
+                            if args.len() == MAX_CALL_ARGS {
+                                return Err(self.error_at(
+                                    self.peek().span,
+                                    format!(
+                                        "call to '{name}' exceeds maximum of {MAX_CALL_ARGS} arguments"
+                                    ),
+                                ));
+                            }
                             args.push(self.parse_expr()?);
                             if self.peek().kind == TokenKind::Comma {
                                 self.advance();
