@@ -945,3 +945,356 @@ fn dirty_driven_reconcile_2d_and_motor_publish_match_forced_full_reconcile_bit_e
     );
     assert_eq!(fast.checkpoint().unwrap(), full.checkpoint().unwrap());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn rapier2d_parallel_solver_bit_exact_1t_vs_2t_4t_8t_and_shared_pool() {
+    use engine_core::{EngineBuilder, InputState, Transform};
+    use engine_model::{EntityDef, Scene};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    let uuid = |group: u16, idx: usize| format!("e2d{group:01}0000-0000-4000-8000-{:012}", idx + 1);
+    let mut entities = BTreeMap::new();
+
+    // Enclosure floor and walls so all 128 dynamic 2D bodies stay packed and colliding.
+    let static_boxes: [([f32; 3], [f32; 3]); 3] = [
+        ([0.0, -0.5, 0.0], [28.0, 1.0, 1.0]),
+        ([-13.5, 7.0, 0.0], [1.0, 16.0, 1.0]),
+        ([13.5, 7.0, 0.0], [1.0, 16.0, 1.0]),
+    ];
+    for (idx, (pos, scale)) in static_boxes.into_iter().enumerate() {
+        entities.insert(
+            uuid(0, idx),
+            EntityDef {
+                label: format!("Wall2D {idx}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: pos,
+                            scale,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY2D.into(),
+                        json!(RigidBody2d {
+                            kind: BodyKind2d::Fixed,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER2D.into(),
+                        json!(Collider2d {
+                            shape: ColliderShape2d::Box,
+                            sensor: false,
+                            ..Default::default()
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+
+    // 4 sensor trigger zones spanning the falling pile to exercise parallel intersection detection.
+    for s in 0..4usize {
+        let sx = (s as f32 - 1.5) * 4.5;
+        entities.insert(
+            uuid(1, s),
+            EntityDef {
+                label: format!("Sensor2D {s}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [sx, 2.5, 0.0],
+                            scale: [4.2, 2.0, 1.0],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY2D.into(),
+                        json!(RigidBody2d {
+                            kind: BodyKind2d::Fixed,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER2D.into(),
+                        json!(Collider2d {
+                            shape: ColliderShape2d::Box,
+                            sensor: true,
+                            ..Default::default()
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+
+    // 128 colliding dynamic 2D rigid bodies: dense multi-layer stacked pyramid + lateral velocities
+    // so broad-phase BVH optimization, narrow-phase contact broadcast (>64 pairs), and the
+    // staged colored solver all exercise multi-threaded paths heavily.
+    const BODY_COUNT: usize = 128;
+    let mut dynamic_ids = Vec::with_capacity(BODY_COUNT);
+    for i in 0..BODY_COUNT {
+        let id = uuid(2, i);
+        let col = i % 16;
+        let row = i / 16;
+        let stagger = if row % 2 == 0 { 0.0 } else { 0.22 };
+        let x = (col as f32 - 7.5) * 1.05 + stagger;
+        let y = 0.65 + row as f32 * 1.02;
+        let shape = match i % 3 {
+            0 => ColliderShape2d::Box,
+            1 => ColliderShape2d::Circle,
+            _ => ColliderShape2d::Capsule,
+        };
+        let scale = if shape == ColliderShape2d::Capsule {
+            [0.65, 1.05, 1.0]
+        } else {
+            [0.82, 0.82, 1.0]
+        };
+        let vx = (((i * 7) % 11) as f32 - 5.0) * 0.28;
+        let ang = (((i * 3) % 7) as f32 - 3.0) * 0.2;
+        entities.insert(
+            id.clone(),
+            EntityDef {
+                label: format!("Dyn2D {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [x, y, 0.0],
+                            scale,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY2D.into(),
+                        json!(RigidBody2d {
+                            kind: BodyKind2d::Dynamic,
+                            mass: 0.75 + (i % 5) as f32 * 0.3,
+                            velocity: [vx, 0.0],
+                            angular_velocity: ang,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER2D.into(),
+                        json!(Collider2d {
+                            shape,
+                            sensor: false,
+                            friction: 0.35 + (i % 3) as f32 * 0.15,
+                            restitution: 0.1 + (i % 4) as f32 * 0.08,
+                            ..Default::default()
+                        }),
+                    ),
+                ]),
+            },
+        );
+        dynamic_ids.push(id);
+    }
+
+    // 16 impulse joints coupling pairs of dynamic bodies across varied 2D joint kinds.
+    for j in 0..16usize {
+        let a_idx = j * 4;
+        let b_idx = a_idx + 1;
+        let kind = match j % 4 {
+            0 => JointKind2d::Revolute,
+            1 => JointKind2d::Fixed,
+            2 => JointKind2d::Spring,
+            _ => JointKind2d::Prismatic,
+        };
+        entities.insert(
+            uuid(3, j),
+            EntityDef {
+                label: format!("Joint2D {j}"),
+                parent: None,
+                components: BTreeMap::from([(
+                    PHYSICS_JOINT2D.into(),
+                    json!(PhysicsJoint2d {
+                        kind,
+                        body_a: dynamic_ids[a_idx].clone(),
+                        body_b: dynamic_ids[b_idx].clone(),
+                        local_frame_a: JointFrame2d {
+                            translation: [0.5, 0.0],
+                            rotation: 0.0,
+                        },
+                        local_frame_b: JointFrame2d {
+                            translation: [-0.5, 0.0],
+                            rotation: 0.0,
+                        },
+                        enabled: true,
+                        contacts_enabled: false,
+                        limits: if matches!(kind, JointKind2d::Revolute | JointKind2d::Prismatic) {
+                            Some([-0.75, 0.75])
+                        } else {
+                            None
+                        },
+                        motor: None,
+                        rope: None,
+                        break_threshold: None,
+                        spring: (kind == JointKind2d::Spring).then_some(JointSpring2d {
+                            rest_length: 1.0,
+                            stiffness: 18.0,
+                            damping: 2.0,
+                            max_force: 40.0,
+                        }),
+                    }),
+                )]),
+            },
+        );
+    }
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "e2d00000-0000-4000-8000-000000000000".into(),
+        label: "Rapier2D parallel determinism pile".into(),
+        entities,
+    };
+
+    let build_with_threads = |threads: Option<usize>| -> engine_core::Engine {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(Physics2dPlugin).unwrap();
+        let engine = builder.build(scene.clone(), 1337).unwrap();
+        if let Some(n) = threads {
+            let pool = crate::parallel::build_rapier_thread_pool(n).unwrap();
+            engine
+                .edited_candidate(|w| {
+                    w.resource_mut::<crate::state::PhysicsState>()
+                        .unwrap()
+                        .world
+                        .set_thread_pool(Some(pool));
+                    Ok(())
+                })
+                .unwrap()
+        } else {
+            engine
+        }
+    };
+
+    type BodyPoseBits2d = ([u32; 3], [u32; 4], [u32; 2], u32);
+    let capture_pose_bits = |engine: &engine_core::Engine| -> Vec<BodyPoseBits2d> {
+        dynamic_ids
+            .iter()
+            .map(|id| {
+                let t = engine.world().get::<Transform>(id).unwrap();
+                let rb = engine.world().get::<RigidBody2d>(id).unwrap();
+                (
+                    t.translation.map(f32::to_bits),
+                    t.rotation.map(f32::to_bits),
+                    rb.velocity.map(f32::to_bits),
+                    rb.angular_velocity.to_bits(),
+                )
+            })
+            .collect()
+    };
+
+    // Baseline: single-threaded Rapier pool (1T).
+    let mut reference = build_with_threads(Some(1));
+    let mut runners: Vec<(&str, engine_core::Engine)> = vec![
+        ("2T", build_with_threads(Some(2))),
+        ("4T", build_with_threads(Some(4))),
+        ("8T", build_with_threads(Some(8))),
+        ("default_shared", build_with_threads(None)),
+    ];
+
+    let mut saw_contacts = false;
+    let mut saw_sensors = false;
+
+    for checkpoint_step in 1..=6usize {
+        reference.advance(20, InputState::default()).unwrap();
+        let ref_hash = reference.snapshot().unwrap().state_hash;
+        let ref_cp = reference.checkpoint().unwrap();
+        let ref_poses = capture_pose_bits(&reference);
+        {
+            let physics = reference
+                .world()
+                .resource::<crate::state::PhysicsState>()
+                .unwrap();
+            assert_eq!(physics.world.num_threads(), Some(1));
+            saw_contacts |= !physics.contacts.is_empty();
+            saw_sensors |= !physics.sensors.is_empty();
+        }
+
+        for (label, runner) in &mut runners {
+            runner.advance(20, InputState::default()).unwrap();
+            let tick = checkpoint_step * 20;
+            let got_hash = runner.snapshot().unwrap().state_hash;
+            assert_eq!(
+                got_hash, ref_hash,
+                "2D canonical state_hash diverged for {label} at tick {tick}"
+            );
+            assert_eq!(
+                capture_pose_bits(runner),
+                ref_poses,
+                "2D body poses/velocities diverged for {label} at tick {tick}"
+            );
+            assert_eq!(
+                runner.checkpoint().unwrap(),
+                ref_cp,
+                "2D full checkpoint (including Rapier2D solver bytes) diverged for {label} at tick {tick}"
+            );
+        }
+    }
+
+    assert!(
+        saw_contacts,
+        "2D determinism pile must produce active contacts"
+    );
+    assert!(
+        saw_sensors,
+        "2D determinism pile must trigger sensor intersections"
+    );
+
+    // Verify the default runner bound the process-wide bounded shared Rayon pool sized to
+    // `worker_count()` and preserves that binding across checkpoint restore.
+    let shared_pool = crate::parallel::shared_rapier_thread_pool();
+    assert_eq!(
+        shared_pool.current_num_threads(),
+        crate::parallel::worker_count()
+    );
+    let (_, default_runner) = runners.last_mut().unwrap();
+    {
+        let physics = default_runner
+            .world()
+            .resource::<crate::state::PhysicsState>()
+            .unwrap();
+        assert_eq!(
+            physics.world.num_threads(),
+            Some(crate::parallel::worker_count())
+        );
+        let bound = physics.world.thread_pool().expect("shared pool bound");
+        assert!(Arc::ptr_eq(&bound, &shared_pool));
+    }
+
+    let cp = default_runner.checkpoint().unwrap();
+    let mut restored = build_with_threads(None);
+    restored
+        .restore(serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap())
+        .unwrap();
+    reference.advance(20, InputState::default()).unwrap();
+    default_runner.advance(20, InputState::default()).unwrap();
+    restored.advance(20, InputState::default()).unwrap();
+    assert_eq!(
+        restored.snapshot().unwrap().state_hash,
+        reference.snapshot().unwrap().state_hash
+    );
+    assert_eq!(
+        restored.snapshot().unwrap().state_hash,
+        default_runner.snapshot().unwrap().state_hash
+    );
+    let restored_pool = restored
+        .world()
+        .resource::<crate::state::PhysicsState>()
+        .unwrap()
+        .world
+        .thread_pool()
+        .expect("restored world rebinds shared pool");
+    assert!(Arc::ptr_eq(&restored_pool, &shared_pool));
+}

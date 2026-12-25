@@ -2574,3 +2574,344 @@ fn dirty_driven_reconcile_3d_matches_forced_full_reconcile_bit_exact() {
     );
     assert_eq!(fast.checkpoint().unwrap(), full.checkpoint().unwrap());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn rapier3d_parallel_solver_bit_exact_1t_vs_2t_4t_8t_and_shared_pool() {
+    use std::sync::Arc;
+
+    let uuid = |group: u16, idx: usize| format!("e3d{group:01}0000-0000-4000-8000-{:012}", idx + 1);
+    let mut entities = BTreeMap::new();
+
+    // Floor and enclosure walls so all 128 dynamic bodies stay packed and colliding.
+    let static_boxes: [([f32; 3], [f32; 3]); 5] = [
+        ([0.0, -0.5, 0.0], [28.0, 1.0, 28.0]),
+        ([-13.5, 5.0, 0.0], [1.0, 12.0, 28.0]),
+        ([13.5, 5.0, 0.0], [1.0, 12.0, 28.0]),
+        ([0.0, 5.0, -13.5], [28.0, 12.0, 1.0]),
+        ([0.0, 5.0, 13.5], [28.0, 12.0, 1.0]),
+    ];
+    for (idx, (pos, scale)) in static_boxes.into_iter().enumerate() {
+        entities.insert(
+            uuid(0, idx),
+            EntityDef {
+                label: format!("Wall {idx}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: pos,
+                            scale,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: "fixed".into(),
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER.into(),
+                        json!(Collider {
+                            shape: "box".into(),
+                            sensor: false,
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+
+    // 4 sensor trigger zones spanning the falling pile to exercise parallel intersection detection.
+    for s in 0..4usize {
+        let sx = if s % 2 == 0 { -3.0 } else { 3.0 };
+        let sz = if s < 2 { -3.0 } else { 3.0 };
+        entities.insert(
+            uuid(1, s),
+            EntityDef {
+                label: format!("Sensor {s}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [sx, 2.2, sz],
+                            scale: [5.5, 1.8, 5.5],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: "fixed".into(),
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER.into(),
+                        json!(Collider {
+                            shape: "box".into(),
+                            sensor: true,
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+
+    // 128 colliding dynamic rigid bodies: dense multi-layer stacked grid + lateral velocities
+    // so broad-phase BVH optimization, narrow-phase contact broadcast (>64 pairs), and the
+    // staged colored solver all exercise multi-threaded paths heavily.
+    const BODY_COUNT: usize = 128;
+    let mut dynamic_ids = Vec::with_capacity(BODY_COUNT);
+    for i in 0..BODY_COUNT {
+        let id = uuid(2, i);
+        let col = i % 4;
+        let row = (i / 4) % 4;
+        let layer = i / 16;
+        let stagger_x = if layer % 2 == 0 { 0.0 } else { 0.17 };
+        let stagger_z = if layer % 2 == 0 { 0.0 } else { -0.13 };
+        let x = (col as f32 - 1.5) * 1.15 + stagger_x;
+        let z = (row as f32 - 1.5) * 1.15 + stagger_z;
+        let y = 0.65 + layer as f32 * 1.05;
+        let shape = match i % 3 {
+            0 => "box",
+            1 => "sphere",
+            _ => "capsule",
+        };
+        let scale = if shape == "capsule" {
+            [0.7, 1.1, 0.7]
+        } else {
+            [0.85, 0.85, 0.85]
+        };
+        let vx = (((i * 7) % 11) as f32 - 5.0) * 0.25;
+        let vz = (((i * 5) % 9) as f32 - 4.0) * 0.25;
+        entities.insert(
+            id.clone(),
+            EntityDef {
+                label: format!("Dyn {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [x, y, z],
+                            scale,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: "dynamic".into(),
+                            mass: 0.8 + (i % 5) as f32 * 0.35,
+                            friction: 0.4 + (i % 3) as f32 * 0.15,
+                            restitution: 0.1 + (i % 4) as f32 * 0.08,
+                            velocity: [vx, 0.0, vz],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER.into(),
+                        json!(Collider {
+                            shape: shape.into(),
+                            sensor: false,
+                        }),
+                    ),
+                ]),
+            },
+        );
+        dynamic_ids.push(id);
+    }
+
+    // 16 impulse joints coupling pairs of dynamic bodies across varied joint kinds.
+    for j in 0..16usize {
+        let a_idx = j * 4;
+        let b_idx = a_idx + 1;
+        let kind = match j % 4 {
+            0 => JointKind::Revolute,
+            1 => JointKind::Spherical,
+            2 => JointKind::Fixed,
+            _ => JointKind::Prismatic,
+        };
+        entities.insert(
+            uuid(3, j),
+            EntityDef {
+                label: format!("Joint {j}"),
+                parent: None,
+                components: BTreeMap::from([(
+                    PHYSICS_JOINT.into(),
+                    json!(PhysicsJoint {
+                        kind,
+                        body_a: dynamic_ids[a_idx].clone(),
+                        body_b: dynamic_ids[b_idx].clone(),
+                        local_frame_a: JointFrame {
+                            translation: [0.55, 0.0, 0.0],
+                            ..Default::default()
+                        },
+                        local_frame_b: JointFrame {
+                            translation: [-0.55, 0.0, 0.0],
+                            ..Default::default()
+                        },
+                        enabled: true,
+                        contacts_enabled: false,
+                        limits: if matches!(kind, JointKind::Revolute | JointKind::Prismatic) {
+                            Some([-0.75, 0.75])
+                        } else {
+                            None
+                        },
+                        motor: None,
+                        rope: None,
+                        break_threshold: None,
+                    }),
+                )]),
+            },
+        );
+    }
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "e3d00000-0000-4000-8000-000000000000".into(),
+        label: "Rapier3D parallel determinism pile".into(),
+        entities,
+    };
+
+    let build_with_threads = |threads: Option<usize>| -> engine_core::Engine {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        let engine = builder.build(scene.clone(), 1337).unwrap();
+        if let Some(n) = threads {
+            let pool = crate::parallel::build_rapier_thread_pool(n).unwrap();
+            engine
+                .edited_candidate(|w| {
+                    w.resource_mut::<PhysicsState>()
+                        .unwrap()
+                        .world
+                        .set_thread_pool(Some(pool));
+                    Ok(())
+                })
+                .unwrap()
+        } else {
+            engine
+        }
+    };
+
+    type BodyPoseBits3d = ([u32; 3], [u32; 4], [u32; 3], [u32; 3]);
+    let capture_pose_bits = |engine: &engine_core::Engine| -> Vec<BodyPoseBits3d> {
+        let physics = engine.world().resource::<PhysicsState>().unwrap();
+        dynamic_ids
+            .iter()
+            .map(|id| {
+                let t = engine.world().get::<Transform>(id).unwrap();
+                let rb = engine.world().get::<RigidBody>(id).unwrap();
+                let body = &physics.world.bodies[physics.links[id].body];
+                (
+                    t.translation.map(f32::to_bits),
+                    t.rotation.map(f32::to_bits),
+                    rb.velocity.map(f32::to_bits),
+                    body.angvel().to_array().map(f32::to_bits),
+                )
+            })
+            .collect()
+    };
+
+    // Baseline: single-threaded Rapier pool (1T).
+    let mut reference = build_with_threads(Some(1));
+    let mut runners: Vec<(&str, engine_core::Engine)> = vec![
+        ("2T", build_with_threads(Some(2))),
+        ("4T", build_with_threads(Some(4))),
+        ("8T", build_with_threads(Some(8))),
+        ("default_shared", build_with_threads(None)),
+    ];
+
+    let mut saw_contacts = false;
+    let mut saw_sensors = false;
+
+    for checkpoint_step in 1..=6usize {
+        reference.advance(20, InputState::default()).unwrap();
+        let ref_hash = reference.snapshot().unwrap().state_hash;
+        let ref_cp = reference.checkpoint().unwrap();
+        let ref_poses = capture_pose_bits(&reference);
+        {
+            let physics = reference.world().resource::<PhysicsState>().unwrap();
+            assert_eq!(physics.world.num_threads(), Some(1));
+            saw_contacts |= !physics.contacts.is_empty();
+            saw_sensors |= !physics.sensors.is_empty();
+        }
+
+        for (label, runner) in &mut runners {
+            runner.advance(20, InputState::default()).unwrap();
+            let tick = checkpoint_step * 20;
+            let got_hash = runner.snapshot().unwrap().state_hash;
+            assert_eq!(
+                got_hash, ref_hash,
+                "3D canonical state_hash diverged for {label} at tick {tick}"
+            );
+            assert_eq!(
+                capture_pose_bits(runner),
+                ref_poses,
+                "3D body poses/velocities diverged for {label} at tick {tick}"
+            );
+            assert_eq!(
+                runner.checkpoint().unwrap(),
+                ref_cp,
+                "3D full checkpoint (including Rapier solver bytes) diverged for {label} at tick {tick}"
+            );
+        }
+    }
+
+    assert!(
+        saw_contacts,
+        "3D determinism pile must produce active contacts"
+    );
+    assert!(
+        saw_sensors,
+        "3D determinism pile must trigger sensor intersections"
+    );
+
+    // Verify the default runner bound the process-wide bounded shared Rayon pool sized to
+    // `worker_count()` and preserves that binding across checkpoint restore.
+    let shared_pool = crate::parallel::shared_rapier_thread_pool();
+    assert_eq!(
+        shared_pool.current_num_threads(),
+        crate::parallel::worker_count()
+    );
+    let (_, default_runner) = runners.last_mut().unwrap();
+    {
+        let physics = default_runner.world().resource::<PhysicsState>().unwrap();
+        assert_eq!(
+            physics.world.num_threads(),
+            Some(crate::parallel::worker_count())
+        );
+        let bound = physics.world.thread_pool().expect("shared pool bound");
+        assert!(Arc::ptr_eq(&bound, &shared_pool));
+    }
+
+    let cp = default_runner.checkpoint().unwrap();
+    let mut restored = build_with_threads(None);
+    restored
+        .restore(serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap())
+        .unwrap();
+    reference.advance(20, InputState::default()).unwrap();
+    default_runner.advance(20, InputState::default()).unwrap();
+    restored.advance(20, InputState::default()).unwrap();
+    assert_eq!(
+        restored.snapshot().unwrap().state_hash,
+        reference.snapshot().unwrap().state_hash
+    );
+    assert_eq!(
+        restored.snapshot().unwrap().state_hash,
+        default_runner.snapshot().unwrap().state_hash
+    );
+    let restored_pool = restored
+        .world()
+        .resource::<PhysicsState>()
+        .unwrap()
+        .world
+        .thread_pool()
+        .expect("restored world rebinds shared pool");
+    assert!(Arc::ptr_eq(&restored_pool, &shared_pool));
+}

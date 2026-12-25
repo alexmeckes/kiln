@@ -421,6 +421,7 @@ pub(crate) fn finish(state: &mut crate::PhysicsState, plan: &mut Option<StepComm
 /// position-based body's original COM trajectory; do not make it reach its target
 /// on the first subdivision. Game callbacks and tick-end events still run once.
 pub(crate) fn step_solver(state: &mut crate::PhysicsState, plan: &Option<StepCommands>, dt: f32) {
+    crate::parallel::ensure_rapier_thread_pool(&mut state.world);
     let rotating = plan.as_ref().is_some_and(|p| {
         p.batches.active()
             || p.bodies
