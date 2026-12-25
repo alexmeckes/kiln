@@ -72,6 +72,10 @@ struct ExportBody {
     #[serde(flatten)]
     options: crate::export::ExportOptions,
 }
+/// Largest file served from the selected web build. A dev-profile game's Wasm is unoptimised
+/// and passes 128 MiB (the action game's is 149 MiB), so this matches the dev bound of
+/// `desktop::executable_limit`.
+const MAX_STATIC_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_SCRIPT_CHECK_REQUEST_BYTES: u64 = 64 * 1024;
 const DEFAULT_HTTP_SCRIPT_CHECK_TICKS: u32 = 60;
 const DEFAULT_HTTP_SCRIPT_CHECK_FUEL: u32 = 2_048;
@@ -777,7 +781,7 @@ impl ProjectService {
                 }
                 Ok(Reply::Bytes(
                     mime_type(&file),
-                    read_bounded(&file, 128 * 1024 * 1024)?,
+                    read_bounded(&file, MAX_STATIC_BYTES)?,
                 ))
             }
             _ => Err(CliError::new(

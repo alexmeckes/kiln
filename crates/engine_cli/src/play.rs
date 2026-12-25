@@ -230,7 +230,7 @@ fn read_payloads(root: &Path) -> Result<Payloads, CliError> {
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() {
-                let value = read_bounded(&path, (MAX_BYTES - bytes).min(128 * 1024 * 1024) as u64)?;
+                let value = read_bounded(&path, (MAX_BYTES - bytes) as u64)?;
                 bytes += value.len();
                 let name = path
                     .strip_prefix(root)
