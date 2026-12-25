@@ -50,7 +50,7 @@ struct DrawIndexedIndirectArgs {
 
 var<workgroup> shared_scan: array<u32, 64>;
 
-// Batch descriptor stride in `metadata` (20 u32 words = 80 bytes):
+// Batch descriptor stride in `metadata` (28 u32 words = 112 bytes):
 //  0: src_start
 //  1: count
 //  2: dst_start
@@ -62,7 +62,9 @@ var<workgroup> shared_scan: array<u32, 64>;
 //  8..12: indirect_slots[0..4]
 // 12..16: index_counts[0..4]
 // 16..20: lod_thresholds[0..4] as f32 bits ([t1, t2, t3, FLT_MAX])
-const BATCH_DESC_STRIDE: u32 = 20u;
+// 20..24: first_indices[0..4] (u32, non-zero for shared geometry mega-buffer parts)
+// 24..28: base_vertices[0..4] (i32 bitcast to u32, non-zero for shared geometry mega-buffer parts)
+const BATCH_DESC_STRIDE: u32 = 28u;
 const MAX_LOD_LEVELS: u32 = 4u;
 
 fn aabb_finite(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
@@ -350,11 +352,13 @@ fn scan_batch_workgroups(
         if lid == 0u {
             let indirect_slot = metadata[b_base + 8u + lod];
             let index_count = metadata[b_base + 12u + lod];
+            let first_index = metadata[b_base + 20u + lod];
+            let base_vertex = bitcast<i32>(metadata[b_base + 24u + lod]);
             indirect_args[indirect_slot] = DrawIndexedIndirectArgs(
                 index_count,
                 running_total,
-                0u,
-                0,
+                first_index,
+                base_vertex,
                 lod_dst_base,
             );
         }

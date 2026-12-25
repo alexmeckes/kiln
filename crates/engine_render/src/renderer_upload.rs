@@ -32,6 +32,7 @@ struct MeshWork {
     mesh: Option<Mesh>,
     bounds: (Vec3, Vec3),
     max_dimension: u32,
+    mega_eligible: bool,
     offset: usize,
     indices: bool,
 }
@@ -207,12 +208,18 @@ impl PendingUpload {
                 }
             }
         }
+        let has_skins = !parsed.skins.is_empty();
         for (source, bounds) in parsed.primitives.into_iter().zip(bounds) {
+            let mega_eligible = !has_skins
+                && source.morph_targets.is_empty()
+                && !source.vertices.is_empty()
+                && !source.indices.is_empty();
             work.push_back(Work::Mesh(Box::new(MeshWork {
                 source: Some(source),
                 mesh: None,
                 bounds,
                 max_dimension,
+                mega_eligible,
                 offset: 0,
                 indices: false,
             })));
@@ -238,18 +245,39 @@ impl PendingUpload {
             },
         })
     }
+    fn release_mega_allocations(
+        &mut self,
+        mega_buffer: &mut crate::mega_buffer::GeometryMegaBuffer,
+    ) {
+        for work in &mut self.work {
+            if let Work::Mesh(mesh_work) = work
+                && let Some(mesh) = mesh_work.mesh.as_mut()
+                && let Some(alloc) = mesh.mega_alloc.take()
+            {
+                mega_buffer.free(alloc);
+            }
+        }
+        if let Output::Mesh { asset, .. } = &mut self.output {
+            for part in &mut asset.parts {
+                if let Some(alloc) = part.mega_alloc.take() {
+                    mega_buffer.free(alloc);
+                }
+            }
+        }
+    }
     fn step(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         gpu_mipmaps: &mut crate::gpu_mipmaps::GpuMipmapGenerator,
         shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+        mega_buffer: &mut crate::mega_buffer::GeometryMegaBuffer,
         budget: usize,
     ) -> usize {
         let (bytes, done) = match self.work.front_mut().unwrap() {
             Work::Image(work) => work.step(device, queue, budget),
             Work::CompressedImage(work) => work.step(device, queue, budget),
-            Work::Mesh(work) => work.step(device, queue, budget),
+            Work::Mesh(work) => work.step(device, queue, mega_buffer, budget),
         };
         if done {
             match self.work.pop_front().unwrap() {
@@ -319,7 +347,12 @@ impl PendingUpload {
             } => {
                 // Recheck against live caches: another public operation may have
                 // imported assets between steps. Never evict active data to fit.
-                renderer.check_texture_budget(asset.texture_bytes, descriptors.len(), None)?;
+                if let Err(err) =
+                    renderer.check_texture_budget(asset.texture_bytes, descriptors.len(), None)
+                {
+                    renderer.free_asset_mega_allocations(&mut asset);
+                    return Err(err);
+                }
                 let (mut resident, mut source, mut parts) = (0usize, 0usize, 0usize);
                 for (id, existing) in renderer.assets.iter() {
                     resident += existing.resident_bytes;
@@ -334,6 +367,7 @@ impl PendingUpload {
                     || source + asset.bytes > mesh_budget
                     || parts + asset.parts.len() > max_parts
                 {
+                    renderer.free_asset_mega_allocations(&mut asset);
                     return Err(error("Mesh cache changed during staged admission"));
                 }
                 asset.textures = descriptors
@@ -359,7 +393,10 @@ impl PendingUpload {
                         renderer.instance_set_generation.wrapping_add(1);
                 }
                 let existing_mesh_id = renderer.assets.get_id(&self.id);
-                renderer.assets.insert(self.id, asset);
+                let (_, replaced) = renderer.assets.insert_replace(self.id, asset);
+                if let Some(mut old_asset) = replaced {
+                    renderer.free_asset_mega_allocations(&mut old_asset);
+                }
                 if let Some(mesh_id) = existing_mesh_id {
                     renderer.invalidate_materials_for_mesh(mesh_id);
                 } else {
@@ -591,17 +628,15 @@ impl CompressedImageWork {
     }
 }
 impl MeshWork {
-    fn step(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, budget: usize) -> (usize, bool) {
+    fn step(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mega_buffer: &mut crate::mega_buffer::GeometryMegaBuffer,
+        budget: usize,
+    ) -> (usize, bool) {
         if let Some(p) = self.source.take() {
             debug_assert_eq!(p.double_sided, p.features.double_sided);
-            let buffer = |label, size, usage| {
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size,
-                    usage: usage | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
-            };
             let gpu_morph = if !p.morph_targets.is_empty() && !p.vertices.is_empty() {
                 crate::morph_gpu::GpuMorphTable::from_targets(
                     device,
@@ -614,17 +649,42 @@ impl MeshWork {
             } else {
                 None
             };
+            let mega_alloc = if self.mega_eligible && mega_buffer.is_enabled() {
+                u32::try_from(p.vertices.len())
+                    .ok()
+                    .zip(u32::try_from(p.indices.len()).ok())
+                    .and_then(|(v_count, i_count)| mega_buffer.allocate(device, v_count, i_count))
+            } else {
+                None
+            };
+            let (vertices, indices) = if mega_alloc.is_some() {
+                (None, None)
+            } else {
+                let buffer = |label, size, usage| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(label),
+                        size,
+                        usage: usage | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                };
+                (
+                    Some(buffer(
+                        "Staged vertices",
+                        (p.vertices.len() * std::mem::size_of::<Vertex>()) as u64,
+                        wgpu::BufferUsages::VERTEX,
+                    )),
+                    Some(buffer(
+                        "Staged indices",
+                        (p.indices.len() * 4) as u64,
+                        wgpu::BufferUsages::INDEX,
+                    )),
+                )
+            };
             self.mesh = Some(Mesh {
-                vertices: buffer(
-                    "Staged vertices",
-                    (p.vertices.len() * std::mem::size_of::<Vertex>()) as u64,
-                    wgpu::BufferUsages::VERTEX,
-                ),
-                indices: buffer(
-                    "Staged indices",
-                    (p.indices.len() * 4) as u64,
-                    wgpu::BufferUsages::INDEX,
-                ),
+                vertices,
+                indices,
+                mega_alloc,
                 count: p.indices.len() as u32,
                 cpu_vertices: p.vertices,
                 triangles: p.indices,
@@ -650,18 +710,32 @@ impl MeshWork {
             return (0, false);
         }
         let mesh = self.mesh.as_ref().unwrap();
-        let (buffer, data): (_, &[u8]) = if self.indices {
-            (&mesh.indices, bytemuck::cast_slice(&mesh.triangles))
+        let data: &[u8] = if self.indices {
+            bytemuck::cast_slice(&mesh.triangles)
         } else {
-            (&mesh.vertices, bytemuck::cast_slice(&mesh.cpu_vertices))
+            bytemuck::cast_slice(&mesh.cpu_vertices)
         };
         let bytes = buffer_bytes(data.len() - self.offset, budget);
         if bytes > 0 {
-            queue.write_buffer(
-                buffer,
-                self.offset as u64,
-                &data[self.offset..self.offset + bytes],
-            );
+            let chunk = &data[self.offset..self.offset + bytes];
+            if let Some(alloc) = mesh.mega_alloc {
+                if self.indices {
+                    mega_buffer.write_index_bytes(queue, alloc, self.offset, chunk);
+                } else {
+                    mega_buffer.write_vertex_bytes(queue, alloc, self.offset, chunk);
+                }
+            } else {
+                let buffer = if self.indices {
+                    mesh.indices
+                        .as_ref()
+                        .expect("per-mesh index buffer allocated")
+                } else {
+                    mesh.vertices
+                        .as_ref()
+                        .expect("per-mesh vertex buffer allocated")
+                };
+                queue.write_buffer(buffer, self.offset as u64, chunk);
+            }
         }
         self.offset += bytes;
         if self.offset == data.len() {
@@ -692,7 +766,9 @@ impl SceneRenderer {
     }
     /// Discard partial device resources; the prior live asset remains unchanged.
     pub fn cancel_upload(&mut self) {
-        self.pending_upload = None;
+        if let Some(mut pending) = self.pending_upload.take() {
+            pending.release_mega_allocations(&mut self.mega_buffer);
+        }
     }
     /// At most one allocation, byte transfer, or final publication. The budget
     /// must fit a maximum-width image row (16 KiB), and never exceeds 2 MiB.
@@ -716,6 +792,7 @@ impl SceneRenderer {
             &self.queue,
             &mut self.gpu_mipmaps,
             &mut self.shader_cache,
+            &mut self.mega_buffer,
             byte_budget,
         );
         self.pending_upload = Some(pending);

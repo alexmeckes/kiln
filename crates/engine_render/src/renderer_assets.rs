@@ -750,7 +750,18 @@ impl SceneRenderer {
         self.instance_sets.retain(|_, c| {
             references.instance_tables.contains(&c.table) && references.meshes.contains(&c.mesh)
         });
-        self.assets.retain(|id, _| references.meshes.contains(id));
+        let mega = &mut self.mega_buffer;
+        self.assets.retain(|id, asset| {
+            let keep = references.meshes.contains(id);
+            if !keep {
+                for part in &mut asset.parts {
+                    if let Some(alloc) = part.mega_alloc.take() {
+                        mega.free(alloc);
+                    }
+                }
+            }
+            keep
+        });
         let prev_textures = self.textures.len();
         let removed_texture_handles: Vec<TextureId> = self
             .textures
@@ -945,7 +956,9 @@ impl SceneRenderer {
         if let Some(mesh_id) = existing_id {
             self.invalidate_materials_for_mesh(mesh_id);
         }
-        self.assets.remove(asset_id);
+        if let Some(mut removed) = self.assets.remove(asset_id) {
+            self.free_asset_mega_allocations(&mut removed);
+        }
         self.geometry_generation = self.geometry_generation.wrapping_add(1);
         self.instance_set_generation = self.instance_set_generation.wrapping_add(1);
         self.opaque_bundles.invalidate();
