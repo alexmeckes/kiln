@@ -315,7 +315,10 @@ impl MoldPackLiveActor {
             .skin
             .as_ref()
             .ok_or_else(|| error(format!("MoldPack actor '{actor_id}' has no skin data")))?;
-        let morph_target_count = skin.morph_targets.len();
+        let morph_target_count = skin
+            .morph_targets
+            .len()
+            .min(engine_assets::MAX_MORPH_TARGETS);
         let asset_id = sha256_asset_id(actor_id, &asset.name);
         renderer.import_moldpack_asset(&asset_id, asset, 0, &loaded.compressed_textures)?;
 
