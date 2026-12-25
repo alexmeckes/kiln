@@ -7,6 +7,7 @@ pub mod interpolation;
 #[cfg(feature = "native")]
 mod offscreen;
 mod pages;
+pub mod pipelined_frame;
 mod presentation_faults;
 mod resources;
 pub mod udp_coop;
@@ -25,6 +26,10 @@ pub use interpolation::{
     slerp_quat,
 };
 pub use pages::PageLoader;
+pub use pipelined_frame::{
+    DEFAULT_BUFFER_SLOTS, ExtractedFrameBuffer, MAX_BUFFER_SLOTS, PipelinedFrameChannel,
+    PipelinedFrameStats,
+};
 pub use udp_coop::{
     DEFAULT_ROLLBACK_WINDOW, NativeUdpCoopSession, UdpCoopEndpoint, UdpCoopJoinConfig, UdpCoopStats,
 };
