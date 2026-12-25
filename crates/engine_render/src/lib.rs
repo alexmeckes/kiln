@@ -12,6 +12,7 @@ pub mod ibl;
 #[path = "renderer_morph_gpu.rs"]
 pub mod morph_gpu;
 pub mod parallel;
+pub mod shader_cache;
 mod source_stamp;
 #[path = "renderer_sprite_programs.rs"]
 pub(crate) mod sprite_programs;
@@ -23,6 +24,7 @@ pub use gpu_profiler::GpuPassTimings;
 pub use morph_gpu::{
     GpuMorphBinding, GpuMorphTable, GpuMorphUniforms, MAX_MORPH_TARGETS, PackedMorphAtlas,
 };
+pub use shader_cache::{DEFAULT_SHADER_CACHE_CAPACITY, ShaderModuleCache, ShaderModuleCacheStats};
 pub use sprite_programs::{DEFAULT_SPRITE_PIPELINE_CACHE_CAPACITY, SpritePipelineCacheStats};
 pub use vat::{
     MAX_VAT_ASSET_BYTES, VAT_ATLAS_BINARY_MAGIC, VAT_ATLAS_BINARY_VERSION, VAT_CROWD_WGSL,

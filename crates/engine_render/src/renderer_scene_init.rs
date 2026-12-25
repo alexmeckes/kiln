@@ -1234,6 +1234,9 @@ impl SceneRenderer {
             texture_lru_evictions: 0,
             gpu_profiler,
             dynamic_resolution,
+            material_cache_surgical_invalidations: 0,
+            material_cache_retained_on_update: 0,
+            shader_cache: crate::shader_cache::ShaderModuleCache::default(),
         };
         result.update_camera();
         Ok(result)

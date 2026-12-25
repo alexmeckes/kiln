@@ -7712,3 +7712,442 @@ fn gpu_profiler_and_dynamic_resolution_headless_lifecycle_and_bit_exactness() {
         "disabling DRS must restore bit-exact baseline output"
     );
 }
+
+#[test]
+fn surgical_material_key_references_all_texture_slots_and_embedded_meshes() {
+    let t_hit = TextureId(7);
+    let t_other = TextureId(8);
+    let m_hit = MeshId(3);
+    let m_other = MeshId(4);
+
+    let base = MaterialKey::DEFAULT;
+    assert!(!base.references_texture(t_hit));
+    assert!(!base.references_mesh(m_hit));
+
+    // Check every textures[0..5] slot.
+    for slot in 0..5 {
+        let mut key = base;
+        key.textures[slot] = TextureKey::External(t_hit);
+        assert!(key.references_texture(t_hit));
+        assert!(!key.references_texture(t_other));
+
+        let mut emb = base;
+        emb.textures[slot] = TextureKey::Embedded(m_hit, slot as u32);
+        assert!(emb.references_mesh(m_hit));
+        assert!(!emb.references_mesh(m_other));
+        assert!(!emb.references_texture(t_hit));
+    }
+
+    // Check every program_textures[0..4] slot.
+    for slot in 0..4 {
+        let mut key = base;
+        key.program_textures[slot] = TextureKey::External(t_hit);
+        assert!(key.references_texture(t_hit));
+        assert!(!key.references_texture(t_other));
+    }
+
+    // Check environment_texture, lightmap_texture, and toon_palette.
+    let mut env_key = base;
+    env_key.environment_texture = TextureKey::External(t_hit);
+    assert!(env_key.references_texture(t_hit));
+    assert!(!env_key.references_texture(t_other));
+
+    let mut lm_key = base;
+    lm_key.lightmap_texture = TextureKey::External(t_hit);
+    assert!(lm_key.references_texture(t_hit));
+    assert!(!lm_key.references_texture(t_other));
+
+    let mut toon_key = base;
+    toon_key.toon_palette = TextureKey::External(t_hit);
+    assert!(toon_key.references_texture(t_hit));
+    assert!(!toon_key.references_texture(t_other));
+}
+
+#[test]
+fn surgical_material_invalidation_retains_unrelated_materials_on_update_remove_and_lru() {
+    use std::io::Cursor;
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    let make_png = |w: u32, h: u32, r: u8, g: u8, b: u8| -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba([r, g, b, 255]));
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        buf.into_inner()
+    };
+
+    let tex_color_a = format!("{:064x}", 0x1001u64);
+    let tex_color_b = format!("{:064x}", 0x1002u64);
+    let tex_normal = format!("{:064x}", 0x1003u64);
+    let tex_mr = format!("{:064x}", 0x1004u64);
+    let tex_emissive = format!("{:064x}", 0x1005u64);
+    let tex_occ = format!("{:064x}", 0x1006u64);
+    let tex_env = format!("{:064x}", 0x1007u64);
+    let tex_lightmap = format!("{:064x}", 0x1008u64);
+    let tex_toon = format!("{:064x}", 0x1009u64);
+    let tex_brand_new = format!("{:064x}", 0x100Au64);
+
+    for (id, w, h, rgb) in [
+        (&tex_color_a, 8, 8, [220, 40, 40]),
+        (&tex_color_b, 8, 8, [40, 220, 40]),
+        (&tex_normal, 8, 8, [128, 128, 255]),
+        (&tex_mr, 8, 8, [0, 128, 128]),
+        (&tex_emissive, 8, 8, [80, 40, 10]),
+        (&tex_occ, 8, 8, [200, 200, 200]),
+        (&tex_env, 16, 8, [100, 140, 200]), // 2:1 equirectangular
+        (&tex_lightmap, 8, 8, [180, 180, 160]),
+        (&tex_toon, 2, 2, [240, 200, 120]),
+    ] {
+        renderer
+            .import_texture(id, &make_png(w, h, rgb[0], rgb[1], rgb[2]))
+            .unwrap();
+    }
+
+    let box_entity = |id: &str, x: f32, color_tex: &str| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "box",
+            "translation": [x, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "prop",
+            "active": true,
+            "color_texture": color_tex,
+        }))
+        .unwrap()
+    };
+
+    let e_a = box_entity("ent_a", -3.0, &tex_color_a);
+    let e_b = box_entity("ent_b", -1.5, &tex_color_b);
+    let e_pbr: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "ent_pbr",
+        "label": "ent_pbr",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "color_texture": tex_color_b,
+        "material_features": {
+            "normal_texture": tex_normal,
+            "metallic_roughness_texture": tex_mr,
+            "emissive_texture": tex_emissive,
+            "occlusion_texture": tex_occ,
+        },
+        "lightmap": {
+            "texture": tex_lightmap,
+            "intensity": 1.0
+        }
+    }))
+    .unwrap();
+    let e_toon: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "ent_toon",
+        "label": "ent_toon",
+        "kind": "box",
+        "translation": [1.5, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "material_features": {
+            "shading": "toon",
+            "toon": {
+                "thresholds": [0.0, 0.5],
+                "palette": tex_toon,
+                "row": 0
+            }
+        }
+    }))
+    .unwrap();
+    let e_env: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "ent_env",
+        "label": "ent_env",
+        "kind": "box",
+        "translation": [3.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "environment_lighting": {
+            "texture": tex_env,
+            "intensity": 1.0
+        }
+    }))
+    .unwrap();
+
+    let scene = vec![
+        e_a.clone(),
+        e_b.clone(),
+        e_pbr.clone(),
+        e_toon.clone(),
+        e_env.clone(),
+    ];
+    renderer.draw_entities(&scene, &[]).unwrap();
+    let live_count = renderer.materials.len();
+    assert!(
+        live_count >= 4,
+        "expected >= 4 distinct materials admitted, got {live_count}"
+    );
+    let creations_initial = renderer.material_binding_creations;
+
+    // 1. Inserting a brand-new texture ID must cause ZERO invalidations and ZERO rebuilds.
+    renderer
+        .import_texture(&tex_brand_new, &make_png(8, 8, 12, 34, 56))
+        .unwrap();
+    assert_eq!(renderer.materials.len(), live_count);
+    assert_eq!(renderer.material_cache_surgical_invalidations, 0);
+    assert_eq!(
+        renderer.material_cache_retained_on_update,
+        live_count as u64
+    );
+    renderer.draw_entities(&scene, &[]).unwrap();
+    assert_eq!(
+        renderer.material_binding_creations, creations_initial,
+        "brand-new texture upload must not force any material bind-group rebuilds"
+    );
+
+    // 2. Replacing tex_color_a invalidates ONLY e_a's material, retaining all others!
+    renderer
+        .import_texture(&tex_color_a, &make_png(8, 8, 250, 250, 10))
+        .unwrap();
+    assert_eq!(
+        renderer.materials.len(),
+        live_count - 1,
+        "only the single material referencing tex_color_a should be invalidated"
+    );
+    assert_eq!(renderer.material_cache_surgical_invalidations, 1);
+    renderer.draw_entities(&scene, &[]).unwrap();
+    assert_eq!(
+        renderer.material_binding_creations,
+        creations_initial + 1,
+        "only the single invalidated material should recreate its bind group"
+    );
+
+    // 3. Replacing lightmap_texture, toon_palette, normal_texture, and environment_texture
+    //    must each invalidate their referencing material(s) while retaining unrelated ones.
+    for (label, tex_id, w, h, expected_removed) in [
+        ("lightmap", &tex_lightmap, 8, 8, 1usize),
+        ("toon_palette", &tex_toon, 2, 2, 1usize),
+        ("normal", &tex_normal, 8, 8, 1usize),
+        ("metallic_roughness", &tex_mr, 8, 8, 1usize),
+        ("emissive", &tex_emissive, 8, 8, 1usize),
+        ("occlusion", &tex_occ, 8, 8, 1usize),
+    ] {
+        let before_creations = renderer.material_binding_creations;
+        renderer
+            .import_texture(tex_id, &make_png(w, h, 99, 111, 222))
+            .unwrap();
+        assert_eq!(
+            renderer.materials.len(),
+            live_count - expected_removed,
+            "replacing {label} texture should invalidate exactly {expected_removed} material(s)"
+        );
+        renderer.draw_entities(&scene, &[]).unwrap();
+        assert_eq!(
+            renderer.material_binding_creations,
+            before_creations + expected_removed as u64,
+            "replacing {label} texture should rebuild exactly {expected_removed} material(s)"
+        );
+    }
+
+    // Environment texture is attached to every non-toon scene material via environment::frame.
+    // Replacing it must invalidate all environment-bound materials and retain toon (or rebuild cleanly).
+    let prev_surgical = renderer.material_cache_surgical_invalidations;
+    renderer
+        .import_texture(&tex_env, &make_png(16, 8, 60, 80, 120))
+        .unwrap();
+    assert!(
+        renderer.material_cache_surgical_invalidations > prev_surgical,
+        "replacing environment texture must surgically invalidate referencing materials"
+    );
+    renderer.draw_entities(&scene, &[]).unwrap();
+
+    // 4. Removing an unused texture (tex_brand_new) retains 100% of live materials.
+    let before_remove_unused = renderer.materials.len();
+    let before_remove_creations = renderer.material_binding_creations;
+    renderer.remove_texture(&tex_brand_new);
+    assert_eq!(renderer.materials.len(), before_remove_unused);
+    renderer.draw_entities(&scene, &[]).unwrap();
+    assert_eq!(renderer.material_binding_creations, before_remove_creations);
+
+    // 5. Removing tex_color_a surgically invalidates only e_a's material while retaining others.
+    let before_remove_a = renderer.materials.len();
+    renderer.remove_texture(&tex_color_a);
+    assert_eq!(renderer.materials.len(), before_remove_a - 1);
+
+    // 6. Verify capabilities_json()["material_cache"] telemetry.
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert!(
+        caps["material_cache"]["surgical_invalidations"]
+            .as_u64()
+            .unwrap()
+            >= 8
+    );
+    assert!(
+        caps["material_cache"]["retained_on_update"]
+            .as_u64()
+            .unwrap()
+            >= live_count as u64
+    );
+    assert_eq!(
+        caps["material_cache"]["active_bindings"].as_u64().unwrap(),
+        renderer.materials.len() as u64
+    );
+
+    // 7. LRU eviction under a tight 16 MiB budget must retain unrelated active materials.
+    let mut lru_renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+    let mut limits = engine_model::ResourceLimits::for_preset(engine_model::LimitsPreset::Web);
+    limits.texture_cache_mb = 16;
+    limits.lru_evict_textures = true;
+    lru_renderer.set_resource_limits(limits).unwrap();
+
+    let big_a = format!("{:064x}", 0x2001u64);
+    let big_b = format!("{:064x}", 0x2002u64);
+    let big_c = format!("{:064x}", 0x2003u64);
+    let big_d = format!("{:064x}", 0x2004u64);
+    let small_active = format!("{:064x}", 0x2005u64);
+
+    let png_1k = make_png(1024, 1024, 150, 90, 60);
+    lru_renderer
+        .import_texture(&small_active, &make_png(8, 8, 50, 200, 120))
+        .unwrap();
+    lru_renderer.import_texture(&big_a, &png_1k).unwrap();
+    // Draw both big_a and small_active on frame 1.
+    let active_ent = box_entity("active", 0.0, &small_active);
+    let old_ent = box_entity("old_big", 2.0, &big_a);
+    lru_renderer
+        .draw_entities(&[active_ent.clone(), old_ent], &[])
+        .unwrap();
+
+    // Subsequent frames draw ONLY active_ent so small_active stays fresh while big_a ages out.
+    lru_renderer.import_texture(&big_b, &png_1k).unwrap();
+    lru_renderer
+        .draw_entities(std::slice::from_ref(&active_ent), &[])
+        .unwrap();
+    lru_renderer.import_texture(&big_c, &png_1k).unwrap();
+    lru_renderer
+        .draw_entities(std::slice::from_ref(&active_ent), &[])
+        .unwrap();
+
+    let creations_before_lru = lru_renderer.material_binding_creations;
+    lru_renderer.import_texture(&big_d, &png_1k).unwrap();
+    assert!(
+        lru_renderer.texture_lru_evictions >= 1,
+        "expected LRU eviction under 16 MiB budget"
+    );
+    assert!(
+        !lru_renderer.has_render_asset("texture", &big_a).unwrap(),
+        "stale big_a should be evicted"
+    );
+    assert!(
+        lru_renderer.materials.len() >= 1,
+        "active_ent's material must remain retained across LRU eviction of big_a"
+    );
+    lru_renderer.draw_entities(&[active_ent], &[]).unwrap();
+    assert_eq!(
+        lru_renderer.material_binding_creations, creations_before_lru,
+        "active material must not rebuild after unrelated texture LRU eviction"
+    );
+}
+
+#[test]
+fn shader_cache_reuses_modules_across_programs_and_msaa_pipelines() {
+    use sha2::{Digest, Sha256};
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    let surface_doc = serde_json::to_vec(&serde_json::json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "surface",
+        "label": "Cached Surface Shader",
+        "parameters": {"glow": {"type": "float", "default": 0.25}},
+        "source": "fn material_effect(input: MaterialInput) -> MaterialOutput { var out = material_default(input); out.emission += vec3<f32>(param_glow()); return out; }"
+    }))
+    .unwrap();
+    let surface_id = format!("{:x}", Sha256::digest(&surface_doc));
+    pollster::block_on(
+        renderer
+            .import_material_program(&surface_id, &surface_doc)
+            .unwrap(),
+    )
+    .unwrap();
+
+    // A single surface program builds LDR/HDR/OIT/sprite/particle/trail pipelines from the same
+    // compiled WGSL strings, immediately exercising content-hashed shader module reuse.
+    let caps_after_surface: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let surface_hits = caps_after_surface["shader_module_cache"]["hits"]
+        .as_u64()
+        .unwrap();
+    let surface_misses = caps_after_surface["shader_module_cache"]["misses"]
+        .as_u64()
+        .unwrap();
+    let surface_entries = caps_after_surface["shader_module_cache"]["entries"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        surface_hits > 0 && surface_misses > 0 && surface_entries > 0,
+        "expected shader module cache hits/misses/entries after surface program import: {caps_after_surface}"
+    );
+
+    // Importing a second distinct surface program asset whose compiled WGSL is identical
+    // (different label/default) must hit the shader module cache with zero new misses!
+    let surface_doc_dup = serde_json::to_vec(&serde_json::json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "surface",
+        "label": "Cached Surface Shader Variant",
+        "parameters": {"glow": {"type": "float", "default": 0.75}},
+        "source": "fn material_effect(input: MaterialInput) -> MaterialOutput { var out = material_default(input); out.emission += vec3<f32>(param_glow()); return out; }"
+    }))
+    .unwrap();
+    let surface_dup_id = format!("{:x}", Sha256::digest(&surface_doc_dup));
+    assert_ne!(surface_id, surface_dup_id);
+    pollster::block_on(
+        renderer
+            .import_material_program(&surface_dup_id, &surface_doc_dup)
+            .unwrap(),
+    )
+    .unwrap();
+
+    let caps_after_dup: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(
+        caps_after_dup["shader_module_cache"]["misses"]
+            .as_u64()
+            .unwrap(),
+        surface_misses,
+        "identical compiled WGSL must hit ShaderModuleCache without recompiling"
+    );
+    assert!(
+        caps_after_dup["shader_module_cache"]["hits"]
+            .as_u64()
+            .unwrap()
+            > surface_hits,
+        "identical compiled WGSL must increment ShaderModuleCache hits"
+    );
+
+    // Enabling 4x MSAA lazily compiles scene + custom program MSAA pipelines through the cache.
+    let hits_before_msaa = caps_after_dup["shader_module_cache"]["hits"]
+        .as_u64()
+        .unwrap();
+    renderer.ensure_msaa_pipelines(post::Accumulation::Rgba8Unorm);
+    let caps_after_msaa: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert!(
+        caps_after_msaa["shader_module_cache"]["hits"]
+            .as_u64()
+            .unwrap()
+            > hits_before_msaa,
+        "MSAA pipeline preparation must reuse cached shader modules"
+    );
+}

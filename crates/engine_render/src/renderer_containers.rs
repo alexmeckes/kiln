@@ -272,6 +272,26 @@ impl MaterialKey {
             toon_palette: TextureKey::White,
         }
     }
+
+    #[inline]
+    pub(super) fn references_texture(&self, handle: TextureId) -> bool {
+        let target = TextureKey::External(handle);
+        self.textures.contains(&target)
+            || self.program_textures.contains(&target)
+            || self.environment_texture == target
+            || self.lightmap_texture == target
+            || self.toon_palette == target
+    }
+
+    #[inline]
+    pub(super) fn references_mesh(&self, mesh_id: MeshId) -> bool {
+        let matches = |key: TextureKey| matches!(key, TextureKey::Embedded(id, _) if id == mesh_id);
+        self.textures.iter().copied().any(matches)
+            || self.program_textures.iter().copied().any(matches)
+            || matches(self.environment_texture)
+            || matches(self.lightmap_texture)
+            || matches(self.toon_palette)
+    }
 }
 pub(super) struct TextureAsset {
     pub(super) size: [u32; 2],
