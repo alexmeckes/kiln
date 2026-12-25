@@ -9,6 +9,7 @@ pub mod dynamic_resolution;
 pub mod gpu_profiler;
 #[path = "renderer_ibl.rs"]
 pub mod ibl;
+pub mod material_table;
 #[path = "renderer_morph_gpu.rs"]
 pub mod morph_gpu;
 pub mod parallel;
@@ -21,6 +22,9 @@ pub mod vat;
 
 pub use dynamic_resolution::{DynamicResolutionConfig, DynamicResolutionStats};
 pub use gpu_profiler::GpuPassTimings;
+pub use material_table::{
+    GpuMaterialEntry, GpuMaterialTable, GpuMaterialTableStats, MAX_MATERIAL_TABLE_ENTRIES,
+};
 pub use morph_gpu::{
     GpuMorphBinding, GpuMorphTable, GpuMorphUniforms, MAX_MORPH_TARGETS, PackedMorphAtlas,
 };

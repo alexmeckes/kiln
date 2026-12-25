@@ -711,6 +711,7 @@ impl SceneRenderer {
             return Err(error("Invalid content-addressed asset reference"));
         }
         self.materials.clear();
+        self.material_table.clear();
         self.skin_pool.clear();
         self.morph_pool.clear();
         self.morph_gpu.clear_tables();
@@ -1304,6 +1305,30 @@ impl SceneRenderer {
             && used.iter().all(|key| self.materials.contains_key(key))
     }
 
+    fn intern_material_table_entry(&mut self, key: &MaterialKey, used: &FastSet<MaterialKey>) {
+        const _: () = assert!(
+            crate::material_table::TOON_PARAMETER_WORDS == toon::PARAMETER_COUNT,
+            "GpuMaterialEntry toon parameter count must match renderer_toon::PARAMETER_COUNT"
+        );
+        if !self.material_table.is_supported() {
+            return;
+        }
+        let entry =
+            crate::material_table::GpuMaterialEntry::new(key.parameters, key.toon_parameters);
+        if self.material_table.intern(entry).is_none() {
+            // Table reached 4096 historical entries (e.g. animated uv_scroll): compact down
+            // to the currently active view material set (`<= 2048` entries).
+            self.material_table.clear();
+            for live_key in used {
+                let live_entry = crate::material_table::GpuMaterialEntry::new(
+                    live_key.parameters,
+                    live_key.toon_parameters,
+                );
+                let _ = self.material_table.intern(live_entry);
+            }
+        }
+    }
+
     pub(super) fn admit_materials(
         &mut self,
         used: &FastSet<MaterialKey>,
@@ -1332,6 +1357,7 @@ impl SceneRenderer {
                 self.material_uniform_upload_bytes =
                     self.material_uniform_upload_bytes.saturating_add(uploaded);
                 self.materials.insert(key, binding);
+                self.intern_material_table_entry(&key, used);
                 continue;
             }
             let maps = std::array::from_fn(|index| {
@@ -1401,6 +1427,7 @@ impl SceneRenderer {
                 .material_uniform_upload_bytes
                 .saturating_add(672 + (toon::PARAMETER_COUNT * 4) as u64);
             self.materials.insert(key, binding);
+            self.intern_material_table_entry(&key, used);
         }
         retired.clear();
         self.retired_materials = retired;

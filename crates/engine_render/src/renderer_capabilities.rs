@@ -325,6 +325,17 @@ impl SceneRenderer {
             "capacity": shader_cache_stats.capacity,
             "evictions": shader_cache_stats.evictions,
         });
+        let material_table_stats = self.material_table.stats();
+        value["material_table"] = serde_json::json!({
+            "supported": material_table_stats.supported,
+            "entries": material_table_stats.entries,
+            "capacity": material_table_stats.capacity,
+            "dedup_hits": material_table_stats.dedup_hits,
+            "uploads": material_table_stats.uploads,
+            "uploaded_bytes": material_table_stats.uploaded_bytes,
+            "skipped_unchanged_frames": material_table_stats.skipped_unchanged_frames,
+            "gpu_bytes": material_table_stats.gpu_bytes,
+        });
         value["cpu_staging"] = self.cpu_staging.receipt();
         value["cpu_particle_scratch"] = self.particle_scratch.receipt();
         value["render_work"]["material_binding_creations"] = self.material_binding_creations.into();
