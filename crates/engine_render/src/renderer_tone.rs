@@ -8,10 +8,11 @@
 //! the LUT pass reads it and writes `tone`, and FXAA then reads `tone`, as before.
 use super::lut::{self, Grade};
 use super::post::{
-    DISPLAY_FORMAT, fullscreen_pass, fullscreen_pass_groups, fullscreen_pipeline, settings_buffer,
-    texture_layout, uniform_layout,
+    DISPLAY_FORMAT, fullscreen_pass_groups_with_timestamps, fullscreen_pass_with_timestamps,
+    fullscreen_pipeline, settings_buffer, texture_layout, uniform_layout,
 };
 use super::program_shader;
+use crate::gpu_profiler::{GpuProfiler, PassCategory};
 use bytemuck::{Pod, Zeroable};
 use engine_model::{PostProcessSettings, ToneMapping};
 use std::{cell::Cell, rc::Rc};
@@ -429,6 +430,7 @@ impl Tone {
     /// Record SSAO/contact shadows, bloom, DoF, tone mapping, game-feel post FX, the optional LUT
     /// grade and FXAA for one target with an explicit world-space sun direction (pointing toward
     /// the sun) and optional view-projection matrix; returns the pass count.
+    #[allow(dead_code)]
     pub(super) fn process_with_lighting(
         &self,
         queue: &wgpu::Queue,
@@ -437,6 +439,20 @@ impl Tone {
         params: &ToneParams<'_>,
         sun_dir: [f32; 3],
         vp: Option<[[f32; 4]; 4]>,
+    ) -> usize {
+        self.process_with_lighting_profiled(queue, encoder, bindings, params, sun_dir, vp, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn process_with_lighting_profiled(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        bindings: &Bindings,
+        params: &ToneParams<'_>,
+        sun_dir: [f32; 3],
+        vp: Option<[[f32; 4]; 4]>,
+        mut profiler: Option<&mut GpuProfiler>,
     ) -> usize {
         let post = params.post;
         let settings_value = ToneSettings::new_with_lighting(params, sun_dir, vp);
@@ -450,7 +466,17 @@ impl Tone {
         let contact_active = post.contact_shadows.enabled && post.contact_shadows.intensity > 0.;
         if (ssao_active || contact_active) && params.ssao_camera.is_some() {
             for (pipeline, stage) in self.ssao.iter().zip(&bindings.ssao) {
-                fullscreen_pass(encoder, pipeline, &stage.group, &stage.output, "SSAO pass");
+                let ts = profiler
+                    .as_deref_mut()
+                    .and_then(|p| p.begin_pass(PassCategory::Post));
+                fullscreen_pass_with_timestamps(
+                    encoder,
+                    pipeline,
+                    &stage.group,
+                    &stage.output,
+                    "SSAO pass",
+                    ts,
+                );
             }
             count += 3;
         }
@@ -460,7 +486,17 @@ impl Tone {
                 .as_ref()
                 .expect("HDR targets require admitted HDR pipelines");
             for (pipeline, stage) in pipelines.iter().zip(&bindings.bloom) {
-                fullscreen_pass(encoder, pipeline, &stage.group, &stage.output, "Bloom pass");
+                let ts = profiler
+                    .as_deref_mut()
+                    .and_then(|p| p.begin_pass(PassCategory::Post));
+                fullscreen_pass_with_timestamps(
+                    encoder,
+                    pipeline,
+                    &stage.group,
+                    &stage.output,
+                    "Bloom pass",
+                    ts,
+                );
             }
             count += 3;
         }
@@ -469,27 +505,43 @@ impl Tone {
         } else {
             &bindings.tone
         };
-        fullscreen_pass(
+        let ts = profiler
+            .as_deref_mut()
+            .and_then(|p| p.begin_pass(PassCategory::Post));
+        fullscreen_pass_with_timestamps(
             encoder,
             &self.tone,
             &stage.group,
             &stage.output,
             "Final exposure and tone mapping",
+            ts,
         );
         if let Some(grade) = params.grade {
             let stage = &bindings.lut;
-            fullscreen_pass_groups(
+            let ts = profiler
+                .as_deref_mut()
+                .and_then(|p| p.begin_pass(PassCategory::Post));
+            fullscreen_pass_groups_with_timestamps(
                 encoder,
                 &self.lut.pipeline,
                 &[&stage.group, &grade.group],
                 &stage.output,
                 "LUT grade",
+                ts,
             );
             count += 1;
         }
         if post.fxaa {
             let stage = &bindings.fxaa;
-            fullscreen_pass(encoder, &self.fxaa, &stage.group, &stage.output, "FXAA");
+            let ts = profiler.and_then(|p| p.begin_pass(PassCategory::Post));
+            fullscreen_pass_with_timestamps(
+                encoder,
+                &self.fxaa,
+                &stage.group,
+                &stage.output,
+                "FXAA",
+                ts,
+            );
             count += 1;
         }
         count

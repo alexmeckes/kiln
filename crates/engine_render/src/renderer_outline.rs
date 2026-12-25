@@ -517,6 +517,7 @@ impl Passes {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         args: DrawArgs<'_>,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         let DrawArgs {
             target,
@@ -565,6 +566,7 @@ impl Passes {
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes,
             ..Default::default()
         });
         pass.set_bind_group(0, &target.group, &[]);
