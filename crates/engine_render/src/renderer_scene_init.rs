@@ -935,6 +935,7 @@ impl SceneRenderer {
         let gpu_profiler =
             crate::gpu_profiler::GpuProfiler::new(&device, timestamp_queries_supported);
         let dynamic_resolution = crate::dynamic_resolution::DynamicResolutionController::default();
+        let material_table = crate::material_table::GpuMaterialTable::new(&device);
         let pipeline_failure = pipeline_validation.pop().await;
         let allocation_failure = pipeline_oom.pop().await;
         if let Some(failure) = pipeline_failure.or(allocation_failure) {
@@ -1237,6 +1238,8 @@ impl SceneRenderer {
             material_cache_surgical_invalidations: 0,
             material_cache_retained_on_update: 0,
             shader_cache: crate::shader_cache::ShaderModuleCache::default(),
+            material_table,
+            material_table_flushed_dirty_this_frame: false,
         };
         result.update_camera();
         Ok(result)

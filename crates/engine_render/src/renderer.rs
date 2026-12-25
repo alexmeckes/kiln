@@ -711,6 +711,8 @@ pub struct SceneRenderer {
     material_cache_surgical_invalidations: u64,
     material_cache_retained_on_update: u64,
     shader_cache: crate::shader_cache::ShaderModuleCache,
+    material_table: crate::material_table::GpuMaterialTable,
+    material_table_flushed_dirty_this_frame: bool,
 }
 
 pub(super) struct LoadedVatAtlas {
@@ -743,6 +745,10 @@ impl SceneRenderer {
     #[inline]
     pub(super) fn flush_open_encoder(&mut self, open_encoder: &mut Option<wgpu::CommandEncoder>) {
         if let Some(encoder) = open_encoder.take() {
+            if self.material_table.has_dirty() {
+                self.material_table.flush(&self.queue);
+                self.material_table_flushed_dirty_this_frame = true;
+            }
             self.queue.submit([encoder.finish()]);
             #[cfg(test)]
             {
@@ -1217,6 +1223,11 @@ impl SceneRenderer {
     /// Latest non-blocking GPU timestamp pass timings (zero-overhead default when unsupported).
     pub fn gpu_pass_timings(&self) -> crate::GpuPassTimings {
         self.gpu_profiler.timings()
+    }
+
+    /// Telemetry snapshot for the deduplicated GPU material storage buffer table.
+    pub fn material_table_stats(&self) -> crate::GpuMaterialTableStats {
+        self.material_table.stats()
     }
 
     /// Configure opt-in dynamic resolution scaling (`enabled: false` by default).

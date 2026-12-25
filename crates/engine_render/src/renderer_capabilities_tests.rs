@@ -8151,3 +8151,170 @@ fn shader_cache_reuses_modules_across_programs_and_msaa_pipelines() {
         "MSAA pipeline preparation must reuse cached shader modules"
     );
 }
+
+#[test]
+fn material_table_interns_dedups_and_skips_unchanged_steady_state_frames() {
+    use std::io::Cursor;
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    let initial_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let initial_mt = &initial_caps["material_table"];
+    assert_eq!(initial_mt["supported"].as_bool(), Some(true));
+    let capacity = initial_mt["capacity"].as_u64().unwrap();
+    assert!(
+        capacity > 0 && capacity <= crate::MAX_MATERIAL_TABLE_ENTRIES as u64,
+        "unexpected material_table capacity: {initial_mt}"
+    );
+    assert_eq!(
+        initial_mt["gpu_bytes"].as_u64(),
+        Some(capacity * std::mem::size_of::<crate::GpuMaterialEntry>() as u64)
+    );
+    assert_eq!(initial_mt["entries"].as_u64(), Some(0));
+    assert_eq!(initial_mt["dedup_hits"].as_u64(), Some(0));
+    assert_eq!(initial_mt["uploads"].as_u64(), Some(0));
+    assert_eq!(initial_mt["uploaded_bytes"].as_u64(), Some(0));
+    assert_eq!(initial_mt["skipped_unchanged_frames"].as_u64(), Some(0));
+
+    let make_png = |r: u8, g: u8, b: u8| -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([r, g, b, 255]));
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        buf.into_inner()
+    };
+
+    let tex_a = format!("{:064x}", 0x2001u64);
+    let tex_b = format!("{:064x}", 0x2002u64);
+    renderer
+        .import_texture(&tex_a, &make_png(220, 40, 40))
+        .unwrap();
+    renderer
+        .import_texture(&tex_b, &make_png(40, 220, 40))
+        .unwrap();
+
+    // e_a and e_b use distinct color textures (distinct MaterialKeys) with identical
+    // PBR + toon material parameters -> must deduplicate to the same GPU table slot.
+    let e_a: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "mt_ent_a",
+        "label": "mt_ent_a",
+        "kind": "box",
+        "translation": [-2.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "color_texture": tex_a,
+    }))
+    .unwrap();
+    let e_b: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "mt_ent_b",
+        "label": "mt_ent_b",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "color_texture": tex_b,
+    }))
+    .unwrap();
+    let e_emissive: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "mt_ent_emissive",
+        "label": "mt_ent_emissive",
+        "kind": "box",
+        "translation": [2.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "material_features": {
+            "emissive": [1.0, 0.5, 0.25],
+            "clearcoat": 0.75,
+            "clearcoat_roughness": 0.15
+        }
+    }))
+    .unwrap();
+
+    let entry_bytes = std::mem::size_of::<crate::GpuMaterialEntry>() as u64;
+
+    // Frame 1: 3 distinct MaterialKeys intern into 2 unique GPU slots with 1 dedup hit,
+    // coalesced into a single contiguous write_buffer upload.
+    let scene = vec![e_a.clone(), e_b.clone(), e_emissive.clone()];
+    renderer.draw_entities(&scene, &[]).unwrap();
+
+    let caps_f1: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let mt_f1 = &caps_f1["material_table"];
+    assert_eq!(mt_f1["supported"].as_bool(), Some(true));
+    assert_eq!(mt_f1["entries"].as_u64(), Some(2), "frame 1: {mt_f1}");
+    assert_eq!(mt_f1["dedup_hits"].as_u64(), Some(1), "frame 1: {mt_f1}");
+    assert_eq!(mt_f1["uploads"].as_u64(), Some(1), "frame 1: {mt_f1}");
+    assert_eq!(
+        mt_f1["uploaded_bytes"].as_u64(),
+        Some(2 * entry_bytes),
+        "frame 1: {mt_f1}"
+    );
+    assert_eq!(
+        mt_f1["skipped_unchanged_frames"].as_u64(),
+        Some(0),
+        "frame 1: {mt_f1}"
+    );
+
+    // Frames 2 & 3 (unchanged steady state): 0 additional uploads and 0 bytes uploaded.
+    renderer.draw_entities(&scene, &[]).unwrap();
+    renderer.draw_entities(&scene, &[]).unwrap();
+
+    let caps_f3: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let mt_f3 = &caps_f3["material_table"];
+    assert_eq!(mt_f3["entries"].as_u64(), Some(2));
+    assert_eq!(mt_f3["dedup_hits"].as_u64(), Some(1));
+    assert_eq!(mt_f3["uploads"].as_u64(), Some(1));
+    assert_eq!(mt_f3["uploaded_bytes"].as_u64(), Some(2 * entry_bytes));
+    assert_eq!(mt_f3["skipped_unchanged_frames"].as_u64(), Some(2));
+
+    // Frame 4: adding a 4th entity with new sheen parameters uploads ONLY the 1 new slot.
+    let e_sheen: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "mt_ent_sheen",
+        "label": "mt_ent_sheen",
+        "kind": "box",
+        "translation": [4.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "material_features": {
+            "sheen": 0.8,
+            "sheen_roughness": 0.3
+        }
+    }))
+    .unwrap();
+    let scene_extended = vec![e_a, e_b, e_emissive, e_sheen];
+    renderer.draw_entities(&scene_extended, &[]).unwrap();
+
+    let caps_f4: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let mt_f4 = &caps_f4["material_table"];
+    assert_eq!(mt_f4["entries"].as_u64(), Some(3), "frame 4: {mt_f4}");
+    assert_eq!(mt_f4["uploads"].as_u64(), Some(2), "frame 4: {mt_f4}");
+    assert_eq!(
+        mt_f4["uploaded_bytes"].as_u64(),
+        Some(3 * entry_bytes),
+        "frame 4: {mt_f4}"
+    );
+    assert_eq!(mt_f4["skipped_unchanged_frames"].as_u64(), Some(2));
+
+    // Frame 5 (steady state with 4 entities): skips upload again and matches Rust stats API.
+    renderer.draw_entities(&scene_extended, &[]).unwrap();
+    let stats = renderer.material_table_stats();
+    assert!(stats.supported);
+    assert_eq!(stats.entries, 3);
+    assert_eq!(stats.dedup_hits, 1);
+    assert_eq!(stats.uploads, 2);
+    assert_eq!(stats.uploaded_bytes, 3 * entry_bytes);
+    assert_eq!(stats.skipped_unchanged_frames, 3);
+    assert_eq!(stats.gpu_bytes, stats.capacity * entry_bytes as usize);
+}

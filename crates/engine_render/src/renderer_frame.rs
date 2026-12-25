@@ -349,6 +349,7 @@ impl SceneRenderer {
             self.ensure_msaa_pipelines(prepared.key.accumulation);
         }
         self.post_pass_count = 0;
+        self.material_table_flushed_dirty_this_frame = false;
         self.gpu_profiler.begin_frame(&self.device, &self.queue);
         let mut view_receipt_count = 0usize;
         let result: Result<wgpu::CommandEncoder, RenderError> = (|| {
@@ -624,6 +625,10 @@ impl SceneRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         self.ui_overlay.draw(&mut encoder, &view);
         self.gpu_profiler.resolve_and_copy(&mut encoder);
+        if self.material_table.has_dirty() || !self.material_table_flushed_dirty_this_frame {
+            self.material_table.flush(&self.queue);
+        }
+        self.material_table_flushed_dirty_this_frame = false;
         self.queue.submit([encoder.finish()]);
         self.gpu_profiler.finish_frame_after_submit();
         #[cfg(test)]
