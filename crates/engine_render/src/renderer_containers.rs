@@ -30,6 +30,25 @@ pub(super) struct Vertex {
 }
 
 const _: () = assert!(cfg!(target_endian = "little") && std::mem::size_of::<Vertex>() == 88);
+
+const _: () = assert!(
+    engine_assets::MAX_JOINTS <= 256,
+    "skin joints must fit in 8 bits"
+);
+
+/// Copies a morph source for upload, storing each vertex index in the unused high joint
+/// bytes. The shader reads it there because WebGL2 has no input slot left for `vertex_index`.
+pub(super) fn with_morph_vertex_indices(vertices: &[Vertex]) -> Vec<Vertex> {
+    let mut output = vertices.to_vec();
+    for (index, vertex) in output.iter_mut().enumerate() {
+        let bytes = (index as u32).to_le_bytes();
+        for (joint, byte) in vertex.joints.iter_mut().zip(bytes) {
+            *joint = (*joint & 0xff) | (u16::from(byte) << 8);
+        }
+    }
+    output
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Instance {

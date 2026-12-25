@@ -863,9 +863,22 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {{ return material_defa
                 out.contains("texelFetch"),
                 "expected vertex texelFetch for GPU morph in {entry_name}"
             );
+            // ANGLE in WKWebView counts both built-ins against the 16 vertex inputs.
+            let attributes = out
+                .lines()
+                .filter(|line| line.starts_with("layout(location = ") && line.contains(") in "))
+                .count();
+            let built_ins = ["gl_VertexID", "gl_InstanceID"]
+                .iter()
+                .filter(|name| out.contains(**name))
+                .count();
             assert!(
-                out.contains("gl_VertexID"),
-                "expected gl_VertexID for GPU morph in {entry_name}"
+                attributes >= 9,
+                "found {attributes} attributes in {entry_name}"
+            );
+            assert!(
+                attributes + built_ins <= 16,
+                "{entry_name} uses {attributes} attributes and {built_ins} built-ins; WebGL2 allows 16"
             );
         }
     }

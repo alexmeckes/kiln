@@ -238,6 +238,12 @@ fn _engine_vertex_deform(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) 
 fn _engine_unpack_joints(jc: vec4<u32>) -> vec4<u32> {
     return vec4<u32>(jc.x & 0xffffu, jc.x >> 16u, jc.y & 0xffffu, jc.y >> 16u);
 }
+// Morph sources keep their vertex index in the high joint bytes (skin joints fit in 8 bits).
+// `@builtin(vertex_index)` would take a 17th WebGL2 input slot beside gl_InstanceID.
+fn _engine_morph_vertex_index(jc: vec4<u32>) -> u32 {
+    return ((jc.x >> 8u) & 0xffu) | ((jc.x >> 24u) << 8u)
+        | (((jc.y >> 8u) & 0xffu) << 16u) | ((jc.y >> 24u) << 24u);
+}
 fn _engine_unpack_vertex_color(jc: vec4<u32>) -> vec4<f32> {
     return vec4<f32>(
         f32(jc.z & 0xffffu),
@@ -252,7 +258,7 @@ fn _engine_skin_matrix(input: _engine_VertexInput) -> mat4x4<f32> {
         return mat4x4<f32>(vec4<f32>(1.0,0.0,0.0,0.0),vec4<f32>(0.0,1.0,0.0,0.0),
             vec4<f32>(0.0,0.0,1.0,0.0),vec4<f32>(0.0,0.0,0.0,1.0));
     }
-    let joints = _engine_unpack_joints(input.joints_color);
+    let joints = _engine_unpack_joints(input.joints_color) & vec4<u32>(0xffu);
     return _engine_skin_palette.matrices[joints.x] * input.weights.x
         + _engine_skin_palette.matrices[joints.y] * input.weights.y
         + _engine_skin_palette.matrices[joints.z] * input.weights.z
@@ -291,7 +297,6 @@ fn _engine_foliage_wind_offset(
 }
 @vertex fn _engine_vertex_main(
     input: _engine_VertexInput,
-    @builtin(vertex_index) vertex_index: u32,
     @builtin(instance_index) instance_index: u32,
 ) -> _engine_VertexOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
@@ -299,7 +304,7 @@ fn _engine_foliage_wind_offset(
     let is_terrain = input.material.z < -0.5;
     let inst_flags = u32(round(input.material.w));
     let foliage_wind = !skinned && !is_terrain && (inst_flags & 8u) != 0u;
-    let morphed = _engine_apply_morph(vertex_index, input.position, input.normal, input.tangent);
+    let morphed = _engine_apply_morph(_engine_morph_vertex_index(input.joints_color), input.position, input.normal, input.tangent);
     var local_pos = morphed.position;
     var local_normal = morphed.normal;
     let local_tangent = morphed.tangent;
@@ -331,7 +336,7 @@ fn _engine_foliage_wind_offset(
     output.no_shadows = input.normal1.w;
     output.instance_metadata = vec2<f32>(input.normal2.w, f32(instance_index));
     // Terrain has no skeleton. Reuse inactive skin/UV1 lanes so WebGL2 stays
-    // within its portable sixteen vertex attributes (including gl_InstanceID). Maps still use UV0.
+    // within its portable sixteen vertex inputs (including gl_InstanceID). Maps still use UV0.
     if is_terrain {
         output.color = input.color * input.weights;
         output.material.x = input.uvs.z;
@@ -373,14 +378,13 @@ struct _engine_ShadowOutput {
 };
 @vertex fn _engine_vertex_shadow(
     input: _engine_VertexInput,
-    @builtin(vertex_index) vertex_index: u32,
 ) -> _engine_ShadowOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
     let inst_flags = u32(round(input.material.w));
     let skinned = input.material.z >= 0.5;
     let is_terrain = input.material.z < -0.5;
     let foliage_wind = !skinned && !is_terrain && (inst_flags & 8u) != 0u;
-    let morphed = _engine_apply_morph(vertex_index, input.position, input.normal, input.tangent);
+    let morphed = _engine_apply_morph(_engine_morph_vertex_index(input.joints_color), input.position, input.normal, input.tangent);
     var local_pos = morphed.position;
     var local_normal = morphed.normal;
     if skinned {

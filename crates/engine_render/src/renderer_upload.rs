@@ -28,6 +28,8 @@ struct CompressedImageWork {
 struct MeshWork {
     source: Option<glb::ImportedPrimitive>,
     mesh: Option<Mesh>,
+    /// GPU morph sources upload this copy; `cpu_vertices` keep plain joints.
+    morph_vertices: Option<Vec<Vertex>>,
     bounds: (Vec3, Vec3),
     max_dimension: u32,
     offset: usize,
@@ -205,6 +207,7 @@ impl PendingUpload {
             work.push_back(Work::Mesh(Box::new(MeshWork {
                 source: Some(source),
                 mesh: None,
+                morph_vertices: None,
                 bounds,
                 max_dimension,
                 offset: 0,
@@ -553,6 +556,9 @@ impl MeshWork {
             } else {
                 None
             };
+            self.morph_vertices = gpu_morph
+                .is_some()
+                .then(|| with_morph_vertex_indices(&p.vertices));
             self.mesh = Some(Mesh {
                 vertices: buffer(
                     "Staged vertices",
@@ -592,7 +598,8 @@ impl MeshWork {
         let (buffer, data): (_, &[u8]) = if self.indices {
             (&mesh.indices, bytemuck::cast_slice(&mesh.triangles))
         } else {
-            (&mesh.vertices, bytemuck::cast_slice(&mesh.cpu_vertices))
+            let vertices = self.morph_vertices.as_ref().unwrap_or(&mesh.cpu_vertices);
+            (&mesh.vertices, bytemuck::cast_slice(vertices))
         };
         let bytes = buffer_bytes(data.len() - self.offset, budget);
         if bytes > 0 {
@@ -609,6 +616,7 @@ impl MeshWork {
             }
             self.indices = true;
             self.offset = 0;
+            self.morph_vertices = None;
         }
         (bytes, false)
     }
