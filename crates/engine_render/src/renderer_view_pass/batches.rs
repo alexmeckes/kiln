@@ -671,56 +671,78 @@ macro_rules! record_shadow_ops_impl {
         $enc.set_bind_group(0, $renderer.shadow_camera_group($slot), &[]);
         let mut state = BatchPassState::default();
         for (&op, &batch_index) in $ops.iter().zip($op_batches.iter()) {
-            let (program, material_slot, skin, pre_skinned_vertex_offset, morph, geometry, source) =
-                match op {
-                    render_bundle::BundleDrawOp::Direct {
-                        program,
-                        material_slot,
-                        skin,
-                        pre_skinned_vertex_offset,
-                        morph,
-                        static_buf_id,
-                        geometry,
-                        ..
-                    } => (
-                        program,
-                        material_slot,
-                        skin,
-                        pre_skinned_vertex_offset,
-                        morph,
-                        geometry,
-                        if static_buf_id == 0 {
-                            InstanceBufferSource::Dynamic
-                        } else {
-                            InstanceBufferSource::Static(static_buf_id)
-                        },
-                    ),
-                    render_bundle::BundleDrawOp::Indirect {
-                        program,
-                        material_slot,
-                        skin,
-                        pre_skinned_vertex_offset,
-                        geometry,
-                        ..
-                    } => (
-                        program,
-                        material_slot,
-                        skin,
-                        pre_skinned_vertex_offset,
-                        None,
-                        geometry,
-                        InstanceBufferSource::GpuCulled,
-                    ),
-                };
-            if state.program != Some(program) {
-                if let Some(id) = program {
+            let (
+                program,
+                depth_only,
+                material_slot,
+                skin,
+                pre_skinned_vertex_offset,
+                morph,
+                geometry,
+                source,
+            ) = match op {
+                render_bundle::BundleDrawOp::Direct {
+                    program,
+                    cull_back,
+                    material_slot,
+                    skin,
+                    pre_skinned_vertex_offset,
+                    morph,
+                    static_buf_id,
+                    geometry,
+                    ..
+                } => (
+                    program,
+                    cull_back,
+                    material_slot,
+                    skin,
+                    pre_skinned_vertex_offset,
+                    morph,
+                    geometry,
+                    if static_buf_id == 0 {
+                        InstanceBufferSource::Dynamic
+                    } else {
+                        InstanceBufferSource::Static(static_buf_id)
+                    },
+                ),
+                render_bundle::BundleDrawOp::Indirect {
+                    program,
+                    cull_back,
+                    material_slot,
+                    skin,
+                    pre_skinned_vertex_offset,
+                    geometry,
+                    ..
+                } => (
+                    program,
+                    cull_back,
+                    material_slot,
+                    skin,
+                    pre_skinned_vertex_offset,
+                    None,
+                    geometry,
+                    InstanceBufferSource::GpuCulled,
+                ),
+            };
+            if state.program != Some(program) || state.cull_back != Some(depth_only) {
+                if state.cull_back != Some(depth_only) {
+                    // `shadow_depth_only_pipeline` omits `@group(2)`, diverging from
+                    // `shadow_pipeline` at index 2 and invalidating `@group(2)` and `@group(3)`.
+                    state.material_slot = None;
+                    state.skin = None;
+                    state.morph = None;
+                }
+                if depth_only {
+                    $enc.set_pipeline(&$renderer.shadow_depth_only_pipeline);
+                } else if let Some(id) = program {
                     $enc.set_pipeline(&$programs.programs.by_id(id).surface().shadow);
                 } else {
                     $enc.set_pipeline(&$renderer.shadow_pipeline);
                 }
                 state.program = Some(program);
+                state.cull_back = Some(depth_only);
             }
-            if state.material_slot != Some(material_slot) {
+            if !depth_only && state.material_slot != Some(material_slot) {
                 $enc.set_bind_group(2, &$renderer.materials.binding(material_slot).group, &[]);
                 state.material_slot = Some(material_slot);
             }
@@ -865,6 +887,16 @@ pub(in crate::renderer) fn batch_cull_back(material: &MaterialKey, instances: &[
         && instances
             .iter()
             .all(|inst| inst.material[3] == 0. && inst.normal[0][3] == 0.)
+}
+
+/// Returns true when a shadow-casting batch can use the hardware Z-only opaque shadow pipeline
+/// (`fragment: None`, `cull_mode: Back`, no `@group(2)` material bind group).
+#[inline]
+pub(in crate::renderer) fn is_depth_only_shadow_batch(batch: &Batch) -> bool {
+    !batch.blended
+        && batch.cull_back
+        && batch.material.parameters[4] == 0
+        && batch.material.program.is_none()
 }
 
 /// Compute a batch's conservative world AABB once per frame. For multi-instance
@@ -1827,6 +1859,10 @@ impl SceneRenderer {
                 .gpu_cull
                 .as_ref()
                 .is_some_and(|culler| culler.enabled && culler.mdi_enabled);
+        #[cfg(test)]
+        let allow_depth_only = !self.force_full_shadow_pipeline;
+        #[cfg(not(test))]
+        let allow_depth_only = true;
         let mut culled_draws = work.bvh_culled_draws;
         let mut culled_instances = work.bvh_culled_instances;
         let mut coalesced_draws = 0u32;
@@ -1839,6 +1875,12 @@ impl SceneRenderer {
             let index_count = self.geometry(&batch.geometry).count;
             let pre_skinned_vertex_offset =
                 self.pre_skinned_vertex_offset(batch.geometry, batch.skin, batch.morph);
+            let depth_only = allow_depth_only && is_depth_only_shadow_batch(batch);
+            let op_material_slot = if depth_only {
+                usize::MAX
+            } else {
+                batch.material_slot
+            };
             let push_direct = |ops: &mut Vec<render_bundle::BundleDrawOp>,
                                op_batches: &mut Vec<usize>,
                                range: std::ops::Range<u32>| {
@@ -1847,9 +1889,9 @@ impl SceneRenderer {
                 }
                 ops.push(render_bundle::BundleDrawOp::Direct {
                     program: batch.material.program,
-                    cull_back: false,
+                    cull_back: depth_only,
                     bindless: false,
-                    material_slot: batch.material_slot,
+                    material_slot: op_material_slot,
                     skin: batch.skin,
                     pre_skinned_vertex_offset,
                     morph: batch.morph,
@@ -1902,15 +1944,21 @@ impl SceneRenderer {
                                 run_batch.skin,
                                 run_batch.morph,
                             );
+                            let run_depth_only =
+                                allow_depth_only && is_depth_only_shadow_batch(run_batch);
                             push_indirect_op(
                                 bundle_ops,
                                 bundle_op_batches,
                                 IndirectDrawSpec {
                                     batch_index: run_batch_idx,
                                     program: run_batch.material.program,
-                                    cull_back: false,
+                                    cull_back: run_depth_only,
                                     bindless: false,
-                                    material_slot: run_batch.material_slot,
+                                    material_slot: if run_depth_only {
+                                        usize::MAX
+                                    } else {
+                                        run_batch.material_slot
+                                    },
                                     skin: run_batch.skin,
                                     pre_skinned_vertex_offset: run_pre_skinned_vertex_offset,
                                     geometry: geom,
@@ -1931,9 +1979,9 @@ impl SceneRenderer {
                     IndirectDrawSpec {
                         batch_index,
                         program: batch.material.program,
-                        cull_back: false,
+                        cull_back: depth_only,
                         bindless: false,
-                        material_slot: batch.material_slot,
+                        material_slot: op_material_slot,
                         skin: batch.skin,
                         pre_skinned_vertex_offset,
                         geometry: batch.geometry,
@@ -2041,6 +2089,10 @@ impl SceneRenderer {
         let pre_skinned_draws = Self::count_pre_skinned_draws(bundle_ops);
         self.gpu_pre_skinning
             .record_reused_pass_draws(pre_skinned_draws);
+        let depth_only_draws = Self::count_depth_only_shadow_draws(bundle_ops);
+        self.depth_only_shadow_draws = self
+            .depth_only_shadow_draws
+            .saturating_add(depth_only_draws);
 
         if self.opaque_bundles.enabled {
             let pass_mode = render_bundle::BundlePassMode::Shadow(work.slot);
@@ -2155,6 +2207,28 @@ impl SceneRenderer {
                 }
                 render_bundle::BundleDrawOp::Indirect {
                     pre_skinned_vertex_offset: Some(_),
+                    draw_count,
+                    ..
+                } => {
+                    total = total.saturating_add(u64::from(draw_count));
+                }
+                _ => {}
+            }
+        }
+        total
+    }
+
+    fn count_depth_only_shadow_draws(ops: &[render_bundle::BundleDrawOp]) -> u64 {
+        let mut total = 0u64;
+        for op in ops {
+            match *op {
+                render_bundle::BundleDrawOp::Direct {
+                    cull_back: true, ..
+                } => {
+                    total = total.saturating_add(1);
+                }
+                render_bundle::BundleDrawOp::Indirect {
+                    cull_back: true,
                     draw_count,
                     ..
                 } => {

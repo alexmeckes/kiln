@@ -242,6 +242,8 @@ impl SceneRenderer {
             receipt["shadow_uniform_uploads"] = self.shadow_cache.shadow_uniform_uploads.into();
             receipt["shadow_uniform_uploads_skipped"] =
                 self.shadow_cache.shadow_uniform_uploads_skipped.into();
+            receipt["depth_only_shadow_pipeline"] = true.into();
+            receipt["depth_only_shadow_draws"] = self.depth_only_shadow_draws.into();
             receipt
         };
         value["stability"] = {
@@ -484,6 +486,9 @@ impl SceneRenderer {
             pipeline["msaa_requested"] = live.msaa.into();
             pipeline["msaa_samples"] = active.key.msaa_samples.into();
             pipeline["msaa_x4_supported"] = self.msaa_x4_supported(active.key.accumulation).into();
+            pipeline["soft_depth_blit_supported"] = self.post_passes.depth_pack.is_some().into();
+            pipeline["soft_depth_geometry_passes"] = self.soft_depth_geometry_passes.into();
+            pipeline["soft_depth_blit_passes"] = self.soft_depth_blit_passes.into();
             pipeline["fallback"] = if hdr_fallback {
                 "RGBA16Float render/blend unavailable; linear LDR clamps scene radiance before tone mapping, bloom disabled".into()
             } else {

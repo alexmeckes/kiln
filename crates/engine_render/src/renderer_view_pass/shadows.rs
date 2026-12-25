@@ -633,7 +633,9 @@ impl SceneRenderer {
                     self.scene_bvh
                         .query_shadow_batches(&frustum, batches, visible_shadow);
                 if visible_shadow.len() > 1 {
-                    visible_shadow.sort_unstable_by_key(|&(idx, _)| idx);
+                    visible_shadow.sort_unstable_by_key(|&(idx, _)| {
+                        (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
+                    });
                 }
                 let visible_start = shadow_frustum_visible.len();
                 shadow_frustum_visible.extend_from_slice(visible_shadow);
@@ -677,7 +679,9 @@ impl SceneRenderer {
                     self.scene_bvh
                         .query_shadow_batches(&frustum, batches, visible_shadow);
                 if visible_shadow.len() > 1 {
-                    visible_shadow.sort_unstable_by_key(|&(idx, _)| idx);
+                    visible_shadow.sort_unstable_by_key(|&(idx, _)| {
+                        (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
+                    });
                 }
                 let visible_start = shadow_frustum_visible.len();
                 shadow_frustum_visible.extend_from_slice(visible_shadow);

@@ -11,7 +11,7 @@ mod tests;
 #[cfg(test)]
 pub(super) use batches::order_opaque_batches_front_to_back;
 pub(super) use batches::{
-    batch_cull_back, compute_batch_world_bounds,
+    batch_cull_back, compute_batch_world_bounds, is_depth_only_shadow_batch,
     order_visible_opaque_batches_front_to_back_with_scratch,
 };
 use passes::{LitSceneContext, OverlayLineCounts, PrepassContext, TransparentPassContext};
@@ -1671,15 +1671,23 @@ impl SceneRenderer {
                     label: Some("Scene frame"),
                 })
         });
+        let needs_soft_depth_post = passes::needs_soft_depth_for_post(settings, target);
+        let needs_soft_depth_transparent = passes::needs_soft_depth_for_transparent(
+            trail_needs_soft_depth,
+            particle_instances,
+            &gpu_visible,
+            entities,
+        );
+        let needs_msaa_depth_resolve =
+            target.depth_msaa.is_some() && (has_debug_lines || target.oit.is_some());
+        let needs_soft_depth_or_resolve =
+            needs_soft_depth_post || needs_soft_depth_transparent || needs_msaa_depth_resolve;
+        let use_depth_blit = self.soft_depth_blit_active(target);
         self.encode_opaque_prepass(
             &mut encoder,
             &PrepassContext {
                 target,
-                settings,
-                entities,
-                particle_instances,
-                gpu_visible: &gpu_visible,
-                trail_needs_soft_depth,
+                needs_soft_depth_geometry_pass: needs_soft_depth_or_resolve && !use_depth_blit,
                 batches,
                 visible_opaque,
                 instances,
@@ -1710,7 +1718,9 @@ impl SceneRenderer {
             sprite_material_slots: &staging.containers.sprite_material_slots,
             weighted,
         };
-        let can_merge_transparent = target.outline.is_none() && target.oit.is_none();
+        let can_merge_transparent = target.outline.is_none()
+            && target.oit.is_none()
+            && !(use_depth_blit && needs_soft_depth_transparent);
         let (opaque_front_to_back_draws, mut main_culled_draws, mut main_culled_instances) = self
             .encode_lit_scene_pass(
                 &mut encoder,
@@ -1739,6 +1749,9 @@ impl SceneRenderer {
             );
         main_culled_draws = main_culled_draws.saturating_add(bvh_culled_draws);
         main_culled_instances = main_culled_instances.saturating_add(bvh_culled_instances);
+        if use_depth_blit && needs_soft_depth_or_resolve {
+            self.encode_depth_to_soft_depth_blit(&mut encoder, target, needs_msaa_depth_resolve);
+        }
         if !can_merge_transparent {
             let (oit_cd, oit_ci) = self.encode_oit_passes(&mut encoder, &transparent_ctx);
             main_culled_draws = main_culled_draws.saturating_add(oit_cd);
