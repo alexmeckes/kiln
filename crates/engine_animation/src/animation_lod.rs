@@ -191,6 +191,16 @@ pub struct AnimationLodDecision {
     pub tier_upgraded: bool,
 }
 
+impl AnimationLodDecision {
+    /// Whether a clip step taken this tick must write its pose. The step that finishes a
+    /// non-looping clip is the last one the rig takes, so every tier except `Frozen`
+    /// (whose next upgrade re-poses) writes the final pose even off-cadence.
+    #[inline]
+    pub(crate) fn evaluates_step(&self, finished: bool) -> bool {
+        self.evaluate_pose || (finished && self.tier != AnimationLodTier::Frozen)
+    }
+}
+
 /// Telemetry snapshot aggregated across all rigs with [`AnimationLodState`] in a world.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1692,6 +1702,138 @@ mod tests {
         assert_eq!(full_writes, 32 * 3 * 40);
         assert_eq!(lod_writes_a, (32 * 40 - 720) * 3);
         assert!(lod_writes_a * 2 < full_writes);
+    }
+
+    fn focused_engine(
+        use_parallel_write: bool,
+        entities: BTreeMap<String, engine_model::EntityDef>,
+    ) -> engine_core::Engine {
+        let mut builder = make_builder(use_parallel_write);
+        builder
+            .add_plugin(engine_core::activation::ActivationPlugin)
+            .unwrap();
+        builder
+            .build(
+                engine_model::Scene {
+                    schema_version: 1,
+                    id: "11000000-0000-4000-8000-00000000b004".into(),
+                    label: "lod transitions".into(),
+                    entities,
+                },
+                5,
+            )
+            .unwrap()
+            .edited_candidate(|world| {
+                *world.resource_mut::<AnimationLodFocus>().unwrap() =
+                    AnimationLodFocus::single([0.0, 0.0, 0.0]);
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    /// Full, Reduced, Distant and Frozen rigs playing the same clip.
+    fn four_tier_rigs(
+        clips: &BTreeMap<String, RigClip>,
+    ) -> (BTreeMap<String, engine_model::EntityDef>, Vec<[String; 4]>) {
+        let mut entities = BTreeMap::new();
+        let rigs = [10.0, 40.0, 90.0, 200.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, x)| {
+                let (rig, root, mid, tip) = add_three_joint_rig(
+                    &mut entities,
+                    i as u32 + 1,
+                    [x, 0.0, 0.0],
+                    clips,
+                    Some(AnimationLod::default()),
+                );
+                [rig, root, mid, tip]
+            })
+            .collect();
+        (entities, rigs)
+    }
+
+    fn joint_bits(
+        engine: &engine_core::Engine,
+        rig: &[String; 4],
+    ) -> Vec<([u32; 3], [u32; 4], [u32; 3])> {
+        rig[1..]
+            .iter()
+            .map(|id| pose_bits(engine.world().get::<Transform>(id).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn finishing_clip_writes_its_final_pose_off_cadence() {
+        // Consecutive durations cover every cadence phase of both intervals.
+        for duration in 5..=8u32 {
+            let clips = make_walk_clips(duration, false);
+            let mut hashes = Vec::new();
+            for use_parallel_write in [false, true] {
+                let (entities, rigs) = four_tier_rigs(&clips);
+                let mut engine = focused_engine(use_parallel_write, entities);
+                let initial = joint_bits(&engine, &rigs[3]);
+                for _ in 0..duration + 5 {
+                    engine.step(Default::default()).unwrap();
+                }
+                let expected = joint_bits(&engine, &rigs[0]);
+                for rig in &rigs[1..3] {
+                    assert!(!engine.world().get::<RigState>(&rig[0]).unwrap().playing);
+                    assert_eq!(
+                        joint_bits(&engine, rig),
+                        expected,
+                        "duration={duration} parallel_write={use_parallel_write}"
+                    );
+                    let lod = engine.world().get::<AnimationLodState>(&rig[0]).unwrap();
+                    assert_eq!(lod.last_evaluated_tick, Some(u64::from(duration) - 1));
+                    // Every tick before the finishing one follows the cadence.
+                    let interval = if lod.tier == AnimationLodTier::Reduced {
+                        2
+                    } else {
+                        4
+                    };
+                    let skipped = (0..u64::from(duration) - 1)
+                        .filter(|&tick| !is_cadence_tick(tick, lod.stagger_offset, interval))
+                        .count() as u64;
+                    assert_eq!(lod.pose_evals_skipped, skipped);
+                }
+                // Frozen still writes nothing; its next upgrade re-poses.
+                assert_eq!(joint_bits(&engine, &rigs[3]), initial);
+                let frozen = engine
+                    .world()
+                    .get::<AnimationLodState>(&rigs[3][0])
+                    .unwrap();
+                assert_eq!(frozen.pose_evals_skipped, u64::from(duration));
+                hashes.push(engine.state_hash().unwrap());
+            }
+            assert_eq!(hashes[0], hashes[1]);
+        }
+    }
+
+    #[test]
+    fn pausing_off_cadence_writes_the_paused_pose() {
+        let clips = make_walk_clips(30, true);
+        for steps in 5..=8 {
+            let (entities, rigs) = four_tier_rigs(&clips);
+            let mut engine = focused_engine(false, entities);
+            let initial = joint_bits(&engine, &rigs[3]);
+            for _ in 0..steps {
+                engine.step(Default::default()).unwrap();
+            }
+            engine = engine
+                .edited_candidate(|world| {
+                    for rig in &rigs {
+                        crate::pause_rig(world, &rig[0])?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            engine.step(Default::default()).unwrap();
+            let expected = joint_bits(&engine, &rigs[0]);
+            assert_eq!(joint_bits(&engine, &rigs[1]), expected, "steps={steps}");
+            assert_eq!(joint_bits(&engine, &rigs[2]), expected, "steps={steps}");
+            assert_eq!(joint_bits(&engine, &rigs[3]), initial);
+        }
     }
 
     #[test]

@@ -580,7 +580,21 @@ fn start(
 
 pub fn pause_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
-    world.get_mut::<RigState>(id).unwrap().playing = false;
+    let state = world.get_mut::<RigState>(id).unwrap();
+    let was_playing = state.playing;
+    state.playing = false;
+    // A decimated rig may stop on a tick whose pose was skipped. Nothing re-poses a paused
+    // rig at an unchanged tier, so write the pose at the paused position now.
+    if was_playing
+        && world.get::<AnimationLodState>(id).is_some_and(|lod| {
+            matches!(
+                lod.tier,
+                AnimationLodTier::Reduced | AnimationLodTier::Distant
+            ) && !lod.evaluated_this_tick
+        })
+    {
+        sample_rig(world, id)?;
+    }
     Ok(())
 }
 
@@ -981,7 +995,8 @@ pub(crate) fn update_parallel(
             }
 
             let step = compute_rig_step(handle, rig, state_cow.as_ref())?;
-            let evaluate_pose = lod_eval.is_none_or(|(_, d)| d.evaluate_pose);
+            let evaluate_pose =
+                lod_eval.is_none_or(|(_, d)| d.evaluates_step(step.events.finished));
 
             if let Some((prev_lod, decision)) = lod_eval {
                 let rig_has_modifiers = has_ik && crate::ik::has_modifiers_read(world, id)?;
@@ -1425,14 +1440,14 @@ fn prepare_rig_step_dense(
 
     let mut step = compute_rig_step(handle, rig, state)?;
     if let Some((id, prev_lod, decision)) = lod_eval {
-        step.evaluate_pose = decision.evaluate_pose;
+        step.evaluate_pose = decision.evaluates_step(step.events.finished);
         let rig_has_modifiers = flags.has_ik && crate::ik::has_modifiers_read(world, &id)?;
         let next_lod = next_lod_state(
             prev_lod.as_ref(),
             decision,
             tick,
-            decision.evaluate_pose || was_uninitialized,
-            !decision.evaluate_pose,
+            step.evaluate_pose || was_uninitialized,
+            !step.evaluate_pose,
             rig_has_modifiers && !decision.evaluate_secondary_solvers,
         );
         write_lod_state_engine(world, handle, &id, next_lod)?;
