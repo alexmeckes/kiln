@@ -107,6 +107,7 @@ pub mod typed_queries;
 mod types;
 pub mod validation_policy;
 pub mod value_modifiers;
+pub mod vat_crowd;
 mod wire_codecs;
 mod world;
 mod world_mutations;
@@ -178,6 +179,7 @@ pub(crate) use types::{MessageBoundary, ResourceValidator, validate_previous_act
 pub use validation_policy::{
     ForcedValidation, ValidationPolicy, ValidationReceipt, ValidationWatermark,
 };
+pub use vat_crowd::VatCrowd;
 pub(crate) use wire_codecs::{
     body_runtime_eligible, camera2d_runtime_eligible, dither_fade_runtime_eligible,
     encode_body_checked, encode_camera2d_checked, encode_entity_lifecycle_checked,

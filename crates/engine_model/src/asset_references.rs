@@ -24,6 +24,7 @@ pub enum AssetKind {
     TerrainPage,
     InstanceTable,
     RigClips,
+    VatAtlas,
 }
 impl AssetKind {
     pub const fn as_str(self) -> &'static str {
@@ -36,6 +37,7 @@ impl AssetKind {
             Self::TerrainPage => "terrain_page",
             Self::InstanceTable => "instance_table",
             Self::RigClips => "rig_clips",
+            Self::VatAtlas => "vat_atlas",
         }
     }
 }

@@ -627,6 +627,20 @@ pub struct SceneRenderer {
     instance_sets: BTreeMap<String, instance_sets::CachedSet>,
     instance_set_receipts: Vec<InstanceSetReceipt>,
     burst_receipts: Vec<serde_json::Value>,
+    vat_pipeline: Option<crate::vat::VatCrowdPipeline>,
+    vat_shadow_cameras: Option<[wgpu::Buffer; 2]>,
+    vat_atlases: BTreeMap<String, LoadedVatAtlas>,
+    vat_instance_pool: Vec<crate::vat::VatInstanceBuffer>,
+    vat_instance_scratch: Vec<crate::vat::VatCrowdInstance>,
+    vat_prepared_draws: Vec<PreparedVatCrowdDraw>,
+    vat_shadow_bounds: Option<(Vec3, Vec3)>,
+    vat_shadow_revision: u64,
+    vat_shadow_cached_revision: u64,
+    vat_shadow_last_hash: u64,
+    vat_last_draws: u32,
+    vat_last_instances: u32,
+    vat_last_shadow_draws: u32,
+    vat_last_shadow_instances: u32,
     presentation_tick: u64,
     presentation_fraction: f32,
     burst_scale: f32,
@@ -687,6 +701,22 @@ pub struct SceneRenderer {
     moldpack_wind: moldpack::MoldPackWindParams,
     sky_settings: engine_model::SkySettings,
     sky_pass: sky::Sky,
+}
+
+pub(super) struct LoadedVatAtlas {
+    pub(super) gpu_atlas: crate::vat::VatGpuAtlas,
+    pub(super) gpu_mesh: crate::vat::VatGpuMesh,
+    pub(super) clips: Vec<crate::vat::VatPackedClip>,
+    pub(super) local_bounds: (Vec3, Vec3),
+    pub(super) color_bind_group: wgpu::BindGroup,
+    pub(super) shadow_bind_groups: [wgpu::BindGroup; 2],
+}
+
+pub(super) struct PreparedVatCrowdDraw {
+    pub(super) atlas_id: String,
+    pub(super) pool_slot: usize,
+    pub(super) instance_count: u32,
+    pub(super) cast_shadows: bool,
 }
 
 impl SceneRenderer {

@@ -341,6 +341,7 @@ impl SceneRenderer {
                     && (e.mesh_id.is_some()
                         || e.procedural_mesh.is_some()
                         || e.terrain.is_some()
+                        || e.vat_crowd.is_some()
                         || e.material_features
                             .as_deref()
                             .is_some_and(|f| material::Values::authored(f).blended()))
@@ -1434,6 +1435,13 @@ impl SceneRenderer {
                 self.frame_prep.live_instance_end = instances.len();
             }
         }
+        self.prepare_vat_crowds(
+            entities,
+            exclude_view_textures,
+            presence,
+            open_encoder,
+            &mut prior_view_in_encoder,
+        )?;
         let shadow_plan = self.prepare_lighting_and_uniforms(
             entities,
             mesh_particles,
@@ -1853,5 +1861,134 @@ impl SceneRenderer {
                 );
             }
         }
+    }
+
+    fn prepare_vat_crowds(
+        &mut self,
+        entities: &[RenderEntity],
+        exclude_view_textures: bool,
+        presence: EntityPresence,
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+        prior_view_in_encoder: &mut bool,
+    ) -> Result<(), RenderError> {
+        self.vat_prepared_draws.clear();
+        self.vat_shadow_bounds = None;
+        if !presence.vat_crowd || self.vat_atlases.is_empty() {
+            if self.vat_shadow_last_hash != 0 {
+                self.vat_shadow_last_hash = 0;
+                self.vat_shadow_revision = self.vat_shadow_revision.wrapping_add(1);
+            }
+            return Ok(());
+        }
+        let mut shadow_min = Vec3::splat(f32::INFINITY);
+        let mut shadow_max = Vec3::splat(f32::NEG_INFINITY);
+        let mut shadow_hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut any_shadow_caster = false;
+        let mut pool_slot = 0usize;
+        let time = self.presentation_time;
+
+        for e in entities {
+            if !e.active || (exclude_view_textures && e.view_texture.is_some()) {
+                continue;
+            }
+            let Some(crowd) = e.vat_crowd.as_deref() else {
+                continue;
+            };
+            let Some(loaded) = self.vat_atlases.get(&crowd.atlas_asset) else {
+                continue;
+            };
+            let entity_world = entity_matrix(e);
+            let (local_min, local_max) = loaded.local_bounds;
+            self.vat_instance_scratch.clear();
+            self.vat_instance_scratch.reserve(crowd.instances.len());
+            for entry in &crowd.instances {
+                if !entry.visible {
+                    continue;
+                }
+                let clip = loaded.clips.get(entry.clip_index as usize).ok_or_else(|| {
+                    error(format!(
+                        "VAT crowd entity '{}' clip_index {} out of bounds (atlas '{}' has {} clips)",
+                        e.id,
+                        entry.clip_index,
+                        crowd.atlas_asset,
+                        loaded.clips.len()
+                    ))
+                })?;
+                let local = Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(entry.scale),
+                    glam::Quat::from_array(entry.rotation),
+                    Vec3::from_array(entry.translation),
+                );
+                let model = entity_world * local;
+                let duration = (clip.frame_count as f32) / clip.fps;
+                let phase = if entry.speed != 0.0 && time != 0.0 && duration > 0.0 {
+                    entry.phase + (time * entry.speed) / duration
+                } else {
+                    entry.phase
+                };
+                let inst = crate::vat::VatCrowdInstance::new(
+                    model,
+                    clip.row_offset,
+                    clip.frame_count,
+                    phase,
+                    entry.tint,
+                )
+                .with_looping(clip.looping);
+                if crowd.cast_shadows {
+                    any_shadow_caster = true;
+                    for corner in corners(local_min, local_max) {
+                        let p = model.transform_point3(corner);
+                        shadow_min = shadow_min.min(p);
+                        shadow_max = shadow_max.max(p);
+                    }
+                    for &byte in bytemuck::bytes_of(&inst) {
+                        shadow_hash ^= u64::from(byte);
+                        shadow_hash = shadow_hash.wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                }
+                self.vat_instance_scratch.push(inst);
+            }
+            if self.vat_instance_scratch.is_empty() {
+                continue;
+            }
+            if *prior_view_in_encoder {
+                self.flush_open_encoder(open_encoder);
+                *prior_view_in_encoder = false;
+            }
+            let Some(pipeline) = self.vat_pipeline.as_ref() else {
+                continue;
+            };
+            if pool_slot < self.vat_instance_pool.len() {
+                pipeline.update_instances(
+                    &self.device,
+                    &self.queue,
+                    &mut self.vat_instance_pool[pool_slot],
+                    &self.vat_instance_scratch,
+                );
+            } else {
+                let buf = pipeline.upload_instances(&self.device, &self.vat_instance_scratch);
+                self.vat_instance_pool.push(buf);
+            }
+            let instance_count = self.vat_instance_scratch.len() as u32;
+            self.vat_prepared_draws.push(PreparedVatCrowdDraw {
+                atlas_id: crowd.atlas_asset.clone(),
+                pool_slot,
+                instance_count,
+                cast_shadows: crowd.cast_shadows,
+            });
+            pool_slot += 1;
+        }
+        if any_shadow_caster && shadow_min.is_finite() && shadow_max.is_finite() {
+            self.vat_shadow_bounds = Some((shadow_min, shadow_max));
+            let final_hash = shadow_hash.max(1);
+            if self.vat_shadow_last_hash != final_hash {
+                self.vat_shadow_last_hash = final_hash;
+                self.vat_shadow_revision = self.vat_shadow_revision.wrapping_add(1);
+            }
+        } else if self.vat_shadow_last_hash != 0 {
+            self.vat_shadow_last_hash = 0;
+            self.vat_shadow_revision = self.vat_shadow_revision.wrapping_add(1);
+        }
+        Ok(())
     }
 }
