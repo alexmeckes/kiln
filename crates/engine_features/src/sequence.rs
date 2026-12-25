@@ -10,7 +10,7 @@ pub use crate::sequence_targets::{SequenceTarget, SequenceValue};
 mod runtime;
 #[path = "sequence_validation.rs"]
 mod validation;
-pub(crate) use runtime::{initialize, update, update_sequence};
+pub(crate) use runtime::{initialize, update_parallel, update_sequence};
 pub use runtime::{
     last_sequence_cues, pause_sequence, play_sequence, play_sequence_section, sample_sequence,
     seek_sequence, set_sequence_weight, skip_sequence,

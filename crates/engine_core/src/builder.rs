@@ -23,6 +23,7 @@ pub struct EngineBuilder {
     pub(crate) validation_watermarks: Vec<(String, ValidationWatermark)>,
     pub(crate) parallel_systems: bool,
     pub(crate) presentation_mode: PresentationMode,
+    pub(crate) pending_optional_access: Vec<(String, String, bool)>,
 }
 impl Default for EngineBuilder {
     fn default() -> Self {
@@ -71,6 +72,7 @@ impl EngineBuilder {
             validation_watermarks: vec![],
             parallel_systems: true,
             presentation_mode: PresentationMode::DirtyRows,
+            pending_optional_access: vec![],
         };
         out.register_resource(
             ENTITY_LIFECYCLE,
@@ -681,6 +683,7 @@ impl EngineBuilder {
             .model
             .register::<T>(name, descriptor, validator)?;
         self.bind_component::<T>(name)?;
+        self.promote_optional_access(name);
         Ok(self)
     }
 
@@ -962,6 +965,7 @@ impl EngineBuilder {
         self.registry
             .resource_names_by_type
             .insert(TypeId::of::<T>(), name.into());
+        self.promote_optional_access(name);
         Ok(self)
     }
     /// Registered logical action names in the same order as the action catalog.

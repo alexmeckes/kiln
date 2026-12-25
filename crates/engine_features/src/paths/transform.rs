@@ -25,6 +25,13 @@ const PHYSICAL: &[&str] = &[
     "engine.character_controller2d@1",
     "engine.tile_collider2d@1",
 ];
+pub(crate) const EXTRA_PHYSICAL: &[&str] = &[
+    "engine.rigid_body@1",
+    "engine.rigid_body2d@1",
+    "engine.character_controller@1",
+    "engine.character_controller2d@1",
+    "engine.tile_collider2d@1",
+];
 const MAX_TRANSLATION: f64 = 100_000.;
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
@@ -320,6 +327,199 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     Ok(())
 }
 
+fn is_ancestor_read(
+    world: &engine_core::ReadWorld<'_>,
+    candidate: &str,
+    target_ancestor: &str,
+) -> Result<bool, String> {
+    let mut ancestor = world.parent(candidate)?;
+    for _ in 0..=engine_model::MAX_ENTITIES {
+        let Some(parent) = ancestor else {
+            return Ok(false);
+        };
+        if parent == target_ancestor {
+            return Ok(true);
+        }
+        ancestor = world.parent(parent)?;
+    }
+    Ok(false)
+}
+
+fn has_physical_read(
+    world: &engine_core::ReadWorld<'_>,
+    handle: engine_core::EntityHandle,
+    id: &str,
+    extra_physical: &[&str],
+) -> Result<bool, String> {
+    if world.get_by_handle::<engine_core::Body>(handle)?.is_some() {
+        return Ok(true);
+    }
+    for &name in extra_physical {
+        if world.has_component_named(id, name)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn validate_world_read(world: &engine_core::ReadWorld<'_>) -> Result<(), String> {
+    if !world.has_component_type::<PathTransform>()
+        || world.iter_handles::<PathTransform>()?.next().is_none()
+    {
+        return Ok(());
+    }
+    let descriptors = world
+        .extension::<SequenceTargetRegistry>()
+        .ok_or("Missing sequence target registry")?
+        .descriptors();
+    let extra_physical: Vec<&str> = EXTRA_PHYSICAL
+        .iter()
+        .copied()
+        .filter(|name| world.is_component_registered(name))
+        .collect();
+    for (handle, _) in world.iter_handles::<PathTransform>()? {
+        let id = world.entity_id(handle)?.ok_or("Unknown entity")?;
+        if world.parent_by_handle(handle)?.is_some()
+            || world.get_by_handle::<Transform>(handle)?.is_none()
+        {
+            return Err(
+                "Path transform requires a root entity with a transform and path follower".into(),
+            );
+        }
+        let Some(follower) = world.get_by_handle::<PathFollower>(handle)? else {
+            return Err(
+                "Path transform requires a root entity with a transform and path follower".into(),
+            );
+        };
+        if let Some(path) = world.get::<SpatialPath>(&follower.path)? {
+            for point in &path.points {
+                for axis in 0..3 {
+                    let position = f64::from(point.position[axis]);
+                    for coordinate in [
+                        position,
+                        position + f64::from(point.incoming[axis]),
+                        position + f64::from(point.outgoing[axis]),
+                    ] {
+                        if !coordinate.is_finite() || coordinate.abs() > MAX_TRANSLATION {
+                            return Err("Path transform requires its complete control hull within translation bounds +/-100000".into());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(state) = world.get_by_handle::<PathFollowerState>(handle)?
+            && state.sample.position.iter().any(|coordinate| {
+                !coordinate.is_finite() || f64::from(*coordinate).abs() > MAX_TRANSLATION
+            })
+        {
+            return Err(
+                "Path transform retained sample exceeds translation bounds +/-100000".into(),
+            );
+        }
+        if has_physical_read(world, handle, id, &extra_physical)?
+            || world.get_by_handle::<crate::Rig>(handle)?.is_some()
+            || world.get_by_handle::<crate::Joint>(handle)?.is_some()
+        {
+            return Err("Path translation cannot share physical or rig transform authority".into());
+        }
+        if let Some(clip) = world.get_by_handle::<crate::AnimationClip>(handle)?
+            && clip
+                .tracks
+                .iter()
+                .any(|track| track.property == crate::AnimationProperty::Translation)
+        {
+            return Err("Legacy animation already owns path follower translation".into());
+        }
+        for (body_id, _) in world.iter::<engine_core::Body>()? {
+            if is_ancestor_read(world, body_id, id)? {
+                return Err("Path transform cannot move an ancestor of a physical body".into());
+            }
+        }
+        if !extra_physical.is_empty() {
+            for candidate_id in world.ids()? {
+                if world.parent(&candidate_id)?.is_none()
+                    || !is_ancestor_read(world, &candidate_id, id)?
+                {
+                    continue;
+                }
+                for &name in &extra_physical {
+                    if world.has_component_named(&candidate_id, name)? {
+                        return Err(
+                            "Path transform cannot move an ancestor of a physical body".into()
+                        );
+                    }
+                }
+            }
+        }
+        for (_, sequence) in world.iter::<crate::Sequence>()? {
+            if sequence.tracks.iter().any(|track| {
+                track.target.entity_id == id
+                    && descriptors.iter().any(|descriptor| {
+                        descriptor.property == track.target.property
+                            && descriptor.component == "engine.transform3d@1"
+                            && descriptor
+                                .write_paths
+                                .iter()
+                                .any(|path| translation_path(path))
+                    })
+            }) {
+                return Err("Sequence already owns path follower translation".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if context.dt <= 0. || !world.has_component_type::<PathTransform>() {
+        return Ok(());
+    }
+    let mut candidates = Vec::new();
+    for (handle, _) in world.iter_handles::<PathTransform>()? {
+        if world.is_entity_active_by_handle(handle)? {
+            candidates.push(handle);
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    validate_world_read(world)?;
+    let mut updates: Vec<(engine_core::EntityHandle, Transform)> = Vec::new();
+    for handle in candidates {
+        let id = world.entity_id(handle)?.ok_or("Unknown entity")?;
+        let follower = world
+            .get_by_handle::<PathFollower>(handle)?
+            .ok_or("Path transform requires a follower")?;
+        let state = world
+            .get_by_handle::<PathFollowerState>(handle)?
+            .ok_or("Path transform requires follower state")?;
+        if state.owner.entity_id != id
+            || world.entity_generation(id)? != Some(state.owner.generation)
+            || state.path.entity_id != follower.path
+            || world.entity_generation(&state.path.entity_id)? != Some(state.path.generation)
+            || !super::binding_is_current_read(world, follower, state)?
+            || !matches!(state.status, PathStatus::Ready | PathStatus::Finished)
+        {
+            continue;
+        }
+        let mut transform = world
+            .get_by_handle::<Transform>(handle)?
+            .ok_or("Path transform requires a transform")?
+            .clone();
+        transform.translation = state.sample.position;
+        updates.push((handle, transform));
+    }
+    if !updates.is_empty() {
+        out.set_components_by_handle(updates)?;
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     if context.dt <= 0. || !world.has_component_type::<PathTransform>() {
         return Ok(());

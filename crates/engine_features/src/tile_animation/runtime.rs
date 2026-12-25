@@ -170,40 +170,44 @@ pub(crate) fn update_parallel(
     if !has_maps && !has_states {
         return Ok(());
     }
-    let mut initialized: std::collections::BTreeMap<String, TileAnimationState> =
-        std::collections::BTreeMap::new();
+    let mut initialized: Vec<(engine_core::EntityHandle, TileAnimationState)> = Vec::new();
+    let mut handles: Vec<engine_core::EntityHandle> = Vec::new();
     if has_maps {
-        for id in world.query::<LevelMap>()? {
-            let source = world.get::<LevelMap>(&id)?.unwrap();
-            if source.tileset.frame_animations.is_empty()
-                || world.get::<TileAnimationState>(&id)?.is_some()
+        for (handle, source) in world.iter_handles::<LevelMap>()? {
+            if !source.tileset.frame_animations.is_empty()
+                && world.get_by_handle::<TileAnimationState>(handle)?.is_none()
             {
-                continue;
+                initialized.push((handle, initial(source)?));
+                handles.push(handle);
             }
-            initialized.insert(id, initial(source)?);
         }
     }
-    let mut ids: std::collections::BTreeSet<String> = initialized.keys().cloned().collect();
     if has_states {
-        for id in world.query::<TileAnimationState>()? {
-            ids.insert(id);
+        for (handle, _) in world.iter_handles::<TileAnimationState>()? {
+            handles.push(handle);
         }
     }
-    for id in ids {
+    let mut updates: Vec<(engine_core::EntityHandle, TileAnimationState)> = Vec::new();
+    for handle in handles {
         let source = world
-            .get::<LevelMap>(&id)?
+            .get_by_handle::<LevelMap>(handle)?
             .ok_or("Entity has no level map")?;
-        let (mut state, was_missing) = match initialized.remove(&id) {
-            Some(init) => (init, true),
-            None => (
-                world.get::<TileAnimationState>(&id)?.unwrap().clone(),
-                false,
-            ),
-        };
+        let (mut state, was_missing) =
+            if let Some(pos) = initialized.iter().position(|(h, _)| *h == handle) {
+                (initialized.swap_remove(pos).1, true)
+            } else {
+                (
+                    world
+                        .get_by_handle::<TileAnimationState>(handle)?
+                        .unwrap()
+                        .clone(),
+                    false,
+                )
+            };
         validation::validate_pair(source, &state)?;
         if !state.playing {
             if was_missing {
-                out.set_component(&id, state)?;
+                updates.push((handle, state));
             }
             continue;
         }
@@ -218,7 +222,10 @@ pub(crate) fn update_parallel(
             state.playing = false;
         }
         validation::validate_tile_animation_state(&state)?;
-        out.set_component(&id, state)?;
+        updates.push((handle, state));
+    }
+    if !updates.is_empty() {
+        out.set_components_by_handle(updates)?;
     }
     Ok(())
 }

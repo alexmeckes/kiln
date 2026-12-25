@@ -7,8 +7,11 @@ mod math;
 mod validation;
 
 use math::{decompose, matrix, solve};
-pub(crate) use validation::owns;
-use validation::{scene_check, validate, validate_state, world_check, world_matrix_live};
+pub(crate) use validation::{EXTRA_PHYSICAL, owns};
+use validation::{
+    scene_check, validate, validate_state, world_check, world_check_read, world_matrix_live,
+    world_matrix_read,
+};
 
 use crate::sequence_targets::SequenceTargetRegistry;
 use engine_core::damping::{AngularDampingSettings, DampingSettings};
@@ -241,6 +244,168 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
+fn world_order_read(world: &engine_core::ReadWorld<'_>) -> Result<Vec<String>, String> {
+    let descriptors = world
+        .extension::<SequenceTargetRegistry>()
+        .ok_or("Missing sequence target registry")?
+        .descriptors();
+    world_check_read(world, &descriptors)
+}
+fn new_state_read(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+) -> Result<TransformConstraintState, String> {
+    let c = world
+        .get::<TransformConstraint>(id)?
+        .ok_or("Missing transform constraint")?
+        .clone();
+    validate(&c)?;
+    let parent_world = world
+        .parent(id)?
+        .map(|p| world.world_matrix(p))
+        .transpose()?
+        .map(decompose)
+        .transpose()?
+        .unwrap_or_default();
+    let input_local = world
+        .get::<Transform>(id)?
+        .ok_or("Constraint requires local transform")?
+        .clone();
+    let state = TransformConstraintState {
+        owner: world
+            .entity_lifetime(id)?
+            .ok_or("Missing constraint owner")?,
+        target: world
+            .entity_lifetime(&c.target)?
+            .filter(|_| world.get::<Transform>(&c.target).ok().flatten().is_some())
+            .ok_or("Constraint reset requires live target transform")?,
+        sampled_tick: world.tick(),
+        owner_world: decompose(world.world_matrix(id)?)?,
+        target_world: decompose(world.world_matrix(&c.target)?)?,
+        damping: c
+            .position
+            .as_ref()
+            .and_then(|p| p.damping)
+            .map(|_| TransformDampingSample::default()),
+        angular_damping: c
+            .rotation
+            .as_ref()
+            .and_then(|r| r.damping())
+            .map(|_| TransformDampingSample::default()),
+        sampled: c,
+        input_local: input_local.clone(),
+        parent_world,
+        output_local: input_local,
+        applied: false,
+        status: TransformConstraintStatus::Ready,
+    };
+    validate_state(&state)?;
+    Ok(state)
+}
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    ctx: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if ctx.dt <= 0.
+        || !world.has_component_type::<TransformConstraint>()
+        || world
+            .iter_handles::<TransformConstraint>()?
+            .next()
+            .is_none()
+    {
+        return Ok(());
+    }
+    let order = world_order_read(world)?;
+    crate::runtime_tweens::validate_target_authority_read(world)?;
+    let mut outputs = BTreeMap::new();
+    let mut output_handles: Vec<(engine_core::EntityHandle, Transform)> = Vec::new();
+    let mut states: Vec<(engine_core::EntityHandle, TransformConstraintState)> = Vec::new();
+    for id in order {
+        let Some(handle) = world.entity_handle(&id)? else {
+            continue;
+        };
+        if !world.is_entity_active_by_handle(handle)? {
+            continue;
+        }
+        let c = world.get_by_handle::<TransformConstraint>(handle)?.unwrap();
+        let mut s = match world.get_by_handle::<TransformConstraintState>(handle)? {
+            Some(existing) => existing.clone(),
+            None => new_state_read(world, &id)?,
+        };
+        if world.entity_lifetime(&id)?.as_ref() != Some(&s.owner) {
+            return Err("Constraint owner incarnation differs".into());
+        }
+        if matches!(
+            s.status,
+            TransformConstraintStatus::SourceChanged | TransformConstraintStatus::TargetExpired
+        ) {
+            continue;
+        }
+        if *c != s.sampled {
+            s.status = TransformConstraintStatus::SourceChanged;
+        } else if world.entity_lifetime(&s.target.entity_id)?.as_ref() != Some(&s.target)
+            || world
+                .entity_handle(&s.target.entity_id)?
+                .and_then(|h| world.get_by_handle::<Transform>(h).ok().flatten())
+                .is_none()
+        {
+            s.status = TransformConstraintStatus::TargetExpired;
+        } else if c.enabled && c.weight > 0. {
+            s.input_local = world
+                .get_by_handle::<Transform>(handle)?
+                .ok_or("Missing constraint transform")?
+                .clone();
+            s.parent_world = world
+                .parent_by_handle(handle)?
+                .map(|p| world_matrix_read(world, p, &outputs))
+                .transpose()?
+                .map(decompose)
+                .transpose()?
+                .unwrap_or_default();
+            s.owner_world = decompose(matrix(&s.parent_world) * matrix(&s.input_local))?;
+            s.target_world = decompose(world_matrix_read(world, &c.target, &outputs)?)?;
+            s.sampled_tick = ctx.tick;
+            for damping in [&mut s.damping, &mut s.angular_damping]
+                .into_iter()
+                .flatten()
+            {
+                damping.input_velocity = damping.output_velocity;
+                damping.dt = ctx.dt;
+            }
+            let solved = solve(&s)?;
+            if let Some(damping) = &mut s.damping {
+                damping.output_velocity =
+                    solved.velocity.ok_or("Missing solved damping velocity")?;
+            }
+            if let Some(damping) = &mut s.angular_damping {
+                damping.output_velocity = solved
+                    .angular_velocity
+                    .ok_or("Missing solved angular velocity")?;
+            }
+            s.output_local = solved.output.clone();
+            s.applied = true;
+            s.status = if solved.degenerate {
+                TransformConstraintStatus::DegenerateAim
+            } else {
+                TransformConstraintStatus::Ready
+            };
+            output_handles.push((handle, solved.output.clone()));
+            outputs.insert(id.clone(), solved.output);
+        }
+        validate_state(&s)?;
+        states.push((handle, s));
+    }
+    if !output_handles.is_empty() {
+        out.set_components_by_handle(output_handles)?;
+    }
+    if !states.is_empty() {
+        out.set_components_by_handle(states)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
     if ctx.dt <= 0.
         || !world.has_component_type::<TransformConstraint>()

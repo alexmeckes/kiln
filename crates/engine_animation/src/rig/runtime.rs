@@ -70,8 +70,8 @@ struct PendingRigStep {
 }
 
 struct ParallelRigStage<'a, 'b> {
-    rig_states: &'a mut Vec<(String, RigState)>,
-    transforms: &'a mut Vec<(String, Transform)>,
+    rig_states: &'a mut Vec<(EntityHandle, RigState)>,
+    transforms: &'a mut Vec<(EntityHandle, Transform)>,
     out: &'a mut engine_core::ParallelWriteBuffer<'b>,
     has_ik: bool,
 }
@@ -949,7 +949,7 @@ pub(crate) fn update_parallel(
                     };
                     stage_rig_commit_parallel(
                         world,
-                        id,
+                        (handle, id),
                         state_cow.into_owned(),
                         &poses,
                         dense.joints,
@@ -971,11 +971,11 @@ pub(crate) fn update_parallel(
                         force_eval && rig_has_modifiers && !decision.evaluate_secondary_solvers,
                     );
                     if prev_lod != Some(&next_lod) {
-                        lod_state_writes.push((id.to_owned(), next_lod));
+                        lod_state_writes.push((handle, next_lod));
                     }
                 }
                 if obs_dirty {
-                    obs_writes.push((id.to_owned(), obs));
+                    obs_writes.push((handle, obs));
                 }
                 continue;
             }
@@ -994,7 +994,7 @@ pub(crate) fn update_parallel(
                     rig_has_modifiers && !decision.evaluate_secondary_solvers,
                 );
                 if prev_lod != Some(&next_lod) {
-                    lod_state_writes.push((id.to_owned(), next_lod));
+                    lod_state_writes.push((handle, next_lod));
                 }
             }
 
@@ -1024,7 +1024,7 @@ pub(crate) fn update_parallel(
                 };
                 stage_rig_commit_parallel(
                     world,
-                    id,
+                    (handle, id),
                     next_state,
                     &poses,
                     dense.joints,
@@ -1055,7 +1055,7 @@ pub(crate) fn update_parallel(
                     };
                     stage_rig_commit_parallel(
                         world,
-                        id,
+                        (handle, id),
                         next_state,
                         &poses,
                         dense.joints,
@@ -1065,7 +1065,7 @@ pub(crate) fn update_parallel(
                 } else {
                     let mut next_state = state_cow.into_owned();
                     apply_step_to_state(&mut next_state, &step);
-                    rig_state_writes.push((id.to_owned(), next_state));
+                    rig_state_writes.push((handle, next_state));
                 }
             }
 
@@ -1118,21 +1118,21 @@ pub(crate) fn update_parallel(
                 out.emit("rig.finished", id, None, name);
             }
             if obs_dirty {
-                obs_writes.push((id.to_owned(), obs));
+                obs_writes.push((handle, obs));
             }
         }
 
         if !rig_state_writes.is_empty() {
-            out.set_components(rig_state_writes)?;
+            out.set_components_by_handle(rig_state_writes)?;
         }
         if !lod_state_writes.is_empty() {
-            out.set_components(lod_state_writes)?;
+            out.set_components_by_handle(lod_state_writes)?;
         }
         if !transform_writes.is_empty() {
-            out.set_components(transform_writes)?;
+            out.set_components_by_handle(transform_writes)?;
         }
         if !obs_writes.is_empty() {
-            out.set_components(obs_writes)?;
+            out.set_components_by_handle(obs_writes)?;
         }
         Ok(())
     })();
@@ -1142,7 +1142,7 @@ pub(crate) fn update_parallel(
 
 fn stage_rig_commit_parallel(
     world: &engine_core::ReadWorld<'_>,
-    id: &str,
+    (handle, id): (EntityHandle, &str),
     state: RigState,
     poses: &[Transform],
     joints: &[DenseJoint],
@@ -1168,11 +1168,11 @@ fn stage_rig_commit_parallel(
                 return Err("Joint transform is missing".into());
             }
         }
-        stage.rig_states.push((id.to_owned(), state));
+        stage.rig_states.push((handle, state));
         modifiers.commit_parallel(stage.out)?;
         for joint in joints {
             if let Some(pose) = pose_map.remove(joint.name.as_ref()) {
-                stage.transforms.push((joint.entity_id.to_string(), pose));
+                stage.transforms.push((joint.handle, pose));
             }
         }
         return Ok(());
@@ -1182,11 +1182,9 @@ fn stage_rig_commit_parallel(
             return Err("Joint transform is missing".into());
         }
     }
-    stage.rig_states.push((id.to_owned(), state));
+    stage.rig_states.push((handle, state));
     for (joint, pose) in joints.iter().zip(poses.iter()) {
-        stage
-            .transforms
-            .push((joint.entity_id.to_string(), pose.clone()));
+        stage.transforms.push((joint.handle, pose.clone()));
     }
     Ok(())
 }

@@ -466,16 +466,17 @@ pub(crate) fn update_parallel(
     if !world.has_component_type::<FollowCamera>() {
         return Ok(());
     }
-    let mut updates: Vec<(String, FollowCameraState)> = Vec::new();
-    for (id, camera) in world.iter::<FollowCamera>()? {
-        let (mut state, mut dirty) = match world.get::<FollowCameraState>(id)? {
+    let mut updates: Vec<(engine_core::EntityHandle, FollowCameraState)> = Vec::new();
+    for (handle, camera) in world.iter_handles::<FollowCamera>()? {
+        let id = world.entity_id(handle)?.ok_or("Unknown camera entity")?;
+        let (mut state, mut dirty) = match world.get_by_handle::<FollowCameraState>(handle)? {
             Some(existing) => (existing.clone(), false),
             None => (initial_state_read(world, camera)?, true),
         };
         if !camera.enabled && !crate::camera_composition::selected_camera_provider_read(world, id)?
         {
             if dirty {
-                updates.push((id.to_owned(), state));
+                updates.push((handle, state));
             }
             continue;
         }
@@ -495,11 +496,11 @@ pub(crate) fn update_parallel(
             dirty = true;
         }
         if dirty {
-            updates.push((id.to_owned(), state));
+            updates.push((handle, state));
         }
     }
     if !updates.is_empty() {
-        out.set_components(updates)?;
+        out.set_components_by_handle(updates)?;
     }
     Ok(())
 }

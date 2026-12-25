@@ -1350,42 +1350,51 @@ impl EngineWorld {
             sync_nonzero_actions(&mut self.previous_actions, actions);
         }
     }
-    pub fn insert<T: Component<Mutability = Mutable> + Serialize>(
-        &mut self,
-        id: &str,
-        value: T,
-    ) -> Result<(), String> {
+    fn validate_typed_insert<T: Component<Mutability = Mutable> + Serialize>(
+        &self,
+        value: &T,
+    ) -> Result<&String, String> {
         let name = self
             .registry
             .component_names_by_type
             .get(&TypeId::of::<T>())
             .ok_or("Unregistered component Rust type")?;
         let errors = if self.registry.model.can_validate_typed_component::<T>(name) {
-            match canonical_hash::check_insert_wire(&value)? {
+            match canonical_hash::check_insert_wire(value)? {
                 canonical_hash::InsertWireStatus::Clean => {
-                    if let Some(errors) = self.registry.model.validate_typed_component(name, &value)
+                    if let Some(errors) = self.registry.model.validate_typed_component(name, value)
                     {
                         errors
                     } else {
-                        let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
+                        let encoded = serde_json::to_value(value).map_err(|e| e.to_string())?;
                         self.registry.model.validate_component(name, &encoded)
                     }
                 }
                 canonical_hash::InsertWireStatus::NeedsJsonFallback => {
-                    let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
+                    let encoded = serde_json::to_value(value).map_err(|e| e.to_string())?;
                     self.registry.model.validate_component(name, &encoded)
                 }
             }
         } else {
-            let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
+            let encoded = serde_json::to_value(value).map_err(|e| e.to_string())?;
             self.registry.model.validate_component(name, &encoded)
         };
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
+        Ok(name)
+    }
+    pub fn insert<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        id: &str,
+        value: T,
+    ) -> Result<(), String> {
+        let tracked_change = {
+            let name = self.validate_typed_insert(&value)?;
+            self.change_tracking_enabled().then(|| name.clone())
+        };
         let (handle, entity) = self.entities.lookup(id).ok_or("Unknown entity")?;
         let existed = self.ecs.get::<T>(entity).is_some();
-        let tracked_change = self.change_tracking_enabled().then(|| name.clone());
         self.ecs.entity_mut(entity).insert(value);
         if !existed {
             self.bump_topology_token();
@@ -1405,6 +1414,46 @@ impl EngineWorld {
                 }
             };
             self.record_component_change(id, &name, change);
+        }
+        Ok(())
+    }
+    /// Insert component `T` on an entity identified by [`EntityHandle`] without string
+    /// lookup/hashing. Validates wire format and component schema, updates topology or
+    /// dirty/epoch flags cleanly, and records change tracking if enabled.
+    pub fn insert_by_handle<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        handle: EntityHandle,
+        value: T,
+    ) -> Result<(), String> {
+        let tracked_change = {
+            let name = self.validate_typed_insert(&value)?;
+            self.change_tracking_enabled().then(|| name.clone())
+        };
+        let entity = self
+            .entities
+            .ecs_by_handle(handle)
+            .ok_or("Unknown entity")?;
+        let existed = self.ecs.get::<T>(entity).is_some();
+        self.ecs.entity_mut(entity).insert(value);
+        if !existed {
+            self.bump_topology_token();
+        } else {
+            self.tick_dirty.mark_hash_dirty_handle(handle);
+            self.bump_component_epoch::<T>();
+        }
+        self.invalidate_hierarchy_component_for::<T>("", entity);
+        if let Some(name) = tracked_change {
+            let id = self.entities.id_by_handle_live(handle).to_owned();
+            let change = if existed {
+                change_tracking::ChangeKind::ComponentChanged {
+                    component: name.clone(),
+                }
+            } else {
+                change_tracking::ChangeKind::ComponentAdded {
+                    component: name.clone(),
+                }
+            };
+            self.record_component_change(&id, &name, change);
         }
         Ok(())
     }

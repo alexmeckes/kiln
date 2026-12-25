@@ -111,21 +111,40 @@ impl Plugin for TweenDomainsPlugin {
             json!({"domains":self.domains}),
             TweenDomains(self.domains.clone()),
         )?;
+        let registry = builder
+            .extension::<SequenceTargetRegistry>()
+            .ok_or("Missing tween target registry")?
+            .clone();
+        let can_parallel = registry.all_builtin_ownership();
+        let target_components: BTreeSet<String> = registry
+            .descriptors()
+            .into_iter()
+            .map(|target| target.component)
+            .collect();
         for (index, name) in self.domains.iter().enumerate() {
-            let mut descriptor = SystemDescriptor::new(format!("features.tweens.domain.{name}"))
+            let sys_name = format!("features.tweens.domain.{name}");
+            let mut descriptor = SystemDescriptor::new(&sys_name)
                 .in_domain(name, ProcessMode::Always)
+                .reads(engine_core::system_access::ENTITIES)
+                .reads("engine.body@1")
+                .reads(engine_core::time::TIME_DOMAINS)
                 .writes(RUNTIME_TWEENS);
             if builder.model_registry().contains(crate::SEQUENCE) {
                 descriptor = descriptor.before("features.sequence");
             }
-            for target in builder
-                .extension::<SequenceTargetRegistry>()
-                .ok_or("Missing tween target registry")?
-                .descriptors()
-            {
-                descriptor = descriptor.writes(target.component);
+            if can_parallel {
+                builder.add_parallel_write_system_when(
+                    descriptor,
+                    tweens_active,
+                    DOMAIN_UPDATES_PARALLEL[index],
+                )?;
+                register_tween_optional_access(builder, &sys_name, &target_components)?;
+            } else {
+                for component in &target_components {
+                    descriptor = descriptor.writes(component);
+                }
+                builder.add_system(descriptor, DOMAIN_UPDATES[index])?;
             }
-            builder.add_system(descriptor, DOMAIN_UPDATES[index])?;
         }
         Ok(())
     }
@@ -150,21 +169,72 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     Ok(())
 }
 
+fn tweens_active(world: &EngineWorld, _: &TickContext) -> bool {
+    world
+        .resource::<Tweens>()
+        .is_some_and(|state| !state.entries.is_empty())
+}
+
+fn register_tween_optional_access(
+    builder: &mut EngineBuilder,
+    system_name: &str,
+    target_components: &BTreeSet<String>,
+) -> Result<(), String> {
+    for component in target_components {
+        builder.add_optional_system_write(system_name, component)?;
+    }
+    for optional_read in [
+        crate::SEQUENCE,
+        crate::RIG,
+        crate::JOINT,
+        crate::TRANSFORM_CONSTRAINT,
+        crate::PATH_TRANSFORM,
+        crate::ANIMATION,
+        crate::UI_LAYOUT,
+    ]
+    .into_iter()
+    .chain(
+        SequenceTargetRegistry::extra_physical_components()
+            .iter()
+            .copied(),
+    ) {
+        builder.add_optional_system_read(system_name, optional_read)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn install(builder: &mut EngineBuilder) -> Result<(), String> {
-    let mut descriptor = SystemDescriptor::new("features.tweens").writes(RUNTIME_TWEENS);
+    let registry = builder
+        .extension::<SequenceTargetRegistry>()
+        .ok_or("Missing tween target registry")?
+        .clone();
+    let target_components: BTreeSet<String> = registry
+        .descriptors()
+        .into_iter()
+        .map(|target| target.component)
+        .collect();
+    let mut descriptor = SystemDescriptor::new("features.tweens")
+        .reads(engine_core::system_access::ENTITIES)
+        .reads("engine.body@1")
+        .writes(RUNTIME_TWEENS);
     // The full bundle registers sequence types before installing these systems.
     // Keep its existing edge; a focused factory has no sequence callback to name.
     if builder.model_registry().contains(crate::SEQUENCE) {
         descriptor = descriptor.before("features.sequence");
     }
-    for target in builder
-        .extension::<SequenceTargetRegistry>()
-        .ok_or("Missing tween target registry")?
-        .descriptors()
-    {
-        descriptor = descriptor.writes(target.component);
+    if registry.all_builtin_ownership() {
+        builder.add_parallel_write_system_when(
+            descriptor,
+            tweens_active,
+            update_gameplay_parallel,
+        )?;
+        register_tween_optional_access(builder, "features.tweens", &target_components)?;
+    } else {
+        for component in &target_components {
+            descriptor = descriptor.writes(component);
+        }
+        builder.add_system(descriptor, update_gameplay)?;
     }
-    builder.add_system(descriptor, update_gameplay)?;
     Ok(())
 }
 
@@ -348,6 +418,13 @@ fn scope_references(world: &EngineWorld, ids: &BTreeSet<ScopeId>) -> bool {
 fn update_gameplay(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     update(world, None)
 }
+fn update_gameplay_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    _: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    update_parallel(world, None, out)
+}
 const DOMAIN_UPDATES: [engine_core::SystemFn; 16] = [
     update_domain::<0>,
     update_domain::<1>,
@@ -366,6 +443,24 @@ const DOMAIN_UPDATES: [engine_core::SystemFn; 16] = [
     update_domain::<14>,
     update_domain::<15>,
 ];
+const DOMAIN_UPDATES_PARALLEL: [engine_core::ParallelWriteSystemFn; 16] = [
+    update_domain_parallel::<0>,
+    update_domain_parallel::<1>,
+    update_domain_parallel::<2>,
+    update_domain_parallel::<3>,
+    update_domain_parallel::<4>,
+    update_domain_parallel::<5>,
+    update_domain_parallel::<6>,
+    update_domain_parallel::<7>,
+    update_domain_parallel::<8>,
+    update_domain_parallel::<9>,
+    update_domain_parallel::<10>,
+    update_domain_parallel::<11>,
+    update_domain_parallel::<12>,
+    update_domain_parallel::<13>,
+    update_domain_parallel::<14>,
+    update_domain_parallel::<15>,
+];
 fn update_domain<const INDEX: usize>(
     world: &mut EngineWorld,
     _: &TickContext,
@@ -376,6 +471,123 @@ fn update_domain<const INDEX: usize>(
         .cloned()
         .ok_or("Missing configured tween domain")?;
     update(world, Some(&domain))
+}
+fn update_domain_parallel<const INDEX: usize>(
+    world: &engine_core::ReadWorld<'_>,
+    _: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    let domain = world
+        .extension::<TweenDomains>()
+        .and_then(|d| d.0.get(INDEX))
+        .cloned()
+        .ok_or("Missing configured tween domain")?;
+    update_parallel(world, Some(&domain), out)
+}
+fn domain_clock_read(
+    world: &engine_core::ReadWorld<'_>,
+    clock: &TweenClock,
+) -> Result<u64, String> {
+    match clock {
+        TweenClock::Gameplay => Ok(0),
+        TweenClock::Domain { name } => {
+            if !world
+                .extension::<TweenDomains>()
+                .is_some_and(|d| d.0.contains(name))
+            {
+                return Err("Tween domain must be installed through TweenDomainsPlugin".into());
+            }
+            Ok(world
+                .domain_clock(name)?
+                .ok_or("Unknown tween time domain")?
+                .elapsed_subticks)
+        }
+    }
+}
+fn assert_unowned_read(
+    world: &engine_core::ReadWorld<'_>,
+    registry: &SequenceTargetRegistry,
+    target: &SequenceTarget,
+) -> Result<(), String> {
+    if !world.is_component_registered(crate::SEQUENCE) {
+        return Ok(());
+    }
+    for (_, sequence) in world.iter::<Sequence>()? {
+        for track in &sequence.tracks {
+            if registry.conflicts(target, &track.target)? {
+                return Err("Sequence already owns this tween target".into());
+            }
+        }
+    }
+    Ok(())
+}
+fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    domain: Option<&str>,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    let registry = world
+        .extension::<SequenceTargetRegistry>()
+        .cloned()
+        .ok_or("Missing tween target registry")?;
+    let state = world
+        .resource::<Tweens>()?
+        .ok_or("Missing runtime tweens")?;
+    if state.entries.is_empty() {
+        return Ok(());
+    }
+    let mut next_state = state.clone();
+    let mut state_dirty = false;
+    let mut staged = crate::sequence_targets::StagedTargetWrites::default();
+    let entries = state.entries.values().cloned().collect::<Vec<_>>();
+    for mut entry in entries {
+        if world.entity_lifetime(&entry.owner.entity_id)?.as_ref() != Some(&entry.owner) {
+            next_state.entries.remove(&entry.id.serial);
+            state_dirty = true;
+            continue;
+        }
+        if !match (&entry.clock, domain) {
+            (TweenClock::Gameplay, None) => true,
+            (TweenClock::Domain { name }, Some(selected)) => name == selected,
+            _ => false,
+        } {
+            continue;
+        }
+        let elapsed = match &entry.clock {
+            TweenClock::Gameplay => entry.elapsed_subticks + 1024,
+            TweenClock::Domain { .. } => domain_clock_read(world, &entry.clock)?
+                .checked_sub(entry.captured_clock)
+                .ok_or("Tween domain clock moved backwards")?,
+        };
+        if elapsed == entry.elapsed_subticks {
+            continue;
+        }
+        assert_unowned_read(world, &registry, &entry.target)?;
+        let duration = u64::from(entry.duration_ticks) * 1024;
+        let value = if elapsed >= duration {
+            entry.end.clone()
+        } else {
+            entry.start.interpolate_eased(
+                &entry.end,
+                entry.easing.sample(elapsed as f32 / duration as f32),
+            )?
+        };
+        let value = registry.clamp_eased(&entry.target, value)?;
+        registry.validate_world_target_read(world, &staged, &entry.target, Some(&value))?;
+        registry.write_staged(world, &mut staged, &entry.target, &value)?;
+        if elapsed >= duration {
+            next_state.entries.remove(&entry.id.serial);
+        } else {
+            entry.elapsed_subticks = elapsed;
+            next_state.entries.insert(entry.id.serial, entry);
+        }
+        state_dirty = true;
+    }
+    staged.commit(out)?;
+    if state_dirty {
+        out.set_resource(next_state)?;
+    }
+    Ok(())
 }
 fn update(world: &mut EngineWorld, domain: Option<&str>) -> Result<(), String> {
     if world.extension::<SequenceTargetRegistry>().is_none() {
@@ -453,6 +665,32 @@ pub(crate) fn validate_target_authority(world: &EngineWorld) -> Result<(), Strin
     for entry in state.entries.values() {
         if world.entity_lifetime(&entry.owner.entity_id).as_ref() == Some(&entry.owner) {
             registry.validate_world_target(world, &entry.target, None, &mut fallback_scene)?;
+        }
+    }
+    Ok(())
+}
+
+/// Access-checked `ReadWorld` equivalent of [`validate_target_authority`].
+pub(crate) fn validate_target_authority_read(
+    world: &engine_core::ReadWorld<'_>,
+) -> Result<(), String> {
+    if !world.is_resource_registered::<Tweens>() {
+        return Ok(());
+    }
+    let Some(state) = world.resource::<Tweens>()? else {
+        return Ok(());
+    };
+    if state.entries.is_empty() {
+        return Ok(());
+    }
+    let registry = world
+        .extension::<SequenceTargetRegistry>()
+        .cloned()
+        .ok_or("Missing tween target registry")?;
+    let staged = crate::sequence_targets::StagedTargetWrites::default();
+    for entry in state.entries.values() {
+        if world.entity_lifetime(&entry.owner.entity_id)?.as_ref() == Some(&entry.owner) {
+            registry.validate_world_target_read(world, &staged, &entry.target, None)?;
         }
     }
     Ok(())

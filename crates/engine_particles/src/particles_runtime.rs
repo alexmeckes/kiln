@@ -73,6 +73,74 @@ pub(super) fn birth_frame(
     validation::validate_frame(&frame.to_cols_array_2d())?;
     Ok(frame.to_cols_array_2d())
 }
+pub(super) fn birth_frame_from_matrix(
+    matrix: Mat4,
+    source: &ParticleEmitter,
+    position: Option<[f32; 3]>,
+) -> Result<[[f32; 4]; 4], String> {
+    validation::validate_frame(&matrix.to_cols_array_2d())?;
+    if position.is_some_and(|p| p.iter().any(|v| !v.is_finite() || v.abs() > 100000.)) {
+        return Err("Particle burst world position must be finite within 100000 metres".into());
+    }
+    let frame = match source.space {
+        ParticleSpace::World => {
+            let mut frame = matrix;
+            if let Some(position) = position {
+                frame.w_axis = Vec3::from_array(position).extend(1.);
+            }
+            frame
+        }
+        ParticleSpace::Local => {
+            let point = position
+                .map(|p| matrix.inverse().transform_point3(Vec3::from_array(p)))
+                .unwrap_or(Vec3::ZERO);
+            Mat4::from_translation(point)
+        }
+    };
+    validation::validate_frame(&frame.to_cols_array_2d())?;
+    Ok(frame.to_cols_array_2d())
+}
+
+pub(crate) fn emit_particles_on_state(
+    world_matrix: Mat4,
+    source: &ParticleEmitter,
+    existing: Option<&ParticleState>,
+    count: u32,
+    world_position: Option<[f32; 3]>,
+) -> Result<ParticleState, String> {
+    if count == 0 || count > MAX_WORLD_PARTICLES {
+        return Err("Particle burst count must be 1..8192".into());
+    }
+    let frame = birth_frame_from_matrix(world_matrix, source, world_position)?;
+    let mut state = match existing {
+        Some(s) => s.clone(),
+        None => {
+            let mut init = initial_state(source, 0)?;
+            if source.autoplay && source.burst > 0 {
+                init.pending.push(ParticleBurst {
+                    count: source.burst,
+                    birth_frame: birth_frame_from_matrix(world_matrix, source, None)?,
+                });
+            }
+            init
+        }
+    };
+    validation::validate_particle_state(&state)?;
+    if state.pending.len() >= MAX_PARTICLE_BURSTS
+        || state.pending.iter().map(|b| b.count).sum::<u32>() + count > MAX_WORLD_PARTICLES
+    {
+        return Err(
+            "Particle pending commands exceed 32 bursts or 8192 requested particles".into(),
+        );
+    }
+    state.playing = true;
+    state.pending.push(ParticleBurst {
+        count,
+        birth_frame: frame,
+    });
+    Ok(state)
+}
+
 /// Queue an event burst at this command's emitter frame or explicit world origin.
 /// It resumes the particle clock, but does not enable continuous emission.
 pub fn emit_particles(

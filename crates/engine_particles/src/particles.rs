@@ -34,7 +34,7 @@ pub use runtime::{
     emit_particles, pause_particles, play_particles, restart_particles, stop_particles,
     try_emit_particles,
 };
-pub(crate) use runtime::{initialize, update};
+pub(crate) use runtime::{emit_particles_on_state, initialize, update};
 pub(crate) use validation::validate_world;
 pub use validation::{particle_source_hash, validate_particle_emitter, validate_particle_state};
 
