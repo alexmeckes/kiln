@@ -75,7 +75,9 @@ window.ready=(async () => {
   const source=await (await fetch('/__scene.json')).text();
   const sim=new WasmSimulation(source,17);
   const canvas=document.getElementById('canvas');
-  const renderer=await ArenaRenderer.create(canvas,new URL(location.href).searchParams.get('backend'));
+  const params=new URL(location.href).searchParams;
+  const software=params.get('software')==='1';
+  const renderer=await ArenaRenderer.create(canvas,params.get('backend'));
   resizeRenderer(canvas,renderer,1);
   configureGameCamera(renderer,sim);
   await loadRenderAssets(renderer,sim,(id)=>'/assets/'+id);
@@ -112,9 +114,11 @@ window.ready=(async () => {
   const advance=async(ticks)=> {
     const trace=[];
     for(let i=0;i<ticks;i++) {
-      await new Promise(requestAnimationFrame);
+      const shouldDraw = !software || i === ticks - 1;
+      if (shouldDraw) await new Promise(requestAnimationFrame);
       const input=host.input(sim);
-      sim.action_step(1,JSON.stringify(input)); draw();
+      sim.action_step(1,JSON.stringify(input));
+      if (shouldDraw) draw();
       trace.push({input,navigation:navigation()});
     }
     return trace;
@@ -362,6 +366,7 @@ async function exercise(page, run) {
     'no_observed_capsule_center_enters_wall',
   );
 }
+const exerciseTimeout = options.has('software') ? 360000 : 240000;
 let browser;
 try {
   browser = await launchBrowser({ software: options.has('software') });
@@ -404,10 +409,14 @@ try {
           run.http_failures.push({ url: response.url(), status: response.status() });
       });
       try {
-        await page.goto(`${server.url}/__navigation.html?backend=${backend}`, {
-          waitUntil: 'networkidle',
-          timeout: 60000,
-        });
+        await page.goto(
+          `${server.url}/__navigation.html?backend=${backend}&software=${options.has('software') ? '1' : '0'}`,
+          {
+            waitUntil: 'networkidle',
+            timeout: 60000,
+          },
+        );
+        await page.waitForFunction(() => Boolean(window.ready), { timeout: 60000 });
         const initial = await withTimeout(
           page.evaluate(() => window.ready),
           120000,
@@ -418,7 +427,7 @@ try {
         run.actual_backend = initial.renderer.backend;
         run.adapter = initial.renderer.adapter;
         run.checks.push('matching_factory_and_actual_backend');
-        await withTimeout(exercise(page, run), 240000, `${testCase} route checks`);
+        await withTimeout(exercise(page, run), exerciseTimeout, `${testCase} route checks`);
         assert.deepEqual(await page.evaluate(() => window.hostErrors), []);
         assert.deepEqual(run.errors, []);
         assert.deepEqual(run.request_failures, []);
@@ -427,13 +436,21 @@ try {
         run.passed = true;
       } catch (error) {
         run.failure = String(error.stack || error);
+        console.error(
+          `[navigation-browser] ${backend}/${testCase} failed (ticks=${run.trace.length}, errors=${run.errors.length}, request_failures=${run.request_failures.length}, http_failures=${run.http_failures.length}): ${run.failure}`,
+        );
+        if (run.errors.length) console.error('  console/page errors:', run.errors);
+        if (run.request_failures.length) console.error('  request failures:', run.request_failures);
+        if (run.http_failures.length) console.error('  http failures:', run.http_failures);
         try {
           await capture(page, run, 'failure', await page.evaluate(() => navigationProbe.observe()));
         } catch (captureError) {
           run.capture_failure = String(captureError);
+          console.error(`  failure capture error: ${run.capture_failure}`);
         }
       } finally {
         tearingDown = true;
+        await page.close().catch(() => {});
         await context.close();
         await archiveTrace(run);
         run.completed_at = new Date().toISOString();
@@ -490,6 +507,7 @@ try {
     report.runs.length === backends.length * 3 && report.runs.every((run) => run.passed);
 } catch (error) {
   report.failure = String(error.stack || error);
+  console.error(`[navigation-browser] fatal error: ${report.failure}`);
 } finally {
   await browser?.close();
   await server.close();

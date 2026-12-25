@@ -7,7 +7,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { argumentsMap, launchBrowser } from './performance-browser.mjs';
+import { argumentsMap, launchBrowser, withTimeout } from './performance-browser.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const options = argumentsMap();
@@ -102,7 +102,7 @@ try {
       await new Promise((done) => setTimeout(done, 150));
     }
   }
-  browser = await launchBrowser();
+  browser = await launchBrowser({ software: options.has('software') });
   const assetPage = await browser.newPage();
   const png = await assetPage.evaluate(async () => {
     const canvas = document.createElement('canvas');
@@ -194,7 +194,12 @@ try {
     await page.goto(`${base}/?scene=scenes%2Fmain.scene.json&backend=${backend}`, {
       waitUntil: 'networkidle',
     });
-    await page.evaluate(() => window.engineStudio.ready);
+    await page.waitForFunction(() => Boolean(window.engineStudio), { timeout: 60000 });
+    await withTimeout(
+      page.evaluate(() => window.engineStudio.ready),
+      120000,
+      'Studio 2D startup',
+    );
     await page.locator('[data-bottom="sprites"]').click();
     await page.locator('[data-sprite="refresh"]').click();
     await page.waitForFunction(() => !document.querySelector('[data-sprite="preview"]').disabled);
