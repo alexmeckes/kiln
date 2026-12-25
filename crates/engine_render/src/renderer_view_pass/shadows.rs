@@ -4,6 +4,7 @@ use super::super::*;
 pub(super) struct ShadowPlan {
     pub(super) uniforms: Uniforms,
     pub(super) local_plan: local_shadows::Plan,
+    pub(super) tiled_lights: Vec<lighting::LightUniform>,
     pub(super) cascade_count: u32,
     pub(super) directional_size: u32,
     pub(super) directional_w: u32,
@@ -60,30 +61,62 @@ impl SceneRenderer {
             lighting2d_active,
             lighting2d_scratch,
         } = lighting;
-        let (lights, light_count, local_plan) = if presence.light {
+        let tiled_mode = self.tiled_lighting_enabled();
+        let (lights, tiled_lights, light_count, local_plan) = if presence.light {
             let entities_ptr = entities.as_ptr() as usize;
             let entities_len = entities.len();
             if let Some(cached) = &self.frame_lights
                 && cached.entities_ptr == entities_ptr
                 && cached.entities_len == entities_len
+                && cached.tiled_mode == tiled_mode
             {
-                (cached.lights, cached.light_count, cached.local_plan.clone())
+                (
+                    cached.lights,
+                    cached.tiled_lights.clone(),
+                    cached.light_count,
+                    cached.local_plan.clone(),
+                )
             } else {
                 let slice = &entities[presence.first_light.min(entities.len())..];
-                let (lights, light_count, local_plan) =
-                    lighting::extract_with_local_plan(slice).map_err(error)?;
-                self.frame_lights = Some(FrameLightsCache {
-                    entities_ptr,
-                    entities_len,
-                    lights,
-                    light_count,
-                    local_plan: local_plan.clone(),
-                });
-                (lights, light_count, local_plan)
+                if tiled_mode {
+                    let (extracted_tiled, local_plan) = lighting::extract_tiled_with_local_plan(
+                        slice,
+                        crate::tiled_lighting::MAX_TILED_LIGHTS,
+                    )
+                    .map_err(error)?;
+                    let mut ubo_lights = [lighting::LightUniform::default(); lighting::MAX_LIGHTS];
+                    let copy_len = extracted_tiled.len().min(lighting::MAX_LIGHTS);
+                    ubo_lights[..copy_len].copy_from_slice(&extracted_tiled[..copy_len]);
+                    let light_count = extracted_tiled.len();
+                    self.frame_lights = Some(FrameLightsCache {
+                        entities_ptr,
+                        entities_len,
+                        tiled_mode: true,
+                        lights: ubo_lights,
+                        tiled_lights: extracted_tiled.clone(),
+                        light_count,
+                        local_plan: local_plan.clone(),
+                    });
+                    (ubo_lights, extracted_tiled, light_count, local_plan)
+                } else {
+                    let (lights, light_count, local_plan) =
+                        lighting::extract_with_local_plan(slice).map_err(error)?;
+                    self.frame_lights = Some(FrameLightsCache {
+                        entities_ptr,
+                        entities_len,
+                        tiled_mode: false,
+                        lights,
+                        tiled_lights: Vec::new(),
+                        light_count,
+                        local_plan: local_plan.clone(),
+                    });
+                    (lights, Vec::new(), light_count, local_plan)
+                }
             }
         } else {
             (
                 [lighting::LightUniform::default(); lighting::MAX_LIGHTS],
+                Vec::new(),
                 0,
                 local_shadows::Plan {
                     projections: [Mat4::IDENTITY.to_cols_array_2d(); local_shadows::MAX_FACES],
@@ -158,7 +191,7 @@ impl SceneRenderer {
         self.light_count = light_count;
         let uniforms = Uniforms {
             lights_info: [
-                light_count as f32,
+                light_count.min(lighting::MAX_LIGHTS) as f32,
                 self.ibl_specular,
                 self.presentation_time,
                 self.shadow_settings.map_or(1.0, |s| s.pcf_radius),
@@ -326,6 +359,7 @@ impl SceneRenderer {
         Ok(ShadowPlan {
             uniforms,
             local_plan,
+            tiled_lights,
             cascade_count,
             directional_size,
             directional_w,
@@ -910,6 +944,9 @@ impl SceneRenderer {
                             label: Some("Scene frame"),
                         })
                 });
+                let timestamp_writes = self
+                    .gpu_profiler
+                    .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Directional shadow depth"),
                     color_attachments: &[],
@@ -925,6 +962,7 @@ impl SceneRenderer {
                         }),
                         stencil_ops: None,
                     }),
+                    timestamp_writes,
                     ..Default::default()
                 });
                 let mut culled_draws = 0u32;
@@ -1024,6 +1062,9 @@ impl SceneRenderer {
                         label: Some("Scene frame"),
                     })
             });
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Directional shadow depth"),
                 color_attachments: &[],
@@ -1035,6 +1076,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.shadow_depth_dirty = false;
@@ -1074,6 +1116,9 @@ impl SceneRenderer {
                                 label: Some("Scene frame"),
                             })
                     });
+                    let timestamp_writes = self
+                        .gpu_profiler
+                        .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("Point, spot and rectangular shadow atlas"),
                         color_attachments: &[],
@@ -1089,6 +1134,7 @@ impl SceneRenderer {
                             }),
                             stencil_ops: None,
                         }),
+                        timestamp_writes,
                         ..Default::default()
                     });
                     let mut local_culled_draws = 0u32;
@@ -1160,6 +1206,9 @@ impl SceneRenderer {
                             label: Some("Scene frame"),
                         })
                 });
+                let timestamp_writes = self
+                    .gpu_profiler
+                    .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
                 let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Point, spot and rectangular shadow atlas"),
                     color_attachments: &[],
@@ -1171,6 +1220,7 @@ impl SceneRenderer {
                         }),
                         stencil_ops: None,
                     }),
+                    timestamp_writes,
                     ..Default::default()
                 });
                 self.local_shadow_depth_dirty = false;

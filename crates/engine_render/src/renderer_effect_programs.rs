@@ -18,39 +18,34 @@ pub(super) struct Weighted {
 }
 fn particle(
     device: &wgpu::Device,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
     layouts: &Layouts<'_>,
-    program: &str,
-    format: wgpu::TextureFormat,
-    additive: bool,
-    phase: Option<oit::Phase>,
+    configuration: sprites_gpu::Configuration<'_>,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
-    sprites_gpu::pipeline_samples(
+    sprites_gpu::pipeline_samples_cached(
         device,
+        shader_cache,
         sprites_gpu::Layouts {
             camera: layouts.camera,
             texture: layouts.texture,
             material: layouts.material,
             soft: layouts.soft,
         },
-        sprites_gpu::Configuration {
-            depth_test: true,
-            additive,
-            oit: phase,
-            format,
-            program,
-        },
+        configuration,
         sample_count,
     )
 }
 fn trail(
     device: &wgpu::Device,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
     layouts: &Layouts<'_>,
     configuration: trails_gpu::Configuration<'_>,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
-    trails_gpu::pipeline_samples(
+    trails_gpu::pipeline_samples_cached(
         device,
+        shader_cache,
         trails_gpu::Layouts {
             camera: layouts.camera,
             texture: layouts.texture,
@@ -63,14 +58,42 @@ fn trail(
 }
 pub(super) fn color_samples(
     device: &wgpu::Device,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
     layouts: &Layouts<'_>,
     program: &str,
     format: wgpu::TextureFormat,
     sample_count: u32,
 ) -> Color {
-    let ribbon = |depth_test, additive| {
+    let particles = particle(
+        device,
+        shader_cache,
+        layouts,
+        sprites_gpu::Configuration {
+            depth_test: true,
+            additive: false,
+            oit: None,
+            format,
+            program,
+        },
+        sample_count,
+    );
+    let additive_particles = particle(
+        device,
+        shader_cache,
+        layouts,
+        sprites_gpu::Configuration {
+            depth_test: true,
+            additive: true,
+            oit: None,
+            format,
+            program,
+        },
+        sample_count,
+    );
+    let mut ribbon = |depth_test, additive| {
         trail(
             device,
+            shader_cache,
             layouts,
             trails_gpu::Configuration {
                 depth_test,
@@ -83,20 +106,26 @@ pub(super) fn color_samples(
         )
     };
     Color {
-        particles: particle(device, layouts, program, format, false, None, sample_count),
-        additive_particles: particle(device, layouts, program, format, true, None, sample_count),
+        particles,
+        additive_particles,
         trails: ribbon(true, false),
         additive_trails: ribbon(true, true),
         trails_xy: ribbon(false, false),
         additive_trails_xy: ribbon(false, true),
     }
 }
-pub(super) fn weighted(device: &wgpu::Device, layouts: &Layouts<'_>, program: &str) -> Weighted {
-    let pair = |ribbon| {
-        let pipeline = |phase, format| {
+pub(super) fn weighted(
+    device: &wgpu::Device,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+    layouts: &Layouts<'_>,
+    program: &str,
+) -> Weighted {
+    let mut pair = |ribbon| {
+        let mut pipeline = |phase, format| {
             if ribbon {
                 trail(
                     device,
+                    shader_cache,
                     layouts,
                     trails_gpu::Configuration {
                         depth_test: true,
@@ -108,7 +137,19 @@ pub(super) fn weighted(device: &wgpu::Device, layouts: &Layouts<'_>, program: &s
                     1,
                 )
             } else {
-                particle(device, layouts, program, format, false, Some(phase), 1)
+                particle(
+                    device,
+                    shader_cache,
+                    layouts,
+                    sprites_gpu::Configuration {
+                        depth_test: true,
+                        additive: false,
+                        oit: Some(phase),
+                        format,
+                        program,
+                    },
+                    1,
+                )
             }
         };
         oit::Pair {

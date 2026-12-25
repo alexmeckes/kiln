@@ -54,6 +54,71 @@ pub(super) fn mesh(program: &str) -> String {
     }
     source
 }
+
+/// Desktop compute-capable Tiled Forward+ mesh shader variant.
+/// Keeps the default WebGL2-safe `mesh(...)` 16-light UBO path 100% untouched,
+/// while injecting read-only tiled light storage buffers into `@group(1)` bindings 3..=5
+/// and replacing the PBR and toon local light loops with per-tile index lookups.
+pub(super) fn mesh_tiled(program: &str) -> String {
+    let base = mesh(program);
+    let with_bindings = base.replacen(TILED_GROUP1_ANCHOR, TILED_GROUP1_REPLACEMENT, 1);
+    debug_assert!(
+        with_bindings.contains("var<storage, read> _engine_tiled_lights:"),
+        "arena.wgsl group 1 anchor must match"
+    );
+    let with_pbr = with_bindings.replacen(TILED_PBR_LOOP_ANCHOR, TILED_PBR_LOOP_REPLACEMENT, 1);
+    debug_assert!(
+        with_pbr.contains(
+            "let _tiled_base = (_tiled_ty * _engine_tiled_params.tiles_x + _tiled_tx) * 33u;"
+        ),
+        "arena.wgsl PBR light loop anchor must match"
+    );
+    let with_toon = with_pbr.replacen(TILED_TOON_LOOP_ANCHOR, TILED_TOON_LOOP_REPLACEMENT, 1);
+    debug_assert!(
+        with_toon.matches("_engine_tile_light_lists[").count() >= 4,
+        "toon.wgsl local light loop anchor must match"
+    );
+    with_toon
+}
+
+const TILED_GROUP1_ANCHOR: &str =
+    "@group(1) @binding(2) var _engine_local_shadow_map: texture_depth_2d;";
+const TILED_GROUP1_REPLACEMENT: &str = r#"@group(1) @binding(2) var _engine_local_shadow_map: texture_depth_2d;
+struct _engine_TiledParams {
+    tiles_x: u32,
+    tiles_y: u32,
+    light_count: u32,
+    tile_size: u32,
+};
+@group(1) @binding(3) var<uniform> _engine_tiled_params: _engine_TiledParams;
+@group(1) @binding(4) var<storage, read> _engine_tiled_lights: array<_engine_LocalLight>;
+@group(1) @binding(5) var<storage, read> _engine_tile_light_lists: array<u32>;"#;
+
+const TILED_PBR_LOOP_ANCHOR: &str = r#"        let light_count = u32(_engine_camera.lights_info.x);
+        for (var index = 0u; index < 16u; index += 1u) {
+            if index >= light_count { break; }
+            let light = _engine_camera.lights[index];"#;
+const TILED_PBR_LOOP_REPLACEMENT: &str = r#"        let _tiled_tx = min(u32(max(input.clip.x, 0.0)) / max(_engine_tiled_params.tile_size, 1u), max(_engine_tiled_params.tiles_x, 1u) - 1u);
+        let _tiled_ty = min(u32(max(input.clip.y, 0.0)) / max(_engine_tiled_params.tile_size, 1u), max(_engine_tiled_params.tiles_y, 1u) - 1u);
+        let _tiled_base = (_tiled_ty * _engine_tiled_params.tiles_x + _tiled_tx) * 33u;
+        let _tiled_count = min(_engine_tile_light_lists[_tiled_base], 32u);
+        for (var _tiled_slot = 0u; _tiled_slot < 32u; _tiled_slot += 1u) {
+            if _tiled_slot >= _tiled_count { break; }
+            let index = _engine_tile_light_lists[_tiled_base + 1u + _tiled_slot];
+            let light = _engine_tiled_lights[index];"#;
+
+const TILED_TOON_LOOP_ANCHOR: &str = r#"    let light_count = u32(_engine_camera.lights_info.x);
+    for (var index = 0u; index < 16u; index += 1u) {
+        if index >= light_count { break; }
+        let light = _engine_camera.lights[index];"#;
+const TILED_TOON_LOOP_REPLACEMENT: &str = r#"    let _tiled_tx = min(u32(max(input.clip.x, 0.0)) / max(_engine_tiled_params.tile_size, 1u), max(_engine_tiled_params.tiles_x, 1u) - 1u);
+    let _tiled_ty = min(u32(max(input.clip.y, 0.0)) / max(_engine_tiled_params.tile_size, 1u), max(_engine_tiled_params.tiles_y, 1u) - 1u);
+    let _tiled_base = (_tiled_ty * _engine_tiled_params.tiles_x + _tiled_tx) * 33u;
+    let _tiled_count = min(_engine_tile_light_lists[_tiled_base], 32u);
+    for (var _tiled_slot = 0u; _tiled_slot < 32u; _tiled_slot += 1u) {
+        if _tiled_slot >= _tiled_count { break; }
+        let index = _engine_tile_light_lists[_tiled_base + 1u + _tiled_slot];
+        let light = _engine_tiled_lights[index];"#;
 pub(super) fn sprite(program: &str) -> String {
     include_str!("sprites.wgsl").replace(
         "// ENGINE_MATERIAL_PROGRAM",

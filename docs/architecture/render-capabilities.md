@@ -517,3 +517,50 @@ max_export_mb = 1024         # 16..=4096
 
 - **Unified 4K texture & 256-joint/256-clip rig limits**: `engine_assets` and `engine_render` align 4096×4096 RGBA8 decoded limits (`16,777,216` pixels / 64 MiB), and `engine_animation` aligns `MAX_JOINTS = 256`, `MAX_RIG_CLIPS = 256`, and `MAX_RIG_KEYS = 1,048,576` across JSON and `KRIG2` binary clip banks.
 - **Automatic LRU texture eviction**: `SceneRenderer::set_resource_limits` applies budgets at runtime and, when `lru_evict_textures` is enabled (default), automatically evicts least-recently-used inactive external textures (never touching textures drawn in the active frame) before rejecting an import. Active budgets and `textures.lru_evictions` are observable via `capabilities_json()`.
+
+## Native Desktop Performance Pipeline
+
+On native desktop and compute-capable adapters, Kiln layers six presentation-only
+optimizations over the portable WebGPU/WebGL2 contract without altering
+simulation determinism, checkpoint hashes, or WebGL2 fallback behavior:
+
+1. **Non-blocking GPU timestamp pass profiler & dynamic resolution scaling (DRS)** (`crates/engine_render/src/gpu_profiler.rs`, `crates/engine_render/src/dynamic_resolution.rs`):
+   double-buffered `TIMESTAMP_QUERY` ring reading back per-pass timings
+   (`shadows_ms`, `opaque_ms`, `sky_ms`, `transparent_ms`, `post_ms`,
+   `total_ms`) via non-blocking `map_async` + `Poll` (zero-overhead no-op when
+   unsupported), paired with opt-in `DynamicResolutionController`
+   (`enabled: false` by default) that smoothly scales internal render resolution
+   toward a target frame budget. Telemetry is exposed in
+   `capabilities_json()["gpu_timings_ms"]` and
+   `capabilities_json()["dynamic_resolution"]`.
+2. **Surgical material invalidation & content-hashed shader module cache** (`crates/engine_render/src/renderer_assets.rs`, `crates/engine_render/src/shader_cache.rs`):
+   updating, removing, or LRU-evicting a texture or mesh surgically removes only
+   the material bind groups referencing that asset while retaining all unrelated
+   bindings (`capabilities_json()["material_cache"]`), and `ShaderModuleCache`
+   (`DEFAULT_SHADER_CACHE_CAPACITY = 64`) caches compiled `Arc<wgpu::ShaderModule>`
+   handles by WGSL SHA-256 across material programs, post effects, sprite
+   programs, and lazy MSAA pipeline builds (`capabilities_json()["shader_module_cache"]`).
+3. **Parallel CPU skeletal skinning** (`crates/engine_render/src/parallel.rs`, `crates/engine_render/src/renderer_skin.rs`):
+   evaluates skeletal joint palettes across native worker threads via the shared
+   zero-dependency worker pool when multiple skinned actors update in a frame,
+   while preserving exact single-threaded deterministic parity on Wasm.
+4. **Pipelined double-buffered frame pool** (`crates/engine_desktop/src/native/pipelined_frame.rs`):
+   decouples fixed-tick simulation snapshots from native GPU encoding and
+   presentation using a bounded double-buffered presentation snapshot ring,
+   overlapping CPU simulation work with GPU command execution while reusing
+   per-frame snapshot buffers across frames.
+5. **Z-prepass + Hi-Z occlusion culling** (`crates/engine_render/src/renderer_gpu_cull.rs`, `crates/engine_render/src/gpu_cull.wgsl`):
+   feeds an early opaque depth prepass and hierarchical-Z depth pyramid into
+   compute-driven frustum and occlusion culling on compute-capable adapters,
+   skipping occluded static draws before fragment shading while keeping WebGL2
+   on the portable frustum-culling path.
+6. **Tiled Forward+ 256-light compute culling & deduplicated GPU material table** (`crates/engine_render/src/renderer_lighting.rs`, `crates/engine_render/src/material_table.rs`):
+   compute-driven screen-space tile light culling scales punctual lighting up to
+   256 active lights per frame on compute-capable adapters (preserving the
+   16-light portable UBO contract on WebGL2), while `GpuMaterialTable` packs
+   admitted PBR and toon parameters into a single persistent 512-byte-aligned
+   storage buffer (`MAX_MATERIAL_TABLE_ENTRIES = 4096`) with deterministic
+   content-addressed deduplication, free-list slot recycling, contiguous
+   dirty-slot range coalescing (uploading zero bytes on unchanged steady-state
+   frames), graceful zero-allocation disable on adapters without shader storage
+   buffers, and live telemetry under `capabilities_json()["material_table"]`.

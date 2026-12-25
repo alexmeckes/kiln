@@ -234,6 +234,8 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
         b'=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
         b'%' => [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13],
         b'/' => [0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10],
+        b'(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        b')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
         _ => [0x00; 7],
     }
 }
@@ -261,6 +263,41 @@ pub(super) fn format_tick_timing_hud_line(summary: &engine_core::TickTimingSumma
     let mut out = String::with_capacity(48);
     write_tick_timing_hud_line(&mut out, summary);
     out
+}
+
+/// Format compact GPU pass timing and optional Dynamic Resolution Scaling (DRS)
+/// telemetry for the host F3 diagnostics HUD, e.g.
+/// `GPU 4.2ms (shd 1.1 · opq 2.0 · post 0.9) · DRS 0.90x`.
+/// Returns `None` when `!timings.supported && drs_scale.is_none()`.
+#[allow(dead_code)]
+pub(crate) fn format_gpu_timing_hud_line(
+    timings: &engine_render::GpuPassTimings,
+    drs_scale: Option<f32>,
+) -> Option<String> {
+    let valid_drs = drs_scale.filter(|s| s.is_finite() && *s > 0.0);
+    if !timings.supported && valid_drs.is_none() {
+        return None;
+    }
+    let clean_ms = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+    let mut out = String::with_capacity(64);
+    use std::fmt::Write as _;
+    if timings.supported {
+        let total = clean_ms(timings.total_ms);
+        let shd = clean_ms(timings.shadows_ms);
+        let opq = clean_ms(timings.opaque_ms);
+        let post = clean_ms(timings.post_ms);
+        let _ = write!(
+            out,
+            "GPU {total:.1}ms (shd {shd:.1} · opq {opq:.1} · post {post:.1})"
+        );
+    }
+    if let Some(scale) = valid_drs {
+        if !out.is_empty() {
+            out.push_str(" · ");
+        }
+        let _ = write!(out, "DRS {scale:.2}x");
+    }
+    Some(out)
 }
 
 /// Write compact live co-op telemetry for the host F3 diagnostics HUD into `out`

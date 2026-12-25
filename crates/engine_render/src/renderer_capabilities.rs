@@ -153,6 +153,10 @@ impl SceneRenderer {
             .into();
         value["desired_maximum_frame_latency"] = self.config.desired_maximum_frame_latency.into();
         value["anisotropy_clamp"] = self.anisotropy_clamp.into();
+        value["gpu_timings_ms"] =
+            serde_json::to_value(self.gpu_profiler.timings()).expect("gpu timings");
+        value["dynamic_resolution"] = serde_json::to_value(self.dynamic_resolution.stats())
+            .expect("dynamic resolution stats");
         value["culling"] = serde_json::json!({
             "main_culled_draws": self.main_culled_draws,
             "main_culled_instances": self.main_culled_instances,
@@ -190,6 +194,18 @@ impl SceneRenderer {
             "shadow_gpu_indirect_draws": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::shadow_indirect_draws_prepared),
             "shadow_gpu_culled_batches": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::last_view_shadow_gpu_culled_batches),
             "shadow_gpu_culled_input_instances": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::last_view_shadow_gpu_culled_input_instances),
+        });
+        value["z_prepass"] = serde_json::json!({
+            "enabled": self.z_prepass.enabled,
+            "draws": self.z_prepass.draws,
+            "frames": self.z_prepass.frames,
+        });
+        value["hi_z_occlusion"] = serde_json::json!({
+            "supported": self.hi_z.supported(),
+            "enabled": self.hi_z.enabled(),
+            "pyramid_mips": self.hi_z.pyramid_mips(),
+            "pyramid_ready": self.hi_z.pyramid_ready(),
+            "frames_built": self.hi_z.frames_built(),
         });
         value["render_bundles"] = serde_json::json!({
             "supported": true,
@@ -308,6 +324,38 @@ impl SceneRenderer {
         value["mesh_batches"]["lod_culled_entities"] = self.lod_culled.into();
         value["materials"]["active_bindings"] = self.materials.len().into();
         value["materials"]["active_punctual_lights"] = self.light_count.into();
+        value["materials"]["max_punctual_lights"] = (if self.tiled_lighting_enabled() {
+            crate::tiled_lighting::MAX_TILED_LIGHTS
+        } else {
+            lighting::MAX_LIGHTS
+        })
+        .into();
+        value["tiled_lighting"] =
+            serde_json::to_value(self.tiled_lighting_stats()).expect("tiled lighting stats");
+        value["material_cache"] = serde_json::json!({
+            "active_bindings": self.materials.len(),
+            "surgical_invalidations": self.material_cache_surgical_invalidations,
+            "retained_on_update": self.material_cache_retained_on_update,
+        });
+        let shader_cache_stats = self.shader_cache.stats();
+        value["shader_module_cache"] = serde_json::json!({
+            "hits": shader_cache_stats.hits,
+            "misses": shader_cache_stats.misses,
+            "entries": shader_cache_stats.entries,
+            "capacity": shader_cache_stats.capacity,
+            "evictions": shader_cache_stats.evictions,
+        });
+        let material_table_stats = self.material_table.stats();
+        value["material_table"] = serde_json::json!({
+            "supported": material_table_stats.supported,
+            "entries": material_table_stats.entries,
+            "capacity": material_table_stats.capacity,
+            "dedup_hits": material_table_stats.dedup_hits,
+            "uploads": material_table_stats.uploads,
+            "uploaded_bytes": material_table_stats.uploaded_bytes,
+            "skipped_unchanged_frames": material_table_stats.skipped_unchanged_frames,
+            "gpu_bytes": material_table_stats.gpu_bytes,
+        });
         value["cpu_staging"] = self.cpu_staging.receipt();
         value["cpu_particle_scratch"] = self.particle_scratch.receipt();
         value["render_work"]["material_binding_creations"] = self.material_binding_creations.into();
@@ -385,7 +433,8 @@ impl SceneRenderer {
         {
             let live = &cache.active_config;
             let hdr_fallback = matches!(live.hdr, engine_model::HdrMode::Auto) && !active.key.hdr;
-            let resolved = post::resolved(live, active.key.surface);
+            let resolved =
+                self.apply_dynamic_resolution(live, post::resolved(live, active.key.surface));
             // Without pixel mode: direct single-pass encode when the primary view fills the
             // surface with no secondary views; otherwise blend into the composition target
             // and encode it. Pixel mode: pixel views, compose pass, then `rect` views.

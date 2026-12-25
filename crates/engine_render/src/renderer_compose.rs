@@ -10,22 +10,24 @@
 //! bind groups persist with the prepared targets.
 use super::pixel::PixelFit;
 use super::post::{
-    DISPLAY_FORMAT, fullscreen_pass, fullscreen_pipeline, settings_buffer, texture, texture_layout,
-    uniform_layout,
+    DISPLAY_FORMAT, fullscreen_pass_with_timestamps, fullscreen_pipeline, settings_buffer, texture,
+    texture_layout, uniform_layout,
 };
 use super::program_shader;
+use crate::gpu_profiler::{GpuProfiler, PassCategory};
 use bytemuck::{Pod, Zeroable};
-use engine_model::{PixelSettings, RenderPipeline, RenderView};
+use engine_model::{PixelSettings, RenderPipeline, RenderView, ResolvedResolution};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
 
-/// Target surface view, dimensions, and sub-pixel compensation for display composition.
+/// Target surface view, dimensions, resolved primary mapping, and sub-pixel compensation.
 pub struct ComposeTarget<'a> {
     pub output: &'a wgpu::TextureView,
     pub size: [u32; 2],
     pub compensation: [f32; 2],
+    pub resolved: ResolvedResolution,
 }
 
 /// Target surface view and dimensions for pixel-mode display composition.
@@ -284,18 +286,19 @@ impl Compose {
         bindings: &Bindings,
         config: &RenderPipeline,
         target: ComposeTarget<'_>,
+        mut profiler: Option<&mut GpuProfiler>,
     ) {
         let ComposeTarget {
             output,
             size,
             compensation,
+            resolved,
         } = target;
         let composition = bindings
             .composition
             .as_ref()
             .expect("outside pixel mode the targets own a composition target");
         let fxaa = config.post.fxaa;
-        let resolved = super::post::resolved(config, size);
         let [x, y, width, height] = resolved.viewport;
         let primary_rect = [
             x as f32 / size[0] as f32,
@@ -327,7 +330,10 @@ impl Compose {
             };
             let source = &bindings.sources[0];
             source.write_settings(queue, &direct_settings);
-            fullscreen_pass(
+            let ts = profiler
+                .as_deref_mut()
+                .and_then(|p| p.begin_pass(PassCategory::Post));
+            fullscreen_pass_with_timestamps(
                 encoder,
                 &self.display,
                 if fxaa {
@@ -337,6 +343,7 @@ impl Compose {
                 },
                 output,
                 "Final display encoding",
+                ts,
             );
             return;
         }
@@ -347,6 +354,9 @@ impl Compose {
         };
         if config.views.is_empty() {
             bindings.sources[0].write_settings(queue, &primary_settings);
+            let ts = profiler
+                .as_deref_mut()
+                .and_then(|p| p.begin_pass(PassCategory::Post));
             let mut composition_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Named view composition"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -363,6 +373,7 @@ impl Compose {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: ts,
                 ..Default::default()
             });
             composition_pass.set_pipeline(&self.blend);
@@ -413,6 +424,9 @@ impl Compose {
                         .write_settings(queue, &ComposeSettings::view(opacity, false));
                 }
             }
+            let ts = profiler
+                .as_deref_mut()
+                .and_then(|p| p.begin_pass(PassCategory::Post));
             let mut composition_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Named view composition"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -429,6 +443,7 @@ impl Compose {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: ts,
                 ..Default::default()
             });
             composition_pass.set_pipeline(&self.blend);
@@ -464,12 +479,14 @@ impl Compose {
             last_display.set(Some(display_bits));
             queue.write_buffer(settings, 0, bytemuck::bytes_of(&display_settings));
         }
-        fullscreen_pass(
+        let ts = profiler.and_then(|p| p.begin_pass(PassCategory::Post));
+        fullscreen_pass_with_timestamps(
             encoder,
             &self.display,
             group,
             output,
             "Final display encoding",
+            ts,
         );
     }
 
@@ -477,6 +494,7 @@ impl Compose {
     /// at their `pixel_rect` (offset by the overscan), write the internal image to
     /// `output` ×k with nearest filtering (or sharp-bilinear when `fit.sharp`) with
     /// bars of `backdrop`, then blend the `rect` views over the surface.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_pixel(
         &self,
         queue: &wgpu::Queue,
@@ -485,6 +503,7 @@ impl Compose {
         config: &RenderPipeline,
         pixel: &PixelDraw,
         target: PixelOutput<'_>,
+        profiler: Option<&mut GpuProfiler>,
     ) {
         let PixelOutput { view: output, size } = target;
         let PixelDraw { settings, fit, .. } = pixel;
@@ -545,6 +564,7 @@ impl Compose {
             },
         );
         {
+            let ts = profiler.and_then(|p| p.begin_pass(PassCategory::Post));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Pixel compose to the surface"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -556,6 +576,7 @@ impl Compose {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: ts,
                 ..Default::default()
             });
             pass.set_pipeline(if fit.sharp {

@@ -871,6 +871,7 @@ pub(super) fn fullscreen_pipeline_blend(
         cache: None,
     })
 }
+#[allow(dead_code)]
 pub(super) fn fullscreen_pass(
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &wgpu::RenderPipeline,
@@ -878,15 +879,43 @@ pub(super) fn fullscreen_pass(
     output: &wgpu::TextureView,
     label: &str,
 ) {
-    fullscreen_pass_groups(encoder, pipeline, &[binding], output, label);
+    fullscreen_pass_groups_with_timestamps(encoder, pipeline, &[binding], output, label, None);
+}
+pub(super) fn fullscreen_pass_with_timestamps(
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    binding: &wgpu::BindGroup,
+    output: &wgpu::TextureView,
+    label: &str,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) {
+    fullscreen_pass_groups_with_timestamps(
+        encoder,
+        pipeline,
+        &[binding],
+        output,
+        label,
+        timestamp_writes,
+    );
 }
 /// A fullscreen pass with bind groups 0, 1, … in order.
+#[allow(dead_code)]
 pub(super) fn fullscreen_pass_groups(
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &wgpu::RenderPipeline,
     bindings: &[&wgpu::BindGroup],
     output: &wgpu::TextureView,
     label: &str,
+) {
+    fullscreen_pass_groups_with_timestamps(encoder, pipeline, bindings, output, label, None);
+}
+pub(super) fn fullscreen_pass_groups_with_timestamps(
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    bindings: &[&wgpu::BindGroup],
+    output: &wgpu::TextureView,
+    label: &str,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
@@ -899,6 +928,7 @@ pub(super) fn fullscreen_pass_groups(
                 store: wgpu::StoreOp::Store,
             },
         })],
+        timestamp_writes,
         ..Default::default()
     });
     pass.set_pipeline(pipeline);

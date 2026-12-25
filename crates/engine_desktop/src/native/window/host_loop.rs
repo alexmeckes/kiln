@@ -561,6 +561,7 @@ impl HostLoop {
     }
 
     pub(super) fn finish(&mut self, mut failure: Option<String>) -> i32 {
+        self.player.pipelined_frames.close();
         if let Err(error) = self.player.runtime.disconnect_coop() {
             eprintln!("Native player co-op disconnect: {error}");
         }
@@ -636,6 +637,7 @@ pub(super) fn window_report(player: &Player) -> Value {
         "ui_overlay_uploads":player.renderer.as_ref().map_or(0, SceneRenderer::ui_overlay_uploads),
         "ui_upload_telemetry":player.ui_upload.telemetry(),
         "interpolation_telemetry":player.interpolator.telemetry(),
+        "pipelined_frame_stats":player.pipelined_frames.stats(),
         "frame_stats":player.renderer.as_ref().map(SceneRenderer::frame_stats),
         "monitor":player.window.current_monitor().map(|monitor| {
             let size = monitor.size();

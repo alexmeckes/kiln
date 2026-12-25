@@ -40,12 +40,34 @@ pub(super) struct Program {
     pub bytes: usize,
     pub metadata: String,
 }
+pub(super) struct TiledSurfaceEnsureParams<'a> {
+    pub camera_layout: &'a wgpu::BindGroupLayout,
+    pub tiled_shadow_layout: &'a wgpu::BindGroupLayout,
+    pub material_layout: &'a wgpu::BindGroupLayout,
+    pub skin_layout: &'a wgpu::BindGroupLayout,
+    pub accumulation: super::post::Accumulation,
+    pub sample_count: u32,
+    pub weighted: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct TiledSurfaceColorPipelines {
+    pub opaque: wgpu::RenderPipeline,
+    pub opaque_culled: wgpu::RenderPipeline,
+    pub blend: wgpu::RenderPipeline,
+}
 #[derive(Clone)]
 pub(super) struct SurfacePipelines {
     pub ldr: ColorPipelines,
     pub hdr: Option<ColorPipelines>,
     pub msaa_ldr: Option<Box<ColorPipelines>>,
     pub msaa_hdr: Option<Box<ColorPipelines>>,
+    pub tiled_ldr: Option<Box<TiledSurfaceColorPipelines>>,
+    pub tiled_hdr: Option<Box<TiledSurfaceColorPipelines>>,
+    pub tiled_srgb: Option<Box<TiledSurfaceColorPipelines>>,
+    pub tiled_msaa_ldr: Option<Box<TiledSurfaceColorPipelines>>,
+    pub tiled_msaa_hdr: Option<Box<TiledSurfaceColorPipelines>>,
+    pub tiled_oit: Option<super::oit::Pair>,
     pub oit: Option<super::oit::Pair>,
     pub effects_oit: Option<super::effect_programs::Weighted>,
     pub shadow: wgpu::RenderPipeline,
@@ -77,6 +99,156 @@ impl Program {
         } else {
             &surface.ldr
         }
+    }
+    pub fn surface_color_tiled(
+        &self,
+        accumulation: super::post::Accumulation,
+        sample_count: u32,
+    ) -> &TiledSurfaceColorPipelines {
+        let surface = self.surface();
+        if sample_count == 4 {
+            match accumulation {
+                super::post::Accumulation::Rgba16Float => surface
+                    .tiled_msaa_hdr
+                    .as_deref()
+                    .or(surface.tiled_msaa_ldr.as_deref())
+                    .expect("tiled MSAA surface pipelines prepared before drawing"),
+                _ => surface
+                    .tiled_msaa_ldr
+                    .as_deref()
+                    .expect("tiled MSAA surface pipelines prepared before drawing"),
+            }
+        } else {
+            match accumulation {
+                super::post::Accumulation::Rgba16Float => surface
+                    .tiled_hdr
+                    .as_deref()
+                    .or(surface.tiled_ldr.as_deref())
+                    .expect("tiled surface pipelines prepared before drawing"),
+                super::post::Accumulation::Rgba8UnormSrgb => surface
+                    .tiled_srgb
+                    .as_deref()
+                    .expect("tiled sRGB surface pipelines prepared before drawing"),
+                super::post::Accumulation::Rgba8Unorm => surface
+                    .tiled_ldr
+                    .as_deref()
+                    .expect("tiled LDR surface pipelines prepared before drawing"),
+            }
+        }
+    }
+    pub fn ensure_tiled(
+        &mut self,
+        device: &wgpu::Device,
+        shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+        params: &TiledSurfaceEnsureParams<'_>,
+    ) -> u32 {
+        let &TiledSurfaceEnsureParams {
+            camera_layout,
+            tiled_shadow_layout,
+            material_layout,
+            skin_layout,
+            accumulation,
+            sample_count,
+            weighted,
+        } = params;
+        let Some(surface) = &mut self.surface else {
+            return 0;
+        };
+        let mut compiled = 0u32;
+        let need_color = if sample_count == 4 {
+            match accumulation {
+                super::post::Accumulation::Rgba16Float => surface.tiled_msaa_hdr.is_none(),
+                _ => surface.tiled_msaa_ldr.is_none(),
+            }
+        } else {
+            match accumulation {
+                super::post::Accumulation::Rgba16Float => surface.tiled_hdr.is_none(),
+                super::post::Accumulation::Rgba8UnormSrgb => surface.tiled_srgb.is_none(),
+                super::post::Accumulation::Rgba8Unorm => surface.tiled_ldr.is_none(),
+            }
+        };
+        let need_oit = weighted && surface.tiled_oit.is_none();
+        if !need_color && !need_oit {
+            return 0;
+        }
+        let mesh_wgsl = program_shader::mesh_tiled(&self.compiled.wgsl);
+        let shader = shader_cache.get_or_compile(
+            device,
+            Some("Tiled Forward+ authored mesh material"),
+            &mesh_wgsl,
+        );
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Tiled Forward+ authored mesh material layout"),
+            bind_group_layouts: &[
+                Some(camera_layout),
+                Some(tiled_shadow_layout),
+                Some(material_layout),
+                Some(skin_layout),
+            ],
+            immediate_size: 0,
+        });
+        if need_color {
+            let format = accumulation.format();
+            let built = Box::new(TiledSurfaceColorPipelines {
+                opaque: super::pipelines::geometry_pipeline_mode_samples(
+                    device,
+                    &shader,
+                    &layout,
+                    format,
+                    super::GeometryPass::Opaque,
+                    sample_count,
+                ),
+                opaque_culled: super::pipelines::geometry_pipeline_mode_samples(
+                    device,
+                    &shader,
+                    &layout,
+                    format,
+                    super::GeometryPass::OpaqueCulled,
+                    sample_count,
+                ),
+                blend: super::pipelines::geometry_pipeline_mode_samples(
+                    device,
+                    &shader,
+                    &layout,
+                    format,
+                    super::GeometryPass::Blend,
+                    sample_count,
+                ),
+            });
+            if sample_count == 4 {
+                match accumulation {
+                    super::post::Accumulation::Rgba16Float => surface.tiled_msaa_hdr = Some(built),
+                    _ => surface.tiled_msaa_ldr = Some(built),
+                }
+            } else {
+                match accumulation {
+                    super::post::Accumulation::Rgba16Float => surface.tiled_hdr = Some(built),
+                    super::post::Accumulation::Rgba8UnormSrgb => surface.tiled_srgb = Some(built),
+                    super::post::Accumulation::Rgba8Unorm => surface.tiled_ldr = Some(built),
+                }
+            }
+            compiled += 3;
+        }
+        if need_oit {
+            surface.tiled_oit = Some(super::oit::Pair {
+                accumulation: super::geometry_pipeline_mode(
+                    device,
+                    &shader,
+                    &layout,
+                    wgpu::TextureFormat::Rgba16Float,
+                    super::GeometryPass::Oit(super::oit::Phase::Accumulation),
+                ),
+                revealage: super::geometry_pipeline_mode(
+                    device,
+                    &shader,
+                    &layout,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    super::GeometryPass::Oit(super::oit::Phase::Revealage),
+                ),
+            });
+            compiled += 2;
+        }
+        compiled
     }
     pub fn sprite_pipeline_for(
         &self,
@@ -144,7 +316,13 @@ impl Program {
         }
         &self.surface_color(hdr, sample_count).sprite_cutout
     }
-    pub fn ensure_msaa(&mut self, device: &wgpu::Device, layouts: &Layouts<'_>, hdr: bool) -> u32 {
+    pub fn ensure_msaa(
+        &mut self,
+        device: &wgpu::Device,
+        shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+        layouts: &Layouts<'_>,
+        hdr: bool,
+    ) -> u32 {
         if let Some(sprite) = &mut self.sprite {
             let use_hdr = hdr && sprite.hdr.is_some();
             let slot = if use_hdr {
@@ -160,12 +338,9 @@ impl Program {
             } else {
                 wgpu::TextureFormat::Rgba8Unorm
             };
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("MSAA 2D sprite shader program"),
-                source: wgpu::ShaderSource::Wgsl(
-                    program_shader::sprite_domain(&self.compiled.wgsl).into(),
-                ),
-            });
+            let wgsl = program_shader::sprite_domain(&self.compiled.wgsl);
+            let shader =
+                shader_cache.get_or_compile(device, Some("MSAA 2D sprite shader program"), &wgsl);
             *slot = Some(Box::new(build_sprite_color_pipelines(
                 device, &shader, layouts, format, 4,
             )));
@@ -186,10 +361,9 @@ impl Program {
             } else {
                 wgpu::TextureFormat::Rgba8Unorm
             };
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("MSAA authored mesh material"),
-                source: wgpu::ShaderSource::Wgsl(program_shader::mesh(&self.compiled.wgsl).into()),
-            });
+            let wgsl = program_shader::mesh(&self.compiled.wgsl);
+            let shader =
+                shader_cache.get_or_compile(device, Some("MSAA authored mesh material"), &wgsl);
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("MSAA authored mesh material layout"),
                 bind_group_layouts: &[
@@ -202,12 +376,15 @@ impl Program {
             });
             *slot = Some(Box::new(build_surface_color_pipelines(
                 device,
-                &shader,
-                &layout,
-                layouts,
-                &self.compiled.wgsl,
-                format,
-                4,
+                shader_cache,
+                SurfaceColorPipelineParams {
+                    shader: &shader,
+                    layout: &layout,
+                    layouts,
+                    wgsl: &self.compiled.wgsl,
+                    format,
+                    sample_count: 4,
+                },
             )));
             return 12;
         }
@@ -264,17 +441,37 @@ fn build_sprite_color_pipelines(
     }
 }
 
-fn build_surface_color_pipelines(
-    device: &wgpu::Device,
-    shader: &wgpu::ShaderModule,
-    layout: &wgpu::PipelineLayout,
-    layouts: &Layouts<'_>,
-    wgsl: &str,
+struct SurfaceColorPipelineParams<'a> {
+    shader: &'a wgpu::ShaderModule,
+    layout: &'a wgpu::PipelineLayout,
+    layouts: &'a Layouts<'a>,
+    wgsl: &'a str,
     format: wgpu::TextureFormat,
     sample_count: u32,
+}
+
+fn build_surface_color_pipelines(
+    device: &wgpu::Device,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+    params: SurfaceColorPipelineParams<'_>,
 ) -> ColorPipelines {
+    let SurfaceColorPipelineParams {
+        shader,
+        layout,
+        layouts,
+        wgsl,
+        format,
+        sample_count,
+    } = params;
     ColorPipelines {
-        effects: super::effect_programs::color_samples(device, layouts, wgsl, format, sample_count),
+        effects: super::effect_programs::color_samples(
+            device,
+            shader_cache,
+            layouts,
+            wgsl,
+            format,
+            sample_count,
+        ),
         opaque: super::pipelines::geometry_pipeline_mode_samples(
             device,
             shader,
@@ -299,8 +496,9 @@ fn build_surface_color_pipelines(
             super::GeometryPass::Blend,
             sample_count,
         ),
-        sprite: sprites_gpu::pipeline_samples(
+        sprite: sprites_gpu::pipeline_samples_cached(
             device,
+            shader_cache,
             sprites_gpu::Layouts {
                 camera: layouts.camera,
                 texture: layouts.texture,
@@ -316,8 +514,9 @@ fn build_surface_color_pipelines(
             },
             sample_count,
         ),
-        sprite_additive: sprites_gpu::pipeline_samples(
+        sprite_additive: sprites_gpu::pipeline_samples_cached(
             device,
+            shader_cache,
             sprites_gpu::Layouts {
                 camera: layouts.camera,
                 texture: layouts.texture,
@@ -333,8 +532,9 @@ fn build_surface_color_pipelines(
             },
             sample_count,
         ),
-        sprite_cutout: sprites_gpu::cutout_pipeline_samples(
+        sprite_cutout: sprites_gpu::cutout_pipeline_samples_cached(
             device,
+            shader_cache,
             sprites_gpu::Layouts {
                 camera: layouts.camera,
                 texture: layouts.texture,
@@ -381,7 +581,11 @@ pub(super) struct PrepareRequest<'a> {
     pub asset_id: &'a str,
     pub cached_sprite: Option<SpritePipelines>,
 }
-pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Program {
+pub(super) fn prepare(
+    device: &wgpu::Device,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+    request: PrepareRequest<'_>,
+) -> Program {
     let PrepareRequest {
         source,
         compiled,
@@ -409,12 +613,12 @@ pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Pro
     }).to_string();
     if source.domain == ProgramDomain::Sprite {
         let sprite = cached_sprite.unwrap_or_else(|| {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Candidate 2D sprite shader program"),
-                source: wgpu::ShaderSource::Wgsl(
-                    program_shader::sprite_domain(&compiled.wgsl).into(),
-                ),
-            });
+            let wgsl = program_shader::sprite_domain(&compiled.wgsl);
+            let shader = shader_cache.get_or_compile(
+                device,
+                Some("Candidate 2D sprite shader program"),
+                &wgsl,
+            );
             let build_color =
                 |format| build_sprite_color_pipelines(device, &shader, &layouts, format, 1);
             SpritePipelines {
@@ -435,10 +639,8 @@ pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Pro
         };
     }
     if source.domain == ProgramDomain::Post {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Candidate post effect"),
-            source: wgpu::ShaderSource::Wgsl(super::effects::shader(&compiled.wgsl).into()),
-        });
+        let wgsl = super::effects::shader(&compiled.wgsl);
+        let shader = shader_cache.get_or_compile(device, Some("Candidate post effect"), &wgsl);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Post effect layout"),
             bind_group_layouts: &[Some(layouts.post), None, Some(layouts.material)],
@@ -468,10 +670,12 @@ pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Pro
             metadata,
         };
     }
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("Candidate authored mesh/shadow material"),
-        source: wgpu::ShaderSource::Wgsl(program_shader::mesh(&compiled.wgsl).into()),
-    });
+    let mesh_wgsl = program_shader::mesh(&compiled.wgsl);
+    let shader = shader_cache.get_or_compile(
+        device,
+        Some("Candidate authored mesh/shadow material"),
+        &mesh_wgsl,
+    );
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Authored mesh material layout"),
         bind_group_layouts: &[
@@ -492,20 +696,36 @@ pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Pro
         ],
         immediate_size: 0,
     });
-    let color = |format| {
+    let effects_oit = hdr
+        .then(|| super::effect_programs::weighted(device, shader_cache, &layouts, &compiled.wgsl));
+    let ldr = build_surface_color_pipelines(
+        device,
+        shader_cache,
+        SurfaceColorPipelineParams {
+            shader: &shader,
+            layout: &layout,
+            layouts: &layouts,
+            wgsl: &compiled.wgsl,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            sample_count: 1,
+        },
+    );
+    let hdr_color = hdr.then(|| {
         build_surface_color_pipelines(
             device,
-            &shader,
-            &layout,
-            &layouts,
-            &compiled.wgsl,
-            format,
-            1,
+            shader_cache,
+            SurfaceColorPipelineParams {
+                shader: &shader,
+                layout: &layout,
+                layouts: &layouts,
+                wgsl: &compiled.wgsl,
+                format: wgpu::TextureFormat::Rgba16Float,
+                sample_count: 1,
+            },
         )
-    };
+    });
     let surface = SurfacePipelines {
-        effects_oit: hdr
-            .then(|| super::effect_programs::weighted(device, &layouts, &compiled.wgsl)),
+        effects_oit,
         outline_depth: super::geometry_pipeline_mode(
             device,
             &shader,
@@ -545,10 +765,16 @@ pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Pro
             false,
             true,
         ),
-        ldr: color(wgpu::TextureFormat::Rgba8Unorm),
-        hdr: hdr.then(|| color(wgpu::TextureFormat::Rgba16Float)),
+        ldr,
+        hdr: hdr_color,
         msaa_ldr: None,
         msaa_hdr: None,
+        tiled_ldr: None,
+        tiled_hdr: None,
+        tiled_srgb: None,
+        tiled_msaa_ldr: None,
+        tiled_msaa_hdr: None,
+        tiled_oit: None,
         shadow: geometry_pipeline(
             device,
             &shader,

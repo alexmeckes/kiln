@@ -94,6 +94,7 @@ impl Targets {
         material: &wgpu::BindGroup,
         index: usize,
         count: usize,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         let output = (count - 1 - index) % 2;
         let input = if index == 0 { 0 } else { 2 - output };
@@ -108,6 +109,7 @@ impl Targets {
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes,
             ..Default::default()
         });
         pass.set_pipeline(pipeline);

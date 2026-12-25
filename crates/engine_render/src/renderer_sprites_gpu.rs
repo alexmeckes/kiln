@@ -22,6 +22,36 @@ pub(super) fn pipeline(
     pipeline_samples(device, layouts, configuration, 1)
 }
 
+pub(super) fn pipeline_samples_cached(
+    device: &wgpu::Device,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+    layouts: Layouts<'_>,
+    configuration: Configuration<'_>,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
+    let Configuration {
+        depth_test,
+        additive,
+        oit,
+        format,
+        program,
+    } = configuration;
+    let wgsl = super::program_shader::sprite(program);
+    let shader = shader_cache.get_or_compile(device, Some("Transparent atlas sprites"), &wgsl);
+    pipeline_with_shader_samples(
+        device,
+        &shader,
+        layouts,
+        ShaderPipelineOptions {
+            depth_test,
+            additive,
+            oit,
+            format,
+            sample_count,
+        },
+    )
+}
+
 pub(super) fn pipeline_samples(
     device: &wgpu::Device,
     layouts: Layouts<'_>,
@@ -181,6 +211,20 @@ pub(super) fn cutout_pipeline(
     program: &str,
 ) -> wgpu::RenderPipeline {
     cutout_pipeline_samples(device, layouts, kind, format, program, 1)
+}
+
+pub(super) fn cutout_pipeline_samples_cached(
+    device: &wgpu::Device,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+    layouts: Layouts<'_>,
+    kind: Cutout,
+    format: wgpu::TextureFormat,
+    program: &str,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
+    let wgsl = super::program_shader::sprite(program);
+    let shader = shader_cache.get_or_compile(device, Some("Cutout atlas sprites"), &wgsl);
+    cutout_pipeline_with_shader_samples(device, &shader, layouts, kind, format, sample_count)
 }
 
 pub(super) fn cutout_pipeline_samples(

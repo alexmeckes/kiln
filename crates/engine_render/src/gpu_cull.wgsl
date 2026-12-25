@@ -12,10 +12,14 @@ struct CullUniforms {
     planes: array<GpuFrustumPlane, 6>,
     // x = batch_count, y = total_wgs, z = frustum_finite (0/1), w = wg_desc_base (in u32s)
     counts: vec4<u32>,
-    // x = wg_totals_base (in u32s), y = wg_offsets_base (in u32s), z = batch_desc_base (in u32s), w = reserved
+    // x = wg_totals_base (in u32s), y = wg_offsets_base (in u32s), z = batch_desc_base (in u32s), w = hiz_enabled (0/1)
     scratch_layout: vec4<u32>,
     // xyz = camera world position for deterministic distance-based Mesh LOD selection, w = 0.0
     camera_pos: vec4<f32>,
+    // Previous frame's primary-view projection matrix for conservative Hi-Z occlusion culling.
+    prev_view_proj: mat4x4<f32>,
+    // (hiz_width_f32, hiz_height_f32, max_mip_f32, depth_epsilon)
+    hiz_params: vec4<f32>,
 };
 
 struct GpuInstance {
@@ -42,6 +46,7 @@ struct DrawIndexedIndirectArgs {
 @group(0) @binding(4) var<storage, read_write> dst_instances: array<GpuInstance>;
 @group(0) @binding(5) var<storage, read_write> indirect_args: array<DrawIndexedIndirectArgs>;
 @group(0) @binding(6) var<storage, read_write> scratch: array<u32>;
+@group(0) @binding(7) var hiz_pyramid: texture_2d<f32>;
 
 var<workgroup> shared_scan: array<u32, 64>;
 
@@ -88,6 +93,81 @@ fn aabb_visible(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
     return true;
 }
 
+// Conservative previous-frame Hi-Z screen-space AABB occlusion test.
+// Projects all 8 world-space AABB corners with `prev_view_proj`, skips culling if any
+// corner lies behind or on the near plane (`w <= 0` or `ndc_z <= 0`) or outside the
+// previous screen rect, selects the mip level where the projected footprint fits in
+// <= 2x2 texels, and culls only when `min_aabb_depth > max_hiz_depth + epsilon`.
+fn aabb_hiz_visible(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
+    if uniforms.scratch_layout.w == 0u || !aabb_finite(bmin, bmax) {
+        return true;
+    }
+    var min_uv = vec2<f32>(1.0, 1.0);
+    var max_uv = vec2<f32>(0.0, 0.0);
+    var min_z = 1.0;
+
+    for (var i = 0u; i < 8u; i += 1u) {
+        let corner = vec3<f32>(
+            select(bmin.x, bmax.x, (i & 1u) != 0u),
+            select(bmin.y, bmax.y, (i & 2u) != 0u),
+            select(bmin.z, bmax.z, (i & 4u) != 0u),
+        );
+        let clip = uniforms.prev_view_proj * vec4<f32>(corner, 1.0);
+        if clip.w <= 0.0 {
+            return true;
+        }
+        let inv_w = 1.0 / clip.w;
+        let ndc_z = clip.z * inv_w;
+        if ndc_z <= 0.0 {
+            return true;
+        }
+        let uv = vec2<f32>(
+            clip.x * inv_w * 0.5 + 0.5,
+            0.5 - clip.y * inv_w * 0.5,
+        );
+        min_uv = min(min_uv, uv);
+        max_uv = max(max_uv, uv);
+        min_z = min(min_z, ndc_z);
+    }
+
+    if max_uv.x < 0.0 || min_uv.x > 1.0 || max_uv.y < 0.0 || min_uv.y > 1.0 {
+        return true;
+    }
+
+    let clamped_min = clamp(min_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    let clamped_max = clamp(max_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+
+    let hiz_dim = uniforms.hiz_params.xy;
+    let max_mip = u32(uniforms.hiz_params.z);
+    let epsilon = uniforms.hiz_params.w;
+
+    let rect_px = (clamped_max - clamped_min) * hiz_dim;
+    let max_extent = max(rect_px.x, rect_px.y);
+    let raw_mip = i32(ceil(log2(max(max_extent, 1.0))));
+    var mip = u32(clamp(raw_mip, 0, i32(max_mip)));
+
+    var mip_dim = vec2<i32>(textureDimensions(hiz_pyramid, i32(mip)));
+    var max_coord = max(mip_dim - vec2<i32>(1), vec2<i32>(0));
+    var min_c = clamp(vec2<i32>(floor(clamped_min * vec2<f32>(mip_dim))), vec2<i32>(0), max_coord);
+    var max_c = clamp(vec2<i32>(floor(clamped_max * vec2<f32>(mip_dim))), vec2<i32>(0), max_coord);
+
+    if (max_c.x - min_c.x > 1 || max_c.y - min_c.y > 1) && mip < max_mip {
+        mip += 1u;
+        mip_dim = vec2<i32>(textureDimensions(hiz_pyramid, i32(mip)));
+        max_coord = max(mip_dim - vec2<i32>(1), vec2<i32>(0));
+        min_c = clamp(vec2<i32>(floor(clamped_min * vec2<f32>(mip_dim))), vec2<i32>(0), max_coord);
+        max_c = clamp(vec2<i32>(floor(clamped_max * vec2<f32>(mip_dim))), vec2<i32>(0), max_coord);
+    }
+
+    let d00 = textureLoad(hiz_pyramid, vec2<i32>(min_c.x, min_c.y), i32(mip)).r;
+    let d10 = textureLoad(hiz_pyramid, vec2<i32>(max_c.x, min_c.y), i32(mip)).r;
+    let d01 = textureLoad(hiz_pyramid, vec2<i32>(min_c.x, max_c.y), i32(mip)).r;
+    let d11 = textureLoad(hiz_pyramid, vec2<i32>(max_c.x, max_c.y), i32(mip)).r;
+    let max_hiz_depth = max(max(d00, d10), max(d01, d11));
+
+    return min_z <= max_hiz_depth + epsilon;
+}
+
 // Deterministic distance-based LOD selection matching CPU `MeshLodDefinition::sample`
 // and `renderer_mesh_lod::select_lod_level` (`levels[0].min_distance == 0.0`).
 fn select_lod(dist: f32, lod_count: u32, t1: f32, t2: f32, t3: f32) -> u32 {
@@ -129,10 +209,18 @@ fn cull_and_local_scan(
     var vis = 0u;
     var selected_lod = 0u;
     if local_idx < count {
-        var visible = (flags & 1u) != 0u;
+        let skip_frustum = (flags & 1u) != 0u;
+        let hiz_enabled = uniforms.scratch_layout.w != 0u;
+        var visible = skip_frustum;
+        var aabb: GpuAabb;
+        if !visible || hiz_enabled {
+            aabb = src_aabbs[src_start + local_idx];
+        }
         if !visible {
-            let aabb = src_aabbs[src_start + local_idx];
             visible = aabb_visible(aabb.min_pos.xyz, aabb.max_pos.xyz);
+        }
+        if visible && hiz_enabled {
+            visible = aabb_hiz_visible(aabb.min_pos.xyz, aabb.max_pos.xyz);
         }
         if visible {
             vis = 1u;

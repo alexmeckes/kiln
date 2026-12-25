@@ -7473,7 +7473,7 @@ fn resource_limits_and_lru_texture_eviction_honor_budget_and_active_frame() {
     // Build a 1024x1024 solid PNG (~5.33 MiB GPU mip pyramid, or ~10.67 MiB if view-aliasing unsupported).
     let make_1k_png = |r: u8, g: u8, b: u8| -> Vec<u8> {
         let mut rgba = vec![0u8; 1024 * 1024 * 4];
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[r, g, b, 255]);
         }
         let mut buf = Cursor::new(Vec::new());
@@ -7556,5 +7556,1294 @@ fn resource_limits_and_lru_texture_eviction_honor_budget_and_active_frame() {
     assert!(
         hit_budget_err,
         "strict non-LRU 16 MiB cache must eventually reject excess textures"
+    );
+}
+
+#[test]
+fn gpu_profiler_and_dynamic_resolution_headless_lifecycle_and_bit_exactness() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([160, 120]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    let box_entity: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e7990000-0000-4000-8000-000000000001",
+        "label": "ProfilerDrsBox",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.5, 1.5, 1.5],
+        "color": [0.8, 0.35, 0.2],
+        "role": "prop",
+        "active": true
+    }))
+    .expect("box entity");
+    let entities = [box_entity];
+
+    // Baseline frame with DRS disabled: capture hash for bit-exactness check.
+    assert_eq!(renderer.dynamic_resolution_scale(), 1.0);
+    assert_eq!(renderer.primary_resolution().internal, [160, 120]);
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("draw baseline #1");
+    let baseline_a = renderer.capture_rgba().expect("capture baseline #1");
+
+    // Feeding heavy frame times while DRS is disabled must keep scale at 1.0 and output bit-exact.
+    for _ in 0..20 {
+        assert_eq!(renderer.record_frame_time_ms(33.0), 1.0);
+    }
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("draw baseline #2");
+    let baseline_b = renderer.capture_rgba().expect("capture baseline #2");
+    assert_eq!(
+        baseline_a.pixel_sha256(),
+        baseline_b.pixel_sha256(),
+        "disabled DRS must remain 100% bit-exact"
+    );
+
+    // Draw a third frame to ensure double-buffered non-blocking timestamp readback harvests cleanly
+    // on adapters that support TIMESTAMP_QUERY, without ever stalling or faulting.
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("draw baseline #3");
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "GpuProfiler must never trigger GPU validation faults: {:?}",
+        renderer.gpu_failure()
+    );
+
+    let timings = renderer.gpu_pass_timings();
+    let caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("capabilities JSON");
+    assert!(
+        caps["gpu_timings_ms"].is_object(),
+        "capabilities_json must report gpu_timings_ms"
+    );
+    assert!(
+        caps["dynamic_resolution"].is_object(),
+        "capabilities_json must report dynamic_resolution"
+    );
+    let parsed_timings: crate::GpuPassTimings =
+        serde_json::from_value(caps["gpu_timings_ms"].clone()).expect("deserialize gpu_timings_ms");
+    assert_eq!(parsed_timings, timings);
+    assert!(timings.total_ms.is_finite() && timings.total_ms >= 0.0);
+    if timings.supported {
+        assert!(
+            timings.samples >= 1,
+            "supported TIMESTAMP_QUERY adapter should harvest at least one sample after 3 frames: {timings:?}"
+        );
+    }
+
+    // Opt in to DRS, drive scale down under sustained heavy load, and verify internal resolution shrinks cleanly.
+    renderer.set_dynamic_resolution(crate::DynamicResolutionConfig {
+        enabled: true,
+        min_scale: 0.70,
+        max_scale: 1.0,
+        target_frame_ms: 14.5,
+        step_down: 0.10,
+        step_up: 0.05,
+        cooldown_frames: 2,
+    });
+    for _ in 0..10 {
+        renderer.record_frame_time_ms(28.0);
+    }
+    let scaled = renderer.dynamic_resolution_scale();
+    assert!(
+        (0.70..1.0).contains(&scaled),
+        "expected DRS to scale down into [0.70, 1.0), got {scaled}"
+    );
+    let resolved = renderer.primary_resolution();
+    assert!(
+        resolved.internal[0] < 160 && resolved.internal[1] < 120,
+        "expected scaled internal resolution < [160, 120], got {:?}",
+        resolved.internal
+    );
+    assert_eq!(resolved.viewport, [0, 0, 160, 120]);
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("draw DRS scaled");
+    let scaled_capture = renderer.capture_rgba().expect("capture DRS scaled");
+    assert_eq!([scaled_capture.width, scaled_capture.height], [160, 120]);
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "DRS draw must produce zero GPU validation faults: {:?}",
+        renderer.gpu_failure()
+    );
+
+    let caps_drs: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("capabilities JSON with DRS");
+    let drs_stats: crate::DynamicResolutionStats =
+        serde_json::from_value(caps_drs["dynamic_resolution"].clone())
+            .expect("deserialize dynamic_resolution");
+    assert!(drs_stats.enabled);
+    assert!((drs_stats.current_scale - scaled).abs() < 1e-5);
+    assert!(drs_stats.adjustments_down >= 1);
+
+    // Fixed explicit resolution with integer fit must NOT be overridden by DRS.
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline(r#"{"resolution":{"size":[80,60],"fit":"integer"}}"#)
+            .expect("stage integer fit"),
+    )
+    .expect("admit integer fit");
+    assert_eq!(renderer.primary_resolution().internal, [80, 60]);
+
+    // Returning to default pipeline and disabling DRS restores exact 1.0x output bit-for-bit.
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline("{}")
+            .expect("stage default pipeline"),
+    )
+    .expect("admit default pipeline");
+    renderer.set_dynamic_resolution(crate::DynamicResolutionConfig {
+        enabled: false,
+        ..Default::default()
+    });
+    assert_eq!(renderer.dynamic_resolution_scale(), 1.0);
+    assert_eq!(renderer.primary_resolution().internal, [160, 120]);
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("draw restored baseline");
+    let restored = renderer.capture_rgba().expect("capture restored baseline");
+    assert_eq!(
+        baseline_a.pixel_sha256(),
+        restored.pixel_sha256(),
+        "disabling DRS must restore bit-exact baseline output"
+    );
+}
+
+#[test]
+fn surgical_material_key_references_all_texture_slots_and_embedded_meshes() {
+    let t_hit = TextureId(7);
+    let t_other = TextureId(8);
+    let m_hit = MeshId(3);
+    let m_other = MeshId(4);
+
+    let base = MaterialKey::DEFAULT;
+    assert!(!base.references_texture(t_hit));
+    assert!(!base.references_mesh(m_hit));
+
+    // Check every textures[0..5] slot.
+    for slot in 0..5 {
+        let mut key = base;
+        key.textures[slot] = TextureKey::External(t_hit);
+        assert!(key.references_texture(t_hit));
+        assert!(!key.references_texture(t_other));
+
+        let mut emb = base;
+        emb.textures[slot] = TextureKey::Embedded(m_hit, slot as u32);
+        assert!(emb.references_mesh(m_hit));
+        assert!(!emb.references_mesh(m_other));
+        assert!(!emb.references_texture(t_hit));
+    }
+
+    // Check every program_textures[0..4] slot.
+    for slot in 0..4 {
+        let mut key = base;
+        key.program_textures[slot] = TextureKey::External(t_hit);
+        assert!(key.references_texture(t_hit));
+        assert!(!key.references_texture(t_other));
+    }
+
+    // Check environment_texture, lightmap_texture, and toon_palette.
+    let mut env_key = base;
+    env_key.environment_texture = TextureKey::External(t_hit);
+    assert!(env_key.references_texture(t_hit));
+    assert!(!env_key.references_texture(t_other));
+
+    let mut lm_key = base;
+    lm_key.lightmap_texture = TextureKey::External(t_hit);
+    assert!(lm_key.references_texture(t_hit));
+    assert!(!lm_key.references_texture(t_other));
+
+    let mut toon_key = base;
+    toon_key.toon_palette = TextureKey::External(t_hit);
+    assert!(toon_key.references_texture(t_hit));
+    assert!(!toon_key.references_texture(t_other));
+}
+
+#[test]
+fn surgical_material_invalidation_retains_unrelated_materials_on_update_remove_and_lru() {
+    use std::io::Cursor;
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    let make_png = |w: u32, h: u32, r: u8, g: u8, b: u8| -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba([r, g, b, 255]));
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        buf.into_inner()
+    };
+
+    let tex_color_a = format!("{:064x}", 0x1001u64);
+    let tex_color_b = format!("{:064x}", 0x1002u64);
+    let tex_normal = format!("{:064x}", 0x1003u64);
+    let tex_mr = format!("{:064x}", 0x1004u64);
+    let tex_emissive = format!("{:064x}", 0x1005u64);
+    let tex_occ = format!("{:064x}", 0x1006u64);
+    let tex_env = format!("{:064x}", 0x1007u64);
+    let tex_lightmap = format!("{:064x}", 0x1008u64);
+    let tex_toon = format!("{:064x}", 0x1009u64);
+    let tex_brand_new = format!("{:064x}", 0x100Au64);
+
+    for (id, w, h, rgb) in [
+        (&tex_color_a, 8, 8, [220, 40, 40]),
+        (&tex_color_b, 8, 8, [40, 220, 40]),
+        (&tex_normal, 8, 8, [128, 128, 255]),
+        (&tex_mr, 8, 8, [0, 128, 128]),
+        (&tex_emissive, 8, 8, [80, 40, 10]),
+        (&tex_occ, 8, 8, [200, 200, 200]),
+        (&tex_env, 16, 8, [100, 140, 200]), // 2:1 equirectangular
+        (&tex_lightmap, 8, 8, [180, 180, 160]),
+        (&tex_toon, 2, 2, [240, 200, 120]),
+    ] {
+        renderer
+            .import_texture(id, &make_png(w, h, rgb[0], rgb[1], rgb[2]))
+            .unwrap();
+    }
+
+    let box_entity = |id: &str, x: f32, color_tex: &str| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "box",
+            "translation": [x, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "prop",
+            "active": true,
+            "color_texture": color_tex,
+        }))
+        .unwrap()
+    };
+
+    let e_a = box_entity("ent_a", -3.0, &tex_color_a);
+    let e_b = box_entity("ent_b", -1.5, &tex_color_b);
+    let e_pbr: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "ent_pbr",
+        "label": "ent_pbr",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "color_texture": tex_color_b,
+        "material_features": {
+            "normal_texture": tex_normal,
+            "metallic_roughness_texture": tex_mr,
+            "emissive_texture": tex_emissive,
+            "occlusion_texture": tex_occ,
+        },
+        "lightmap": {
+            "texture": tex_lightmap,
+            "intensity": 1.0
+        }
+    }))
+    .unwrap();
+    let e_toon: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "ent_toon",
+        "label": "ent_toon",
+        "kind": "box",
+        "translation": [1.5, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "material_features": {
+            "shading": "toon",
+            "toon": {
+                "thresholds": [0.0, 0.5],
+                "palette": tex_toon,
+                "row": 0
+            }
+        }
+    }))
+    .unwrap();
+    let e_env: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "ent_env",
+        "label": "ent_env",
+        "kind": "box",
+        "translation": [3.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "environment_lighting": {
+            "texture": tex_env,
+            "intensity": 1.0
+        }
+    }))
+    .unwrap();
+
+    let scene = vec![
+        e_a.clone(),
+        e_b.clone(),
+        e_pbr.clone(),
+        e_toon.clone(),
+        e_env.clone(),
+    ];
+    renderer.draw_entities(&scene, &[]).unwrap();
+    let live_count = renderer.materials.len();
+    assert!(
+        live_count >= 4,
+        "expected >= 4 distinct materials admitted, got {live_count}"
+    );
+    let creations_initial = renderer.material_binding_creations;
+
+    // 1. Inserting a brand-new texture ID must cause ZERO invalidations and ZERO rebuilds.
+    renderer
+        .import_texture(&tex_brand_new, &make_png(8, 8, 12, 34, 56))
+        .unwrap();
+    assert_eq!(renderer.materials.len(), live_count);
+    assert_eq!(renderer.material_cache_surgical_invalidations, 0);
+    assert_eq!(
+        renderer.material_cache_retained_on_update,
+        live_count as u64
+    );
+    renderer.draw_entities(&scene, &[]).unwrap();
+    assert_eq!(
+        renderer.material_binding_creations, creations_initial,
+        "brand-new texture upload must not force any material bind-group rebuilds"
+    );
+
+    // 2. Replacing tex_color_a invalidates ONLY e_a's material, retaining all others!
+    renderer
+        .import_texture(&tex_color_a, &make_png(8, 8, 250, 250, 10))
+        .unwrap();
+    assert_eq!(
+        renderer.materials.len(),
+        live_count - 1,
+        "only the single material referencing tex_color_a should be invalidated"
+    );
+    assert_eq!(renderer.material_cache_surgical_invalidations, 1);
+    renderer.draw_entities(&scene, &[]).unwrap();
+    assert_eq!(
+        renderer.material_binding_creations,
+        creations_initial + 1,
+        "only the single invalidated material should recreate its bind group"
+    );
+
+    // 3. Replacing lightmap_texture, toon_palette, normal_texture, and environment_texture
+    //    must each invalidate their referencing material(s) while retaining unrelated ones.
+    for (label, tex_id, w, h, expected_removed) in [
+        ("lightmap", &tex_lightmap, 8, 8, 1usize),
+        ("toon_palette", &tex_toon, 2, 2, 1usize),
+        ("normal", &tex_normal, 8, 8, 1usize),
+        ("metallic_roughness", &tex_mr, 8, 8, 1usize),
+        ("emissive", &tex_emissive, 8, 8, 1usize),
+        ("occlusion", &tex_occ, 8, 8, 1usize),
+    ] {
+        let before_creations = renderer.material_binding_creations;
+        renderer
+            .import_texture(tex_id, &make_png(w, h, 99, 111, 222))
+            .unwrap();
+        assert_eq!(
+            renderer.materials.len(),
+            live_count - expected_removed,
+            "replacing {label} texture should invalidate exactly {expected_removed} material(s)"
+        );
+        renderer.draw_entities(&scene, &[]).unwrap();
+        assert_eq!(
+            renderer.material_binding_creations,
+            before_creations + expected_removed as u64,
+            "replacing {label} texture should rebuild exactly {expected_removed} material(s)"
+        );
+    }
+
+    // Environment texture is attached to every non-toon scene material via environment::frame.
+    // Replacing it must invalidate all environment-bound materials and retain toon (or rebuild cleanly).
+    let prev_surgical = renderer.material_cache_surgical_invalidations;
+    renderer
+        .import_texture(&tex_env, &make_png(16, 8, 60, 80, 120))
+        .unwrap();
+    assert!(
+        renderer.material_cache_surgical_invalidations > prev_surgical,
+        "replacing environment texture must surgically invalidate referencing materials"
+    );
+    renderer.draw_entities(&scene, &[]).unwrap();
+
+    // 4. Removing an unused texture (tex_brand_new) retains 100% of live materials.
+    let before_remove_unused = renderer.materials.len();
+    let before_remove_creations = renderer.material_binding_creations;
+    renderer.remove_texture(&tex_brand_new);
+    assert_eq!(renderer.materials.len(), before_remove_unused);
+    renderer.draw_entities(&scene, &[]).unwrap();
+    assert_eq!(renderer.material_binding_creations, before_remove_creations);
+
+    // 5. Removing tex_color_a surgically invalidates only e_a's material while retaining others.
+    let before_remove_a = renderer.materials.len();
+    renderer.remove_texture(&tex_color_a);
+    assert_eq!(renderer.materials.len(), before_remove_a - 1);
+
+    // 6. Verify capabilities_json()["material_cache"] telemetry.
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert!(
+        caps["material_cache"]["surgical_invalidations"]
+            .as_u64()
+            .unwrap()
+            >= 8
+    );
+    assert!(
+        caps["material_cache"]["retained_on_update"]
+            .as_u64()
+            .unwrap()
+            >= live_count as u64
+    );
+    assert_eq!(
+        caps["material_cache"]["active_bindings"].as_u64().unwrap(),
+        renderer.materials.len() as u64
+    );
+
+    // 7. LRU eviction under a tight 16 MiB budget must retain unrelated active materials.
+    let mut lru_renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+    let mut limits = engine_model::ResourceLimits::for_preset(engine_model::LimitsPreset::Web);
+    limits.texture_cache_mb = 16;
+    limits.lru_evict_textures = true;
+    lru_renderer.set_resource_limits(limits).unwrap();
+
+    let big_a = format!("{:064x}", 0x2001u64);
+    let big_b = format!("{:064x}", 0x2002u64);
+    let big_c = format!("{:064x}", 0x2003u64);
+    let big_d = format!("{:064x}", 0x2004u64);
+    let small_active = format!("{:064x}", 0x2005u64);
+
+    let png_1k = make_png(1024, 1024, 150, 90, 60);
+    lru_renderer
+        .import_texture(&small_active, &make_png(8, 8, 50, 200, 120))
+        .unwrap();
+    lru_renderer.import_texture(&big_a, &png_1k).unwrap();
+    // Draw both big_a and small_active on frame 1.
+    let active_ent = box_entity("active", 0.0, &small_active);
+    let old_ent = box_entity("old_big", 2.0, &big_a);
+    lru_renderer
+        .draw_entities(&[active_ent.clone(), old_ent], &[])
+        .unwrap();
+
+    // Subsequent frames draw ONLY active_ent so small_active stays fresh while big_a ages out.
+    lru_renderer.import_texture(&big_b, &png_1k).unwrap();
+    lru_renderer
+        .draw_entities(std::slice::from_ref(&active_ent), &[])
+        .unwrap();
+    lru_renderer.import_texture(&big_c, &png_1k).unwrap();
+    lru_renderer
+        .draw_entities(std::slice::from_ref(&active_ent), &[])
+        .unwrap();
+
+    let creations_before_lru = lru_renderer.material_binding_creations;
+    lru_renderer.import_texture(&big_d, &png_1k).unwrap();
+    assert!(
+        lru_renderer.texture_lru_evictions >= 1,
+        "expected LRU eviction under 16 MiB budget"
+    );
+    assert!(
+        !lru_renderer.has_render_asset("texture", &big_a).unwrap(),
+        "stale big_a should be evicted"
+    );
+    assert!(
+        lru_renderer.materials.len() >= 1,
+        "active_ent's material must remain retained across LRU eviction of big_a"
+    );
+    lru_renderer.draw_entities(&[active_ent], &[]).unwrap();
+    assert_eq!(
+        lru_renderer.material_binding_creations, creations_before_lru,
+        "active material must not rebuild after unrelated texture LRU eviction"
+    );
+}
+
+#[test]
+fn shader_cache_reuses_modules_across_programs_and_msaa_pipelines() {
+    use sha2::{Digest, Sha256};
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    let surface_doc = serde_json::to_vec(&serde_json::json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "surface",
+        "label": "Cached Surface Shader",
+        "parameters": {"glow": {"type": "float", "default": 0.25}},
+        "source": "fn material_effect(input: MaterialInput) -> MaterialOutput { var out = material_default(input); out.emission += vec3<f32>(param_glow()); return out; }"
+    }))
+    .unwrap();
+    let surface_id = format!("{:x}", Sha256::digest(&surface_doc));
+    pollster::block_on(
+        renderer
+            .import_material_program(&surface_id, &surface_doc)
+            .unwrap(),
+    )
+    .unwrap();
+
+    // A single surface program builds LDR/HDR/OIT/sprite/particle/trail pipelines from the same
+    // compiled WGSL strings, immediately exercising content-hashed shader module reuse.
+    let caps_after_surface: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let surface_hits = caps_after_surface["shader_module_cache"]["hits"]
+        .as_u64()
+        .unwrap();
+    let surface_misses = caps_after_surface["shader_module_cache"]["misses"]
+        .as_u64()
+        .unwrap();
+    let surface_entries = caps_after_surface["shader_module_cache"]["entries"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        surface_hits > 0 && surface_misses > 0 && surface_entries > 0,
+        "expected shader module cache hits/misses/entries after surface program import: {caps_after_surface}"
+    );
+
+    // Importing a second distinct surface program asset whose compiled WGSL is identical
+    // (different label/default) must hit the shader module cache with zero new misses!
+    let surface_doc_dup = serde_json::to_vec(&serde_json::json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "surface",
+        "label": "Cached Surface Shader Variant",
+        "parameters": {"glow": {"type": "float", "default": 0.75}},
+        "source": "fn material_effect(input: MaterialInput) -> MaterialOutput { var out = material_default(input); out.emission += vec3<f32>(param_glow()); return out; }"
+    }))
+    .unwrap();
+    let surface_dup_id = format!("{:x}", Sha256::digest(&surface_doc_dup));
+    assert_ne!(surface_id, surface_dup_id);
+    pollster::block_on(
+        renderer
+            .import_material_program(&surface_dup_id, &surface_doc_dup)
+            .unwrap(),
+    )
+    .unwrap();
+
+    let caps_after_dup: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(
+        caps_after_dup["shader_module_cache"]["misses"]
+            .as_u64()
+            .unwrap(),
+        surface_misses,
+        "identical compiled WGSL must hit ShaderModuleCache without recompiling"
+    );
+    assert!(
+        caps_after_dup["shader_module_cache"]["hits"]
+            .as_u64()
+            .unwrap()
+            > surface_hits,
+        "identical compiled WGSL must increment ShaderModuleCache hits"
+    );
+
+    // Enabling 4x MSAA lazily compiles scene + custom program MSAA pipelines through the cache.
+    let hits_before_msaa = caps_after_dup["shader_module_cache"]["hits"]
+        .as_u64()
+        .unwrap();
+    renderer.ensure_msaa_pipelines(post::Accumulation::Rgba8Unorm);
+    let caps_after_msaa: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert!(
+        caps_after_msaa["shader_module_cache"]["hits"]
+            .as_u64()
+            .unwrap()
+            > hits_before_msaa,
+        "MSAA pipeline preparation must reuse cached shader modules"
+    );
+}
+
+#[test]
+fn material_table_interns_dedups_and_skips_unchanged_steady_state_frames() {
+    use std::io::Cursor;
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    let initial_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let initial_mt = &initial_caps["material_table"];
+    assert_eq!(initial_mt["supported"].as_bool(), Some(true));
+    let capacity = initial_mt["capacity"].as_u64().unwrap();
+    assert!(
+        capacity > 0 && capacity <= crate::MAX_MATERIAL_TABLE_ENTRIES as u64,
+        "unexpected material_table capacity: {initial_mt}"
+    );
+    assert_eq!(
+        initial_mt["gpu_bytes"].as_u64(),
+        Some(capacity * std::mem::size_of::<crate::GpuMaterialEntry>() as u64)
+    );
+    assert_eq!(initial_mt["entries"].as_u64(), Some(0));
+    assert_eq!(initial_mt["dedup_hits"].as_u64(), Some(0));
+    assert_eq!(initial_mt["uploads"].as_u64(), Some(0));
+    assert_eq!(initial_mt["uploaded_bytes"].as_u64(), Some(0));
+    assert_eq!(initial_mt["skipped_unchanged_frames"].as_u64(), Some(0));
+
+    let make_png = |r: u8, g: u8, b: u8| -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([r, g, b, 255]));
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        buf.into_inner()
+    };
+
+    let tex_a = format!("{:064x}", 0x2001u64);
+    let tex_b = format!("{:064x}", 0x2002u64);
+    renderer
+        .import_texture(&tex_a, &make_png(220, 40, 40))
+        .unwrap();
+    renderer
+        .import_texture(&tex_b, &make_png(40, 220, 40))
+        .unwrap();
+
+    // e_a and e_b use distinct color textures (distinct MaterialKeys) with identical
+    // PBR + toon material parameters -> must deduplicate to the same GPU table slot.
+    let e_a: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "mt_ent_a",
+        "label": "mt_ent_a",
+        "kind": "box",
+        "translation": [-2.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "color_texture": tex_a,
+    }))
+    .unwrap();
+    let e_b: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "mt_ent_b",
+        "label": "mt_ent_b",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "color_texture": tex_b,
+    }))
+    .unwrap();
+    let e_emissive: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "mt_ent_emissive",
+        "label": "mt_ent_emissive",
+        "kind": "box",
+        "translation": [2.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "material_features": {
+            "emissive": [1.0, 0.5, 0.25],
+            "clearcoat": 0.75,
+            "clearcoat_roughness": 0.15
+        }
+    }))
+    .unwrap();
+
+    let entry_bytes = std::mem::size_of::<crate::GpuMaterialEntry>() as u64;
+
+    // Frame 1: 3 distinct MaterialKeys intern into 2 unique GPU slots with 1 dedup hit,
+    // coalesced into a single contiguous write_buffer upload.
+    let scene = vec![e_a.clone(), e_b.clone(), e_emissive.clone()];
+    renderer.draw_entities(&scene, &[]).unwrap();
+
+    let caps_f1: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let mt_f1 = &caps_f1["material_table"];
+    assert_eq!(mt_f1["supported"].as_bool(), Some(true));
+    assert_eq!(mt_f1["entries"].as_u64(), Some(2), "frame 1: {mt_f1}");
+    assert_eq!(mt_f1["dedup_hits"].as_u64(), Some(1), "frame 1: {mt_f1}");
+    assert_eq!(mt_f1["uploads"].as_u64(), Some(1), "frame 1: {mt_f1}");
+    assert_eq!(
+        mt_f1["uploaded_bytes"].as_u64(),
+        Some(2 * entry_bytes),
+        "frame 1: {mt_f1}"
+    );
+    assert_eq!(
+        mt_f1["skipped_unchanged_frames"].as_u64(),
+        Some(0),
+        "frame 1: {mt_f1}"
+    );
+
+    // Frames 2 & 3 (unchanged steady state): 0 additional uploads and 0 bytes uploaded.
+    renderer.draw_entities(&scene, &[]).unwrap();
+    renderer.draw_entities(&scene, &[]).unwrap();
+
+    let caps_f3: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let mt_f3 = &caps_f3["material_table"];
+    assert_eq!(mt_f3["entries"].as_u64(), Some(2));
+    assert_eq!(mt_f3["dedup_hits"].as_u64(), Some(1));
+    assert_eq!(mt_f3["uploads"].as_u64(), Some(1));
+    assert_eq!(mt_f3["uploaded_bytes"].as_u64(), Some(2 * entry_bytes));
+    assert_eq!(mt_f3["skipped_unchanged_frames"].as_u64(), Some(2));
+
+    // Frame 4: adding a 4th entity with new sheen parameters uploads ONLY the 1 new slot.
+    let e_sheen: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "mt_ent_sheen",
+        "label": "mt_ent_sheen",
+        "kind": "box",
+        "translation": [4.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "material_features": {
+            "sheen": 0.8,
+            "sheen_roughness": 0.3
+        }
+    }))
+    .unwrap();
+    let scene_extended = vec![e_a, e_b, e_emissive, e_sheen];
+    renderer.draw_entities(&scene_extended, &[]).unwrap();
+
+    let caps_f4: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let mt_f4 = &caps_f4["material_table"];
+    assert_eq!(mt_f4["entries"].as_u64(), Some(3), "frame 4: {mt_f4}");
+    assert_eq!(mt_f4["uploads"].as_u64(), Some(2), "frame 4: {mt_f4}");
+    assert_eq!(
+        mt_f4["uploaded_bytes"].as_u64(),
+        Some(3 * entry_bytes),
+        "frame 4: {mt_f4}"
+    );
+    assert_eq!(mt_f4["skipped_unchanged_frames"].as_u64(), Some(2));
+
+    // Frame 5 (steady state with 4 entities): skips upload again and matches Rust stats API.
+    renderer.draw_entities(&scene_extended, &[]).unwrap();
+    let stats = renderer.material_table_stats();
+    assert!(stats.supported);
+    assert_eq!(stats.entries, 3);
+    assert_eq!(stats.dedup_hits, 1);
+    assert_eq!(stats.uploads, 2);
+    assert_eq!(stats.uploaded_bytes, 3 * entry_bytes);
+    assert_eq!(stats.skipped_unchanged_frames, 3);
+    assert_eq!(stats.gpu_bytes, stats.capacity * entry_bytes as usize);
+}
+
+#[test]
+fn z_prepass_matches_standard_opaque_render_bit_for_bit() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.4, 0.0],
+                "yaw": 0.25,
+                "pitch": 0.22,
+                "distance": 6.5,
+                "ortho_height": 6.0,
+                "fov_y": 0.78,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    assert!(
+        !renderer.depth_prepass_enabled(),
+        "depth pre-pass must default to false"
+    );
+    let initial_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(initial_caps["z_prepass"]["enabled"], false);
+    assert_eq!(initial_caps["z_prepass"]["frames"], 0);
+    assert_eq!(initial_caps["z_prepass"]["draws"], 0);
+
+    let make_obj = |id: &str, kind: &str, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| {
+        serde_json::from_value::<RenderEntity>(serde_json::json!({
+            "id": id,
+            "label": kind,
+            "kind": kind,
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": scale,
+            "color": color,
+            "roughness": 0.45,
+            "metallic": 0.15,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+
+    let entities = vec![
+        make_obj(
+            "e8900000-0000-4000-8000-000000000001",
+            "box",
+            [0.0, -0.5, 0.0],
+            [12.0, 1.0, 12.0],
+            [0.55, 0.58, 0.62],
+        ),
+        make_obj(
+            "e8900000-0000-4000-8000-000000000002",
+            "box",
+            [0.0, 1.2, -2.5],
+            [7.0, 4.0, 0.6],
+            [0.2, 0.35, 0.85],
+        ),
+        make_obj(
+            "e8900000-0000-4000-8000-000000000003",
+            "sphere",
+            [-0.4, 0.9, -0.5],
+            [1.6, 1.6, 1.6],
+            [0.2, 0.78, 0.32],
+        ),
+        make_obj(
+            "e8900000-0000-4000-8000-000000000004",
+            "box",
+            [0.35, 0.8, 1.2],
+            [1.5, 1.6, 1.2],
+            [0.88, 0.22, 0.18],
+        ),
+    ];
+
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let baseline = renderer.capture_rgba().unwrap();
+
+    renderer.set_depth_prepass_enabled(true);
+    assert!(renderer.depth_prepass_enabled());
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let with_zprepass_frame1 = renderer.capture_rgba().unwrap();
+    // Second frame exercises cached RenderBundle replay for both DepthPrepass and ColorDepthEqual.
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let with_zprepass_frame2 = renderer.capture_rgba().unwrap();
+
+    assert_eq!(baseline.rgba.len(), with_zprepass_frame1.rgba.len());
+    let max_diff_1 = baseline
+        .rgba
+        .iter()
+        .zip(&with_zprepass_frame1.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    let max_diff_2 = baseline
+        .rgba
+        .iter()
+        .zip(&with_zprepass_frame2.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff_1 <= 1,
+        "z-prepass frame 1 must match standard opaque render within <= 1 LSB (max_diff={max_diff_1})"
+    );
+    assert!(
+        max_diff_2 <= 1,
+        "z-prepass frame 2 must match standard opaque render within <= 1 LSB (max_diff={max_diff_2})"
+    );
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["z_prepass"]["enabled"], true);
+    assert!(
+        caps["z_prepass"]["frames"].as_u64().unwrap() >= 2,
+        "expected z_prepass.frames >= 2, got {}",
+        caps["z_prepass"]
+    );
+    assert!(
+        caps["z_prepass"]["draws"].as_u64().unwrap() >= 2,
+        "expected z_prepass.draws >= 2, got {}",
+        caps["z_prepass"]
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[test]
+fn hi_z_pyramid_and_gpu_occlusion_culling_builds_and_renders_cleanly() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 5.5,
+                "ortho_height": 6.0,
+                "fov_y": 0.78,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    assert!(
+        !renderer.hi_z_occlusion_enabled(),
+        "Hi-Z occlusion culling must default to false"
+    );
+    let initial_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(initial_caps["hi_z_occlusion"]["enabled"], false);
+    assert_eq!(initial_caps["hi_z_occlusion"]["pyramid_ready"], false);
+    assert_eq!(initial_caps["hi_z_occlusion"]["frames_built"], 0);
+
+    let make_box = |id: &str, label: &str, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| {
+        serde_json::from_value::<RenderEntity>(serde_json::json!({
+            "id": id,
+            "label": label,
+            "kind": "box",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": scale,
+            "color": color,
+            "roughness": 0.5,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+
+    // Large wall occluder at z=0, hidden box strictly behind it at z=-3, visible box in front at z=+1.8.
+    let entities = vec![
+        make_box(
+            "e8910000-0000-4000-8000-000000000001",
+            "OccluderWall",
+            [0.0, 0.0, 0.0],
+            [8.0, 8.0, 0.4],
+            [0.45, 0.48, 0.52],
+        ),
+        make_box(
+            "e8910000-0000-4000-8000-000000000002",
+            "HiddenBoxBehindWall",
+            [0.0, 0.0, -3.0],
+            [1.6, 1.6, 1.6],
+            [0.95, 0.1, 0.95],
+        ),
+        make_box(
+            "e8910000-0000-4000-8000-000000000003",
+            "VisibleFrontBox",
+            [0.0, 0.0, 1.8],
+            [1.2, 1.2, 1.2],
+            [0.15, 0.85, 0.25],
+        ),
+    ];
+
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let baseline = renderer.capture_rgba().unwrap();
+
+    // Verify visible green box is clearly rendered at the center pixel of baseline.
+    let center_idx = (64 * 128 + 64) * 4;
+    assert!(
+        baseline.rgba[center_idx + 1] > baseline.rgba[center_idx] + 40
+            && baseline.rgba[center_idx + 1] > baseline.rgba[center_idx + 2] + 40,
+        "center pixel must show the visible front green box: {:?}",
+        &baseline.rgba[center_idx..center_idx + 4]
+    );
+
+    renderer.set_gpu_culling_enabled(true);
+    renderer.set_hi_z_occlusion_enabled(true);
+
+    // Render 3 frames: frame 0 builds pyramid, frames 1..2 execute GPU Hi-Z occlusion culling.
+    renderer.draw_entities(&entities, &[]).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let with_hiz = renderer.capture_rgba().unwrap();
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    if renderer.gpu_culling_supported() {
+        assert!(renderer.hi_z_occlusion_enabled());
+        assert_eq!(caps["hi_z_occlusion"]["supported"], true);
+        assert_eq!(caps["hi_z_occlusion"]["enabled"], true);
+        assert_eq!(caps["hi_z_occlusion"]["pyramid_ready"], true);
+        assert_eq!(caps["hi_z_occlusion"]["pyramid_mips"], 8);
+        assert!(
+            caps["hi_z_occlusion"]["frames_built"].as_u64().unwrap() >= 3,
+            "expected hi_z_occlusion.frames_built >= 3, got {}",
+            caps["hi_z_occlusion"]
+        );
+        assert!(
+            renderer.gpu_cull_dispatches() >= 1,
+            "GPU occlusion cull compute pass must have dispatched after Hi-Z pyramid became ready"
+        );
+    }
+
+    let max_diff = baseline
+        .rgba
+        .iter()
+        .zip(&with_hiz.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff <= 1,
+        "Hi-Z occlusion culling must render visible front box and wall identically (max_diff={max_diff})"
+    );
+
+    // Also exercise odd-dimension depth pyramid generation (127x95 -> 7 mips) cleanly,
+    // and verify Z-prepass + Hi-Z occlusion culling compose cleanly together.
+    renderer.resize(127, 95).unwrap();
+    renderer.set_depth_prepass_enabled(true);
+    renderer.draw_entities(&entities, &[]).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let odd_caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    if renderer.gpu_culling_supported() {
+        assert_eq!(odd_caps["hi_z_occlusion"]["pyramid_ready"], true);
+        assert_eq!(odd_caps["hi_z_occlusion"]["pyramid_mips"], 7);
+    }
+    assert!(odd_caps["z_prepass"]["frames"].as_u64().unwrap() >= 2);
+
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[test]
+fn tiled_forward_plus_40_lights_renders_and_matches_forward_path() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([256, 192]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            r#"{"projection":"perspective","target":[0,0,0],"yaw":0,"pitch":0.85,"distance":24,"ortho_height":22,"fov_y":0.7853982,"near":0.1,"far":200}"#,
+        )
+        .expect("set camera");
+
+    let initial_stats = renderer.tiled_lighting_stats();
+    assert!(
+        initial_stats.supported,
+        "native desktop adapter must support Tiled Forward+ compute light culling"
+    );
+    assert!(!initial_stats.enabled);
+    assert_eq!(initial_stats.max_lights, 256);
+    assert_eq!(initial_stats.tile_size, 16);
+    assert_eq!(initial_stats.max_lights_per_tile, 32);
+
+    let pipe: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f0000000-0000-4000-8000-000000000001",
+        "label": "TiledLightingPipeline",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "environment": {
+                "light_direction": [0.0, 1.0, 0.0],
+                "light_color": [0.0, 0.0, 0.0],
+                "ambient": [0.0, 0.0, 0.0],
+                "clear_color": [0.0, 0.0, 0.0],
+                "fog_density": 0.0,
+                "shadows": false
+            }
+        }
+    }))
+    .unwrap();
+
+    let floor: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f0000000-0000-4000-8000-000000000002",
+        "label": "TiledFloor",
+        "kind": "box",
+        "translation": [0.0, -0.5, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [28.0, 1.0, 28.0],
+        "color": [0.9, 0.9, 0.9],
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_point_light =
+        |idx: usize, pos: [f32; 3], color: [f32; 3], intensity: f32, range: f32| -> RenderEntity {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("f1000000-0000-4000-8000-{idx:012}"),
+                "label": format!("TiledPoint{idx}"),
+                "kind": "none",
+                "translation": pos,
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0],
+                "color": [1.0, 1.0, 1.0],
+                "role": "object",
+                "active": true,
+                "light": {
+                    "kind": "point",
+                    "color": color,
+                    "intensity": intensity,
+                    "range": range,
+                    "cast_shadows": false
+                }
+            }))
+            .unwrap()
+        };
+
+    // Part 1: 40 simultaneous point lights laid out in an 8x5 grid across the floor.
+    let mut scene_40 = vec![pipe.clone(), floor.clone()];
+    for row in 0..5usize {
+        for col in 0..8usize {
+            let idx = row * 8 + col;
+            let x = -8.75 + col as f32 * 2.5;
+            let z = -5.0 + row as f32 * 2.5;
+            let color = match idx % 3 {
+                0 => [1.0, 0.45, 0.25],
+                1 => [0.35, 1.0, 0.55],
+                _ => [0.35, 0.65, 1.0],
+            };
+            scene_40.push(make_point_light(idx, [x, 1.1, z], color, 8.0, 4.0));
+        }
+    }
+
+    // Standard forward path must still reject 40 lights (16-light WebGL2 UBO cap).
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&scene_40).unwrap()).unwrap();
+    assert!(
+        renderer.draw_entities(&scene_40, &[]).is_err(),
+        "standard forward path must reject 40 local lights when tiled lighting is disabled"
+    );
+
+    // Enable Tiled Forward+ and render all 40 lights.
+    renderer.set_tiled_lighting_enabled(true);
+    assert!(renderer.tiled_lighting_enabled());
+    renderer
+        .draw_entities(&scene_40, &[])
+        .expect("tiled Forward+ must render 40 simultaneous point lights");
+    let frame_40 = renderer.capture_rgba().expect("capture 40-light frame");
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "expected zero GPU validation faults under Tiled Forward+"
+    );
+
+    let stats_40 = renderer.tiled_lighting_stats();
+    assert!(stats_40.supported);
+    assert!(stats_40.enabled);
+    assert_eq!(stats_40.max_lights, 256);
+    assert_eq!(stats_40.active_lights, 40);
+    assert_eq!(stats_40.tile_size, 16);
+    assert_eq!(stats_40.tiles_x, 16); // 256 / 16
+    assert_eq!(stats_40.tiles_y, 12); // 192 / 16
+    assert_eq!(stats_40.max_lights_per_tile, 32);
+    assert!(stats_40.dispatches >= 1);
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["tiled_lighting"]["supported"], true);
+    assert_eq!(caps["tiled_lighting"]["enabled"], true);
+    assert_eq!(caps["tiled_lighting"]["max_lights"], 256);
+    assert_eq!(caps["tiled_lighting"]["active_lights"], 40);
+    assert_eq!(caps["tiled_lighting"]["tile_size"], 16);
+    assert_eq!(caps["tiled_lighting"]["tiles_x"], 16);
+    assert_eq!(caps["tiled_lighting"]["tiles_y"], 12);
+    assert_eq!(caps["tiled_lighting"]["max_lights_per_tile"], 32);
+    assert!(caps["tiled_lighting"]["dispatches"].as_u64().unwrap() >= 1);
+
+    // Verify lit pixels across all 4 quadrants of the viewport (proving lights past index 16 illuminate).
+    let w = frame_40.width as usize;
+    let h = frame_40.height as usize;
+    let mut quadrant_lit = [0usize; 4];
+    for y in 0..h {
+        for x in 0..w {
+            let off = (y * w + x) * 4;
+            let peak = frame_40.rgba[off]
+                .max(frame_40.rgba[off + 1])
+                .max(frame_40.rgba[off + 2]);
+            if peak > 25 {
+                let q = usize::from(x >= w / 2) + usize::from(y >= h / 2) * 2;
+                quadrant_lit[q] += 1;
+            }
+        }
+    }
+    for (q, &lit) in quadrant_lit.iter().enumerate() {
+        assert!(
+            lit > 200,
+            "quadrant {q} should have substantial lit pixels from 40-light grid, got {lit}"
+        );
+    }
+
+    // Part 2: Visual parity check — compare a 6-light scene between Standard Forward and Tiled Forward+.
+    let sphere_center: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f0000000-0000-4000-8000-000000000003",
+        "label": "ParitySphere",
+        "kind": "sphere",
+        "translation": [0.0, 1.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [2.2, 2.2, 2.2],
+        "color": [0.85, 0.85, 0.85],
+        "roughness": 0.45,
+        "metallic": 0.15,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let scene_6 = vec![
+        pipe.clone(),
+        floor.clone(),
+        sphere_center,
+        make_point_light(0, [-4.5, 2.0, -2.5], [1.0, 0.3, 0.2], 24.0, 10.0),
+        make_point_light(1, [4.5, 2.0, -2.5], [0.2, 1.0, 0.35], 24.0, 10.0),
+        make_point_light(2, [-4.5, 2.0, 2.5], [0.25, 0.45, 1.0], 24.0, 10.0),
+        make_point_light(3, [4.5, 2.0, 2.5], [1.0, 0.85, 0.25], 24.0, 10.0),
+        make_point_light(4, [0.0, 3.5, 0.0], [0.95, 0.4, 1.0], 18.0, 9.0),
+        make_point_light(5, [0.0, 1.5, 4.0], [0.3, 0.95, 0.95], 20.0, 9.0),
+    ];
+
+    renderer.set_tiled_lighting_enabled(false);
+    assert!(!renderer.tiled_lighting_enabled());
+    renderer
+        .draw_entities(&scene_6, &[])
+        .expect("standard forward 6-light render");
+    let frame_forward = renderer
+        .capture_rgba()
+        .expect("capture forward 6-light frame");
+
+    renderer.set_tiled_lighting_enabled(true);
+    assert!(renderer.tiled_lighting_enabled());
+    renderer
+        .draw_entities(&scene_6, &[])
+        .expect("tiled forward+ 6-light render");
+    let frame_tiled = renderer
+        .capture_rgba()
+        .expect("capture tiled 6-light frame");
+
+    assert_eq!(frame_forward.rgba.len(), frame_tiled.rgba.len());
+    let mut max_diff = 0u8;
+    let mut lit_pixels_6 = 0usize;
+    for (idx, (&a, &b)) in frame_forward
+        .rgba
+        .iter()
+        .zip(frame_tiled.rgba.iter())
+        .enumerate()
+    {
+        let diff = a.abs_diff(b);
+        if diff > max_diff {
+            max_diff = diff;
+        }
+        if idx % 4 != 3 && a > 25 {
+            lit_pixels_6 += 1;
+        }
+    }
+    assert!(
+        lit_pixels_6 > 1000,
+        "6-light parity scene must contain substantial lit pixels, got {lit_pixels_6}"
+    );
+    assert!(
+        max_diff <= 2,
+        "Tiled Forward+ must match standard forward path within <= 2 LSB, observed max channel diff = {max_diff}"
+    );
+
+    // Part 3: Drawing 0 lights under Tiled Forward+ cleanly clears tile lists (no stale lights).
+    let scene_0 = vec![pipe, floor];
+    renderer
+        .draw_entities(&scene_0, &[])
+        .expect("tiled forward+ 0-light render");
+    let frame_0 = renderer.capture_rgba().expect("capture 0-light frame");
+    assert_eq!(renderer.tiled_lighting_stats().active_lights, 0);
+    let max_rgb_0 = frame_0
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|px| px[0].max(px[1]).max(px[2]))
+        .max()
+        .unwrap_or(0);
+    assert_eq!(
+        max_rgb_0, 0,
+        "0-light tiled frame must clear tile lists completely, got max rgb {max_rgb_0}"
     );
 }

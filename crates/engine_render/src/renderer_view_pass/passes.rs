@@ -73,6 +73,9 @@ impl SceneRenderer {
         bundle_op_batches: &mut Vec<usize>,
     ) {
         if let Some(outlines) = &ctx.target.outline {
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Opaque);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Opaque outline packed-depth and identity prepass"),
                 color_attachments: &[
@@ -116,6 +119,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
@@ -161,6 +165,9 @@ impl SceneRenderer {
         {
             // Reuse opaque geometry, mask/program discard, skin and LOD with packed depth output.
             // A color texture avoids unsupported noncomparison depth sampling on WebGL.
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Opaque);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Opaque particle intersection depth"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -180,6 +187,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
@@ -276,7 +284,84 @@ impl SceneRenderer {
                 }
                 _ => (&ctx.target.scene, None, &ctx.target.depth),
             };
+        let is_primary_view = self.active_camera_slot == 0;
+        let is_pixel_mode = self
+            .render_cache
+            .borrow()
+            .presentation_config
+            .pixel
+            .is_some()
+            || self.active_accumulation == post::Accumulation::Rgba8UnormSrgb;
+        let has_z_prepass_batches = !ctx.visible_opaque.is_empty()
+            && ctx
+                .visible_opaque
+                .iter()
+                .any(|&(idx, _)| z_prepass::ZPrepassState::is_batch_eligible(&ctx.batches[idx]));
+        let use_z_prepass =
+            self.z_prepass.enabled && is_primary_view && !is_pixel_mode && has_z_prepass_batches;
+        if use_z_prepass {
+            let compiled = self.z_prepass.ensure_pipelines(
+                z_prepass::ZPrepassPipelineInputs {
+                    device: &self.device,
+                    shader: self.scene_builder.shader(),
+                    camera_layout: &self.camera_layout,
+                    skin_layout: &self.skin_layout,
+                    material_pipeline_layout: self.scene_builder.material_pipeline_layout(),
+                },
+                self.active_accumulation,
+                pass_samples,
+            );
+            self.pipeline_prepares += compiled;
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Opaque);
+            let mut z_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Opaque Z-prepass (depth only)"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes,
+                ..Default::default()
+            });
+            self.set_world_viewport(&mut z_pass, ctx.target.size);
+            let (z_drawn, _, _) = self.draw_camera_opaque_batches(
+                &mut z_pass,
+                &OpaquePassContext {
+                    batches: ctx.batches,
+                    visible: ctx.visible_opaque,
+                    instances: ctx.instances,
+                    instance_world_bounds: ctx.instance_world_bounds,
+                    frustum: ctx.camera_frustum,
+                    mode: CameraOpaquePass::DepthPrepass,
+                    sample_count: pass_samples,
+                    has_debug_lines: ctx.has_debug_lines,
+                },
+                visible_instances,
+                bundle_ops,
+                bundle_op_batches,
+            );
+            self.z_prepass.draws = self.z_prepass.draws.saturating_add(u64::from(z_drawn));
+            self.z_prepass.frames = self.z_prepass.frames.saturating_add(1);
+        }
         {
+            let sky_only = self.sky_settings.enabled
+                && ctx.grid_count == 0
+                && ctx.visible_opaque.is_empty()
+                && self.vat_prepared_draws.is_empty()
+                && ctx.cutout_batches.is_empty()
+                && merged_transparent.is_none();
+            let pass_category = if sky_only {
+                crate::gpu_profiler::PassCategory::Sky
+            } else {
+                crate::gpu_profiler::PassCategory::Opaque
+            };
+            let timestamp_writes = self.gpu_profiler.begin_pass(pass_category);
             // The scene target decodes/encodes sRGB around blending on both browser backends.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lit scene and editor overlays"),
@@ -297,11 +382,16 @@ impl SceneRenderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth_view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.),
+                        load: if use_z_prepass {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(1.)
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
@@ -330,7 +420,11 @@ impl SceneRenderer {
                         instances: ctx.instances,
                         instance_world_bounds: ctx.instance_world_bounds,
                         frustum: ctx.camera_frustum,
-                        mode: CameraOpaquePass::Color,
+                        mode: if use_z_prepass {
+                            CameraOpaquePass::ColorDepthEqual
+                        } else {
+                            CameraOpaquePass::Color
+                        },
                         sample_count: pass_samples,
                         has_debug_lines: ctx.has_debug_lines,
                     },
@@ -398,6 +492,9 @@ impl SceneRenderer {
                 self.world_viewport(ctx.target.size),
                 &self.render_camera,
             );
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Opaque);
             self.post_passes.outline.draw(
                 &self.queue,
                 encoder,
@@ -408,6 +505,7 @@ impl SceneRenderer {
                     params: &params,
                     accumulation: self.active_accumulation,
                 },
+                timestamp_writes,
             );
             self.outline_params = Some(params);
             self.outline_pass_count += 1;
@@ -420,7 +518,7 @@ impl SceneRenderer {
     }
 
     pub(super) fn encode_oit_passes(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         ctx: &TransparentPassContext<'_>,
     ) -> (u32, u32) {
@@ -444,6 +542,9 @@ impl SceneRenderer {
                 wgpu::Color::WHITE,
             ),
         ] {
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Transparent);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Weighted transparent accumulation/revealage"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -463,6 +564,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
@@ -575,15 +677,18 @@ impl SceneRenderer {
                 },
             );
         }
+        let timestamp_writes = self
+            .gpu_profiler
+            .begin_pass(crate::gpu_profiler::PassCategory::Transparent);
         self.oit
             .as_ref()
             .unwrap()
-            .resolve(encoder, ctx.target, self.active_hdr);
+            .resolve(encoder, ctx.target, self.active_hdr, timestamp_writes);
         (culled_draws, culled_instances)
     }
 
     pub(super) fn encode_sorted_transparent_and_xy_pass<'t, 'xy>(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         ctx: &TransparentPassContext<'t>,
         xy_draws: &mut Vec<trails::XyDraw<'xy>>,
@@ -598,6 +703,9 @@ impl SceneRenderer {
         if !has_sorted_pass_draws {
             return (0, 0);
         }
+        let timestamp_writes = self
+            .gpu_profiler
+            .begin_pass(crate::gpu_profiler::PassCategory::Transparent);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Sorted or additive transparency and XY overlays"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -617,6 +725,7 @@ impl SceneRenderer {
                 }),
                 stencil_ops: None,
             }),
+            timestamp_writes,
             ..Default::default()
         });
         self.set_world_viewport(&mut pass, ctx.target.size);
@@ -837,12 +946,16 @@ impl SceneRenderer {
                 } else {
                     &program.ldr
                 };
+                let timestamp_writes = self
+                    .gpu_profiler
+                    .begin_pass(crate::gpu_profiler::PassCategory::Post);
                 effects.encode(
                     encoder,
                     pipeline,
                     &self.materials.binding(material_slot).group,
                     index,
                     post_materials.len(),
+                    timestamp_writes,
                 );
             }
             self.post_pass_count += post_materials.len();
@@ -864,7 +977,7 @@ impl SceneRenderer {
             (None, None)
         };
         let sun_dir = (-self.light_direction).normalize_or_zero().to_array();
-        self.post_pass_count += self.post_passes.tone.process_with_lighting(
+        self.post_pass_count += self.post_passes.tone.process_with_lighting_profiled(
             &self.queue,
             encoder,
             &target.post,
@@ -878,11 +991,15 @@ impl SceneRenderer {
             },
             sun_dir,
             post_vp,
+            Some(&mut self.gpu_profiler),
         );
         let has_overlay_lines = line_counts.debug_depth_end > line_counts.editor_count
             || line_counts.editor_count > line_counts.grid_count
             || line_counts.total_lines > line_counts.debug_depth_end;
         if has_overlay_lines {
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Post);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Editor overlays after tone mapping"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -902,6 +1019,7 @@ impl SceneRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes,
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, target.size);

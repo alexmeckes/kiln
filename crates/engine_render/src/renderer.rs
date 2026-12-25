@@ -47,10 +47,14 @@ mod gpu_cull;
 mod gpu_particles;
 #[path = "renderer_gpu_particles_shader.rs"]
 mod gpu_particles_shader;
+#[path = "hi_z.rs"]
+mod hi_z;
 #[path = "renderer_instance_sets.rs"]
 mod instance_sets;
 #[path = "renderer_interner.rs"]
 mod interner;
+#[path = "z_prepass.rs"]
+mod z_prepass;
 use interner::{
     AssetMap, CurvedKind, FastMap, FastSet, MeshId, ProceduralId, ProgramId, TerrainId, TextureId,
     ViewTextureId,
@@ -593,6 +597,20 @@ pub struct SceneRenderer {
     scene_bvh: bvh::SceneBvh,
     gpu_cull_caps: gpu_cull::GpuCullCapabilities,
     gpu_cull: Option<gpu_cull::GpuCuller>,
+    hi_z: hi_z::HiZPyramid,
+    z_prepass: z_prepass::ZPrepassState,
+    tiled_lighting_caps: crate::tiled_lighting::TiledLightingCapabilities,
+    tiled_culler: Option<crate::tiled_lighting::TiledLightCuller>,
+    tiled_shadow_layout: Option<wgpu::BindGroupLayout>,
+    tiled_shadow_group: Option<wgpu::BindGroup>,
+    tiled_shadow_group_sync: (u64, u64),
+    tiled_shadow_group_generation: u64,
+    tiled_mesh_ldr: Option<TiledMeshPipelines>,
+    tiled_mesh_hdr: Option<TiledMeshPipelines>,
+    tiled_mesh_srgb: Option<TiledMeshPipelines>,
+    tiled_mesh_msaa_ldr: Option<TiledMeshPipelines>,
+    tiled_mesh_msaa_hdr: Option<TiledMeshPipelines>,
+    tiled_oit_mesh: Option<oit::Pair>,
     opaque_bundles: render_bundle::OpaqueBundleCache,
     surface_generation: u64,
     shadow_group_generation: u64,
@@ -706,6 +724,13 @@ pub struct SceneRenderer {
     resource_limits: engine_model::ResourceLimits,
     texture_lru_clock: u64,
     texture_lru_evictions: u64,
+    gpu_profiler: crate::gpu_profiler::GpuProfiler,
+    dynamic_resolution: crate::dynamic_resolution::DynamicResolutionController,
+    material_cache_surgical_invalidations: u64,
+    material_cache_retained_on_update: u64,
+    shader_cache: crate::shader_cache::ShaderModuleCache,
+    material_table: crate::material_table::GpuMaterialTable,
+    material_table_flushed_dirty_this_frame: bool,
 }
 
 pub(super) struct LoadedVatAtlas {
@@ -738,6 +763,10 @@ impl SceneRenderer {
     #[inline]
     pub(super) fn flush_open_encoder(&mut self, open_encoder: &mut Option<wgpu::CommandEncoder>) {
         if let Some(encoder) = open_encoder.take() {
+            if self.material_table.has_dirty() {
+                self.material_table.flush(&self.queue);
+                self.material_table_flushed_dirty_this_frame = true;
+            }
             self.queue.submit([encoder.finish()]);
             #[cfg(test)]
             {
@@ -941,9 +970,40 @@ impl SceneRenderer {
         {
             culler.enabled = enabled;
             culler.invalidate_cached_dispatch();
+            self.hi_z.invalidate();
             self.opaque_bundles.invalidate();
             self.shadow_cache.invalidate_all();
         }
+    }
+
+    /// Enable or disable the opt-in opaque depth pre-pass + `CompareFunction::Equal`
+    /// opaque color pass on primary non-pixel views (default `false`).
+    pub fn set_depth_prepass_enabled(&mut self, enabled: bool) {
+        if self.z_prepass.enabled != enabled {
+            self.z_prepass.enabled = enabled;
+            self.opaque_bundles.invalidate();
+        }
+    }
+
+    /// Whether the opt-in opaque depth pre-pass is currently enabled.
+    pub fn depth_prepass_enabled(&self) -> bool {
+        self.z_prepass.enabled
+    }
+
+    /// Enable or disable opt-in previous-frame Hi-Z depth pyramid & GPU occlusion culling
+    /// (default `false`; gracefully no-ops on WebGL2 / adapters lacking GPU compute culling).
+    pub fn set_hi_z_occlusion_enabled(&mut self, enabled: bool) {
+        if self.hi_z.set_enabled(enabled) {
+            if let Some(culler) = &mut self.gpu_cull {
+                culler.invalidate_cached_dispatch();
+            }
+            self.opaque_bundles.invalidate();
+        }
+    }
+
+    /// Whether previous-frame Hi-Z GPU occlusion culling is currently enabled on this adapter.
+    pub fn hi_z_occlusion_enabled(&self) -> bool {
+        self.hi_z.enabled()
     }
 
     /// Whether the active adapter/device supports GPU compute frustum culling + `draw_indexed_indirect`.
@@ -1207,6 +1267,377 @@ impl SceneRenderer {
     /// Whether this renderer initialized on a `"hardware"` or `"software"` wgpu adapter.
     pub fn adapter_kind(&self) -> &'static str {
         self.adapter_kind
+    }
+
+    /// Latest non-blocking GPU timestamp pass timings (zero-overhead default when unsupported).
+    pub fn gpu_pass_timings(&self) -> crate::GpuPassTimings {
+        self.gpu_profiler.timings()
+    }
+
+    /// Telemetry snapshot for the deduplicated GPU material storage buffer table.
+    pub fn material_table_stats(&self) -> crate::GpuMaterialTableStats {
+        self.material_table.stats()
+    }
+
+    /// Configure opt-in dynamic resolution scaling (`enabled: false` by default).
+    pub fn set_dynamic_resolution(&mut self, config: crate::DynamicResolutionConfig) {
+        self.dynamic_resolution.set_config(config);
+        self.update_camera();
+    }
+
+    /// Current effective dynamic resolution scale (`1.0` when disabled).
+    pub fn dynamic_resolution_scale(&self) -> f32 {
+        self.dynamic_resolution.scale()
+    }
+
+    /// Snapshot of dynamic resolution controller state and adjustment counters.
+    pub fn dynamic_resolution_stats(&self) -> crate::DynamicResolutionStats {
+        self.dynamic_resolution.stats()
+    }
+
+    /// Feed a measured frame time in milliseconds to the dynamic resolution controller
+    /// and return the updated active render scale factor.
+    pub fn record_frame_time_ms(&mut self, ms: f32) -> f32 {
+        let prev = self.dynamic_resolution.scale();
+        let next = self.dynamic_resolution.record_frame_time_ms(ms);
+        if (next - prev).abs() > f32::EPSILON {
+            self.update_camera();
+        }
+        next
+    }
+
+    /// Enable or disable Tiled Forward+ compute light culling (up to 256 active local lights)
+    /// when supported by the adapter. Gracefully stays disabled on WebGL2 / non-compute adapters.
+    pub fn set_tiled_lighting_enabled(&mut self, enabled: bool) {
+        if !self.tiled_lighting_caps.supported {
+            return;
+        }
+        let was_enabled = self.tiled_lighting_enabled();
+        if enabled {
+            let culler = self.tiled_culler.get_or_insert_with(|| {
+                crate::tiled_lighting::TiledLightCuller::new(&self.device, &mut self.shader_cache)
+            });
+            culler.enabled = true;
+            self.ensure_tiled_shadow_group();
+        } else if let Some(culler) = self.tiled_culler.as_mut() {
+            culler.enabled = false;
+        }
+        if was_enabled != self.tiled_lighting_enabled() {
+            self.opaque_bundles.invalidate();
+            self.frame_lights = None;
+        }
+    }
+
+    /// Whether Tiled Forward+ compute light culling is currently enabled on this renderer.
+    #[inline]
+    pub fn tiled_lighting_enabled(&self) -> bool {
+        self.tiled_lighting_caps.supported
+            && self
+                .tiled_culler
+                .as_ref()
+                .is_some_and(|culler| culler.enabled)
+    }
+
+    /// Snapshot of Tiled Forward+ capabilities, active tile grid, light count, and dispatches.
+    pub fn tiled_lighting_stats(&self) -> crate::TiledLightingStats {
+        match self.tiled_culler.as_ref() {
+            Some(culler) => culler.stats(self.tiled_lighting_caps.supported),
+            None => crate::TiledLightingStats::disabled(self.tiled_lighting_caps.supported),
+        }
+    }
+
+    #[inline]
+    fn tiled_shadow_group(&self) -> &wgpu::BindGroup {
+        self.tiled_shadow_group
+            .as_ref()
+            .expect("tiled shadow bind group prepared before tiled draw")
+    }
+
+    #[inline]
+    fn tiled_lighting_bundle_generation(&self) -> u64 {
+        if self.tiled_lighting_enabled() {
+            self.tiled_shadow_group_generation.max(1)
+        } else {
+            0
+        }
+    }
+
+    fn ensure_tiled_shadow_layout(&mut self) -> &wgpu::BindGroupLayout {
+        if self.tiled_shadow_layout.is_none() {
+            self.tiled_shadow_layout = Some(self.device.create_bind_group_layout(
+                &wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Tiled Forward+ shadow and light lists layout"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Depth,
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 2,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Depth,
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 3,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 4,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 5,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                    ],
+                },
+            ));
+        }
+        self.tiled_shadow_layout.as_ref().unwrap()
+    }
+
+    fn ensure_tiled_shadow_group(&mut self) {
+        let Some(buffer_gen) = self
+            .tiled_culler
+            .as_ref()
+            .map(crate::tiled_lighting::TiledLightCuller::buffer_generation)
+        else {
+            return;
+        };
+        let sync_key = (self.shadow_group_generation, buffer_gen);
+        if self.tiled_shadow_group.is_some() && self.tiled_shadow_group_sync == sync_key {
+            return;
+        }
+        self.ensure_tiled_shadow_layout();
+        let layout = self.tiled_shadow_layout.as_ref().unwrap();
+        let culler = self.tiled_culler.as_ref().unwrap();
+        self.tiled_shadow_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Tiled Forward+ shadow and light lists group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&self.shadow_depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.local_shadow_depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: culler.fragment_params_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: culler.lights_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: culler.tile_light_lists_buffer().as_entire_binding(),
+                },
+            ],
+        }));
+        self.tiled_shadow_group_sync = sync_key;
+        self.tiled_shadow_group_generation =
+            self.tiled_shadow_group_generation.wrapping_add(1).max(1);
+        self.opaque_bundles.invalidate();
+    }
+
+    fn tiled_mesh_pipelines(&self, sample_count: u32) -> &TiledMeshPipelines {
+        if sample_count == 4 {
+            match self.active_accumulation {
+                post::Accumulation::Rgba16Float => self
+                    .tiled_mesh_msaa_hdr
+                    .as_ref()
+                    .or(self.tiled_mesh_msaa_ldr.as_ref())
+                    .expect("tiled MSAA mesh pipelines prepared before drawing"),
+                _ => self
+                    .tiled_mesh_msaa_ldr
+                    .as_ref()
+                    .expect("tiled MSAA mesh pipelines prepared before drawing"),
+            }
+        } else {
+            match self.active_accumulation {
+                post::Accumulation::Rgba16Float => self
+                    .tiled_mesh_hdr
+                    .as_ref()
+                    .or(self.tiled_mesh_ldr.as_ref())
+                    .expect("tiled HDR mesh pipelines prepared before drawing"),
+                post::Accumulation::Rgba8UnormSrgb => self
+                    .tiled_mesh_srgb
+                    .as_ref()
+                    .expect("tiled sRGB mesh pipelines prepared before drawing"),
+                post::Accumulation::Rgba8Unorm => self
+                    .tiled_mesh_ldr
+                    .as_ref()
+                    .expect("tiled LDR mesh pipelines prepared before drawing"),
+            }
+        }
+    }
+
+    fn ensure_tiled_mesh_pipelines(
+        &mut self,
+        accumulation: post::Accumulation,
+        sample_count: u32,
+        weighted: bool,
+        batches: &[Batch],
+    ) {
+        self.ensure_tiled_shadow_layout();
+        let tiled_shadow_layout = self.tiled_shadow_layout.clone().unwrap();
+        let need_default_color = if sample_count == 4 {
+            match accumulation {
+                post::Accumulation::Rgba16Float => self.tiled_mesh_msaa_hdr.is_none(),
+                _ => self.tiled_mesh_msaa_ldr.is_none(),
+            }
+        } else {
+            match accumulation {
+                post::Accumulation::Rgba16Float => self.tiled_mesh_hdr.is_none(),
+                post::Accumulation::Rgba8UnormSrgb => self.tiled_mesh_srgb.is_none(),
+                post::Accumulation::Rgba8Unorm => self.tiled_mesh_ldr.is_none(),
+            }
+        };
+        let need_default_oit = weighted && self.tiled_oit_mesh.is_none();
+        let mut compiled = 0u32;
+        if need_default_color || need_default_oit {
+            let default_program = program_shader::default_program();
+            let mesh_wgsl = program_shader::mesh_tiled(&default_program);
+            let shader = self.shader_cache.get_or_compile(
+                &self.device,
+                Some("Tiled Forward+ PBR scene"),
+                &mesh_wgsl,
+            );
+            let layout = self
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Tiled Forward+ scene material layout"),
+                    bind_group_layouts: &[
+                        Some(&self.camera_layout),
+                        Some(&tiled_shadow_layout),
+                        Some(&self.material_layout),
+                        Some(&self.skin_layout),
+                    ],
+                    immediate_size: 0,
+                });
+            if need_default_color {
+                let format = accumulation.format();
+                let built = TiledMeshPipelines {
+                    opaque: pipelines::geometry_pipeline_mode_samples(
+                        &self.device,
+                        &shader,
+                        &layout,
+                        format,
+                        GeometryPass::Opaque,
+                        sample_count,
+                    ),
+                    opaque_culled: pipelines::geometry_pipeline_mode_samples(
+                        &self.device,
+                        &shader,
+                        &layout,
+                        format,
+                        GeometryPass::OpaqueCulled,
+                        sample_count,
+                    ),
+                    blend: pipelines::geometry_pipeline_mode_samples(
+                        &self.device,
+                        &shader,
+                        &layout,
+                        format,
+                        GeometryPass::Blend,
+                        sample_count,
+                    ),
+                };
+                if sample_count == 4 {
+                    match accumulation {
+                        post::Accumulation::Rgba16Float => self.tiled_mesh_msaa_hdr = Some(built),
+                        _ => self.tiled_mesh_msaa_ldr = Some(built),
+                    }
+                } else {
+                    match accumulation {
+                        post::Accumulation::Rgba16Float => self.tiled_mesh_hdr = Some(built),
+                        post::Accumulation::Rgba8UnormSrgb => self.tiled_mesh_srgb = Some(built),
+                        post::Accumulation::Rgba8Unorm => self.tiled_mesh_ldr = Some(built),
+                    }
+                }
+                compiled += 3;
+            }
+            if need_default_oit {
+                self.tiled_oit_mesh = Some(oit::Pair {
+                    accumulation: geometry_pipeline_mode(
+                        &self.device,
+                        &shader,
+                        &layout,
+                        wgpu::TextureFormat::Rgba16Float,
+                        GeometryPass::Oit(oit::Phase::Accumulation),
+                    ),
+                    revealage: geometry_pipeline_mode(
+                        &self.device,
+                        &shader,
+                        &layout,
+                        wgpu::TextureFormat::Rgba8Unorm,
+                        GeometryPass::Oit(oit::Phase::Revealage),
+                    ),
+                });
+                compiled += 2;
+            }
+        }
+        if batches.iter().any(|b| b.material.program.is_some()) {
+            let device = &self.device;
+            let shader_cache = &mut self.shader_cache;
+            let params = program_gpu::TiledSurfaceEnsureParams {
+                camera_layout: &self.camera_layout,
+                tiled_shadow_layout: &tiled_shadow_layout,
+                material_layout: &self.material_layout,
+                skin_layout: &self.skin_layout,
+                accumulation,
+                sample_count,
+                weighted,
+            };
+            let mut cache = self.programs.borrow_mut();
+            cache.programs.retain(|_, program| {
+                compiled += program.ensure_tiled(device, shader_cache, &params);
+                true
+            });
+        }
+        self.pipeline_prepares += compiled;
     }
 }
 

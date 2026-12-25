@@ -223,7 +223,13 @@ impl Pipelines {
             hdr: pipeline(wgpu::TextureFormat::Rgba16Float),
         }
     }
-    pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder, target: &post::Target, hdr: bool) {
+    pub fn resolve(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &post::Target,
+        hdr: bool,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
         let targets = target.oit.as_ref().expect("admitted weighted target");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Weighted transparency resolve"),
@@ -236,6 +242,7 @@ impl Pipelines {
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes,
             ..Default::default()
         });
         pass.set_pipeline(if hdr { &self.hdr } else { &self.ldr });

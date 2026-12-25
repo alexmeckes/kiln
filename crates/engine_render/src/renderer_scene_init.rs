@@ -18,6 +18,16 @@ impl SceneBuilder {
     /// The render pipelines in one [`ScenePipelines`].
     pub(super) const PIPELINES: u32 = 18;
 
+    #[inline]
+    pub(super) fn shader(&self) -> &wgpu::ShaderModule {
+        &self.shader
+    }
+
+    #[inline]
+    pub(super) fn material_pipeline_layout(&self) -> &wgpu::PipelineLayout {
+        &self.material_pipeline_layout
+    }
+
     pub(super) fn build(&self, format: wgpu::TextureFormat) -> ScenePipelines {
         let (device, shader) = (&self.device, &self.shader);
         let (material_pipeline_layout, simple_layout) =
@@ -438,6 +448,12 @@ impl SceneRenderer {
             adapter.features(),
             &limits,
         );
+        let hi_z_supported = hi_z::HiZPyramid::detect_supported(&gpu_cull_caps, &limits);
+        let tiled_lighting_caps = crate::tiled_lighting::TiledLightingCapabilities::detect(
+            info.backend,
+            &downlevel,
+            &limits,
+        );
         let mut required_features = if gpu_cull_caps.supported {
             wgpu::Features::INDIRECT_FIRST_INSTANCE
         } else {
@@ -456,6 +472,11 @@ impl SceneRenderer {
             .contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2);
         if etc2_textures_supported {
             required_features |= wgpu::Features::TEXTURE_COMPRESSION_ETC2;
+        }
+        let timestamp_queries_supported = info.backend != wgpu::Backend::Gl
+            && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        if timestamp_queries_supported {
+            required_features |= wgpu::Features::TIMESTAMP_QUERY;
         }
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -927,6 +948,10 @@ impl SceneRenderer {
             1,
         );
         let sky_pass = sky::Sky::new(&device, hdr_supported);
+        let gpu_profiler =
+            crate::gpu_profiler::GpuProfiler::new(&device, timestamp_queries_supported);
+        let dynamic_resolution = crate::dynamic_resolution::DynamicResolutionController::default();
+        let material_table = crate::material_table::GpuMaterialTable::new(&device);
         let pipeline_failure = pipeline_validation.pop().await;
         let allocation_failure = pipeline_oom.pop().await;
         if let Some(failure) = pipeline_failure.or(allocation_failure) {
@@ -1112,6 +1137,20 @@ impl SceneRenderer {
             scene_bvh: bvh::SceneBvh::default(),
             gpu_cull_caps,
             gpu_cull,
+            hi_z: hi_z::HiZPyramid::new(hi_z_supported),
+            z_prepass: z_prepass::ZPrepassState::default(),
+            tiled_lighting_caps,
+            tiled_culler: None,
+            tiled_shadow_layout: None,
+            tiled_shadow_group: None,
+            tiled_shadow_group_sync: (0, 0),
+            tiled_shadow_group_generation: 0,
+            tiled_mesh_ldr: None,
+            tiled_mesh_hdr: None,
+            tiled_mesh_srgb: None,
+            tiled_mesh_msaa_ldr: None,
+            tiled_mesh_msaa_hdr: None,
+            tiled_oit_mesh: None,
             opaque_bundles: render_bundle::OpaqueBundleCache::default(),
             surface_generation: 0,
             shadow_group_generation: 0,
@@ -1224,6 +1263,13 @@ impl SceneRenderer {
             resource_limits: engine_model::ResourceLimits::default(),
             texture_lru_clock: 1,
             texture_lru_evictions: 0,
+            gpu_profiler,
+            dynamic_resolution,
+            material_cache_surgical_invalidations: 0,
+            material_cache_retained_on_update: 0,
+            shader_cache: crate::shader_cache::ShaderModuleCache::default(),
+            material_table,
+            material_table_flushed_dirty_this_frame: false,
         };
         result.update_camera();
         Ok(result)

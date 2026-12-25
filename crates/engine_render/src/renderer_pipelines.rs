@@ -429,15 +429,15 @@ pub(super) struct MsaaScenePipelineInputs<'a> {
 
 pub(super) fn build_msaa_scene_pipelines(
     inputs: &MsaaScenePipelineInputs<'_>,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
     format: wgpu::TextureFormat,
     sample_count: u32,
 ) -> MsaaScenePipelines {
     let device = inputs.device;
     let default_program = program_shader::default_program();
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("MSAA scene PBR and editor grid"),
-        source: wgpu::ShaderSource::Wgsl(program_shader::mesh(&default_program).into()),
-    });
+    let mesh_wgsl = program_shader::mesh(&default_program);
+    let shader =
+        shader_cache.get_or_compile(device, Some("MSAA scene PBR and editor grid"), &mesh_wgsl);
     let material_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("MSAA scene material pipeline"),
         bind_group_layouts: &[
@@ -465,9 +465,91 @@ pub(super) fn build_msaa_scene_pipelines(
         material: inputs.material_layout,
         soft: inputs.soft_layout,
     };
-    let make_trails = |depth_test, additive| {
-        trails_gpu::pipeline_samples(
+    let particles = sprites_gpu::pipeline_samples_cached(
+        device,
+        shader_cache,
+        sprites_gpu::Layouts {
+            camera: sprite_layouts.camera,
+            texture: sprite_layouts.texture,
+            material: sprite_layouts.material,
+            soft: sprite_layouts.soft,
+        },
+        sprites_gpu::Configuration {
+            oit: None,
+            depth_test: true,
+            additive: false,
+            format,
+            program: &default_program,
+        },
+        sample_count,
+    );
+    let additive_particles = sprites_gpu::pipeline_samples_cached(
+        device,
+        shader_cache,
+        sprites_gpu::Layouts {
+            camera: sprite_layouts.camera,
+            texture: sprite_layouts.texture,
+            material: sprite_layouts.material,
+            soft: sprite_layouts.soft,
+        },
+        sprites_gpu::Configuration {
+            oit: None,
+            depth_test: true,
+            additive: true,
+            format,
+            program: &default_program,
+        },
+        sample_count,
+    );
+    let sprites = sprites_gpu::pipeline_samples_cached(
+        device,
+        shader_cache,
+        sprites_gpu::Layouts {
+            camera: sprite_layouts.camera,
+            texture: sprite_layouts.texture,
+            material: sprite_layouts.material,
+            soft: sprite_layouts.soft,
+        },
+        sprites_gpu::Configuration {
+            oit: None,
+            depth_test: false,
+            additive: false,
+            format,
+            program: &default_program,
+        },
+        sample_count,
+    );
+    let additive_sprites = sprites_gpu::pipeline_samples_cached(
+        device,
+        shader_cache,
+        sprites_gpu::Layouts {
+            camera: sprite_layouts.camera,
+            texture: sprite_layouts.texture,
+            material: sprite_layouts.material,
+            soft: sprite_layouts.soft,
+        },
+        sprites_gpu::Configuration {
+            oit: None,
+            depth_test: false,
+            additive: true,
+            format,
+            program: &default_program,
+        },
+        sample_count,
+    );
+    let sprites_cutout = sprites_gpu::cutout_pipeline_samples_cached(
+        device,
+        shader_cache,
+        sprite_layouts,
+        sprites_gpu::Cutout::Color,
+        format,
+        &default_program,
+        sample_count,
+    );
+    let mut make_trails = |depth_test, additive| {
+        trails_gpu::pipeline_samples_cached(
             device,
+            shader_cache,
             trails_gpu::Layouts {
                 camera: trail_layouts.camera,
                 texture: trail_layouts.texture,
@@ -475,25 +557,6 @@ pub(super) fn build_msaa_scene_pipelines(
                 soft: trail_layouts.soft,
             },
             trails_gpu::Configuration {
-                oit: None,
-                depth_test,
-                additive,
-                format,
-                program: &default_program,
-            },
-            sample_count,
-        )
-    };
-    let make_sprites = |depth_test, additive| {
-        sprites_gpu::pipeline_samples(
-            device,
-            sprites_gpu::Layouts {
-                camera: sprite_layouts.camera,
-                texture: sprite_layouts.texture,
-                material: sprite_layouts.material,
-                soft: sprite_layouts.soft,
-            },
-            sprites_gpu::Configuration {
                 oit: None,
                 depth_test,
                 additive,
@@ -529,18 +592,11 @@ pub(super) fn build_msaa_scene_pipelines(
             sample_count,
         ),
         grid: line_pipeline_samples(device, &shader, &simple_layout, format, false, sample_count),
-        particles: make_sprites(true, false),
-        additive_particles: make_sprites(true, true),
-        sprites: make_sprites(false, false),
-        additive_sprites: make_sprites(false, true),
-        sprites_cutout: sprites_gpu::cutout_pipeline_samples(
-            device,
-            sprite_layouts,
-            sprites_gpu::Cutout::Color,
-            format,
-            &default_program,
-            sample_count,
-        ),
+        particles,
+        additive_particles,
+        sprites,
+        additive_sprites,
+        sprites_cutout,
         trails: make_trails(true, false),
         additive_trails: make_trails(true, true),
         trails_xy: make_trails(false, false),

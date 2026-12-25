@@ -27,17 +27,41 @@ pub(super) fn pipeline_samples(
     configuration: Configuration<'_>,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Transparent textured ribbons"),
+        source: wgpu::ShaderSource::Wgsl(
+            super::program_shader::trail(configuration.program).into(),
+        ),
+    });
+    pipeline_with_shader_samples(device, &shader, layouts, configuration, sample_count)
+}
+
+pub(super) fn pipeline_samples_cached(
+    device: &wgpu::Device,
+    shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+    layouts: Layouts<'_>,
+    configuration: Configuration<'_>,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
+    let wgsl = super::program_shader::trail(configuration.program);
+    let shader = shader_cache.get_or_compile(device, Some("Transparent textured ribbons"), &wgsl);
+    pipeline_with_shader_samples(device, &shader, layouts, configuration, sample_count)
+}
+
+fn pipeline_with_shader_samples(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layouts: Layouts<'_>,
+    configuration: Configuration<'_>,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
     let Configuration {
         depth_test,
         additive,
         oit,
         format,
-        program,
+        program: _,
     } = configuration;
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("Transparent textured ribbons"),
-        source: wgpu::ShaderSource::Wgsl(super::program_shader::trail(program).into()),
-    });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Ribbon camera and texture"),
         bind_group_layouts: &[
@@ -77,7 +101,7 @@ pub(super) fn pipeline_samples(
         label: Some("Ordered ribbon triangles"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: shader,
             entry_point: Some("_engine_trail_vertex"),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
@@ -87,7 +111,7 @@ pub(super) fn pipeline_samples(
             })],
         },
         fragment: Some(wgpu::FragmentState {
-            module: &shader,
+            module: shader,
             entry_point: Some(match oit {
                 Some(super::oit::Phase::Accumulation) => "_engine_sprite_oit",
                 Some(super::oit::Phase::Revealage) => "_engine_sprite_reveal",

@@ -21,6 +21,8 @@ pub(super) enum ShadowBundleSlot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum BundlePassMode {
     Color(post::Accumulation),
+    ColorDepthEqual(post::Accumulation),
+    DepthPrepass,
     SoftDepth,
     Outline { normals: bool },
     Shadow(ShadowBundleSlot),
@@ -48,12 +50,16 @@ impl BundlePassMode {
             Some(wgpu::TextureFormat::Rgba8Unorm),
         ];
         match self {
-            Self::Color(post::Accumulation::Rgba8Unorm) | Self::SoftDepth => COLOR_LDR,
-            Self::Color(post::Accumulation::Rgba8UnormSrgb) => COLOR_SRGB,
-            Self::Color(post::Accumulation::Rgba16Float) => COLOR_HDR,
+            Self::Color(post::Accumulation::Rgba8Unorm)
+            | Self::ColorDepthEqual(post::Accumulation::Rgba8Unorm)
+            | Self::SoftDepth => COLOR_LDR,
+            Self::Color(post::Accumulation::Rgba8UnormSrgb)
+            | Self::ColorDepthEqual(post::Accumulation::Rgba8UnormSrgb) => COLOR_SRGB,
+            Self::Color(post::Accumulation::Rgba16Float)
+            | Self::ColorDepthEqual(post::Accumulation::Rgba16Float) => COLOR_HDR,
             Self::Outline { normals: false } => OUTLINE_2,
             Self::Outline { normals: true } => OUTLINE_3,
-            Self::Shadow(_) => SHADOW_DEPTH_ONLY,
+            Self::DepthPrepass | Self::Shadow(_) => SHADOW_DEPTH_ONLY,
         }
     }
 
@@ -78,6 +84,7 @@ pub(super) struct BundleHeader {
     pub(super) sample_count: u32,
     pub(super) surface_generation: u64,
     pub(super) shadow_group_generation: u64,
+    pub(super) tiled_lighting_generation: u64,
     pub(super) instance_buffer_generation: u64,
     pub(super) materials_generation: u64,
     pub(super) skin_pool_generation: u64,
@@ -287,6 +294,7 @@ mod tests {
             sample_count: 1,
             surface_generation: surface_gen,
             shadow_group_generation: 0,
+            tiled_lighting_generation: 0,
             instance_buffer_generation: 0,
             materials_generation: mat_gen,
             skin_pool_generation: 0,

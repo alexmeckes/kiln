@@ -1,9 +1,10 @@
 use super::{
     CoopCameraController, DesktopHostStats, DesktopVisualInterpolator, HotReloadStats,
-    InterpolationConfig, Options, PageLoader, PlayerRuntime, PresentModeOption, SceneHotReloader,
-    TraceMode, WindowMode, compute_alpha, count_events_at_tick, data_dir,
-    dispatch_desktop_host_requests, hot_reload::write_hot_reload_hud_line, resources::Resources,
-    sprite_batch_texture_ids, ui_upload::DesktopUiUpload,
+    InterpolationConfig, Options, PageLoader, PipelinedFrameChannel, PlayerRuntime,
+    PresentModeOption, SceneHotReloader, TraceMode, WindowMode, compute_alpha,
+    count_events_at_tick, data_dir, dispatch_desktop_host_requests,
+    hot_reload::write_hot_reload_hud_line, resources::Resources, sprite_batch_texture_ids,
+    ui_upload::DesktopUiUpload,
 };
 use crate::{
     Result, SaveStore, VerifiedPackage,
@@ -43,8 +44,8 @@ use host_loop::*;
 use hud::{
     FrameTimePercentiles, PERF_HISTORY_LEN, PERF_SPARKLINE_GREEN, PERF_SPARKLINE_LEN,
     PERF_SPARKLINE_RED, PERF_SPARKLINE_REF_LINE, PERF_SPARKLINE_YELLOW, format_coop_hud_line,
-    format_tick_timing_hud_line, format_udp_coop_hud_lines, present_mode_short_tag,
-    stamp_perf_overlay,
+    format_gpu_timing_hud_line, format_tick_timing_hud_line, format_udp_coop_hud_lines,
+    present_mode_short_tag, stamp_perf_overlay,
 };
 use hud::{PerfHudStats, PerfOverlay, PreparedPerfHud, frame_time_stats_json};
 #[cfg(test)]
@@ -403,6 +404,7 @@ struct Player {
     perf_overlay_scratch: Vec<u8>,
     runtime_ui_generation: u64,
     particle_trail_cache: ParticleTrailCache,
+    pipelined_frames: PipelinedFrameChannel,
     last_validated_input_key: Option<u64>,
     last_ui_views_key: Option<([u8; 32], u32)>,
     surface_size: [u32; 2],
@@ -690,6 +692,7 @@ pub(super) fn run(
         perf_overlay_scratch: Vec::new(),
         runtime_ui_generation: 0,
         particle_trail_cache,
+        pipelined_frames: PipelinedFrameChannel::new_synchronous(),
         last_validated_input_key: None,
         last_ui_views_key: None,
         surface_size: window_surface(&window, None),

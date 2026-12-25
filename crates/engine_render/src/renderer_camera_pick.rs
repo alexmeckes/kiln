@@ -846,15 +846,57 @@ impl SceneRenderer {
         }
         camera_snap::resolve(&self.camera, self.primary_resolution().internal[1], true).0
     }
+    pub(super) fn can_apply_dynamic_resolution(
+        &self,
+        config: &engine_model::RenderPipeline,
+    ) -> bool {
+        if !self.dynamic_resolution.is_enabled() || config.pixel.is_some() {
+            return false;
+        }
+        if let Some(res) = &config.resolution
+            && (res.size.is_some() || res.fit == engine_model::ResolutionFit::Integer)
+        {
+            return false;
+        }
+        true
+    }
+    pub(super) fn apply_dynamic_resolution(
+        &self,
+        config: &engine_model::RenderPipeline,
+        mut resolved: engine_model::ResolvedResolution,
+    ) -> engine_model::ResolvedResolution {
+        if self.can_apply_dynamic_resolution(config) {
+            let scale = f64::from(self.dynamic_resolution.scale());
+            if (scale - 1.0).abs() > f64::EPSILON {
+                let max_w = resolved.target[0]
+                    .saturating_sub(resolved.overscan.saturating_mul(2))
+                    .max(1);
+                let max_h = resolved.target[1]
+                    .saturating_sub(resolved.overscan.saturating_mul(2))
+                    .max(1);
+                resolved.internal = [
+                    ((f64::from(resolved.internal[0]) * scale).round() as u32).clamp(1, max_w),
+                    ((f64::from(resolved.internal[1]) * scale).round() as u32).clamp(1, max_h),
+                ];
+            }
+        }
+        resolved
+    }
+    fn is_dynamic_resolution_scaled(&self) -> bool {
+        let cache = self.render_cache.borrow();
+        self.can_apply_dynamic_resolution(&cache.presentation_config)
+            && (f64::from(self.dynamic_resolution.scale()) - 1.0).abs() > f64::EPSILON
+    }
     pub(super) fn primary_resolution(&self) -> engine_model::ResolvedResolution {
         if let Some((settings, fit)) = self.pixel_state() {
             return fit.resolved([self.config.width, self.config.height], &settings);
         }
         let cache = self.render_cache.borrow();
-        post::resolved(
+        let resolved = post::resolved(
             &cache.presentation_config,
             [self.config.width, self.config.height],
-        )
+        );
+        self.apply_dynamic_resolution(&cache.presentation_config, resolved)
     }
     // Canvas input includes letterbox bars. Those pixels never address world geometry.
     fn primary_coordinate(&self, nx: f32, ny: f32) -> Option<[f32; 2]> {
@@ -875,7 +917,7 @@ impl SceneRenderer {
     pub(super) fn aspect(&self) -> f32 {
         let size = if self.drawing_views {
             if self.snapping_primary
-                && self.camera.perspective
+                && (self.camera.perspective || self.is_dynamic_resolution_scaled())
                 && self
                     .render_cache
                     .borrow()
@@ -896,7 +938,7 @@ impl SceneRenderer {
     }
     pub(super) fn world_viewport(&self, size: [u32; 2]) -> [f32; 4] {
         if self.snapping_primary
-            && self.camera.perspective
+            && (self.camera.perspective || self.is_dynamic_resolution_scaled())
             && self
                 .render_cache
                 .borrow()
@@ -918,16 +960,19 @@ impl SceneRenderer {
     }
     pub(super) fn set_world_viewport(&self, pass: &mut wgpu::RenderPass<'_>, size: [u32; 2]) {
         let [x, y, w, h] = self.world_viewport(size);
-        if x != 0. || y != 0. {
+        if x != 0. || y != 0. || w != size[0] as f32 || h != size[1] as f32 {
             pass.set_viewport(x, y, w, h, 0., 1.);
         }
     }
     pub(super) fn soft_depth_projection(&self, size: [u32; 2]) -> Mat4 {
         let [x, y, w, h] = self.world_viewport(size);
-        if x == 0. && y == 0. {
+        if x == 0. && y == 0. && w == size[0] as f32 && h == size[1] as f32 {
             self.view_projection
         } else {
-            Mat4::from_scale(Vec3::new(w / size[0] as f32, h / size[1] as f32, 1.))
+            let tx = (2.0 * x + w) / size[0] as f32 - 1.0;
+            let ty = 1.0 - (2.0 * y + h) / size[1] as f32;
+            Mat4::from_translation(Vec3::new(tx, ty, 0.0))
+                * Mat4::from_scale(Vec3::new(w / size[0] as f32, h / size[1] as f32, 1.))
                 * self.view_projection
         }
     }

@@ -349,6 +349,8 @@ impl SceneRenderer {
             self.ensure_msaa_pipelines(prepared.key.accumulation);
         }
         self.post_pass_count = 0;
+        self.material_table_flushed_dirty_this_frame = false;
+        self.gpu_profiler.begin_frame(&self.device, &self.queue);
         let mut view_receipt_count = 0usize;
         let result: Result<wgpu::CommandEncoder, RenderError> = (|| {
             // Secondary views share one command encoder with the primary view whenever
@@ -522,22 +524,32 @@ impl SceneRenderer {
             self.view_textures.clear();
         }
         self.grade = None;
-        let mut encoder = result?;
+        let mut encoder = match result {
+            Ok(encoder) => encoder,
+            Err(err) => {
+                self.gpu_profiler.abort_frame();
+                return Err(err);
+            }
+        };
         let frame = if let Some(surface) = &self.surface {
             Some(match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
                 wgpu::CurrentSurfaceTexture::Outdated => {
+                    self.gpu_profiler.abort_frame();
                     surface.configure(&self.device, &self.config);
                     return Ok(());
                 }
                 wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    self.gpu_profiler.abort_frame();
                     return Ok(());
                 }
                 wgpu::CurrentSurfaceTexture::Lost => {
+                    self.gpu_profiler.abort_frame();
                     return Err(self.surface_lost());
                 }
                 wgpu::CurrentSurfaceTexture::Validation => {
+                    self.gpu_profiler.abort_frame();
                     return Err(error("GPU surface validation failed"));
                 }
             })
@@ -549,13 +561,17 @@ impl SceneRenderer {
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                self.offscreen_output
-                    .as_ref()
-                    .ok_or_else(|| error("Missing offscreen output"))?
-                    .clone()
+                match self.offscreen_output.as_ref() {
+                    Some(output) => output.clone(),
+                    None => {
+                        self.gpu_profiler.abort_frame();
+                        return Err(error("Missing offscreen output"));
+                    }
+                }
             }
             #[cfg(target_arch = "wasm32")]
             {
+                self.gpu_profiler.abort_frame();
                 return Err(error("Browser renderer requires a surface"));
             }
         };
@@ -580,8 +596,11 @@ impl SceneRenderer {
                     view: &view,
                     size: surface,
                 },
+                Some(&mut self.gpu_profiler),
             );
         } else {
+            let resolved_primary =
+                self.apply_dynamic_resolution(&config, post::resolved(&config, surface));
             self.post_passes.compose.draw(
                 &self.queue,
                 &mut encoder,
@@ -591,14 +610,27 @@ impl SceneRenderer {
                     output: &view,
                     size: surface,
                     compensation: self.primary_compensation(),
+                    resolved: resolved_primary,
                 },
+                Some(&mut self.gpu_profiler),
             );
         }
-        self.ui_views
-            .draw(self, &mut encoder, &view, &prepared, &config)?;
+        if let Err(err) = self
+            .ui_views
+            .draw(self, &mut encoder, &view, &prepared, &config)
+        {
+            self.gpu_profiler.abort_frame();
+            return Err(err);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.ui_overlay.draw(&mut encoder, &view);
+        self.gpu_profiler.resolve_and_copy(&mut encoder);
+        if self.material_table.has_dirty() || !self.material_table_flushed_dirty_this_frame {
+            self.material_table.flush(&self.queue);
+        }
+        self.material_table_flushed_dirty_this_frame = false;
         self.queue.submit([encoder.finish()]);
+        self.gpu_profiler.finish_frame_after_submit();
         #[cfg(test)]
         {
             self.queue_submits += 1;

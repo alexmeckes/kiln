@@ -291,6 +291,26 @@ impl MaterialKey {
             toon_palette: TextureKey::White,
         }
     }
+
+    #[inline]
+    pub(super) fn references_texture(&self, handle: TextureId) -> bool {
+        let target = TextureKey::External(handle);
+        self.textures.contains(&target)
+            || self.program_textures.contains(&target)
+            || self.environment_texture == target
+            || self.lightmap_texture == target
+            || self.toon_palette == target
+    }
+
+    #[inline]
+    pub(super) fn references_mesh(&self, mesh_id: MeshId) -> bool {
+        let matches = |key: TextureKey| matches!(key, TextureKey::Embedded(id, _) if id == mesh_id);
+        self.textures.iter().copied().any(matches)
+            || self.program_textures.iter().copied().any(matches)
+            || matches(self.environment_texture)
+            || matches(self.lightmap_texture)
+            || matches(self.toon_palette)
+    }
 }
 pub(super) struct TextureAsset {
     pub(super) size: [u32; 2],
@@ -579,6 +599,12 @@ impl TransparentDraw<'_> {
     }
 }
 
+pub(super) struct TiledMeshPipelines {
+    pub(super) opaque: wgpu::RenderPipeline,
+    pub(super) opaque_culled: wgpu::RenderPipeline,
+    pub(super) blend: wgpu::RenderPipeline,
+}
+
 pub(super) struct ScenePipelines {
     pub(super) soft_depth: wgpu::RenderPipeline,
     pub(super) outline_depth: wgpu::RenderPipeline,
@@ -863,7 +889,9 @@ impl GroupSpan {
 pub(super) struct FrameLightsCache {
     pub(super) entities_ptr: usize,
     pub(super) entities_len: usize,
+    pub(super) tiled_mode: bool,
     pub(super) lights: [lighting::LightUniform; lighting::MAX_LIGHTS],
+    pub(super) tiled_lights: Vec<lighting::LightUniform>,
     pub(super) light_count: usize,
     pub(super) local_plan: local_shadows::Plan,
 }
