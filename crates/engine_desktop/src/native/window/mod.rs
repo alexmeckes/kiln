@@ -1,5 +1,6 @@
 use super::{
-    CoopCameraController, DesktopHostStats, DesktopVisualInterpolator, HotReloadStats,
+    AsyncSimDriver, AsyncSimStats, CoopCameraController, DesktopHostStats, DesktopPerfSettings,
+    DesktopPipelineCache, DesktopVisualInterpolator, ExtractedFrameBuffer, HotReloadStats,
     InterpolationConfig, Options, PageLoader, PipelinedFrameChannel, PlayerRuntime,
     PresentModeOption, SceneHotReloader, TraceMode, WindowMode, compute_alpha,
     count_events_at_tick, data_dir, dispatch_desktop_host_requests,
@@ -43,9 +44,9 @@ use host_loop::*;
 #[cfg(test)]
 use hud::{
     FrameTimePercentiles, PERF_HISTORY_LEN, PERF_SPARKLINE_GREEN, PERF_SPARKLINE_LEN,
-    PERF_SPARKLINE_RED, PERF_SPARKLINE_REF_LINE, PERF_SPARKLINE_YELLOW, format_coop_hud_line,
-    format_gpu_timing_hud_line, format_tick_timing_hud_line, format_udp_coop_hud_lines,
-    present_mode_short_tag, stamp_perf_overlay,
+    PERF_SPARKLINE_RED, PERF_SPARKLINE_REF_LINE, PERF_SPARKLINE_YELLOW, format_async_sim_hud_line,
+    format_coop_hud_line, format_gpu_timing_hud_line, format_tick_timing_hud_line,
+    format_udp_coop_hud_lines, present_mode_short_tag, stamp_perf_overlay,
 };
 use hud::{PerfHudStats, PerfOverlay, PreparedPerfHud, frame_time_stats_json};
 #[cfg(test)]
@@ -386,23 +387,149 @@ impl std::ops::DerefMut for RendererSlot {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct DesktopPerfConfig {
-    pub(super) depth_prepass: bool,
-    pub(super) hi_z_occlusion: bool,
-    pub(super) tiled_lighting: bool,
-    pub(super) dynamic_resolution: bool,
+pub(super) type DesktopPerfConfig = DesktopPerfSettings;
+
+/// Wraps `PlayerRuntime` so opt-in `--async-sim` mode can hand ownership of the single-scene
+/// `Engine` to `"kiln-sim-worker"` and reclaim it cleanly on Save/Load/Recovery/Shutdown.
+struct RuntimeSlot(Option<PlayerRuntime>);
+
+impl RuntimeSlot {
+    fn new(runtime: PlayerRuntime) -> Self {
+        Self(Some(runtime))
+    }
+    fn as_ref(&self) -> Option<&PlayerRuntime> {
+        self.0.as_ref()
+    }
+    fn take(&mut self) -> Option<PlayerRuntime> {
+        self.0.take()
+    }
+    fn replace(&mut self, runtime: PlayerRuntime) {
+        self.0 = Some(runtime);
+    }
 }
 
-impl DesktopPerfConfig {
-    pub(super) fn from_options(options: &Options) -> Self {
-        Self {
-            depth_prepass: options.depth_prepass,
-            hi_z_occlusion: options.hi_z_occlusion,
-            tiled_lighting: options.tiled_lighting,
-            dynamic_resolution: options.dynamic_resolution,
-        }
+impl std::ops::Deref for RuntimeSlot {
+    type Target = PlayerRuntime;
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .as_ref()
+            .expect("active synchronous PlayerRuntime is present")
     }
+}
+
+impl std::ops::DerefMut for RuntimeSlot {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+            .as_mut()
+            .expect("active synchronous PlayerRuntime is present")
+    }
+}
+
+/// Active background simulation session owned by `Player` when `--async-sim` is active.
+pub(super) struct AsyncSimSession {
+    pub(super) driver: AsyncSimDriver,
+    pub(super) active_frame: Option<ExtractedFrameBuffer>,
+    pub(super) input_maps: Vec<engine_features::InputMap>,
+    pub(super) has_input_contexts: bool,
+    pub(super) scene_binds_escape: bool,
+    pub(super) pointer_lock_authored: bool,
+    pub(super) has_player_controls: bool,
+    pub(super) paused: bool,
+}
+
+impl AsyncSimSession {
+    pub(super) fn spawn(engine: Engine) -> Result<Self> {
+        let input_maps: Vec<engine_features::InputMap> = engine
+            .world()
+            .query::<engine_features::InputMap>()
+            .iter()
+            .filter_map(|id| engine.world().get::<engine_features::InputMap>(id).cloned())
+            .collect();
+        let has_input_contexts = engine.world().has_input_contexts();
+        let scene_binds_escape = scene_binds_escape(engine.world());
+        let pointer_lock_authored = input_maps.iter().any(|map| map.pointer_lock);
+        let has_player_controls = engine.player_controls().is_some();
+        let paused = engine.player_controls().is_some_and(|c| c.paused);
+
+        let mut initial_frame = ExtractedFrameBuffer::new();
+        let mut particle_scratch = engine_features::ParticleExtractionScratch::default();
+        let tick = engine.tick().saturating_sub(1);
+        let alpha = if engine.tick() == 0 { 0.0 } else { 1.0 };
+        let presentation_time = (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32;
+        initial_frame.extract_from_world(
+            engine.presentation_ref(),
+            engine.world(),
+            &mut particle_scratch,
+            tick,
+            alpha,
+            presentation_time,
+            0,
+        )?;
+        initial_frame.sprite_batches = engine.sprite_batches().cloned().map(Arc::new);
+
+        let driver = AsyncSimDriver::new(engine)?;
+        if paused {
+            driver.set_paused(true);
+        }
+        Ok(Self {
+            driver,
+            active_frame: Some(initial_frame),
+            input_maps,
+            has_input_contexts,
+            scene_binds_escape,
+            pointer_lock_authored,
+            has_player_controls,
+            paused,
+        })
+    }
+
+    /// Consume the newest published frame from `"kiln-sim-worker"`, recycling the previously
+    /// held frame back into [`AsyncSimDriver`]'s bounded triple-buffer pool.
+    pub(super) fn consume_latest_frame(&mut self) -> Option<&ExtractedFrameBuffer> {
+        if let Some(next_frame) = self.driver.try_take_frame()
+            && let Some(prev) = self.active_frame.replace(next_frame)
+        {
+            self.driver.recycle_frame(prev);
+        }
+        self.active_frame.as_ref()
+    }
+
+    pub(super) fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        self.driver.set_paused(paused);
+    }
+
+    pub(super) fn shutdown(mut self) -> (AsyncSimStats, Result<Engine>) {
+        if let Some(frame) = self.active_frame.take() {
+            self.driver.recycle_frame(frame);
+        }
+        let stats = self.driver.stats();
+        let engine = self.driver.shutdown();
+        (stats, engine)
+    }
+}
+
+/// Pure eligibility predicate determining whether `--async-sim` should activate for the
+/// current window session without conflicting with sync-only lockstep/scripted modes.
+pub(super) fn should_activate_async_sim(
+    requested: bool,
+    is_scene_runtime: bool,
+    is_scripted: bool,
+    is_hot_reload: bool,
+    needs_chunk_pages: bool,
+) -> bool {
+    requested && is_scene_runtime && !is_scripted && !is_hot_reload && !needs_chunk_pages
+}
+
+/// Structured telemetry JSON reported under `desktop_perf["async_sim"]`.
+pub(super) fn async_sim_telemetry_json(enabled: bool, active: bool, stats: AsyncSimStats) -> Value {
+    json!({
+        "enabled": enabled,
+        "active": active,
+        "steps_completed": stats.ticks_stepped,
+        "frames_published": stats.frames_published,
+        "frames_dropped": stats.dropped_stale_frames,
+    })
 }
 
 pub(super) fn apply_desktop_perf_config(renderer: &mut SceneRenderer, perf: DesktopPerfConfig) {
@@ -425,12 +552,17 @@ struct Player {
     page_suspended: bool,
     pending: Option<PendingAdmission>,
     pending_record: Option<PendingRecord>,
-    runtime: PlayerRuntime,
+    runtime: RuntimeSlot,
+    async_sim: Option<AsyncSimSession>,
+    async_sim_was_active: bool,
+    async_sim_retired_stats: AsyncSimStats,
+    async_sim_overlay_rgba: Vec<u8>,
     coop_camera: CoopCameraController,
     presentation: engine_runtime::presentation::PresentationHistory,
     interpolator: DesktopVisualInterpolator,
     presentation_alpha: f32,
     renderer: RendererSlot,
+    pipeline_cache: DesktopPipelineCache,
     desktop_perf: DesktopPerfConfig,
     window: Arc<Window>,
     present_mode: PresentModeOption,
@@ -651,10 +783,12 @@ pub(super) fn run(
         .create_surface(window.clone())
         .map_err(|error| error.to_string())?;
     let desktop_perf = DesktopPerfConfig::from_options(&options);
-    let mut renderer = pollster::block_on(SceneRenderer::create_native(
+    let mut pipeline_cache = DesktopPipelineCache::new_default();
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_with_pipeline_cache(
         instance,
         surface,
         [surface_size.width.max(1), surface_size.height.max(1)],
+        |device, info| pipeline_cache.attach_for_renderer(device, info),
     ))?;
     if let Some(limits) = package.config.limits {
         renderer.set_resource_limits(limits)?;
@@ -710,7 +844,11 @@ pub(super) fn run(
         page_suspended: false,
         pending: None,
         pending_record: None,
-        runtime,
+        runtime: RuntimeSlot::new(runtime),
+        async_sim: None,
+        async_sim_was_active: false,
+        async_sim_retired_stats: AsyncSimStats::default(),
+        async_sim_overlay_rgba: Vec::new(),
         coop_camera,
         presentation: Default::default(),
         interpolator: DesktopVisualInterpolator::new(InterpolationConfig {
@@ -719,6 +857,7 @@ pub(super) fn run(
         }),
         presentation_alpha: 1.,
         renderer: RendererSlot::new(renderer),
+        pipeline_cache,
         desktop_perf,
         window: window.clone(),
         present_mode: options.present_mode,
@@ -786,6 +925,7 @@ pub(super) fn run(
     player.accept_devices(devices, CameraPlacement::Preserve)?;
     player.draw()?;
     player.warm_resources()?;
+    player.activate_async_sim_if_eligible(script.is_some())?;
     let now = Instant::now();
     let mut host = HostLoop {
         player,
@@ -831,7 +971,7 @@ pub(super) fn run(
                 *control = desktop_control_flow(
                     host.player.visible,
                     host.player.paused(),
-                    host.player.runtime.is_coop(),
+                    host.player.is_coop(),
                     host.script.is_some(),
                     Instant::now(),
                 );

@@ -368,6 +368,15 @@ impl SkinPool {
         slot.pose_revision = rev;
     }
 
+    /// Read-only active-joint slice (`len == slot.joint_count`) inside the contiguous CPU staging buffer.
+    #[inline]
+    pub(super) fn slot_matrices(&self, slot_id: usize) -> &[[[f32; 4]; 4]] {
+        let slot = &self.slots[slot_id];
+        let start = slot.matrix_offset;
+        let end = start + slot.joint_count;
+        &self.cpu_matrices[start..end]
+    }
+
     /// Mutable active-joint slice (`len == slot.joint_count`) inside the contiguous CPU staging buffer.
     #[inline]
     pub(super) fn slot_matrices_mut(&mut self, slot_id: usize) -> &mut [[[f32; 4]; 4]] {

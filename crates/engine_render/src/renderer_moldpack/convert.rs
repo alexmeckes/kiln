@@ -352,6 +352,9 @@ pub(in super::super) fn convert_pack_asset(
             return Ok(Some(next_id));
         }
         if let Some(png_tex) = asset.textures.iter().find(|t| t.uri == uri) {
+            #[cfg(not(target_arch = "wasm32"))]
+            let decoded = texture::decode_base_only(&png_tex.png_bytes)?;
+            #[cfg(target_arch = "wasm32")]
             let decoded = texture::decode(&png_tex.png_bytes)?;
             images.insert(next_id, decoded);
             textures.insert(

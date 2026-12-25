@@ -498,7 +498,7 @@ fn run_tone_test_pass(
     let tone_view = tone_tex.create_view(&Default::default());
     let aa_view = aa_tex.create_view(&Default::default());
 
-    let tone = Tone::new(&device, false);
+    let tone = Tone::new(&device, false, None);
     let bindings = tone.bind(
         &device,
         Textures {

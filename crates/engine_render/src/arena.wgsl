@@ -309,7 +309,7 @@ fn _engine_foliage_wind_offset(
     var local_normal = morphed.normal;
     let local_tangent = morphed.tangent;
     var linear = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
-    if skinned {
+    if skinned && any(input.weights != vec4<f32>(0.0)) {
         let skin = _engine_skin_matrix(input);
         local_pos = (skin * vec4<f32>(local_pos, 1.0)).xyz;
         local_normal = _engine_skin_normal(skin, local_normal);
@@ -387,7 +387,7 @@ struct _engine_ShadowOutput {
     let morphed = _engine_apply_morph(_engine_morph_vertex_index(input.joints_color), input.position, input.normal, input.tangent);
     var local_pos = morphed.position;
     var local_normal = morphed.normal;
-    if skinned {
+    if skinned && any(input.weights != vec4<f32>(0.0)) {
         let skin = _engine_skin_matrix(input);
         local_pos = (skin * vec4<f32>(local_pos, 1.0)).xyz;
         local_normal = _engine_skin_normal(skin, local_normal);

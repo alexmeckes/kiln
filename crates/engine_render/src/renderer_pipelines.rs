@@ -154,9 +154,13 @@ pub(super) fn geometry_pipeline(
     format: wgpu::TextureFormat,
     shadow: bool,
     blended: bool,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
-    geometry_pipeline_kind(device, shader, layout, format, shadow, blended, false)
+    geometry_pipeline_kind(
+        device, shader, layout, format, shadow, blended, false, cache,
+    )
 }
+#[allow(clippy::too_many_arguments)]
 pub(super) fn geometry_pipeline_kind(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -165,6 +169,7 @@ pub(super) fn geometry_pipeline_kind(
     shadow: bool,
     blended: bool,
     soft: bool,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     geometry_pipeline_mode(
         device,
@@ -180,6 +185,7 @@ pub(super) fn geometry_pipeline_kind(
         } else {
             GeometryPass::Opaque
         },
+        cache,
     )
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -199,8 +205,9 @@ pub(super) fn geometry_pipeline_mode(
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     mode: GeometryPass,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
-    geometry_pipeline_mode_samples(device, shader, layout, format, mode, 1)
+    geometry_pipeline_mode_samples(device, shader, layout, format, mode, 1, cache)
 }
 pub(super) fn geometry_pipeline_mode_samples(
     device: &wgpu::Device,
@@ -209,6 +216,7 @@ pub(super) fn geometry_pipeline_mode_samples(
     format: wgpu::TextureFormat,
     mode: GeometryPass,
     sample_count: u32,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let shadow = mode == GeometryPass::Shadow;
     let blended = mode == GeometryPass::Blend || matches!(mode, GeometryPass::Oit(_));
@@ -327,7 +335,7 @@ pub(super) fn geometry_pipeline_mode_samples(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 pub(super) fn line_pipeline(
@@ -336,8 +344,9 @@ pub(super) fn line_pipeline(
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     overlay: bool,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
-    line_pipeline_samples(device, shader, layout, format, overlay, 1)
+    line_pipeline_samples(device, shader, layout, format, overlay, 1, cache)
 }
 pub(super) fn line_pipeline_samples(
     device: &wgpu::Device,
@@ -346,6 +355,7 @@ pub(super) fn line_pipeline_samples(
     format: wgpu::TextureFormat,
     overlay: bool,
     sample_count: u32,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -396,7 +406,7 @@ pub(super) fn line_pipeline_samples(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
@@ -430,6 +440,7 @@ pub(super) struct MsaaScenePipelineInputs<'a> {
     pub(super) skin_layout: &'a wgpu::BindGroupLayout,
     pub(super) texture_layout: &'a wgpu::BindGroupLayout,
     pub(super) soft_layout: &'a wgpu::BindGroupLayout,
+    pub(super) pipeline_cache: Option<&'a wgpu::PipelineCache>,
 }
 
 pub(super) fn build_msaa_scene_pipelines(
@@ -439,6 +450,7 @@ pub(super) fn build_msaa_scene_pipelines(
     sample_count: u32,
 ) -> MsaaScenePipelines {
     let device = inputs.device;
+    let cache = inputs.pipeline_cache;
     let default_program = program_shader::default_program();
     let mesh_wgsl = program_shader::mesh(&default_program);
     let shader =
@@ -463,12 +475,14 @@ pub(super) fn build_msaa_scene_pipelines(
         texture: inputs.texture_layout,
         material: inputs.material_layout,
         soft: inputs.soft_layout,
+        cache,
     };
     let trail_layouts = trails_gpu::Layouts {
         camera: inputs.camera_layout,
         texture: inputs.texture_layout,
         material: inputs.material_layout,
         soft: inputs.soft_layout,
+        cache,
     };
     let particles = sprites_gpu::pipeline_samples_cached(
         device,
@@ -478,6 +492,7 @@ pub(super) fn build_msaa_scene_pipelines(
             texture: sprite_layouts.texture,
             material: sprite_layouts.material,
             soft: sprite_layouts.soft,
+            cache,
         },
         sprites_gpu::Configuration {
             oit: None,
@@ -496,6 +511,7 @@ pub(super) fn build_msaa_scene_pipelines(
             texture: sprite_layouts.texture,
             material: sprite_layouts.material,
             soft: sprite_layouts.soft,
+            cache,
         },
         sprites_gpu::Configuration {
             oit: None,
@@ -514,6 +530,7 @@ pub(super) fn build_msaa_scene_pipelines(
             texture: sprite_layouts.texture,
             material: sprite_layouts.material,
             soft: sprite_layouts.soft,
+            cache,
         },
         sprites_gpu::Configuration {
             oit: None,
@@ -532,6 +549,7 @@ pub(super) fn build_msaa_scene_pipelines(
             texture: sprite_layouts.texture,
             material: sprite_layouts.material,
             soft: sprite_layouts.soft,
+            cache,
         },
         sprites_gpu::Configuration {
             oit: None,
@@ -560,6 +578,7 @@ pub(super) fn build_msaa_scene_pipelines(
                 texture: trail_layouts.texture,
                 material: trail_layouts.material,
                 soft: trail_layouts.soft,
+                cache,
             },
             trails_gpu::Configuration {
                 oit: None,
@@ -579,6 +598,7 @@ pub(super) fn build_msaa_scene_pipelines(
             format,
             GeometryPass::Opaque,
             sample_count,
+            cache,
         ),
         opaque_culled: geometry_pipeline_mode_samples(
             device,
@@ -587,6 +607,7 @@ pub(super) fn build_msaa_scene_pipelines(
             format,
             GeometryPass::OpaqueCulled,
             sample_count,
+            cache,
         ),
         blend: geometry_pipeline_mode_samples(
             device,
@@ -595,8 +616,17 @@ pub(super) fn build_msaa_scene_pipelines(
             format,
             GeometryPass::Blend,
             sample_count,
+            cache,
         ),
-        grid: line_pipeline_samples(device, &shader, &simple_layout, format, false, sample_count),
+        grid: line_pipeline_samples(
+            device,
+            &shader,
+            &simple_layout,
+            format,
+            false,
+            sample_count,
+            cache,
+        ),
         particles,
         additive_particles,
         sprites,
@@ -619,7 +649,10 @@ pub(super) const SHADOW_CLEAR_SHADER: &str = r#"
 @fragment fn fs_shadow_clear() {}
 "#;
 
-pub(super) fn shadow_clear_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
+pub(super) fn shadow_clear_pipeline(
+    device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Shadow tile depth clear shader"),
         source: wgpu::ShaderSource::Wgsl(SHADOW_CLEAR_SHADER.into()),
@@ -654,8 +687,242 @@ pub(super) fn shadow_clear_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeli
         }),
         multisample: Default::default(),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct BindlessMaterialPipelineVariant {
+    pub(super) format: wgpu::TextureFormat,
+    pub(super) sample_count: u32,
+    pub(super) opaque: wgpu::RenderPipeline,
+    pub(super) opaque_culled: wgpu::RenderPipeline,
+    pub(super) opaque_equal: Option<wgpu::RenderPipeline>,
+}
+
+/// Lazily compiled native-only bindless PBR pipelines sharing one `@group(2)` bind group
+/// (`storage materials` + `binding_array textures` + `tex_sampler`). Never compiled on `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(super) struct BindlessMaterialPipelines {
+    shader: Option<std::sync::Arc<wgpu::ShaderModule>>,
+    layout: Option<wgpu::PipelineLayout>,
+    variants: Vec<BindlessMaterialPipelineVariant>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct BindlessMaterialPipelineInputs<'a> {
+    pub(super) device: &'a wgpu::Device,
+    pub(super) shader_cache: &'a mut crate::shader_cache::ShaderModuleCache,
+    pub(super) camera_layout: &'a wgpu::BindGroupLayout,
+    pub(super) shadow_layout: &'a wgpu::BindGroupLayout,
+    pub(super) bindless_material_layout: &'a wgpu::BindGroupLayout,
+    pub(super) skin_layout: &'a wgpu::BindGroupLayout,
+    pub(super) pipeline_cache: Option<&'a wgpu::PipelineCache>,
+    pub(super) capacity: u32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BindlessMaterialPipelines {
+    #[allow(clippy::too_many_arguments)]
+    fn build_pipeline(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        cull_back: bool,
+        depth_equal: bool,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> wgpu::RenderPipeline {
+        let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
+        let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
+        let label = match (cull_back, depth_equal) {
+            (true, true) => "Bindless PBR opaque equal-depth pipeline",
+            (true, false) => "Bindless PBR opaque backface-culled pipeline",
+            (false, _) => "Bindless PBR opaque pipeline",
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("_engine_vertex_main"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &vertex_attributes,
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Instance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &instance_attributes,
+                    }),
+                ],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(if cull_back {
+                    "_engine_fragment_opaque"
+                } else {
+                    "_engine_fragment_main"
+                }),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                cull_mode: cull_back.then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: Some(!depth_equal),
+                depth_compare: Some(if depth_equal {
+                    wgpu::CompareFunction::Equal
+                } else {
+                    wgpu::CompareFunction::LessEqual
+                }),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: sample_count,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache,
+        })
+    }
+
+    pub(super) fn ensure(
+        &mut self,
+        inputs: BindlessMaterialPipelineInputs<'_>,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        need_equal: bool,
+    ) -> u32 {
+        let mut compiled = 0u32;
+        if let Some(variant) = self
+            .variants
+            .iter_mut()
+            .find(|v| v.format == format && v.sample_count == sample_count)
+        {
+            if need_equal && variant.opaque_equal.is_none() {
+                let shader = self.shader.as_deref().expect("bindless shader compiled");
+                let layout = self.layout.as_ref().expect("bindless layout created");
+                variant.opaque_equal = Some(Self::build_pipeline(
+                    inputs.device,
+                    shader,
+                    layout,
+                    format,
+                    sample_count,
+                    true,
+                    true,
+                    inputs.pipeline_cache,
+                ));
+                compiled += 1;
+            }
+            return compiled;
+        }
+        let shader = self.shader.get_or_insert_with(|| {
+            let source = include_str!("bindless_pbr.wgsl")
+                .replace("{{BINDLESS_CAPACITY}}", &inputs.capacity.to_string());
+            inputs.shader_cache.get_or_compile(
+                inputs.device,
+                Some("Native bindless PBR opaque scene"),
+                &source,
+            )
+        });
+        let layout = self.layout.get_or_insert_with(|| {
+            inputs
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Native bindless PBR pipeline layout"),
+                    bind_group_layouts: &[
+                        Some(inputs.camera_layout),
+                        Some(inputs.shadow_layout),
+                        Some(inputs.bindless_material_layout),
+                        Some(inputs.skin_layout),
+                    ],
+                    immediate_size: 0,
+                })
+        });
+        let opaque = Self::build_pipeline(
+            inputs.device,
+            shader,
+            layout,
+            format,
+            sample_count,
+            false,
+            false,
+            inputs.pipeline_cache,
+        );
+        let opaque_culled = Self::build_pipeline(
+            inputs.device,
+            shader,
+            layout,
+            format,
+            sample_count,
+            true,
+            false,
+            inputs.pipeline_cache,
+        );
+        compiled += 2;
+        let opaque_equal = if need_equal {
+            compiled += 1;
+            Some(Self::build_pipeline(
+                inputs.device,
+                shader,
+                layout,
+                format,
+                sample_count,
+                true,
+                true,
+                inputs.pipeline_cache,
+            ))
+        } else {
+            None
+        };
+        self.variants.push(BindlessMaterialPipelineVariant {
+            format,
+            sample_count,
+            opaque,
+            opaque_culled,
+            opaque_equal,
+        });
+        compiled
+    }
+
+    #[inline]
+    pub(super) fn get(
+        &self,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        cull_back: bool,
+        depth_equal: bool,
+    ) -> &wgpu::RenderPipeline {
+        let variant = self
+            .variants
+            .iter()
+            .find(|v| v.format == format && v.sample_count == sample_count)
+            .expect("bindless material pipeline variant initialized before drawing");
+        if depth_equal && cull_back {
+            variant
+                .opaque_equal
+                .as_ref()
+                .expect("bindless equal-depth pipeline initialized before drawing")
+        } else if cull_back {
+            &variant.opaque_culled
+        } else {
+            &variant.opaque
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

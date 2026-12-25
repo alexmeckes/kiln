@@ -45,6 +45,7 @@ pub(super) struct TransparentBuildBuffers<'a, 'b> {
 
 pub(super) struct MaterialResolveBuffers<'a, 'b> {
     pub(super) batches: &'a mut [Batch],
+    pub(super) instances: &'a mut [Instance],
     pub(super) xy_draws: &'a [trails::XyDraw<'b>],
     pub(super) cutout_batches: &'a [sprites::QuadBatch<'b>],
     pub(super) transparent_draws: &'a [TransparentDraw<'b>],
@@ -1223,6 +1224,7 @@ impl SceneRenderer {
                 morph,
                 material,
                 material_slot: 0,
+                bindless_material_slot: None,
                 blended: false,
                 cull_back,
                 geometry,
@@ -1435,6 +1437,7 @@ impl SceneRenderer {
                         geometry,
                         material,
                         material_slot: 0,
+                        bindless_material_slot: None,
                         skin,
                         morph,
                         blended: true,
@@ -1708,6 +1711,26 @@ impl SceneRenderer {
                     s
                 };
             buffers.batches[idx].material_slot = slot;
+            if self.is_batch_bindless_eligible(&buffers.batches[idx]) {
+                let entry = self.build_gpu_material_entry(&buffers.batches[idx].material);
+                let table_slot = self.material_table.lookup(&entry).or_else(|| {
+                    self.intern_material_table_entry(
+                        &buffers.batches[idx].material,
+                        buffers.material_keys,
+                    )
+                });
+                buffers.batches[idx].bindless_material_slot = table_slot;
+                if let Some(mat_idx) = table_slot {
+                    let start = buffers.batches[idx].start as usize;
+                    let end = buffers.batches[idx].end as usize;
+                    let encoded = mat_idx as f32;
+                    for inst in &mut buffers.instances[start..end] {
+                        inst.normal[2][3] = encoded;
+                    }
+                }
+            } else {
+                buffers.batches[idx].bindless_material_slot = None;
+            }
         }
         for (key, &used) in buffers
             .sprite_materials

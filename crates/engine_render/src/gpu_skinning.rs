@@ -12,6 +12,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use serde::Serialize;
+use std::cell::Cell;
 use std::num::NonZeroU64;
 
 /// Embedded WGSL source for the GPU pre-skinning compute shader.
@@ -143,7 +144,7 @@ struct SkinComputePipeline {
 }
 
 impl SkinComputePipeline {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, pipeline_cache: Option<&wgpu::PipelineCache>) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU pre-skinning compute shader"),
             source: wgpu::ShaderSource::Wgsl(SKIN_COMPUTE_WGSL.into()),
@@ -204,7 +205,7 @@ impl SkinComputePipeline {
             module: &shader,
             entry_point: Some("skin_vertices"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: pipeline_cache,
         });
         let uniform_stride = align_up(
             HEADER_BYTES,
@@ -235,8 +236,10 @@ pub struct GpuPreSkinner {
     enabled: bool,
     max_vertices: usize,
     pipeline: Option<SkinComputePipeline>,
+    pipeline_cache: Option<wgpu::PipelineCache>,
     deformed_buffer: Option<wgpu::Buffer>,
     deformed_capacity: usize,
+    deformed_buffer_generation: u64,
     palette_buffer: Option<wgpu::Buffer>,
     palette_capacity: usize,
     dispatch_buffer: Option<wgpu::Buffer>,
@@ -247,7 +250,7 @@ pub struct GpuPreSkinner {
     next_vertex_offset: u32,
     dispatches: u64,
     vertices_skinned: u64,
-    reused_pass_draws: u64,
+    reused_pass_draws: Cell<u64>,
 }
 
 impl GpuPreSkinner {
@@ -278,8 +281,10 @@ impl GpuPreSkinner {
             enabled: supported,
             max_vertices: max_vertices.min(MAX_DEFORMED_VERTICES),
             pipeline: None,
+            pipeline_cache: None,
             deformed_buffer: None,
             deformed_capacity: 0,
+            deformed_buffer_generation: 0,
             palette_buffer: None,
             palette_capacity: 0,
             dispatch_buffer: None,
@@ -290,7 +295,7 @@ impl GpuPreSkinner {
             next_vertex_offset: 0,
             dispatches: 0,
             vertices_skinned: 0,
-            reused_pass_draws: 0,
+            reused_pass_draws: Cell::new(0),
         }
     }
 
@@ -304,6 +309,11 @@ impl GpuPreSkinner {
     #[inline]
     pub fn is_enabled(&self) -> bool {
         self.supported && self.enabled
+    }
+
+    /// Attach or clear an optional `wgpu::PipelineCache` for lazy compute pipeline creation.
+    pub fn set_pipeline_cache(&mut self, cache: Option<wgpu::PipelineCache>) {
+        self.pipeline_cache = cache;
     }
 
     /// Enable or disable GPU pre-skinning. Always remains `false` when unsupported.
@@ -383,14 +393,18 @@ impl GpuPreSkinner {
     /// Record that downstream render passes (shadow cascades, Z-prepass, color pass, etc.)
     /// reused a pre-skinned vertex slice without re-running vertex-shader skinning.
     #[inline]
-    pub fn record_reused_pass_draw(&mut self) {
-        self.reused_pass_draws = self.reused_pass_draws.saturating_add(1);
+    pub fn record_reused_pass_draw(&self) {
+        self.reused_pass_draws
+            .set(self.reused_pass_draws.get().saturating_add(1));
     }
 
     /// Record `count` downstream pass draws reusing pre-skinned vertex slices.
     #[inline]
-    pub fn record_reused_pass_draws(&mut self, count: u64) {
-        self.reused_pass_draws = self.reused_pass_draws.saturating_add(count);
+    pub fn record_reused_pass_draws(&self, count: u64) {
+        if count > 0 {
+            self.reused_pass_draws
+                .set(self.reused_pass_draws.get().saturating_add(count));
+        }
     }
 
     /// Upload staged palettes and dispatch headers, and record a single compute pass
@@ -421,9 +435,10 @@ impl GpuPreSkinner {
             return 0;
         }
 
+        let pipeline_cache = self.pipeline_cache.as_ref();
         let pipeline = self
             .pipeline
-            .get_or_insert_with(|| SkinComputePipeline::new(device));
+            .get_or_insert_with(|| SkinComputePipeline::new(device, pipeline_cache));
         let uniform_stride = pipeline.uniform_stride;
 
         if self.deformed_buffer.is_none() || required_vertices > self.deformed_capacity {
@@ -441,6 +456,8 @@ impl GpuPreSkinner {
                 mapped_at_creation: false,
             }));
             self.deformed_capacity = capacity;
+            self.deformed_buffer_generation =
+                self.deformed_buffer_generation.wrapping_add(1).max(1);
         }
 
         if self.palette_buffer.is_none() || required_palettes > self.palette_capacity {
@@ -566,6 +583,12 @@ impl GpuPreSkinner {
         self.deformed_buffer.as_ref()
     }
 
+    /// Monotonic generation bumped whenever [`Self::deformed_buffer`] is allocated or resized.
+    #[inline]
+    pub fn deformed_buffer_generation(&self) -> u64 {
+        self.deformed_buffer_generation
+    }
+
     /// Total GPU buffer bytes currently allocated by this pre-skinner.
     #[inline]
     pub fn buffer_bytes(&self) -> usize {
@@ -592,7 +615,7 @@ impl GpuPreSkinner {
             enabled: self.is_enabled(),
             dispatches: self.dispatches,
             vertices_skinned: self.vertices_skinned,
-            reused_pass_draws: self.reused_pass_draws,
+            reused_pass_draws: self.reused_pass_draws.get(),
             buffer_bytes: self.buffer_bytes(),
         }
     }

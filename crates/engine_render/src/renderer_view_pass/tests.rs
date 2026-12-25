@@ -25,6 +25,7 @@ fn test_batch(bounds: Option<(Vec3, Vec3)>, blended: bool) -> Batch {
             toon_palette: TextureKey::White,
         },
         material_slot: 0,
+        bindless_material_slot: None,
         blended,
         cull_back: !blended,
         geometry: Geometry::Cube,
@@ -1386,6 +1387,233 @@ fn multi_draw_indexed_indirect_coalescing_and_fallback_preserve_pixels() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn cross_mesh_mega_buffer_mdi_coalesces_distinct_static_meshes_and_preserves_pixels() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+    else {
+        return;
+    };
+    let Ok(mut per_mesh_renderer) =
+        pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+    else {
+        return;
+    };
+    per_mesh_renderer.set_mega_buffer_enabled(false);
+
+    let camera_json = serde_json::json!({
+        "projection": "perspective",
+        "target": [0.0, 0.0, 0.0],
+        "yaw": 0.45,
+        "pitch": 0.42,
+        "distance": 36.0,
+        "ortho_height": 12.0,
+        "fov_y": 0.85,
+        "near": 0.1,
+        "far": 140.0
+    })
+    .to_string();
+
+    // 3 visually and topologically distinct static meshes (different vertex/index counts).
+    let mesh_ids = [
+        format!("{:064x}", 0xB201_u64),
+        format!("{:064x}", 0xB202_u64),
+        format!("{:064x}", 0xB203_u64),
+    ];
+    let pack_assets = [
+        make_test_lod_pack_asset("cross_pillar", 0.45, 2.2, false),
+        make_test_lod_pack_asset("cross_cube", 0.72, 1.0, false),
+        make_test_lod_pack_asset("cross_pyramid", 0.85, 1.4, true),
+    ];
+    let tables: Vec<(String, Vec<u8>)> = (0..3)
+        .map(|chunk| build_chunk_table_bytes(chunk, 512))
+        .collect();
+
+    for r in [&mut renderer, &mut per_mesh_renderer] {
+        r.set_grid(false);
+        r.set_gizmos(false);
+        r.set_shadow_cache_enabled(false);
+        r.set_camera(&camera_json).unwrap();
+        for (id, asset) in mesh_ids.iter().zip(&pack_assets) {
+            r.import_moldpack_asset(id, asset, 0, &[]).unwrap();
+        }
+        for (hash, bytes) in &tables {
+            r.import_instance_table(hash, bytes).unwrap();
+        }
+    }
+
+    assert_eq!(renderer.mega_buffer_stats().allocations, 3);
+    assert_eq!(per_mesh_renderer.mega_buffer_stats().allocations, 0);
+
+    // 3 distinct static meshes sharing the exact same material, with shadows enabled.
+    let mut scene_entities = serde_json::Map::new();
+    for (idx, ((mesh_id, (table_hash, _)), _)) in
+        mesh_ids.iter().zip(&tables).zip(&pack_assets).enumerate()
+    {
+        let mut comps = serde_json::json!({
+            "engine.transform3d@1": {
+                "translation": [0.0, 0.0, 0.0],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0]
+            },
+            "engine.presentation@1": { "role": "decoration", "active": true },
+            "engine.material@1": {
+                "color": [0.42, 0.68, 0.84],
+                "roughness": 0.5,
+                "metallic": 0.1
+            },
+            "engine.instance_set@1": {
+                "table": table_hash,
+                "mesh": mesh_id,
+                "mesh_node": 0,
+                "visible": [0, 512],
+                "shadows": "cast"
+            }
+        });
+        if idx == 0 {
+            comps["engine.render_pipeline@1"] = serde_json::json!({
+                "hdr": "off",
+                "environment": {
+                    "shadows": true,
+                    "shadow": {
+                        "bounds": { "center": [0.0, 0.0, 0.0], "radius": 28.0 },
+                        "map_size": 512,
+                        "snap": true,
+                        "cascades": 2,
+                        "cascade_split": 0.3,
+                        "cascade_blend": 0.1
+                    }
+                },
+                "views": []
+            });
+        }
+        scene_entities.insert(
+            format!("e6450000-0000-4000-8000-{:012}", idx + 1),
+            serde_json::json!({
+                "label": format!("DistinctMeshChunk {idx}"),
+                "parent": null,
+                "components": comps
+            }),
+        );
+    }
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e6450000-0000-4000-8000-000000000000",
+        "label": "Cross-mesh mega-buffer MDI coalescing fixture",
+        "entities": scene_entities
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 17).unwrap();
+    let entities = engine.presentation_ref();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+    pollster::block_on(
+        per_mesh_renderer
+            .prepare_scene_render_pipeline(entities)
+            .unwrap(),
+    )
+    .unwrap();
+
+    // 1. CPU BVH direct draw baseline.
+    renderer.set_gpu_culling_enabled(false);
+    renderer.set_render_bundles_enabled(false);
+    renderer.draw_entities(entities, &[]).unwrap();
+    let cpu_frame = renderer.capture_rgba().unwrap();
+    let cpu_sha = cpu_frame.pixel_sha256();
+    let lit_pixels = cpu_frame
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] > 40 || px[1] > 40 || px[2] > 40)
+        .count();
+    assert!(
+        lit_pixels > 1000,
+        "expected visible distinct static mesh instances (lit_pixels={lit_pixels})"
+    );
+
+    // 2. Per-batch GPU indirect (MDI disabled).
+    renderer.set_gpu_culling_enabled(true);
+    renderer.set_multi_draw_indirect_enabled(false);
+    renderer.set_render_bundles_enabled(false);
+    renderer.draw_entities(entities, &[]).unwrap();
+    assert_eq!(renderer.capture_rgba().unwrap().pixel_sha256(), cpu_sha);
+    assert_eq!(renderer.mdi_coalesced_draws(), 0);
+
+    // 3. Cross-mesh mega-buffer MDI direct RenderPass.
+    let shared_before = renderer.mega_buffer_stats().shared_buffer_draws;
+    renderer.set_multi_draw_indirect_enabled(true);
+    renderer.set_render_bundles_enabled(false);
+    renderer.draw_entities(entities, &[]).unwrap();
+    let mdi_direct_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(
+        mdi_direct_sha, cpu_sha,
+        "cross-mesh mega-buffer MDI direct pass must be pixel-identical to direct draws"
+    );
+    let shared_after_direct = renderer.mega_buffer_stats().shared_buffer_draws;
+    assert!(
+        shared_after_direct >= shared_before + 3,
+        "count_mega_buffer_draws must count all 3 coalesced mega-buffer draws ({shared_before} -> {shared_after_direct})"
+    );
+
+    // 4. Cross-mesh mega-buffer MDI inside cached RenderBundle.
+    renderer.set_render_bundles_enabled(true);
+    renderer.draw_entities(entities, &[]).unwrap();
+    let mdi_bundle_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(
+        mdi_bundle_sha, cpu_sha,
+        "cross-mesh mega-buffer MDI RenderBundle must be pixel-identical to direct draws"
+    );
+    let shared_after_bundle = renderer.mega_buffer_stats().shared_buffer_draws;
+    assert!(
+        shared_after_bundle >= shared_after_direct + 3,
+        "RenderBundle pass must also count all 3 coalesced mega-buffer draws ({shared_after_direct} -> {shared_after_bundle})"
+    );
+
+    // 5. Per-mesh fallback (mega-buffer disabled) must stay pixel-identical and NOT coalesce distinct meshes.
+    per_mesh_renderer.set_gpu_culling_enabled(true);
+    per_mesh_renderer.set_multi_draw_indirect_enabled(true);
+    per_mesh_renderer.set_render_bundles_enabled(false);
+    per_mesh_renderer.draw_entities(entities, &[]).unwrap();
+    assert_eq!(
+        per_mesh_renderer.capture_rgba().unwrap().pixel_sha256(),
+        cpu_sha,
+        "per-mesh non-mega-buffer fallback must match pixel-for-pixel"
+    );
+    assert_eq!(
+        per_mesh_renderer.mdi_coalesced_draws(),
+        0,
+        "distinct non-mega-buffer meshes must not coalesce across different vertex/index buffers"
+    );
+
+    if renderer.gpu_culling_supported() && renderer.multi_draw_indirect_supported() {
+        let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+        assert!(
+            renderer.mdi_draw_calls() >= 2,
+            "expected >= 2 cross-mesh MDI draw calls across direct + bundle passes (got {})",
+            renderer.mdi_draw_calls()
+        );
+        assert!(
+            renderer.mdi_coalesced_draws() >= 4,
+            "expected >= 4 coalesced draws across direct + bundle passes (got {})",
+            renderer.mdi_coalesced_draws()
+        );
+        assert_eq!(
+            caps["culling"]["mdi_last_view_draw_calls"], 1,
+            "3 distinct static meshes in GeometryMegaBuffer must coalesce into 1 MDI call ({caps})"
+        );
+        assert_eq!(
+            caps["culling"]["mdi_last_view_coalesced_draws"], 2,
+            "3 distinct static meshes coalesced into 1 MDI call must report 2 coalesced draws ({caps})"
+        );
+        assert!(
+            renderer.shadow_mdi_coalesced_draws() > 0,
+            "3 distinct shadow-casting static meshes in GeometryMegaBuffer must also coalesce shadow MDI draws ({caps})"
+        );
+    }
+    assert!(renderer.fault.lock().unwrap().is_none());
+    assert!(per_mesh_renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn gpu_distance_mesh_lod_matches_cpu_lod_fallback_bit_for_bit() {
     let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
     else {
@@ -1535,9 +1763,20 @@ fn gpu_distance_mesh_lod_matches_cpu_lod_fallback_bit_for_bit() {
             if renderer.multi_draw_indirect_supported() {
                 let caps: serde_json::Value =
                     serde_json::from_str(&renderer.capabilities_json()).unwrap();
-                // 4 chunks x 3 LODs = 12 indirect draws coalesced into 3 MDI calls (9 draws saved).
-                assert_eq!(caps["culling"]["mdi_last_view_draw_calls"], 3);
-                assert_eq!(caps["culling"]["mdi_last_view_coalesced_draws"], 9);
+                // 4 chunks x 3 LODs = 12 indirect draws. Because all 3 static LOD meshes
+                // live in GeometryMegaBuffer, cross-mesh MDI coalesces all 12 into 1 call
+                // (11 draws saved); without mega-buffer they coalesce per-LOD into 3 calls.
+                let (expected_calls, expected_coalesced) =
+                    if renderer.mega_buffer_stats().allocations > 0 {
+                        (1, 11)
+                    } else {
+                        (3, 9)
+                    };
+                assert_eq!(caps["culling"]["mdi_last_view_draw_calls"], expected_calls);
+                assert_eq!(
+                    caps["culling"]["mdi_last_view_coalesced_draws"],
+                    expected_coalesced
+                );
             }
             // Static repeat skips GPU compute dispatch and hits the RenderBundle cache.
             let disp_before = renderer.gpu_cull_dispatches();
@@ -2855,6 +3094,7 @@ fn wave16_packed_opaque_front_to_back_sort_matches_reference_and_reuses_scratch(
         morph: None,
         material: MaterialKey::DEFAULT,
         material_slot: 0,
+        bindless_material_slot: None,
         blended: false,
         cull_back: true,
         geometry: Geometry::Cube,

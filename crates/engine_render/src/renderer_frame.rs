@@ -36,6 +36,8 @@ impl SceneRenderer {
         self.prepared_transforms_key = None;
         self.frame_lights = None;
         self.frame_prep.clear();
+        self.gpu_pre_skinning.begin_frame();
+        self.pre_skinned_slices.clear();
         self.cpu_staging.clear_preserved_meshes();
         self.view_containers.recycle();
         let result = self.draw_entities_with_trails_inner(
@@ -48,6 +50,7 @@ impl SceneRenderer {
         self.prepared_transforms_key = None;
         self.frame_lights = None;
         self.frame_prep.clear();
+        self.pre_skinned_slices.clear();
         self.cpu_staging.clear_preserved_meshes();
         self.view_containers.recycle();
         if self.prepared_transforms.capacity() * std::mem::size_of::<PreparedTransform>()
@@ -625,8 +628,14 @@ impl SceneRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         self.ui_overlay.draw(&mut encoder, &view);
         self.gpu_profiler.resolve_and_copy(&mut encoder);
-        if self.material_table.has_dirty() || !self.material_table_flushed_dirty_this_frame {
-            self.material_table.flush(&self.queue);
+        if self.bindless_textures.is_enabled() {
+            if self.material_table.has_dirty() {
+                self.material_table.flush(&self.queue);
+            } else if !self.material_table_flushed_dirty_this_frame
+                && !self.material_table.is_empty()
+            {
+                self.material_table.note_unchanged_frame();
+            }
         }
         self.material_table_flushed_dirty_this_frame = false;
         self.queue.submit([encoder.finish()]);

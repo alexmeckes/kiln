@@ -1,0 +1,1058 @@
+enable wgpu_binding_array;
+
+// Native-only bindless PBR opaque mesh shader.
+// Never compiled on wasm32/WebGL2; uses a single shared @group(2) binding:
+//   @binding(0) storage buffer of 512-byte GpuMaterialEntry records
+//   @binding(1) binding_array<texture_2d<f32>, {{BINDLESS_CAPACITY}}>
+//   @binding(2) repeat/trilinear sampler
+// Per-instance material_table slot index is carried in Instance.normal[2][3]
+// (forwarded via flat instance_metadata.x), eliminating per-material bind-group switches.
+
+struct _engine_LocalLight {
+    position_range: vec4<f32>,
+    color_intensity: vec4<f32>,
+    direction_outer: vec4<f32>,
+    inner_kind: vec4<f32>,
+    area_x: vec4<f32>,
+    area_y: vec4<f32>,
+};
+struct _engine_Camera {
+    view_projection: mat4x4<f32>,
+    light_projection: mat4x4<f32>,
+    eye: vec4<f32>,
+    light_direction: vec4<f32>,
+    light_color: vec4<f32>,
+    ambient_exposure: vec4<f32>,
+    fog_color_density: vec4<f32>,
+    settings: vec4<f32>,
+    lights_info: vec4<f32>,
+    lights: array<_engine_LocalLight, 16>,
+    local_projections: array<mat4x4<f32>, 12>,
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sky_ground: vec4<f32>,
+    light_projection_far: mat4x4<f32>,
+    shadow_cascade: vec4<f32>,
+    env_fx: vec4<f32>,
+    wind_params: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> _engine_camera: _engine_Camera;
+
+@group(1) @binding(0) var _engine_shadow_map: texture_depth_2d;
+@group(1) @binding(1) var _engine_shadow_sampler: sampler_comparison;
+@group(1) @binding(2) var _engine_local_shadow_map: texture_depth_2d;
+
+struct _engine_UvTransform {
+    offset_scale: vec4<f32>,
+    rotation_set: vec4<f32>,
+};
+struct _engine_MaterialParameters {
+    emissive_normal: vec4<f32>,
+    alpha: vec4<f32>,
+    occlusion: vec4<f32>,
+    transforms: array<_engine_UvTransform, 5>,
+};
+// Exact 512-byte match for Rust `GpuMaterialEntry` (16-byte / 256-byte aligned).
+struct GpuMaterialEntry {
+    surface: _engine_MaterialParameters,       // offset 0..208
+    toon_parameters: array<vec4<u32>, 14>,     // offset 208..432
+    tex_slots: vec4<u32>,                      // offset 432..448: [base_color, normal, mr, emissive]
+    tex_aux: vec4<u32>,                        // offset 448..464: [occlusion, flags, 0, 0]
+    reserved: array<vec4<u32>, 3>,             // offset 464..512
+};
+@group(2) @binding(0) var<storage, read> materials: array<GpuMaterialEntry>;
+@group(2) @binding(1) var textures: binding_array<texture_2d<f32>, {{BINDLESS_CAPACITY}}>;
+@group(2) @binding(2) var tex_sampler: sampler;
+
+struct _engine_SkinPalette { matrices: array<mat4x4<f32>, 256> };
+struct _engine_MorphUniforms {
+    weights: array<vec4<f32>, 8>,
+    info: vec4<u32>,
+};
+@group(3) @binding(0) var<uniform> _engine_skin_palette: _engine_SkinPalette;
+@group(3) @binding(1) var<uniform> _engine_morph: _engine_MorphUniforms;
+@group(3) @binding(2) var _engine_morph_deltas: texture_2d<f32>;
+
+fn _engine_morph_weight(t: u32) -> f32 {
+    let vec_idx = t >> 2u;
+    let lane = t & 3u;
+    let v = _engine_morph.weights[vec_idx];
+    if lane == 0u { return v.x; }
+    if lane == 1u { return v.y; }
+    if lane == 2u { return v.z; }
+    return v.w;
+}
+fn _engine_morph_texel(idx: u32, width: u32) -> vec4<f32> {
+    let x = i32(idx % width);
+    let y = i32(idx / width);
+    return textureLoad(_engine_morph_deltas, vec2<i32>(x, y), 0);
+}
+struct _engine_MorphedVertex {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    tangent: vec4<f32>,
+};
+fn _engine_apply_morph(
+    vertex_index: u32,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    tangent: vec4<f32>,
+) -> _engine_MorphedVertex {
+    let target_count = _engine_morph.info.x;
+    if target_count == 0u {
+        return _engine_MorphedVertex(position, normal, tangent);
+    }
+    let width = max(_engine_morph.info.z, 1u);
+    let stride = max(_engine_morph.info.w, 2u);
+    let base = vertex_index * target_count * stride;
+    var pos = position;
+    var nrm = normal;
+    var tan = tangent.xyz;
+    for (var t = 0u; t < 32u; t += 1u) {
+        if t >= target_count {
+            break;
+        }
+        let w = _engine_morph_weight(t);
+        if w == 0.0 {
+            continue;
+        }
+        let idx = base + t * stride;
+        pos += _engine_morph_texel(idx, width).xyz * w;
+        nrm += _engine_morph_texel(idx + 1u, width).xyz * w;
+        if stride >= 3u {
+            tan += _engine_morph_texel(idx + 2u, width).xyz * w;
+        }
+    }
+    let n_len2 = dot(nrm, nrm);
+    if n_len2 > 1e-12 {
+        nrm = normalize(nrm);
+    }
+    var out_tan = tangent;
+    let t_len2 = dot(tan, tan);
+    if stride >= 3u && t_len2 > 1e-12 {
+        out_tan = vec4<f32>(normalize(tan), tangent.w);
+    }
+    return _engine_MorphedVertex(pos, nrm, out_tan);
+}
+
+struct _engine_VertexInput {
+    @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>,
+    @location(2) model0: vec4<f32>, @location(3) model1: vec4<f32>,
+    @location(4) model2: vec4<f32>, @location(5) model3: vec4<f32>,
+    @location(6) normal0: vec4<f32>, @location(7) normal1: vec4<f32>, @location(8) normal2: vec4<f32>,
+    @location(11) uvs: vec4<f32>,
+    @location(14) tangent: vec4<f32>,
+    @location(12) joints_color: vec4<u32>, @location(13) weights: vec4<f32>,
+    @location(9) color: vec4<f32>, @location(10) material: vec4<f32>,
+};
+struct _engine_VertexOutput {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>, @location(1) color: vec4<f32>,
+    @location(2) world: vec3<f32>, @location(3) material: vec4<f32>,
+    @location(4) shadow_position: vec4<f32>,
+    @location(5) uv: vec2<f32>,
+    @location(6) tangent: vec4<f32>,
+    @location(7) uv1: vec2<f32>,
+    @location(8) lod_fade: f32,
+    @location(9) no_shadows: f32,
+    @location(10) @interpolate(flat) instance_metadata: vec2<f32>,
+};
+
+fn _engine_unpack_joints(jc: vec4<u32>) -> vec4<u32> {
+    return vec4<u32>(jc.x & 0xffffu, jc.x >> 16u, jc.y & 0xffffu, jc.y >> 16u);
+}
+fn _engine_unpack_vertex_color(jc: vec4<u32>) -> vec4<f32> {
+    return vec4<f32>(
+        f32(jc.z & 0xffffu),
+        f32(jc.z >> 16u),
+        f32(jc.w & 0xffffu),
+        f32(jc.w >> 16u),
+    ) * (1.0 / 65535.0);
+}
+fn _engine_skin_matrix(input: _engine_VertexInput) -> mat4x4<f32> {
+    if input.material.z < 0.5 {
+        return mat4x4<f32>(
+            vec4<f32>(1.0, 0.0, 0.0, 0.0),
+            vec4<f32>(0.0, 1.0, 0.0, 0.0),
+            vec4<f32>(0.0, 0.0, 1.0, 0.0),
+            vec4<f32>(0.0, 0.0, 0.0, 1.0),
+        );
+    }
+    // Morph sources keep their vertex index in the high joint bytes, as in arena.wgsl.
+    let joints = _engine_unpack_joints(input.joints_color) & vec4<u32>(0xffu);
+    return _engine_skin_palette.matrices[joints.x] * input.weights.x
+        + _engine_skin_palette.matrices[joints.y] * input.weights.y
+        + _engine_skin_palette.matrices[joints.z] * input.weights.z
+        + _engine_skin_palette.matrices[joints.w] * input.weights.w;
+}
+fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let a = matrix[0].xyz;
+    let b = matrix[1].xyz;
+    let c = matrix[2].xyz;
+    let transformed = mat3x3<f32>(cross(b, c), cross(c, a), cross(a, b)) * normal;
+    return transformed / dot(a, cross(b, c));
+}
+fn _engine_foliage_wind_offset(
+    world_pos: vec3<f32>,
+    model_origin: vec3<f32>,
+    wind_weights: vec4<f32>,
+) -> vec3<f32> {
+    let strength = _engine_camera.wind_params.y;
+    let trunk_sway = wind_weights.x;
+    let branch_flutter = wind_weights.y;
+    if strength <= 0.0 || (trunk_sway <= 0.0001 && branch_flutter <= 0.0001) {
+        return vec3<f32>(0.0);
+    }
+    let t = _engine_camera.wind_params.x;
+    let dir = _engine_camera.wind_params.zw;
+    let leaf_phase = wind_weights.z;
+    let phase_seed = dot(model_origin.xz, vec2<f32>(0.37, 0.71)) + leaf_phase * 6.2831853;
+    let primary = sin(t * 1.85 + phase_seed) * trunk_sway * strength * 0.28;
+    let flutter = sin(t * 4.70 + leaf_phase * 12.56637 + world_pos.y * 1.35) * branch_flutter * strength * 0.09;
+    let lateral = cos(t * 1.35 + phase_seed * 1.3) * trunk_sway * strength * 0.09;
+    let perp = vec2<f32>(-dir.y, dir.x);
+    let disp_xz = dir * (primary + flutter) + perp * lateral;
+    let drop_y = -abs(primary) * 0.08 * trunk_sway;
+    return vec3<f32>(disp_xz.x, drop_y, disp_xz.y);
+}
+
+@vertex fn _engine_vertex_main(
+    input: _engine_VertexInput,
+    @builtin(vertex_index) vertex_index: u32,
+    @builtin(instance_index) instance_index: u32,
+) -> _engine_VertexOutput {
+    let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
+    let skinned = input.material.z >= 0.5;
+    let inst_flags = u32(round(input.material.w));
+    let foliage_wind = !skinned && (inst_flags & 8u) != 0u;
+    let morphed = _engine_apply_morph(vertex_index, input.position, input.normal, input.tangent);
+    var local_pos = morphed.position;
+    var local_normal = morphed.normal;
+    let local_tangent = morphed.tangent;
+    var linear = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
+    if skinned && any(input.weights != vec4<f32>(0.0)) {
+        let skin = _engine_skin_matrix(input);
+        local_pos = (skin * vec4<f32>(local_pos, 1.0)).xyz;
+        local_normal = _engine_skin_normal(skin, local_normal);
+        linear = linear * mat3x3<f32>(skin[0].xyz, skin[1].xyz, skin[2].xyz);
+    }
+    var world = model * vec4<f32>(local_pos, 1.0);
+    let raw_vc = _engine_unpack_vertex_color(input.joints_color);
+    if foliage_wind {
+        world = vec4<f32>(world.xyz + _engine_foliage_wind_offset(world.xyz, model[3].xyz, raw_vc), 1.0);
+    }
+    let normal_matrix = mat3x3<f32>(input.normal0.xyz, input.normal1.xyz, input.normal2.xyz);
+    var output: _engine_VertexOutput;
+    output.clip = _engine_camera.view_projection * world;
+    output.uv = input.uvs.xy;
+    output.uv1 = input.uvs.zw;
+    output.world = world.xyz;
+    output.material = input.material;
+    output.lod_fade = input.normal0.w;
+    output.no_shadows = input.normal1.w;
+    output.instance_metadata = vec2<f32>(input.normal2.w, f32(instance_index));
+    if foliage_wind {
+        let canopy_ao = mix(0.45, 1.0, raw_vc.a);
+        output.color = vec4<f32>(input.color.rgb * canopy_ao, input.color.a);
+    } else {
+        let ignore_vc = (inst_flags & 4u) != 0u;
+        let vertex_color = select(raw_vc, vec4<f32>(1.0), ignore_vc);
+        output.color = input.color * vertex_color;
+    }
+    output.normal = normalize(normal_matrix * local_normal);
+    let orientation = select(-1.0, 1.0, determinant(linear) >= 0.0);
+    output.tangent = vec4<f32>(linear * local_tangent.xyz, local_tangent.w * orientation);
+    output.shadow_position = _engine_camera.light_projection * world;
+    return output;
+}
+
+fn _engine_mapped_uv(surface: _engine_MaterialParameters, index: u32, uv0: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
+    let transform = surface.transforms[index];
+    let use_uv1 = (u32(round(abs(transform.rotation_set.z))) & 1u) != 0u;
+    let uv = select(uv0, uv1, use_uv1) * transform.offset_scale.zw;
+    let c = transform.rotation_set.x;
+    let s = transform.rotation_set.y;
+    return transform.offset_scale.xy + vec2<f32>(c * uv.x - s * uv.y, s * uv.x + c * uv.y);
+}
+
+fn _engine_lod_discard(pixel: vec2<f32>, fade: f32) -> bool {
+    if fade == 0.0 { return false; }
+    let cx = u32(pixel.x) & 3u;
+    let cy = u32(pixel.y) & 3u;
+    let x = cx ^ cy;
+    let bayer = ((x & 1u) << 3u) | ((cy & 1u) << 2u) | (((x >> 1u) & 1u) << 1u) | ((cy >> 1u) & 1u);
+    let threshold = (f32(bayer) + 0.5) * 0.0625;
+    return (fade > 0.0 && threshold < fade) || (fade < 0.0 && threshold >= -fade);
+}
+
+fn _engine_radiance_channel(value: f32) -> f32 {
+    return select(0.0, clamp(value, 0.0, 65504.0), value == value);
+}
+fn _engine_radiance(value: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        _engine_radiance_channel(value.r),
+        _engine_radiance_channel(value.g),
+        _engine_radiance_channel(value.b),
+    );
+}
+
+fn _engine_shadow_atlas_sample(clip: vec4<f32>, ndotl: f32, u_offset: f32, u_scale: f32) -> f32 {
+    let p = clip.xyz / clip.w;
+    let tile_uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    let outside = any(tile_uv < vec2<f32>(0.0)) || any(tile_uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0;
+    let depth = p.z - max(0.0003, 0.0012 * (1.0 - ndotl));
+    let texel = _engine_camera.shadow_cascade.zw;
+    let pcf = _engine_camera.lights_info.w;
+    let low = vec2<f32>(u_offset + texel.x * 0.5, texel.y * 0.5);
+    let high = vec2<f32>(u_offset + u_scale - texel.x * 0.5, 1.0 - texel.y * 0.5);
+    let uv = vec2<f32>(u_offset + tile_uv.x * u_scale, tile_uv.y);
+    if abs(pcf - 1.0) < 0.0001 {
+        var visible = textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(-0.5, -0.5) * texel, low, high), depth);
+        visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5, -0.5) * texel, low, high), depth);
+        visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(-0.5, 0.5) * texel, low, high), depth);
+        visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5, 0.5) * texel, low, high), depth);
+        return select(visible * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
+    }
+    let step = texel * pcf;
+    var visible = 0.0;
+    for (var dy = -1; dy <= 1; dy += 1) {
+        for (var dx = -1; dx <= 1; dx += 1) {
+            visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(f32(dx), f32(dy)) * step, low, high), depth);
+        }
+    }
+    return select(visible * (1.0 / 9.0), 1.0, outside || _engine_camera.settings.z < 0.5);
+}
+fn _engine_shadow_edge_fade(shadow: f32, p: vec3<f32>) -> f32 {
+    let edge = max(abs(p.x), abs(p.y));
+    if edge <= 0.9 {
+        return shadow;
+    }
+    return mix(shadow, 1.0, smoothstep(0.9, 1.0, edge));
+}
+fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32) -> f32 {
+    if _engine_camera.shadow_cascade.x > 1.5 {
+        let p0 = position.xyz / position.w;
+        let edge = max(max(abs(p0.x), abs(p0.y)), abs(p0.z * 2.0 - 1.0));
+        let c0_valid = edge < 1.0;
+        let far_clip = _engine_camera.light_projection_far * vec4<f32>(world, 1.0);
+        if !c0_valid {
+            let far_vis = _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5);
+            return _engine_shadow_edge_fade(far_vis, far_clip.xyz / far_clip.w);
+        }
+        let near_vis = _engine_shadow_atlas_sample(position, ndotl, 0.0, 0.5);
+        let blend = clamp(_engine_camera.shadow_cascade.y, 0.0, 0.5);
+        if blend <= 0.0001 || edge <= 1.0 - blend {
+            return near_vis;
+        }
+        let far_vis = _engine_shadow_edge_fade(
+            _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5),
+            far_clip.xyz / far_clip.w,
+        );
+        let t = smoothstep(1.0 - blend, 1.0, edge);
+        return mix(near_vis, far_vis, t);
+    }
+    let p = position.xyz / position.w;
+    let uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    let depth = p.z - max(0.0003, 0.0012 * (1.0 - ndotl));
+    let texel = _engine_camera.settings.x;
+    let pcf = _engine_camera.lights_info.w;
+    let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0;
+    if abs(pcf - 1.0) < 0.0001 {
+        var visibility = textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(-0.5, -0.5) * texel, depth);
+        visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, depth);
+        visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, depth);
+        visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, depth);
+        let shadow = select(visibility * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
+        return _engine_shadow_edge_fade(shadow, p);
+    }
+    let step = texel * pcf;
+    var visibility = 0.0;
+    for (var dy = -1; dy <= 1; dy += 1) {
+        for (var dx = -1; dx <= 1; dx += 1) {
+            visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(f32(dx), f32(dy)) * step, depth);
+        }
+    }
+    let shadow = select(visibility * (1.0 / 9.0), 1.0, outside || _engine_camera.settings.z < 0.5);
+    return _engine_shadow_edge_fade(shadow, p);
+}
+fn _engine_point_shadow_face(delta: vec3<f32>) -> u32 {
+    let a = abs(delta);
+    if a.x >= a.y && a.x >= a.z { return select(1u, 0u, delta.x >= 0.0); }
+    if a.y >= a.z { return select(3u, 2u, delta.y >= 0.0); }
+    return select(5u, 4u, delta.z >= 0.0);
+}
+fn _engine_local_shadow_visibility(light: _engine_LocalLight, world: vec3<f32>, ndotl: f32) -> f32 {
+    if light.inner_kind.z < 0.5 || _engine_camera.settings.z < 0.5 { return 1.0; }
+    var index = u32(light.inner_kind.z) - 1u;
+    if light.inner_kind.w > 5.5 { index += _engine_point_shadow_face(world - light.position_range.xyz); }
+    let clip = _engine_camera.local_projections[index] * vec4<f32>(world, 1.0);
+    let p = clip.xyz / clip.w;
+    let face_uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    let origin = vec2<f32>(f32(index % 4u), f32(index / 4u)) * 0.25;
+    let texel = _engine_camera.settings.w;
+    let low = origin + vec2<f32>(texel * 0.5);
+    let high = origin + vec2<f32>(0.25 - texel * 0.5);
+    let uv = origin + face_uv * 0.25;
+    let depth = p.z - max(light.area_x.w, light.area_y.w * (1.0 - ndotl));
+    let pcf = _engine_camera.lights_info.w;
+    let outside = any(face_uv < vec2<f32>(0.0)) || any(face_uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0 || clip.w <= 0.0;
+    if abs(pcf - 1.0) < 0.0001 {
+        var visible = textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(-0.5, -0.5) * texel, low, high), depth);
+        visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5, -0.5) * texel, low, high), depth);
+        visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(-0.5, 0.5) * texel, low, high), depth);
+        visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5, 0.5) * texel, low, high), depth);
+        return select(visible * 0.25, 1.0, outside);
+    }
+    let step = texel * pcf;
+    var visible = 0.0;
+    for (var dy = -1; dy <= 1; dy += 1) {
+        for (var dx = -1; dx <= 1; dx += 1) {
+            visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(f32(dx), f32(dy)) * step, low, high), depth);
+        }
+    }
+    return select(visible * (1.0 / 9.0), 1.0, outside);
+}
+
+fn _engine_analytic_ibl_specular(reflection: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let up = clamp(reflection.y, -1.0, 1.0);
+    let ambient = _engine_camera.ambient_exposure.rgb;
+    let fog_rgb = _engine_camera.fog_color_density.rgb;
+    let sun_rgb = _engine_camera.light_color.rgb;
+    var zenith = max(ambient * 1.45 + vec3<f32>(0.12, 0.22, 0.42), vec3<f32>(0.0));
+    var horizon = max(mix(ambient, fog_rgb, 0.45) * 1.2 + vec3<f32>(0.18, 0.20, 0.24), vec3<f32>(0.0));
+    var ground = max(ambient * 0.35 + vec3<f32>(0.04, 0.035, 0.03), vec3<f32>(0.0));
+    if _engine_camera.sky_zenith.w > 0.5 {
+        zenith = _engine_camera.sky_zenith.rgb;
+        horizon = _engine_camera.sky_horizon.rgb;
+        ground = _engine_camera.sky_ground.rgb;
+    }
+    let sky_t = smoothstep(0.0, 0.75, up);
+    let ground_t = smoothstep(0.0, -0.55, up);
+    let sharp = mix(mix(horizon, zenith, sky_t), ground, ground_t);
+    let hemi_avg = (zenith + horizon * 2.0 + ground) * 0.25;
+    var env = mix(sharp, hemi_avg, roughness * roughness);
+    let sun_l = normalize(_engine_camera.light_direction.xyz);
+    let r_dot_l = max(dot(reflection, sun_l), 0.0);
+    let sun_exp = mix(48.0, 4.0, roughness);
+    env += sun_rgb * (0.12 * (1.0 - roughness * 0.85) * pow(r_dot_l, sun_exp));
+    return env;
+}
+fn _engine_hemisphere_ambient(n: vec3<f32>) -> vec3<f32> {
+    let up = clamp(n.y, -1.0, 1.0);
+    let ambient = _engine_camera.ambient_exposure.rgb;
+    let fog_rgb = _engine_camera.fog_color_density.rgb;
+    var zenith = max(ambient * vec3<f32>(0.78, 1.05, 1.55) + vec3<f32>(0.04, 0.10, 0.22), vec3<f32>(0.0));
+    var horizon = max(mix(ambient, fog_rgb, 0.35) * 1.05 + vec3<f32>(0.08, 0.09, 0.11), vec3<f32>(0.0));
+    var ground = max(ambient * vec3<f32>(0.72, 0.54, 0.38) + vec3<f32>(0.06, 0.035, 0.015), vec3<f32>(0.0));
+    if _engine_camera.sky_zenith.w > 0.5 {
+        zenith = _engine_camera.sky_zenith.rgb;
+        horizon = _engine_camera.sky_horizon.rgb;
+        ground = _engine_camera.sky_ground.rgb;
+    }
+    let sky_t = smoothstep(0.0, 1.0, up);
+    let ground_t = smoothstep(0.0, -1.0, up);
+    let raw_hemi = mix(mix(horizon, zenith, sky_t), ground, ground_t);
+    let luma_w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let ambient_luma = max(dot(ambient, luma_w), 0.0);
+    let hemi_luma = dot((zenith + horizon * 2.0 + ground) * 0.25, luma_w);
+    return raw_hemi * (ambient_luma / max(hemi_luma, 0.25));
+}
+fn _engine_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughness: f32, metallic: f32) -> vec3<f32> {
+    let nl = dot(n, l);
+    if nl <= 0.0 { return vec3<f32>(0.0); }
+    let sum = l + v;
+    let h = sum * inverseSqrt(max(dot(sum, sum), 1e-10));
+    let nv = max(dot(n, v), 0.001);
+    let nh = max(dot(n, h), 0.0);
+    let vh = max(dot(v, h), 0.0);
+    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    let omt = 1.0 - vh;
+    let omt2 = omt * omt;
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omt2 * omt2 * omt);
+    let r2 = roughness * roughness;
+    let a2 = r2 * r2;
+    let denominator = nh * nh * (a2 - 1.0) + 1.0;
+    let distribution = a2 / max(3.14159265 * denominator * denominator, 0.00001);
+    let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+    let one_minus_k = 1.0 - k;
+    let geometry = (nv / (nv * one_minus_k + k)) * (nl / (nl * one_minus_k + k));
+    let specular = distribution * geometry * fresnel / max(4.0 * nv * nl, 0.001);
+    let diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * base * 0.31830988618;
+    return (diffuse + specular) * nl;
+}
+fn _engine_brdf_ior(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    base: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+    f0_dielectric: f32,
+    diffuse_scale: f32,
+) -> vec3<f32> {
+    let nl = dot(n, l);
+    if nl <= 0.0 { return vec3<f32>(0.0); }
+    let sum = l + v;
+    let h = sum * inverseSqrt(max(dot(sum, sum), 1e-10));
+    let nv = max(dot(n, v), 0.001);
+    let nh = max(dot(n, h), 0.0);
+    let vh = max(dot(v, h), 0.0);
+    let f0 = mix(vec3<f32>(f0_dielectric), base, metallic);
+    let omt = 1.0 - vh;
+    let omt2 = omt * omt;
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omt2 * omt2 * omt);
+    let r2 = roughness * roughness;
+    let a2 = r2 * r2;
+    let denominator = nh * nh * (a2 - 1.0) + 1.0;
+    let distribution = a2 / max(3.14159265 * denominator * denominator, 0.00001);
+    let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+    let one_minus_k = 1.0 - k;
+    let geometry = (nv / (nv * one_minus_k + k)) * (nl / (nl * one_minus_k + k));
+    let specular = distribution * geometry * fresnel / max(4.0 * nv * nl, 0.001);
+    let diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * base * (0.31830988618 * diffuse_scale);
+    return (diffuse + specular) * nl;
+}
+fn _engine_subsurface_sss(n: vec3<f32>, v: vec3<f32>, l_dir: vec3<f32>, translucency: f32) -> f32 {
+    let back_vec = -l_dir - n * 0.35;
+    let back_dir = back_vec * inverseSqrt(max(dot(back_vec, back_vec), 1e-10));
+    let back_dot = max(dot(v, back_dir), 0.0);
+    let b2 = back_dot * back_dot;
+    return (b2 * b2) * translucency;
+}
+fn _engine_clearcoat_fresnel(cos_theta: f32) -> f32 {
+    let omt = 1.0 - clamp(cos_theta, 0.0, 1.0);
+    let omt2 = omt * omt;
+    return 0.04 + 0.96 * (omt2 * omt2 * omt);
+}
+fn _engine_clearcoat_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, cc_roughness: f32) -> f32 {
+    let nl = dot(n, l);
+    if nl <= 0.0 { return 0.0; }
+    let sum = l + v;
+    let h = sum * inverseSqrt(max(dot(sum, sum), 1e-10));
+    let nv = max(dot(n, v), 0.001);
+    let nh = max(dot(n, h), 0.0);
+    let vh = max(dot(v, h), 0.0);
+    let fresnel = _engine_clearcoat_fresnel(vh);
+    let r2 = cc_roughness * cc_roughness;
+    let a2 = r2 * r2;
+    let denominator = nh * nh * (a2 - 1.0) + 1.0;
+    let distribution = a2 / max(3.14159265 * denominator * denominator, 1e-12);
+    let k = (cc_roughness + 1.0) * (cc_roughness + 1.0) * 0.125;
+    let one_minus_k = 1.0 - k;
+    let geometry = (nv / (nv * one_minus_k + k)) * (nl / (nl * one_minus_k + k));
+    return (distribution * geometry * fresnel / max(4.0 * nv * nl, 0.001)) * nl;
+}
+fn _engine_sheen_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sheen_roughness: f32) -> f32 {
+    let nl = dot(n, l);
+    if nl <= 0.0 { return 0.0; }
+    let sum = l + v;
+    let h = sum * inverseSqrt(max(dot(sum, sum), 1e-10));
+    let nv = max(dot(n, v), 0.001);
+    let nh = clamp(dot(n, h), 0.0, 1.0);
+    let inv_r = 1.0 / max(sheen_roughness, 0.07);
+    let sin2h = max(1.0 - nh * nh, 0.0078125);
+    let d_charlie = (2.0 + inv_r) * pow(sin2h, inv_r * 0.5) * 0.15915494;
+    let vis = 1.0 / max(4.0 * (nv + nl - nv * nl), 0.001);
+    return d_charlie * vis * nl;
+}
+
+fn _engine_hash12(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+    p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
+    return fract((p3.x + p3.y) * p3.z);
+}
+fn _engine_hash22(p: vec2<f32>) -> vec2<f32> {
+    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * vec3<f32>(0.1031, 0.1030, 0.0973));
+    p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+fn _engine_value_noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec2<f32>(3.0) - 2.0 * f);
+    let a = _engine_hash12(i);
+    let b = _engine_hash12(i + vec2<f32>(1.0, 0.0));
+    let c = _engine_hash12(i + vec2<f32>(0.0, 1.0));
+    let d = _engine_hash12(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+fn _engine_fbm3(p: vec2<f32>) -> f32 {
+    var v = 0.0;
+    var amp = 0.5;
+    var q = p;
+    v += amp * _engine_value_noise2(q);
+    q = vec2<f32>(q.x * 1.6 - q.y * 1.2, q.x * 1.2 + q.y * 1.6) + vec2<f32>(17.1, 31.7);
+    amp *= 0.5;
+    v += amp * _engine_value_noise2(q);
+    q = vec2<f32>(q.x * 1.6 - q.y * 1.2, q.x * 1.2 + q.y * 1.6) + vec2<f32>(11.3, 23.9);
+    amp *= 0.5;
+    v += amp * _engine_value_noise2(q);
+    return v * (1.0 / 0.875);
+}
+fn _engine_voronoi_cobble(p: vec2<f32>) -> vec4<f32> {
+    let cell = floor(p);
+    let frac = fract(p);
+    var min_d2 = 16.0;
+    var best_r = vec2<f32>(0.0);
+    var best_cell = cell;
+    for (var oy = -1; oy <= 1; oy += 1) {
+        for (var ox = -1; ox <= 1; ox += 1) {
+            let nb = vec2<f32>(f32(ox), f32(oy));
+            let jitter = 0.14 + 0.72 * _engine_hash22(cell + nb);
+            let r = nb + jitter - frac;
+            let d2 = dot(r, r);
+            if d2 < min_d2 {
+                min_d2 = d2;
+                best_r = r;
+                best_cell = cell + nb;
+            }
+        }
+    }
+    var min_edge = 8.0;
+    var seam_dir = vec2<f32>(0.0);
+    for (var oy = -1; oy <= 1; oy += 1) {
+        for (var ox = -1; ox <= 1; ox += 1) {
+            let nb = vec2<f32>(f32(ox), f32(oy));
+            let jitter = 0.14 + 0.72 * _engine_hash22(cell + nb);
+            let r = nb + jitter - frac;
+            let diff = r - best_r;
+            let diff_len_sq = dot(diff, diff);
+            if diff_len_sq > 1e-5 {
+                let inv_len = inverseSqrt(diff_len_sq);
+                let dir = diff * inv_len;
+                let edge_d = dot(0.5 * (best_r + r), dir);
+                if edge_d < min_edge {
+                    min_edge = edge_d;
+                    seam_dir = dir;
+                }
+            }
+        }
+    }
+    let cell_id = _engine_hash12(best_cell);
+    let bevel = smoothstep(0.025, 0.08, min_edge) * (1.0 - smoothstep(0.08, 0.24, min_edge));
+    let dome = smoothstep(0.05, 0.18, min_edge);
+    let grad_xz = seam_dir * (bevel * 0.95) - best_r * (dome * 0.42);
+    return vec4<f32>(min_edge, cell_id, grad_xz.x, grad_xz.y);
+}
+struct _engine_SplatResult {
+    albedo: vec3<f32>,
+    roughness: f32,
+    normal: vec3<f32>,
+};
+fn _engine_moldpack_splatmap(texel: vec4<f32>, world_pos: vec3<f32>, n: vec3<f32>) -> _engine_SplatResult {
+    let sw_rgb = select(vec3<f32>(0.0), pow(max(texel.rgb, vec3<f32>(0.0001)), vec3<f32>(0.45454545)), texel.rgb > vec3<f32>(0.0001));
+    let sw = vec4<f32>(sw_rgb, texel.a);
+    let w = sw / max(dot(sw, vec4<f32>(1.0)), 0.0001);
+
+    let xz = world_pos.xz;
+    let macro_fbm = _engine_fbm3(xz * 0.24);
+    let micro_fbm = _engine_fbm3(xz * 2.35 + vec2<f32>(4.1, 7.3));
+    let micro_dx = _engine_fbm3((xz + vec2<f32>(0.08, 0.0)) * 2.35 + vec2<f32>(4.1, 7.3)) - micro_fbm;
+    let micro_dz = _engine_fbm3((xz + vec2<f32>(0.0, 0.08)) * 2.35 + vec2<f32>(4.1, 7.3)) - micro_fbm;
+
+    let grass_moss = vec3<f32>(0.11, 0.27, 0.055);
+    let grass_clover = vec3<f32>(0.24, 0.44, 0.095);
+    let grass_sun_tip = vec3<f32>(0.36, 0.42, 0.11);
+    let grass_base = mix(grass_moss, grass_clover, smoothstep(0.24, 0.78, macro_fbm));
+    let grass_albedo = mix(grass_base, grass_sun_tip, smoothstep(0.55, 0.90, micro_fbm) * 0.42)
+        * (0.84 + 0.30 * micro_fbm);
+    let grass_grad = vec2<f32>(micro_dx, micro_dz) * 1.45;
+
+    let dirt_fbm = _engine_fbm3(xz * 0.55 + vec2<f32>(13.7, 5.9));
+    let pebble = _engine_value_noise2(xz * 6.8 + vec2<f32>(2.3, 9.4));
+    let pebble_dx = _engine_value_noise2((xz + vec2<f32>(0.06, 0.0)) * 6.8 + vec2<f32>(2.3, 9.4)) - pebble;
+    let pebble_dz = _engine_value_noise2((xz + vec2<f32>(0.0, 0.06)) * 6.8 + vec2<f32>(2.3, 9.4)) - pebble;
+    let dirt_loam = vec3<f32>(0.23, 0.14, 0.072);
+    let dirt_ochre = vec3<f32>(0.42, 0.27, 0.14);
+    let dirt_pebble = vec3<f32>(0.50, 0.44, 0.36);
+    var dirt_albedo = mix(dirt_loam, dirt_ochre, smoothstep(0.22, 0.80, dirt_fbm));
+    dirt_albedo = mix(dirt_albedo, dirt_pebble, smoothstep(0.74, 0.92, pebble) * 0.45);
+    let dirt_grad = vec2<f32>(micro_dx * 0.9 + pebble_dx * 1.2, micro_dz * 0.9 + pebble_dz * 1.2);
+
+    let an = abs(n);
+    let tri_w = an / max(an.x + an.y + an.z, 0.0001);
+    let rock_zy = _engine_fbm3(vec2<f32>(world_pos.z * 0.45, world_pos.y * 1.85)) * 0.65
+        + _engine_fbm3(vec2<f32>(world_pos.z * 1.9, world_pos.y * 0.65)) * 0.35;
+    let rock_xy = _engine_fbm3(vec2<f32>(world_pos.x * 0.45, world_pos.y * 1.85)) * 0.65
+        + _engine_fbm3(vec2<f32>(world_pos.x * 1.9, world_pos.y * 0.65)) * 0.35;
+    let rock_xz = _engine_fbm3(xz * 0.95 + vec2<f32>(8.2, 14.6));
+    let rock_detail = rock_zy * tri_w.x + rock_xz * tri_w.y + rock_xy * tri_w.z;
+    let rock_crevice = smoothstep(0.22, 0.56, rock_detail);
+    let rock_strata_hi = smoothstep(0.58, 0.88, rock_detail);
+    let cliff_dark = vec3<f32>(0.11, 0.115, 0.125);
+    let cliff_mid = vec3<f32>(0.29, 0.27, 0.25);
+    let cliff_warm = vec3<f32>(0.42, 0.38, 0.32);
+    let cliff_albedo = mix(mix(cliff_dark, cliff_mid, rock_crevice), cliff_warm, rock_strata_hi * 0.55);
+    let rock_dy = (_engine_fbm3(vec2<f32>(world_pos.x * 0.45, (world_pos.y + 0.08) * 1.85)) - rock_xy) * tri_w.z
+        + (_engine_fbm3(vec2<f32>(world_pos.z * 0.45, (world_pos.y + 0.08) * 1.85)) - rock_zy) * tri_w.x;
+
+    let cobble_p = xz * 1.65 + vec2<f32>(macro_fbm * 0.18, micro_fbm * 0.10);
+    let vor = _engine_voronoi_cobble(cobble_p);
+    let mortar_mask = smoothstep(0.055, 0.145, vor.x);
+    let stone_id = vor.y;
+    let stone_sand = vec3<f32>(0.48, 0.41, 0.32);
+    let stone_granite = vec3<f32>(0.34, 0.33, 0.31);
+    let stone_lime = vec3<f32>(0.55, 0.49, 0.39);
+    var stone_tint = mix(stone_granite, stone_sand, smoothstep(0.15, 0.65, stone_id));
+    stone_tint = mix(stone_tint, stone_lime, smoothstep(0.65, 0.95, stone_id) * 0.7);
+    stone_tint *= 0.86 + 0.24 * micro_fbm;
+    let mortar_albedo = vec3<f32>(0.13, 0.11, 0.085) * (0.85 + 0.30 * dirt_fbm);
+    let road_albedo = mix(mortar_albedo, stone_tint, mortar_mask);
+    let road_rough = mix(0.94, 0.64 + 0.14 * (1.0 - stone_id), mortar_mask);
+    let road_grad = vor.zw * 0.42 + vec2<f32>(micro_dx, micro_dz) * 0.55;
+
+    var albedo = grass_albedo * w.r + dirt_albedo * w.g + cliff_albedo * w.b + road_albedo * w.a;
+    var rough = 0.86 * w.r + 0.90 * w.g + (0.84 - 0.14 * rock_strata_hi) * w.b + road_rough * w.a;
+
+    let slope_rock = clamp((0.72 - abs(n.y)) / 0.26, 0.0, 1.0);
+    let rock_weight = clamp(w.b + slope_rock * 0.85 * (1.0 - w.b), 0.0, 1.0);
+    albedo = mix(albedo, cliff_albedo, slope_rock * 0.85);
+    rough = mix(rough, 0.80 - 0.12 * rock_strata_hi, slope_rock * 0.85);
+
+    let flat_grad = grass_grad * w.r + dirt_grad * w.g + road_grad * w.a;
+    let rock_bump = vec3<f32>(micro_dx * 1.8, rock_dy * 2.4, micro_dz * 1.8) * rock_weight;
+    let bump = vec3<f32>(-flat_grad.x, 0.0, -flat_grad.y) * (1.0 - slope_rock * 0.75) + rock_bump;
+    let raw_n = n + bump * 0.48;
+    let perturbed_n = raw_n * inverseSqrt(max(dot(raw_n, raw_n), 1e-8));
+    return _engine_SplatResult(albedo, rough, perturbed_n);
+}
+
+fn _engine_shade_bindless_pbr(
+    input: _engine_VertexOutput,
+    surface: _engine_MaterialParameters,
+    texel: vec4<f32>,
+    emissive: vec3<f32>,
+    n: vec3<f32>,
+    normal_variance: f32,
+) -> vec4<f32> {
+    let l = normalize(_engine_camera.light_direction.xyz);
+    let nl = max(dot(n, l), 0.0);
+    var shadow = 1.0;
+    if _engine_camera.settings.z >= 0.5 {
+        shadow = select(_engine_shadow_visibility(input.shadow_position, input.world, nl), 1.0, input.no_shadows > 0.5);
+    }
+
+    let to_eye = _engine_camera.eye.xyz - input.world;
+    let eye_dist_sq = dot(to_eye, to_eye);
+    let v = to_eye * inverseSqrt(max(eye_dist_sq, 1e-12));
+    let surface_flags = u32(round(input.material.w));
+    let is_splatmap = (surface_flags & 16u) != 0u;
+    let is_foliage_wind = (surface_flags & 8u) != 0u
+        && !is_splatmap
+        && input.material.z >= -0.5
+        && input.material.z < 0.5;
+    var base = max(input.color.rgb * texel.rgb, vec3<f32>(0.0));
+    var splat_roughness = input.material.x;
+    var surf_n = n;
+    var surf_nl = nl;
+    if is_splatmap {
+        let splat = _engine_moldpack_splatmap(texel, input.world, n);
+        base = max(input.color.rgb * splat.albedo, vec3<f32>(0.0));
+        splat_roughness = splat.roughness;
+        surf_n = splat.normal;
+        surf_nl = max(dot(surf_n, l), 0.0);
+    }
+
+    var roughness = clamp(splat_roughness, 0.045, 1.0);
+    let spec_aa = _engine_camera.env_fx.y;
+    if spec_aa > 0.0 {
+        let r2 = roughness * roughness;
+        let widened_r2 = clamp(r2 + normal_variance * spec_aa * 0.5, r2, 1.0);
+        roughness = sqrt(widened_r2);
+    }
+    let metallic = clamp(input.material.y, 0.0, 1.0);
+    let translucency_code = u32(round(abs(surface.transforms[0].rotation_set.z))) >> 1u;
+    let translucency = clamp(f32(translucency_code) * (1.0 / 65535.0), 0.0, 1.0);
+    let transmission_code = u32(round(abs(surface.transforms[1].rotation_set.z))) >> 1u;
+    let transmission = clamp(f32(transmission_code) * (1.0 / 65535.0), 0.0, 1.0);
+    let ior_code = u32(round(abs(surface.transforms[2].rotation_set.z))) >> 1u;
+    let ior = select(1.0 + f32(ior_code - 1u) * (1.5 / 65535.0), 1.5, ior_code == 0u);
+    var f0_dielectric = 0.04;
+    if ior_code != 0u {
+        let ior_ratio = (ior - 1.0) / (ior + 1.0);
+        f0_dielectric = ior_ratio * ior_ratio;
+    }
+    let diffuse_scale = 1.0 - transmission;
+    let custom_dielectric = ior_code != 0u || transmission > 0.0;
+
+    let legacy_sky = _engine_camera.ambient_exposure.rgb * (0.55 + 0.45 * max(surf_n.y, 0.0));
+    let hemi_weight = _engine_camera.env_fx.x;
+    var sky = legacy_sky;
+    if hemi_weight > 0.0 {
+        sky = mix(legacy_sky, _engine_hemisphere_ambient(surf_n), hemi_weight);
+    }
+
+    var pbr_occlusion = 1.0;
+    let contact_strength = _engine_camera.env_fx.z;
+    if contact_strength > 0.0 {
+        let height_dist = abs(input.world.y - _engine_camera.light_color.w);
+        let proximity = 1.0 - smoothstep(0.0, 0.9, height_dist);
+        let facing_ground = 1.0 - max(surf_n.y, 0.0);
+        let contact_factor = 1.0 - proximity * facing_ground * 0.72;
+        pbr_occlusion *= mix(1.0, contact_factor, contact_strength);
+    }
+
+    var color = sky * base * (1.0 - metallic * 0.65) * pbr_occlusion;
+    if transmission > 0.0 {
+        color *= diffuse_scale;
+    }
+    if _engine_camera.lights_info.y > 0.0 {
+        let reflected = _engine_analytic_ibl_specular(reflect(-v, surf_n), roughness);
+        let f0 = mix(vec3<f32>(f0_dielectric), base, metallic);
+        let omt = 1.0 - max(dot(surf_n, v), 0.0);
+        let omt2 = omt * omt;
+        let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omt2 * omt2 * omt);
+        let spec_att = (1.0 - roughness * 0.65) * _engine_camera.lights_info.y;
+        color += reflected * fresnel * (spec_att * pbr_occlusion);
+    }
+    if surf_nl > 0.0 {
+        if custom_dielectric {
+            color += _engine_brdf_ior(surf_n, v, l, base, roughness, metallic, f0_dielectric, diffuse_scale) * _engine_camera.light_color.rgb * shadow;
+        } else {
+            color += _engine_brdf(surf_n, v, l, base, roughness, metallic) * _engine_camera.light_color.rgb * shadow;
+        }
+    }
+    if translucency > 0.0 {
+        let sss = _engine_subsurface_sss(surf_n, v, l, translucency);
+        let sss_shadow = mix(0.35, 1.0, shadow);
+        color += base * _engine_camera.light_color.rgb * (sss * (1.0 - metallic) * sss_shadow * 0.5);
+    }
+    if is_foliage_wind {
+        let wrap_nl = clamp((dot(surf_n, l) + 0.45) / 1.45, 0.0, 1.0);
+        let back_l = max(dot(v, -l), 0.0);
+        let sss_leaf = (0.22 + 0.45 * back_l * back_l) * mix(0.45, 1.0, shadow);
+        let leaf_warm = base * vec3<f32>(1.18, 1.24, 0.72);
+        let canopy_bounce = (0.16 + 0.14 * (0.5 + 0.5 * surf_n.y)) * sky;
+        color += leaf_warm * _engine_camera.light_color.rgb
+            * (0.16 * wrap_nl * mix(0.4, 1.0, shadow) + 0.18 * sss_leaf) * pbr_occlusion
+            + base * canopy_bounce * pbr_occlusion;
+    } else if !is_splatmap && input.material.z >= -0.5 {
+        let edge_glow = _engine_camera.env_fx.w;
+        if edge_glow > 0.0 {
+            let rim_om = 1.0 - max(dot(surf_n, v), 0.0);
+            let rim_fresnel = rim_om * rim_om * rim_om * sqrt(max(rim_om, 0.0));
+            let rim_light = max(sky, _engine_camera.ambient_exposure.rgb) * 0.85
+                + _engine_camera.light_color.rgb * (0.18 * (0.35 + 0.65 * shadow));
+            let rim_tint = mix(base, vec3<f32>(1.0), 0.45);
+            color += rim_tint * rim_light * (rim_fresnel * 0.14 * edge_glow * pbr_occlusion);
+        }
+    }
+
+    let clearcoat = clamp(surface.transforms[0].rotation_set.w, 0.0, 1.0);
+    var cc_roughness = clamp(surface.transforms[1].rotation_set.w, 0.045, 1.0);
+    if spec_aa > 0.0 {
+        let cc_r2 = cc_roughness * cc_roughness;
+        cc_roughness = sqrt(clamp(cc_r2 + normal_variance * spec_aa * 0.5, cc_r2, 1.0));
+    }
+    let sheen = clamp(surface.transforms[2].rotation_set.w, 0.0, 1.0);
+    let sheen_roughness = clamp(surface.transforms[3].rotation_set.w, 0.07, 1.0);
+    var cc_local = vec3<f32>(0.0);
+    var sheen_local = vec3<f32>(0.0);
+
+    let light_count = u32(_engine_camera.lights_info.x);
+    for (var index = 0u; index < 16u; index += 1u) {
+        if index >= light_count { break; }
+        let light = _engine_camera.lights[index];
+        let range_sq = light.position_range.w * light.position_range.w;
+        let inv_range_sq = 1.0 / range_sq;
+        let samples = select(1u, 4u, light.inner_kind.y > 1.5);
+        for (var sample = 0u; sample < samples; sample += 1u) {
+            var emitter = light;
+            if samples == 4u {
+                emitter.position_range = vec4<f32>(
+                    light.position_range.xyz
+                        + light.area_x.xyz * select(-1.0, 1.0, (sample & 1u) != 0u)
+                        + light.area_y.xyz * select(-1.0, 1.0, (sample & 2u) != 0u),
+                    light.position_range.w,
+                );
+                if light.inner_kind.z > 0.5 { emitter.inner_kind.z += f32(sample); }
+            }
+            let delta = emitter.position_range.xyz - input.world;
+            let distance_squared = dot(delta, delta);
+            if distance_squared >= range_sq { continue; }
+            let direction = delta * inverseSqrt(max(distance_squared, 1e-10));
+            let ndotl = dot(surf_n, direction);
+            if ndotl <= 0.0 && translucency <= 0.0 { continue; }
+            let relative = distance_squared * inv_range_sq;
+            let range_falloff = 1.0 - relative * relative;
+            var attenuation = range_falloff * range_falloff / max(distance_squared, 0.01);
+            if light.inner_kind.y > 1.5 {
+                let facing_area = dot(-direction, light.direction_outer.xyz);
+                if facing_area <= 0.0 { continue; }
+                attenuation *= facing_area * 0.25;
+            } else if light.inner_kind.y > 0.5 {
+                let cosine = dot(-direction, light.direction_outer.xyz);
+                if cosine < light.direction_outer.w { continue; }
+                let width = light.inner_kind.x - light.direction_outer.w;
+                let cone = select(1.0, clamp((cosine - light.direction_outer.w) / max(width, 0.00001), 0.0, 1.0), width > 0.00001);
+                attenuation *= cone * cone;
+            }
+            let local_shadow = select(_engine_local_shadow_visibility(emitter, input.world, max(ndotl, 0.0)), 1.0, input.no_shadows > 0.5);
+            if ndotl > 0.0 {
+                let local_rad = light.color_intensity.rgb * (light.color_intensity.w * attenuation * local_shadow);
+                if custom_dielectric {
+                    color += _engine_brdf_ior(surf_n, v, direction, base, roughness, metallic, f0_dielectric, diffuse_scale) * local_rad;
+                } else {
+                    color += _engine_brdf(surf_n, v, direction, base, roughness, metallic) * local_rad;
+                }
+                if clearcoat > 0.0 {
+                    cc_local += local_rad * (_engine_clearcoat_spec(surf_n, v, direction, cc_roughness) * clearcoat);
+                }
+                if sheen > 0.0 {
+                    sheen_local += local_rad * _engine_sheen_lobe(surf_n, v, direction, sheen_roughness);
+                }
+            }
+            if translucency > 0.0 {
+                let sss = _engine_subsurface_sss(surf_n, v, direction, translucency);
+                let sss_shadow = mix(0.35, 1.0, local_shadow);
+                let sss_rad = light.color_intensity.rgb * (light.color_intensity.w * attenuation * sss_shadow);
+                color += base * sss_rad * (sss * (1.0 - metallic) * 0.5);
+            }
+        }
+    }
+
+    if transmission > 0.0 {
+        let eta = 1.0 / ior;
+        var refr = refract(-v, surf_n, eta);
+        if dot(refr, refr) < 0.0001 {
+            refr = reflect(-v, surf_n);
+        } else {
+            refr = normalize(refr);
+        }
+        let env_transmitted = _engine_analytic_ibl_specular(refr, roughness);
+        let f0_t = mix(vec3<f32>(f0_dielectric), base, metallic);
+        let omt_t = 1.0 - max(dot(surf_n, v), 0.0);
+        let omt_t2 = omt_t * omt_t;
+        let fresnel_t = f0_t + (vec3<f32>(1.0) - f0_t) * (omt_t2 * omt_t2 * omt_t);
+        color += env_transmitted * base * ((vec3<f32>(1.0) - fresnel_t) * (transmission * (1.0 - metallic) * pbr_occlusion));
+        if _engine_camera.lights_info.y <= 0.0 {
+            let sky_refl = _engine_analytic_ibl_specular(reflect(-v, surf_n), roughness);
+            color += sky_refl * fresnel_t * (transmission * pbr_occlusion);
+        }
+    }
+    if sheen > 0.0 {
+        let sheen_tint = mix(vec3<f32>(1.0), base, 0.35) * sheen;
+        let nv_rim = 1.0 - max(dot(surf_n, v), 0.0);
+        let rim = nv_rim * nv_rim * nv_rim;
+        color += sheen_tint * sky * (rim * (0.45 + 0.35 * (1.0 - sheen_roughness)) * pbr_occlusion);
+        color += sheen_tint * sheen_local;
+        if surf_nl > 0.0 {
+            color += sheen_tint * _engine_camera.light_color.rgb * (_engine_sheen_lobe(surf_n, v, l, sheen_roughness) * shadow);
+        }
+    }
+    if clearcoat > 0.0 {
+        let fc = _engine_clearcoat_fresnel(max(dot(surf_n, v), 0.0)) * clearcoat;
+        color = color * (1.0 - fc) + cc_local;
+        if surf_nl > 0.0 {
+            color += _engine_camera.light_color.rgb * (_engine_clearcoat_spec(surf_n, v, l, cc_roughness) * clearcoat * shadow);
+        }
+        if _engine_camera.lights_info.y > 0.0 {
+            let cc_spec_att = (1.0 - cc_roughness * 0.65) * _engine_camera.lights_info.y;
+            color += _engine_analytic_ibl_specular(reflect(-v, surf_n), cc_roughness) * (fc * cc_spec_att * pbr_occlusion);
+        }
+    }
+    let rim = max(surface.transforms[4].rotation_set.w, 0.0);
+    if rim > 0.0 {
+        let om = 1.0 - max(dot(surf_n, v), 0.0);
+        let fresnel = om * om * om;
+        let light_wrap = (0.35 + 0.65 * surf_nl) * (0.35 + 0.65 * shadow);
+        let rim_tint = mix(base, vec3<f32>(1.0), 0.5) * max(_engine_camera.light_color.rgb, vec3<f32>(0.25));
+        color += rim_tint * (0.25 * rim * fresnel * light_wrap);
+    }
+
+    color += surface.emissive_normal.rgb * emissive;
+
+    let fog_density = _engine_camera.fog_color_density.w;
+    if fog_density > 0.0 {
+        let height_falloff = _engine_camera.light_direction.w;
+        let height_factor = select(
+            1.0,
+            exp(-max(input.world.y - _engine_camera.light_color.w, 0.0) * height_falloff),
+            height_falloff > 0.0,
+        );
+        let eff_density = fog_density * height_factor;
+        let fog_start = _engine_camera.sky_horizon.w;
+        var fog_dist_sq = eye_dist_sq;
+        if fog_start > 0.0 {
+            let d = max(sqrt(eye_dist_sq) - fog_start, 0.0);
+            fog_dist_sq = d * d;
+        }
+        let fog = 1.0 - exp(-eff_density * eff_density * fog_dist_sq);
+        var fog_rgb = _engine_camera.fog_color_density.rgb;
+        let sun_scatter = _engine_camera.sky_ground.w;
+        if sun_scatter > 0.0 {
+            let sun_align = max(dot(-v, l), 0.0);
+            let s2 = sun_align * sun_align;
+            let s4 = s2 * s2;
+            let scatter = (s4 * s4) * sun_scatter;
+            let sun_rgb = max(_engine_camera.light_color.rgb, vec3<f32>(0.0));
+            let sun_peak = max(max(sun_rgb.r, sun_rgb.g), sun_rgb.b);
+            let sun_tint = select(
+                vec3<f32>(1.0, 0.92, 0.78),
+                sun_rgb / max(sun_peak, 1e-5),
+                sun_peak > 1e-5,
+            );
+            fog_rgb += sun_tint * scatter;
+        }
+        color = mix(color, fog_rgb, clamp(fog, 0.0, 1.0));
+    }
+    return vec4<f32>(_engine_radiance(color), 1.0);
+}
+
+@fragment fn _engine_fragment_main(
+    input: _engine_VertexOutput,
+    @builtin(front_facing) front: bool,
+) -> @location(0) vec4<f32> {
+    let mat_count = max(arrayLength(&materials), 1u);
+    let mat_idx = min(u32(round(max(input.instance_metadata.x, 0.0))), mat_count - 1u);
+    let mat = materials[mat_idx];
+    let base_uv = _engine_mapped_uv(mat.surface, 0u, input.uv, input.uv1);
+    let emissive_uv = _engine_mapped_uv(mat.surface, 3u, input.uv, input.uv1);
+    let base_ddx = dpdx(base_uv);
+    let base_ddy = dpdy(base_uv);
+    let emissive_ddx = dpdx(emissive_uv);
+    let emissive_ddy = dpdy(emissive_uv);
+    let base_slot = min(mat.tex_slots.x, {{BINDLESS_CAPACITY}}u - 1u);
+    let emissive_slot = min(mat.tex_slots.w, {{BINDLESS_CAPACITY}}u - 1u);
+    let texel = textureSampleGrad(textures[base_slot], tex_sampler, base_uv, base_ddx, base_ddy);
+    let emissive = textureSampleGrad(textures[emissive_slot], tex_sampler, emissive_uv, emissive_ddx, emissive_ddy).rgb;
+    let flags = u32(round(input.material.w));
+    let facing = select(front, !front, (flags & 2u) != 0u);
+    let double_sided = (flags & 1u) != 0u;
+    let geometric = normalize(input.normal);
+    let n = select(-geometric, geometric, facing);
+    var normal_variance = 0.0;
+    if _engine_camera.env_fx.y > 0.0 {
+        let dndx = dpdx(n);
+        let dndy = dpdy(n);
+        normal_variance = min(dot(dndx, dndx) + dot(dndy, dndy), 1.0);
+    }
+    if _engine_lod_discard(input.clip.xy, input.lod_fade) || (!double_sided && !facing) {
+        discard;
+    }
+    return _engine_shade_bindless_pbr(input, mat.surface, texel, emissive, n, normal_variance);
+}
+
+@fragment fn _engine_fragment_opaque(input: _engine_VertexOutput) -> @location(0) vec4<f32> {
+    let mat_count = max(arrayLength(&materials), 1u);
+    let mat_idx = min(u32(round(max(input.instance_metadata.x, 0.0))), mat_count - 1u);
+    let mat = materials[mat_idx];
+    let base_uv = _engine_mapped_uv(mat.surface, 0u, input.uv, input.uv1);
+    let emissive_uv = _engine_mapped_uv(mat.surface, 3u, input.uv, input.uv1);
+    let base_ddx = dpdx(base_uv);
+    let base_ddy = dpdy(base_uv);
+    let emissive_ddx = dpdx(emissive_uv);
+    let emissive_ddy = dpdy(emissive_uv);
+    let base_slot = min(mat.tex_slots.x, {{BINDLESS_CAPACITY}}u - 1u);
+    let emissive_slot = min(mat.tex_slots.w, {{BINDLESS_CAPACITY}}u - 1u);
+    let texel = textureSampleGrad(textures[base_slot], tex_sampler, base_uv, base_ddx, base_ddy);
+    let emissive = textureSampleGrad(textures[emissive_slot], tex_sampler, emissive_uv, emissive_ddx, emissive_ddy).rgb;
+    let n = normalize(input.normal);
+    var normal_variance = 0.0;
+    if _engine_camera.env_fx.y > 0.0 {
+        let dndx = dpdx(n);
+        let dndy = dpdy(n);
+        normal_variance = min(dot(dndx, dndx) + dot(dndy, dndy), 1.0);
+    }
+    return _engine_shade_bindless_pbr(input, mat.surface, texel, emissive, n, normal_variance);
+}

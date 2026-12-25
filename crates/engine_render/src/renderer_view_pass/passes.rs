@@ -306,6 +306,7 @@ impl SceneRenderer {
                     shader: self.scene_builder.shader(),
                     camera_layout: &self.camera_layout,
                     skin_layout: &self.skin_layout,
+                    pipeline_cache: self.pipeline_cache.as_ref(),
                 },
                 pass_samples,
             );
@@ -323,6 +324,7 @@ impl SceneRenderer {
                         tiled_shadow_layout,
                         material_layout: &self.material_layout,
                         skin_layout: &self.skin_layout,
+                        pipeline_cache: self.pipeline_cache.as_ref(),
                     },
                     self.active_accumulation,
                     pass_samples,
@@ -334,6 +336,7 @@ impl SceneRenderer {
                     self.scene_builder.material_pipeline_layout(),
                     self.active_accumulation,
                     pass_samples,
+                    self.pipeline_cache.as_ref(),
                 );
             }
             self.pipeline_prepares += compiled;

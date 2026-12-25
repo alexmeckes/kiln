@@ -130,6 +130,12 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
                 return Err("GLB image bytes do not match declared MIME type".into());
             }
             let used: usize = result.images.values().map(texture::Image::bytes).sum();
+            #[cfg(not(target_arch = "wasm32"))]
+            let image = texture::decode_base_only_with_budget(
+                image_bytes,
+                texture::MAX_TEXTURE_CACHE_BYTES - used,
+            )?;
+            #[cfg(target_arch = "wasm32")]
             let image =
                 texture::decode_with_budget(image_bytes, texture::MAX_TEXTURE_CACHE_BYTES - used)?;
             result.images.insert(source.index(), image);

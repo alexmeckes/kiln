@@ -274,7 +274,11 @@ pub(super) struct Bindings {
 }
 
 impl Tone {
-    pub fn new(device: &wgpu::Device, hdr_supported: bool) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        hdr_supported: bool,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Tone source/bloom/settings/depth/ssao"),
             entries: &[
@@ -295,7 +299,15 @@ impl Tone {
             immediate_size: 0,
         });
         let make = |entry, format| {
-            fullscreen_pipeline(device, &pipeline_layout, &shader, entry, format, false)
+            fullscreen_pipeline(
+                device,
+                &pipeline_layout,
+                &shader,
+                entry,
+                format,
+                false,
+                pipeline_cache,
+            )
         };
         let bloom = |format| {
             [
@@ -314,7 +326,7 @@ impl Tone {
             tone: make("tone_fragment", DISPLAY_FORMAT),
             fxaa: make("fxaa_fragment", DISPLAY_FORMAT),
             bloom_hdr: hdr_supported.then(|| bloom(wgpu::TextureFormat::Rgba16Float)),
-            lut: lut::Pipeline::new(device, &layout, &shader),
+            lut: lut::Pipeline::new(device, &layout, &shader, pipeline_cache),
             layout,
         }
     }

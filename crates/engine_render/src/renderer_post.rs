@@ -768,15 +768,16 @@ impl Passes {
         hdr_supported: bool,
         soft_layout: wgpu::BindGroupLayout,
         oit_layout: wgpu::BindGroupLayout,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         Self {
             effects: super::effects::layout(device),
             soft_layout,
             soft_sampler: super::soft_particles::sampler(device),
             oit_layout,
-            tone: tone::Tone::new(device, hdr_supported),
-            compose: compose::Compose::new(device, surface),
-            outline: outline::Passes::new(device, hdr_supported),
+            tone: tone::Tone::new(device, hdr_supported, pipeline_cache),
+            compose: compose::Compose::new(device, surface, pipeline_cache),
+            outline: outline::Passes::new(device, hdr_supported, pipeline_cache),
             msaa_ldr: None,
             msaa_hdr: None,
             active_msaa_samples: 1,
@@ -827,6 +828,7 @@ pub(super) fn fullscreen_pipeline(
     entry: &str,
     format: wgpu::TextureFormat,
     blend: bool,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     fullscreen_pipeline_blend(
         device,
@@ -835,6 +837,7 @@ pub(super) fn fullscreen_pipeline(
         entry,
         format,
         blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+        cache,
     )
 }
 pub(super) fn fullscreen_pipeline_blend(
@@ -844,6 +847,7 @@ pub(super) fn fullscreen_pipeline_blend(
     entry: &str,
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(entry),
@@ -868,7 +872,7 @@ pub(super) fn fullscreen_pipeline_blend(
         depth_stencil: None,
         multisample: Default::default(),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 #[allow(dead_code)]

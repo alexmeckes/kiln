@@ -52,6 +52,7 @@ pub struct GpuMipmapGenerator {
     shared: Option<SharedResources>,
     srgb_pipeline: Option<wgpu::RenderPipeline>,
     linear_pipeline: Option<wgpu::RenderPipeline>,
+    pipeline_cache: Option<wgpu::PipelineCache>,
     generated_textures: u64,
     generated_mips: u64,
 }
@@ -60,6 +61,11 @@ impl GpuMipmapGenerator {
     /// Create a new idle generator; pipelines are compiled lazily on first GPU mipmap request.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach or clear an optional `wgpu::PipelineCache` used for lazy blit pipeline creation.
+    pub fn set_pipeline_cache(&mut self, cache: Option<wgpu::PipelineCache>) {
+        self.pipeline_cache = cache;
     }
 
     /// Cumulative telemetry snapshot (`supported` is always `true` on all wgpu backends).
@@ -175,7 +181,7 @@ impl GpuMipmapGenerator {
                     depth_stencil: None,
                     multisample: wgpu::MultisampleState::default(),
                     multiview_mask: None,
-                    cache: None,
+                    cache: self.pipeline_cache.as_ref(),
                 }),
             );
         }

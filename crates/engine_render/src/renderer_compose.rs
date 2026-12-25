@@ -163,7 +163,11 @@ fn fill_ordered<R>(
 }
 
 impl Compose {
-    pub fn new(device: &wgpu::Device, surface: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        surface: wgpu::TextureFormat,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Compose source/settings"),
             entries: &[
@@ -181,7 +185,15 @@ impl Compose {
             immediate_size: 0,
         });
         let make = |entry, format, blend| {
-            fullscreen_pipeline(device, &pipeline_layout, &shader, entry, format, blend)
+            fullscreen_pipeline(
+                device,
+                &pipeline_layout,
+                &shader,
+                entry,
+                format,
+                blend,
+                pipeline_cache,
+            )
         };
         let linear = linear_view_format(surface);
         Self {

@@ -415,6 +415,35 @@ fn camera_bits(camera: &Camera) -> [u32; 11] {
     ]
 }
 
+/// Telemetry snapshot for `wgpu::PipelineCache` status on `SceneRenderer`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PipelineCacheStatus {
+    pub supported: bool,
+    pub active: bool,
+    pub os_managed: bool,
+    pub loaded_bytes: usize,
+}
+
+/// Host-supplied `wgpu::PipelineCache` attached to `SceneRenderer` during initialization
+/// or runtime configuration.
+#[derive(Default)]
+pub struct PipelineCacheAttachment {
+    pub cache: Option<wgpu::PipelineCache>,
+    pub os_managed: bool,
+    pub loaded_bytes: usize,
+}
+
+impl PipelineCacheAttachment {
+    /// Default attachment when no disk-backed pipeline cache is supplied by the host.
+    pub fn default_for_backend(backend: wgpu::Backend) -> Self {
+        Self {
+            cache: None,
+            os_managed: matches!(backend, wgpu::Backend::Metal | wgpu::Backend::BrowserWebGpu),
+            loaded_bytes: 0,
+        }
+    }
+}
+
 pub struct SceneRenderer {
     ui_views: ui_views::Views,
     ui_view_surfaces: Vec<engine_features::UiViewSurface>,
@@ -439,6 +468,11 @@ pub struct SceneRenderer {
     supported_present_modes: Vec<wgpu::PresentMode>,
     backend_name: &'static str,
     adapter_kind: &'static str,
+    adapter_info: wgpu::AdapterInfo,
+    pipeline_cache_supported: bool,
+    pipeline_cache_os_managed: bool,
+    pipeline_cache_loaded_bytes: usize,
+    pipeline_cache: Option<wgpu::PipelineCache>,
     surface: Option<wgpu::Surface<'static>>,
     #[cfg(not(target_arch = "wasm32"))]
     offscreen_output: Option<wgpu::TextureView>,
@@ -744,9 +778,12 @@ pub struct SceneRenderer {
     shader_cache: crate::shader_cache::ShaderModuleCache,
     gpu_mipmaps: crate::gpu_mipmaps::GpuMipmapGenerator,
     gpu_pre_skinning: crate::gpu_skinning::GpuPreSkinner,
+    pre_skinned_slices: FastMap<(Geometry, u32), crate::gpu_skinning::PreSkinnedSlice>,
     material_table: crate::material_table::GpuMaterialTable,
     material_table_flushed_dirty_this_frame: bool,
     bindless_textures: crate::bindless_textures::BindlessTextureTable,
+    #[cfg(not(target_arch = "wasm32"))]
+    bindless_pipelines: pipelines::BindlessMaterialPipelines,
     mega_buffer: crate::mega_buffer::GeometryMegaBuffer,
 }
 
@@ -780,7 +817,7 @@ impl SceneRenderer {
     #[inline]
     pub(super) fn flush_open_encoder(&mut self, open_encoder: &mut Option<wgpu::CommandEncoder>) {
         if let Some(encoder) = open_encoder.take() {
-            if self.material_table.has_dirty() {
+            if self.bindless_textures.is_enabled() && self.material_table.has_dirty() {
                 self.material_table.flush(&self.queue);
                 self.material_table_flushed_dirty_this_frame = true;
             }
@@ -1286,6 +1323,47 @@ impl SceneRenderer {
         self.adapter_kind
     }
 
+    /// Borrow the underlying `wgpu::Device` owned by this renderer.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Borrow the active adapter's `wgpu::AdapterInfo`.
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.adapter_info
+    }
+
+    /// Borrow the active `wgpu::PipelineCache`, if any, so hosts can persist its blob on shutdown.
+    pub fn pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
+        self.pipeline_cache.as_ref()
+    }
+
+    /// Attach or replace the optional `wgpu::PipelineCache` used for subsequent pipeline creation.
+    pub fn set_pipeline_cache(&mut self, attachment: PipelineCacheAttachment) {
+        self.pipeline_cache_os_managed = attachment.os_managed;
+        self.pipeline_cache_loaded_bytes = attachment.loaded_bytes;
+        self.pipeline_cache = attachment.cache;
+        self.scene_builder
+            .set_pipeline_cache(self.pipeline_cache.clone());
+        self.sky_pass
+            .set_pipeline_cache(self.pipeline_cache.clone());
+        self.hi_z.set_pipeline_cache(self.pipeline_cache.clone());
+        self.gpu_mipmaps
+            .set_pipeline_cache(self.pipeline_cache.clone());
+        self.gpu_pre_skinning
+            .set_pipeline_cache(self.pipeline_cache.clone());
+    }
+
+    /// Snapshot of `wgpu::PipelineCache` support and disk-preload status.
+    pub fn pipeline_cache_status(&self) -> PipelineCacheStatus {
+        PipelineCacheStatus {
+            supported: self.pipeline_cache_supported,
+            active: self.pipeline_cache.is_some(),
+            os_managed: self.pipeline_cache_os_managed,
+            loaded_bytes: self.pipeline_cache_loaded_bytes,
+        }
+    }
+
     /// Latest non-blocking GPU timestamp pass timings (zero-overhead default when unsupported).
     pub fn gpu_pass_timings(&self) -> crate::GpuPassTimings {
         self.gpu_profiler.timings()
@@ -1327,7 +1405,11 @@ impl SceneRenderer {
     /// Enable or disable the opt-in bindless 2D texture descriptor table when supported by the
     /// active adapter (gracefully stays disabled on `wasm32`, WebGL2, or unsupported adapters).
     pub fn set_bindless_textures_enabled(&mut self, enabled: bool) {
+        let was_enabled = self.bindless_textures.is_enabled();
         self.bindless_textures.set_enabled(enabled);
+        if self.bindless_textures.is_enabled() != was_enabled {
+            self.opaque_bundles.invalidate();
+        }
     }
 
     /// Resolve the bindless texture descriptor slot index (`1..capacity`) for a currently loaded
@@ -1343,20 +1425,100 @@ impl SceneRenderer {
         self.bindless_textures.stats()
     }
 
-    /// Lazily build (or reuse) the bindless 2D texture descriptor `wgpu::BindGroup`, padding
-    /// reserved slot `0` and all vacant slots with the renderer's 1x1 white fallback texture.
+    /// Lazily build (or reuse) the bindless material + 2D texture descriptor `wgpu::BindGroup`,
+    /// padding reserved slot `0` and all vacant slots with the renderer's 1x1 white fallback
+    /// texture.
     pub fn ensure_bindless_textures_bind_group(&mut self) -> Option<&wgpu::BindGroup> {
-        self.bindless_textures.ensure_bind_group(
-            &self.device,
-            &self.white_texture.srgb,
-            &self.white_texture.sampler,
-        )
+        if let Some(material_buffer) = self.material_table.buffer() {
+            self.bindless_textures.ensure_material_bind_group(
+                &self.device,
+                material_buffer,
+                &self.white_texture.srgb,
+                &self.white_texture.sampler,
+            )
+        } else {
+            self.bindless_textures.ensure_bind_group(
+                &self.device,
+                &self.white_texture.srgb,
+                &self.white_texture.sampler,
+            )
+        }
+    }
+
+    /// Lazily prepare the native bindless PBR pipeline variant and combined `@group(2)`
+    /// bind group before recording an opaque color pass. Returns `true` when ready.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn ensure_bindless_material_pass_resources(
+        &mut self,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        need_equal: bool,
+    ) -> bool {
+        if !self.bindless_textures.is_enabled() || !self.material_table.is_supported() {
+            return false;
+        }
+        let Some(material_buffer) = self.material_table.buffer() else {
+            return false;
+        };
+        if self
+            .bindless_textures
+            .ensure_material_bind_group(
+                &self.device,
+                material_buffer,
+                &self.white_texture.srgb,
+                &self.white_texture.sampler,
+            )
+            .is_none()
+        {
+            return false;
+        }
+        let capacity = self.bindless_textures.capacity();
+        let Some(bindless_material_layout) = self
+            .bindless_textures
+            .ensure_material_bind_group_layout(&self.device)
+        else {
+            return false;
+        };
+        let compiled = self.bindless_pipelines.ensure(
+            pipelines::BindlessMaterialPipelineInputs {
+                device: &self.device,
+                shader_cache: &mut self.shader_cache,
+                camera_layout: &self.camera_layout,
+                shadow_layout: &self.shadow_layout,
+                bindless_material_layout,
+                skin_layout: &self.skin_layout,
+                pipeline_cache: self.pipeline_cache.as_ref(),
+                capacity,
+            },
+            format,
+            sample_count,
+            need_equal,
+        );
+        self.pipeline_prepares += compiled;
+        true
+    }
+
+    #[inline]
+    pub(super) fn bindless_bundle_generation(&self) -> u64 {
+        if self.bindless_textures.is_enabled() {
+            self.bindless_textures
+                .material_bind_group_generation()
+                .wrapping_mul(2)
+                .wrapping_add(1)
+        } else {
+            0
+        }
     }
 
     /// Enable or disable the GPU pre-skinning compute pass when supported by the adapter.
     /// Gracefully stays disabled on WebGL2 / adapters lacking compute storage buffers.
     pub fn set_gpu_pre_skinning_enabled(&mut self, enabled: bool) {
+        let prev = self.gpu_pre_skinning.is_enabled();
         self.gpu_pre_skinning.set_enabled(enabled);
+        if self.gpu_pre_skinning.is_enabled() != prev {
+            self.pre_skinned_slices.clear();
+            self.shadow_cache.invalidate_all();
+        }
     }
 
     /// Telemetry snapshot for the GPU pre-skinning compute pass.
@@ -1399,8 +1561,13 @@ impl SceneRenderer {
         }
         let was_enabled = self.tiled_lighting_enabled();
         if enabled {
+            let pipeline_cache = self.pipeline_cache.as_ref();
             let culler = self.tiled_culler.get_or_insert_with(|| {
-                crate::tiled_lighting::TiledLightCuller::new(&self.device, &mut self.shader_cache)
+                crate::tiled_lighting::TiledLightCuller::new_with_cache(
+                    &self.device,
+                    &mut self.shader_cache,
+                    pipeline_cache,
+                )
             });
             culler.enabled = true;
             self.ensure_tiled_shadow_group();
@@ -1652,6 +1819,7 @@ impl SceneRenderer {
                         format,
                         GeometryPass::Opaque,
                         sample_count,
+                        self.pipeline_cache.as_ref(),
                     ),
                     opaque_culled: pipelines::geometry_pipeline_mode_samples(
                         &self.device,
@@ -1660,6 +1828,7 @@ impl SceneRenderer {
                         format,
                         GeometryPass::OpaqueCulled,
                         sample_count,
+                        self.pipeline_cache.as_ref(),
                     ),
                     blend: pipelines::geometry_pipeline_mode_samples(
                         &self.device,
@@ -1668,6 +1837,7 @@ impl SceneRenderer {
                         format,
                         GeometryPass::Blend,
                         sample_count,
+                        self.pipeline_cache.as_ref(),
                     ),
                 };
                 if sample_count == 4 {
@@ -1692,6 +1862,7 @@ impl SceneRenderer {
                         &layout,
                         wgpu::TextureFormat::Rgba16Float,
                         GeometryPass::Oit(oit::Phase::Accumulation),
+                        self.pipeline_cache.as_ref(),
                     ),
                     revealage: geometry_pipeline_mode(
                         &self.device,
@@ -1699,6 +1870,7 @@ impl SceneRenderer {
                         &layout,
                         wgpu::TextureFormat::Rgba8Unorm,
                         GeometryPass::Oit(oit::Phase::Revealage),
+                        self.pipeline_cache.as_ref(),
                     ),
                 });
                 compiled += 2;
@@ -1715,6 +1887,7 @@ impl SceneRenderer {
                 accumulation,
                 sample_count,
                 weighted,
+                pipeline_cache: self.pipeline_cache.as_ref(),
             };
             let mut cache = self.programs.borrow_mut();
             cache.programs.retain(|_, program| {

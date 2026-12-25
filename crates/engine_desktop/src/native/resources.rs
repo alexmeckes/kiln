@@ -805,7 +805,7 @@ impl Resources {
                     check()?;
                     let payload = match asset.kind.as_str() {
                         "mesh" => Payload::Mesh(PreparedMesh::decode(&bytes)?),
-                        "texture" => Payload::Texture(PreparedTexture::decode(&bytes)?),
+                        "texture" => Payload::Texture(PreparedTexture::decode_base_only(&bytes)?),
                         "audio" => Payload::Audio(PreparedClip::decode(&asset.asset_id, &bytes)?),
                         "instance_table" => {
                             engine_model::instances::InstanceTable::decode(&bytes)?;

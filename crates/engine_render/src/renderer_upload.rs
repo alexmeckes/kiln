@@ -35,6 +35,7 @@ struct MeshWork {
     bounds: (Vec3, Vec3),
     max_dimension: u32,
     mega_eligible: bool,
+    storage_vertices: bool,
     offset: usize,
     indices: bool,
 }
@@ -70,6 +71,7 @@ pub(super) struct MeshUploadMeta {
     pub(super) bc_textures_supported: bool,
     pub(super) etc2_textures_supported: bool,
     pub(super) max_dimension: u32,
+    pub(super) gpu_pre_skin_storage: bool,
 }
 
 impl PendingUpload {
@@ -176,6 +178,7 @@ impl PendingUpload {
             bc_textures_supported,
             etc2_textures_supported,
             max_dimension,
+            gpu_pre_skin_storage,
         } = meta;
         let mut work = VecDeque::with_capacity(
             (parsed.images.len() + parsed.compressed_images.len()) * if aliased { 1 } else { 2 }
@@ -216,6 +219,7 @@ impl PendingUpload {
                 && source.morph_targets.is_empty()
                 && !source.vertices.is_empty()
                 && !source.indices.is_empty();
+            let storage_vertices = has_skins && gpu_pre_skin_storage && !source.vertices.is_empty();
             work.push_back(Work::Mesh(Box::new(MeshWork {
                 source: Some(source),
                 mesh: None,
@@ -223,6 +227,7 @@ impl PendingUpload {
                 bounds,
                 max_dimension,
                 mega_eligible,
+                storage_vertices,
                 offset: 0,
                 indices: false,
             })));
@@ -448,6 +453,8 @@ impl PendingUpload {
                             renderer.anisotropy_clamp,
                         ),
                     },
+                    #[cfg(not(target_arch = "wasm32"))]
+                    default_sampler: true,
                     sprite_nearest,
                     sprite_linear,
                     last_used_frame: std::cell::Cell::new(renderer.texture_lru_clock),
@@ -674,11 +681,16 @@ impl MeshWork {
                         mapped_at_creation: false,
                     })
                 };
+                let vertex_usage = if self.storage_vertices {
+                    wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE
+                } else {
+                    wgpu::BufferUsages::VERTEX
+                };
                 (
                     Some(buffer(
                         "Staged vertices",
                         (p.vertices.len() * std::mem::size_of::<Vertex>()) as u64,
-                        wgpu::BufferUsages::VERTEX,
+                        vertex_usage,
                     )),
                     Some(buffer(
                         "Staged indices",

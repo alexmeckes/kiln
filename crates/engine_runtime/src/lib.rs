@@ -589,6 +589,9 @@ impl Simulation {
     pub fn into_engine(self) -> Engine {
         self.engine
     }
+    pub fn from_engine(engine: Engine) -> Self {
+        Self { engine }
+    }
     pub fn catalog(&self) -> serde_json::Value {
         self.engine.catalog()
     }

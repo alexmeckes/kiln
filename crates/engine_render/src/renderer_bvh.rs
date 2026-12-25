@@ -673,6 +673,7 @@ mod tests {
             morph: None,
             material: MaterialKey::new([TextureKey::White; 5], [0; 52]),
             material_slot: 0,
+            bindless_material_slot: None,
             blended: false,
             cull_back: true,
             geometry: Geometry::Cube,
