@@ -195,6 +195,18 @@ impl SceneRenderer {
             "shadow_gpu_culled_batches": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::last_view_shadow_gpu_culled_batches),
             "shadow_gpu_culled_input_instances": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::last_view_shadow_gpu_culled_input_instances),
         });
+        value["z_prepass"] = serde_json::json!({
+            "enabled": self.z_prepass.enabled,
+            "draws": self.z_prepass.draws,
+            "frames": self.z_prepass.frames,
+        });
+        value["hi_z_occlusion"] = serde_json::json!({
+            "supported": self.hi_z.supported(),
+            "enabled": self.hi_z.enabled(),
+            "pyramid_mips": self.hi_z.pyramid_mips(),
+            "pyramid_ready": self.hi_z.pyramid_ready(),
+            "frames_built": self.hi_z.frames_built(),
+        });
         value["render_bundles"] = serde_json::json!({
             "supported": true,
             "enabled": self.opaque_bundles.enabled,

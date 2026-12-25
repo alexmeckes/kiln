@@ -2,6 +2,7 @@
 //! `DrawIndexedIndirectArgs` compaction for large instanced opaque and shadow-caster
 //! batches, with automatic fallback to CPU `SceneBvh` / `InstanceBvhForest` / CPU LOD
 //! on adapters lacking compute or indirect-first-instance support (such as WebGL2).
+use super::hi_z::{HIZ_DEPTH_EPSILON, HiZCullBinding};
 use super::interner::FastMap;
 use super::{Batch, Geometry, Instance, MAX_BATCH_LODS, UploadCache, gpu_bounds};
 use bytemuck::{Pod, Zeroable};
@@ -128,10 +129,14 @@ pub(super) struct CullUniforms {
     pub(super) planes: [GpuFrustumPlane; 6],
     /// `(batch_count, total_wgs, frustum_finite, wg_desc_base_u32)`
     pub(super) counts: [u32; 4],
-    /// `(wg_totals_base_u32, wg_offsets_base_u32, batch_desc_base_u32, reserved)`
+    /// `(wg_totals_base_u32, wg_offsets_base_u32, batch_desc_base_u32, hiz_enabled)`
     pub(super) scratch_layout: [u32; 4],
     /// `(eye.x, eye.y, eye.z, 0.0)` for deterministic distance-based Mesh LOD selection.
     pub(super) camera_pos: [f32; 4],
+    /// Previous primary view-projection matrix for conservative Hi-Z occlusion culling.
+    pub(super) prev_view_proj: [[f32; 4]; 4],
+    /// `(hiz_width, hiz_height, max_mip, depth_epsilon)`.
+    pub(super) hiz_params: [f32; 4],
 }
 
 /// 512-byte aligned dynamic uniform slot for one source-buffer dispatch group.
@@ -139,10 +144,10 @@ pub(super) struct CullUniforms {
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct CullUniformSlot {
     pub(super) uniforms: CullUniforms,
-    pub(super) _pad: [u32; 44],
+    pub(super) _pad: [u32; 24],
 }
 
-const _: () = assert!(std::mem::size_of::<CullUniforms>() == 336);
+const _: () = assert!(std::mem::size_of::<CullUniforms>() == 416);
 const _: () = assert!(std::mem::size_of::<CullUniformSlot>() == UNIFORM_SLOT_STRIDE);
 
 /// Packed 32-byte world AABB for GPU frustum tests.
@@ -267,6 +272,7 @@ struct LastDispatchSignature {
     dynamic_instance_data_revision: u64,
     dynamic_aabb_data_revision: u64,
     output_generation: u64,
+    hiz_frame_generation: u64,
     metadata: Vec<u32>,
     source_buf_ids: Vec<u64>,
 }
@@ -363,8 +369,8 @@ struct CullLane {
     /// `wgpu::RenderBundle`s rebuild against the new GPU buffers.
     output_generation: u64,
 
-    dynamic_bind_group: Option<([u64; 6], wgpu::BindGroup)>,
-    static_bind_groups: FastMap<u64, ([u64; 4], wgpu::BindGroup)>,
+    dynamic_bind_group: Option<([u64; 7], wgpu::BindGroup)>,
+    static_bind_groups: FastMap<u64, ([u64; 5], wgpu::BindGroup)>,
 
     metadata_scratch: Vec<u32>,
     uniform_scratch: Vec<CullUniformSlot>,
@@ -473,6 +479,7 @@ impl CullLane {
         label: &str,
         src_instances: &wgpu::Buffer,
         src_aabbs: &wgpu::Buffer,
+        hiz_view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
@@ -510,6 +517,10 @@ impl CullLane {
                     binding: 6,
                     resource: self.scratch_buffer.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(hiz_view),
+                },
             ],
         })
     }
@@ -537,6 +548,9 @@ impl CullLane {
             instance_gen: dynamic_instance_gen,
             instance_data_revision: dynamic_instance_data_revision,
             aabb_data_revision: dynamic_aabb_data_revision,
+            hiz_view,
+            hiz_view_generation,
+            hiz_frame_generation,
         } = dynamic;
         let DispatchCounts {
             total_compacted_needed,
@@ -608,6 +622,7 @@ impl CullLane {
                 && prev.dynamic_instance_data_revision == dynamic_instance_data_revision
                 && prev.dynamic_aabb_data_revision == dynamic_aabb_data_revision
                 && prev.output_generation == self.output_generation
+                && prev.hiz_frame_generation == hiz_frame_generation
                 && prev.metadata == self.metadata_scratch
                 && prev.source_buf_ids == self.source_ids_scratch
         });
@@ -632,6 +647,7 @@ impl CullLane {
             self.metadata_generation,
             self.output_generation,
             self.scratch_generation,
+            hiz_view_generation,
         ];
         for group in &self.dispatch_groups {
             if group.static_buf_id == 0 {
@@ -642,6 +658,7 @@ impl CullLane {
                     shared_gens[1],
                     shared_gens[2],
                     shared_gens[3],
+                    shared_gens[4],
                 ];
                 if self
                     .dynamic_bind_group
@@ -654,6 +671,7 @@ impl CullLane {
                         "GPU cull dynamic bind group",
                         dynamic_instance_buffer,
                         dynamic_aabb_buffer,
+                        hiz_view,
                     );
                     self.dynamic_bind_group = Some((key, bg));
                 }
@@ -683,6 +701,7 @@ impl CullLane {
                         "GPU cull static instance-set bind group",
                         src_buf,
                         bounds_buf,
+                        hiz_view,
                     );
                     if self.static_bind_groups.len() >= 64 {
                         self.static_bind_groups.clear();
@@ -724,6 +743,7 @@ impl CullLane {
             prev.dynamic_instance_data_revision = dynamic_instance_data_revision;
             prev.dynamic_aabb_data_revision = dynamic_aabb_data_revision;
             prev.output_generation = self.output_generation;
+            prev.hiz_frame_generation = hiz_frame_generation;
             prev.metadata.clear();
             prev.metadata.extend_from_slice(&self.metadata_scratch);
             prev.source_buf_ids.clear();
@@ -736,6 +756,7 @@ impl CullLane {
                 dynamic_instance_data_revision,
                 dynamic_aabb_data_revision,
                 output_generation: self.output_generation,
+                hiz_frame_generation,
                 metadata: self.metadata_scratch.clone(),
                 source_buf_ids: self.source_ids_scratch.clone(),
             });
@@ -752,6 +773,7 @@ pub(super) struct GpuCuller {
     scan_pipeline: wgpu::ComputePipeline,
     scatter_pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
+    hiz_placeholder_view: wgpu::TextureView,
 
     dynamic_aabb_buffer: wgpu::Buffer,
     dynamic_aabb_capacity: usize,
@@ -810,8 +832,34 @@ impl GpuCuller {
                 storage_entry(4, false),
                 storage_entry(5, false),
                 storage_entry(6, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
+        let hiz_placeholder_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("GPU cull Hi-Z 1x1 placeholder"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("GPU frustum cull pipeline layout"),
             bind_group_layouts: &[Some(&bind_group_layout)],
@@ -849,6 +897,7 @@ impl GpuCuller {
             scan_pipeline,
             scatter_pipeline,
             bind_group_layout,
+            hiz_placeholder_view,
             dynamic_aabb_buffer,
             dynamic_aabb_capacity,
             dynamic_aabb_generation: 1,
@@ -1098,8 +1147,11 @@ impl GpuCuller {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         instance_world_bounds: &[(Vec3, Vec3)],
+        max_dynamic_end: usize,
+        batches: &[Batch],
+        pending_batches: &[PendingBatch],
     ) {
-        let upload_len = instance_world_bounds.len();
+        let upload_len = instance_world_bounds.len().max(max_dynamic_end);
         if upload_len == 0 {
             return;
         }
@@ -1117,6 +1169,22 @@ impl GpuCuller {
                 .iter()
                 .map(|&(min, max)| GpuAabb::from_bounds(min, max)),
         );
+        if self.aabb_scratch.len() < upload_len {
+            self.aabb_scratch.resize(upload_len, GpuAabb::default());
+        }
+        // Single-instance dynamic batches store their world AABB directly in `batch.world_bounds`
+        // rather than `instance_world_bounds`; mirror them when Hi-Z routes single-instance batches.
+        for item in pending_batches {
+            if item.static_buf_id == 0
+                && item.count == 1
+                && let Some((bmin, bmax)) = batches[item.batch_index].world_bounds
+            {
+                let idx = item.src_start as usize;
+                if idx < self.aabb_scratch.len() {
+                    self.aabb_scratch[idx] = GpuAabb::from_bounds(bmin, bmax);
+                }
+            }
+        }
         if self.dynamic_aabb_upload_cache.write_if_changed(
             queue,
             &self.dynamic_aabb_buffer,
@@ -1154,6 +1222,7 @@ impl GpuCuller {
             frustum,
             camera_eye,
             has_outline_pass,
+            hiz,
         } = input;
         self.batch_indirect_slots.clear();
         self.camera.last_view_batches = 0;
@@ -1169,6 +1238,13 @@ impl GpuCuller {
             return;
         };
 
+        let hiz_active = hiz.is_some();
+        let min_batch_instances = if hiz_active {
+            1
+        } else {
+            GPU_CULL_MIN_BATCH_INSTANCES
+        };
+
         self.camera.pending_batches.clear();
         let mut max_dynamic_end = 0usize;
         let mut total_compacted_needed = 0usize;
@@ -1178,14 +1254,14 @@ impl GpuCuller {
         for (draw_order, &(batch_index, is_inside)) in visible_opaque.iter().enumerate() {
             let batch = &batches[batch_index];
             let has_lod = batch.lod_chain.is_some();
-            if is_inside && !has_lod {
+            if is_inside && !has_lod && !hiz_active {
                 continue;
             }
-            if batch.blended || batch.world_bounds.is_none() {
+            if batch.blended || batch.morph.is_some() || batch.world_bounds.is_none() {
                 continue;
             }
             let count = batch.end.saturating_sub(batch.start);
-            if count < GPU_CULL_MIN_BATCH_INSTANCES {
+            if count < min_batch_instances {
                 continue;
             }
             // Per-instance outline identity depends on `@builtin(instance_index)` matching
@@ -1198,7 +1274,7 @@ impl GpuCuller {
                     continue;
                 }
             } else {
-                if (batch.end as usize) > instance_world_bounds.len() {
+                if count > 1 && (batch.end as usize) > instance_world_bounds.len() {
                     continue;
                 }
                 max_dynamic_end = max_dynamic_end.max(batch.end as usize);
@@ -1294,6 +1370,43 @@ impl GpuCuller {
                 .extend_from_slice(&camera_eye.to_array().map(f32::to_bits));
         }
         let camera_pos = [camera_eye.x, camera_eye.y, camera_eye.z, 0.0];
+        let (
+            hiz_enabled_flag,
+            prev_view_proj,
+            hiz_params,
+            hiz_external_view,
+            hiz_view_gen,
+            hiz_frame_gen,
+        ) = if let Some(binding) = hiz {
+            let prev_cols = binding.prev_view_proj.to_cols_array_2d();
+            for col in &prev_cols {
+                for &f in col {
+                    self.camera.frustum_bits_scratch.push(f.to_bits());
+                }
+            }
+            (
+                1u32,
+                prev_cols,
+                [
+                    binding.size[0] as f32,
+                    binding.size[1] as f32,
+                    binding.mip_count.saturating_sub(1) as f32,
+                    HIZ_DEPTH_EPSILON,
+                ],
+                Some(binding.pyramid_view),
+                binding.view_generation,
+                binding.frame_generation,
+            )
+        } else {
+            (
+                0u32,
+                glam::Mat4::IDENTITY.to_cols_array_2d(),
+                [1.0, 1.0, 0.0, HIZ_DEPTH_EPSILON],
+                None,
+                0u64,
+                0u64,
+            )
+        };
         let mut dst_cursor = 0u32;
         let mut max_group_scratch_needed = 0usize;
         let mut total_input_instances = 0u32;
@@ -1359,10 +1472,17 @@ impl GpuCuller {
                 uniforms: CullUniforms {
                     planes,
                     counts: [batch_count, wg_cursor, frustum_finite, wg_desc_base],
-                    scratch_layout: [wg_totals_base, wg_offsets_base, batch_desc_base, 0],
+                    scratch_layout: [
+                        wg_totals_base,
+                        wg_offsets_base,
+                        batch_desc_base,
+                        hiz_enabled_flag,
+                    ],
                     camera_pos,
+                    prev_view_proj,
+                    hiz_params,
                 },
-                _pad: [0; 44],
+                _pad: [0; 24],
             });
             self.camera.dispatch_groups.push(DispatchGroup {
                 static_buf_id,
@@ -1374,7 +1494,16 @@ impl GpuCuller {
         }
 
         let (dyn_gen, dyn_rev, aabb_rev) = if max_dynamic_end > 0 {
-            self.sync_dynamic_aabbs(device, queue, instance_world_bounds);
+            let pending = std::mem::take(&mut self.camera.pending_batches);
+            self.sync_dynamic_aabbs(
+                device,
+                queue,
+                instance_world_bounds,
+                max_dynamic_end,
+                batches,
+                &pending,
+            );
+            self.camera.pending_batches = pending;
             (
                 dynamic_instance_gen,
                 dynamic_instance_data_revision,
@@ -1401,6 +1530,9 @@ impl GpuCuller {
                 instance_gen: dyn_gen,
                 instance_data_revision: dyn_rev,
                 aabb_data_revision: aabb_rev,
+                hiz_view: hiz_external_view.unwrap_or(&self.hiz_placeholder_view),
+                hiz_view_generation: hiz_view_gen,
+                hiz_frame_generation: hiz_frame_gen,
             },
             DispatchCounts {
                 total_compacted_needed,
@@ -1650,8 +1782,10 @@ impl GpuCuller {
                     counts: [batch_count, wg_cursor, frustum_finite, wg_desc_base],
                     scratch_layout: [wg_totals_base, wg_offsets_base, batch_desc_base, 0],
                     camera_pos,
+                    prev_view_proj: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                    hiz_params: [1.0, 1.0, 0.0, HIZ_DEPTH_EPSILON],
                 },
-                _pad: [0; 44],
+                _pad: [0; 24],
             });
             self.shadow.dispatch_groups.push(DispatchGroup {
                 static_buf_id,
@@ -1663,7 +1797,16 @@ impl GpuCuller {
         }
 
         let (dyn_gen, dyn_rev, aabb_rev) = if max_dynamic_end > 0 {
-            self.sync_dynamic_aabbs(device, queue, instance_world_bounds);
+            let pending = std::mem::take(&mut self.shadow.pending_batches);
+            self.sync_dynamic_aabbs(
+                device,
+                queue,
+                instance_world_bounds,
+                max_dynamic_end,
+                batches,
+                &pending,
+            );
+            self.shadow.pending_batches = pending;
             (
                 dynamic_instance_gen,
                 dynamic_instance_data_revision,
@@ -1690,6 +1833,9 @@ impl GpuCuller {
                 instance_gen: dyn_gen,
                 instance_data_revision: dyn_rev,
                 aabb_data_revision: aabb_rev,
+                hiz_view: &self.hiz_placeholder_view,
+                hiz_view_generation: 0,
+                hiz_frame_generation: 0,
             },
             DispatchCounts {
                 total_compacted_needed,
@@ -1725,6 +1871,9 @@ struct DispatchDynamicBuffers<'a> {
     instance_gen: u64,
     instance_data_revision: u64,
     aabb_data_revision: u64,
+    hiz_view: &'a wgpu::TextureView,
+    hiz_view_generation: u64,
+    hiz_frame_generation: u64,
 }
 
 struct DispatchCounts<'a> {
@@ -1744,6 +1893,7 @@ pub(super) struct ViewCullInput<'a> {
     pub(super) frustum: Option<&'a gpu_bounds::FrustumPlanes>,
     pub(super) camera_eye: Vec3,
     pub(super) has_outline_pass: bool,
+    pub(super) hiz: Option<HiZCullBinding<'a>>,
 }
 
 pub(super) struct ShadowCullInput<'a> {
@@ -1837,7 +1987,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<DrawIndexedIndirectArgs>(), 20);
         assert_eq!(std::mem::align_of::<DrawIndexedIndirectArgs>(), 4);
         assert_eq!(std::mem::size_of::<GpuFrustumPlane>(), 48);
-        assert_eq!(std::mem::size_of::<CullUniforms>(), 336);
+        assert_eq!(std::mem::size_of::<CullUniforms>(), 416);
         assert_eq!(std::mem::size_of::<CullUniformSlot>(), 512);
         assert_eq!(std::mem::size_of::<GpuAabb>(), 32);
         assert_eq!(std::mem::size_of::<Instance>(), 144);

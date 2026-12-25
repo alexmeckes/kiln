@@ -18,6 +18,16 @@ impl SceneBuilder {
     /// The render pipelines in one [`ScenePipelines`].
     pub(super) const PIPELINES: u32 = 18;
 
+    #[inline]
+    pub(super) fn shader(&self) -> &wgpu::ShaderModule {
+        &self.shader
+    }
+
+    #[inline]
+    pub(super) fn material_pipeline_layout(&self) -> &wgpu::PipelineLayout {
+        &self.material_pipeline_layout
+    }
+
     pub(super) fn build(&self, format: wgpu::TextureFormat) -> ScenePipelines {
         let (device, shader) = (&self.device, &self.shader);
         let (material_pipeline_layout, simple_layout) =
@@ -438,6 +448,7 @@ impl SceneRenderer {
             adapter.features(),
             &limits,
         );
+        let hi_z_supported = hi_z::HiZPyramid::detect_supported(&gpu_cull_caps, &limits);
         let mut required_features = if gpu_cull_caps.supported {
             wgpu::Features::INDIRECT_FIRST_INSTANCE
         } else {
@@ -1121,6 +1132,8 @@ impl SceneRenderer {
             scene_bvh: bvh::SceneBvh::default(),
             gpu_cull_caps,
             gpu_cull,
+            hi_z: hi_z::HiZPyramid::new(hi_z_supported),
+            z_prepass: z_prepass::ZPrepassState::default(),
             opaque_bundles: render_bundle::OpaqueBundleCache::default(),
             surface_generation: 0,
             shadow_group_generation: 0,

@@ -1,0 +1,239 @@
+//! Opt-in opaque depth pre-pass and `CompareFunction::Equal` opaque color pipelines
+//! for hardware early-Z overdraw elimination on primary views.
+use super::post::Accumulation;
+use super::{Batch, Instance, Vertex};
+
+fn vertex_buffer_layouts<'a>(
+    vertex_attributes: &'a [wgpu::VertexAttribute; 6],
+    instance_attributes: &'a [wgpu::VertexAttribute; 9],
+) -> [Option<wgpu::VertexBufferLayout<'a>>; 2] {
+    [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: vertex_attributes,
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Instance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: instance_attributes,
+        }),
+    ]
+}
+
+fn build_depth_only_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
+    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
+    let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
+    let buffers = vertex_buffer_layouts(&vertex_attributes, &instance_attributes);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Opaque Z-prepass depth-only pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("_engine_vertex_main"),
+            compilation_options: Default::default(),
+            buffers: &buffers,
+        },
+        fragment: None,
+        primitive: wgpu::PrimitiveState {
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn build_equal_color_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
+    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
+    let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
+    let buffers = vertex_buffer_layouts(&vertex_attributes, &instance_attributes);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Opaque Z-prepass equal-depth color pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("_engine_vertex_main"),
+            compilation_options: Default::default(),
+            buffers: &buffers,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("_engine_fragment_opaque"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Equal),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Lazily allocated Z-prepass state and pipeline variants owned by `SceneRenderer`.
+#[derive(Default)]
+pub(super) struct ZPrepassState {
+    pub(super) enabled: bool,
+    pub(super) draws: u64,
+    pub(super) frames: u64,
+    depth_pipeline_layout: Option<wgpu::PipelineLayout>,
+    depth_1x: Option<wgpu::RenderPipeline>,
+    depth_4x: Option<wgpu::RenderPipeline>,
+    color_equal_ldr_1x: Option<wgpu::RenderPipeline>,
+    color_equal_hdr_1x: Option<wgpu::RenderPipeline>,
+    color_equal_ldr_4x: Option<wgpu::RenderPipeline>,
+    color_equal_hdr_4x: Option<wgpu::RenderPipeline>,
+}
+
+pub(super) struct ZPrepassPipelineInputs<'a> {
+    pub(super) device: &'a wgpu::Device,
+    pub(super) shader: &'a wgpu::ShaderModule,
+    pub(super) camera_layout: &'a wgpu::BindGroupLayout,
+    pub(super) skin_layout: &'a wgpu::BindGroupLayout,
+    pub(super) material_pipeline_layout: &'a wgpu::PipelineLayout,
+}
+
+impl ZPrepassState {
+    /// Returns `true` when `batch` is a solid, single-sided, non-cutout, non-LOD-fading,
+    /// default-shader opaque batch that can run through the fragment-less depth-only pre-pass
+    /// and subsequent `CompareFunction::Equal` opaque color pass without discard divergence.
+    #[inline]
+    pub(super) fn is_batch_eligible(batch: &Batch) -> bool {
+        !batch.blended && batch.cull_back && batch.material.program.is_none()
+    }
+
+    /// Lazily compile the depth-only and `CompareFunction::Equal` opaque color pipelines
+    /// for `(accumulation, sample_count)`. Returns the number of newly compiled pipelines.
+    pub(super) fn ensure_pipelines(
+        &mut self,
+        inputs: ZPrepassPipelineInputs<'_>,
+        accumulation: Accumulation,
+        sample_count: u32,
+    ) -> u32 {
+        let mut compiled = 0u32;
+        let depth_layout = self.depth_pipeline_layout.get_or_insert_with(|| {
+            inputs
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Opaque Z-prepass depth-only pipeline layout"),
+                    bind_group_layouts: &[
+                        Some(inputs.camera_layout),
+                        None,
+                        None,
+                        Some(inputs.skin_layout),
+                    ],
+                    immediate_size: 0,
+                })
+        });
+        let depth_slot = if sample_count == 4 {
+            &mut self.depth_4x
+        } else {
+            &mut self.depth_1x
+        };
+        if depth_slot.is_none() {
+            *depth_slot = Some(build_depth_only_pipeline(
+                inputs.device,
+                inputs.shader,
+                depth_layout,
+                sample_count,
+            ));
+            compiled += 1;
+        }
+        let format = accumulation.format();
+        let color_slot = match (accumulation, sample_count == 4) {
+            (Accumulation::Rgba16Float, false) => &mut self.color_equal_hdr_1x,
+            (Accumulation::Rgba16Float, true) => &mut self.color_equal_hdr_4x,
+            (_, false) => &mut self.color_equal_ldr_1x,
+            (_, true) => &mut self.color_equal_ldr_4x,
+        };
+        if color_slot.is_none() {
+            *color_slot = Some(build_equal_color_pipeline(
+                inputs.device,
+                inputs.shader,
+                inputs.material_pipeline_layout,
+                format,
+                sample_count,
+            ));
+            compiled += 1;
+        }
+        compiled
+    }
+
+    #[inline]
+    pub(super) fn depth_pipeline(&self, sample_count: u32) -> &wgpu::RenderPipeline {
+        if sample_count == 4 {
+            self.depth_4x
+                .as_ref()
+                .expect("Z-prepass 4x depth pipeline initialized before drawing")
+        } else {
+            self.depth_1x
+                .as_ref()
+                .expect("Z-prepass 1x depth pipeline initialized before drawing")
+        }
+    }
+
+    #[inline]
+    pub(super) fn color_equal_pipeline(
+        &self,
+        accumulation: Accumulation,
+        sample_count: u32,
+    ) -> &wgpu::RenderPipeline {
+        match (accumulation, sample_count == 4) {
+            (Accumulation::Rgba16Float, false) => self
+                .color_equal_hdr_1x
+                .as_ref()
+                .expect("Z-prepass 1x HDR color-equal pipeline initialized before drawing"),
+            (Accumulation::Rgba16Float, true) => self
+                .color_equal_hdr_4x
+                .as_ref()
+                .expect("Z-prepass 4x HDR color-equal pipeline initialized before drawing"),
+            (_, false) => self
+                .color_equal_ldr_1x
+                .as_ref()
+                .expect("Z-prepass 1x LDR color-equal pipeline initialized before drawing"),
+            (_, true) => self
+                .color_equal_ldr_4x
+                .as_ref()
+                .expect("Z-prepass 4x LDR color-equal pipeline initialized before drawing"),
+        }
+    }
+}

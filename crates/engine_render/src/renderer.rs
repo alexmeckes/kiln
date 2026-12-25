@@ -47,10 +47,14 @@ mod gpu_cull;
 mod gpu_particles;
 #[path = "renderer_gpu_particles_shader.rs"]
 mod gpu_particles_shader;
+#[path = "hi_z.rs"]
+mod hi_z;
 #[path = "renderer_instance_sets.rs"]
 mod instance_sets;
 #[path = "renderer_interner.rs"]
 mod interner;
+#[path = "z_prepass.rs"]
+mod z_prepass;
 use interner::{
     AssetMap, CurvedKind, FastMap, FastSet, MeshId, ProceduralId, ProgramId, TerrainId, TextureId,
     ViewTextureId,
@@ -593,6 +597,8 @@ pub struct SceneRenderer {
     scene_bvh: bvh::SceneBvh,
     gpu_cull_caps: gpu_cull::GpuCullCapabilities,
     gpu_cull: Option<gpu_cull::GpuCuller>,
+    hi_z: hi_z::HiZPyramid,
+    z_prepass: z_prepass::ZPrepassState,
     opaque_bundles: render_bundle::OpaqueBundleCache,
     surface_generation: u64,
     shadow_group_generation: u64,
@@ -952,9 +958,40 @@ impl SceneRenderer {
         {
             culler.enabled = enabled;
             culler.invalidate_cached_dispatch();
+            self.hi_z.invalidate();
             self.opaque_bundles.invalidate();
             self.shadow_cache.invalidate_all();
         }
+    }
+
+    /// Enable or disable the opt-in opaque depth pre-pass + `CompareFunction::Equal`
+    /// opaque color pass on primary non-pixel views (default `false`).
+    pub fn set_depth_prepass_enabled(&mut self, enabled: bool) {
+        if self.z_prepass.enabled != enabled {
+            self.z_prepass.enabled = enabled;
+            self.opaque_bundles.invalidate();
+        }
+    }
+
+    /// Whether the opt-in opaque depth pre-pass is currently enabled.
+    pub fn depth_prepass_enabled(&self) -> bool {
+        self.z_prepass.enabled
+    }
+
+    /// Enable or disable opt-in previous-frame Hi-Z depth pyramid & GPU occlusion culling
+    /// (default `false`; gracefully no-ops on WebGL2 / adapters lacking GPU compute culling).
+    pub fn set_hi_z_occlusion_enabled(&mut self, enabled: bool) {
+        if self.hi_z.set_enabled(enabled) {
+            if let Some(culler) = &mut self.gpu_cull {
+                culler.invalidate_cached_dispatch();
+            }
+            self.opaque_bundles.invalidate();
+        }
+    }
+
+    /// Whether previous-frame Hi-Z GPU occlusion culling is currently enabled on this adapter.
+    pub fn hi_z_occlusion_enabled(&self) -> bool {
+        self.hi_z.enabled()
     }
 
     /// Whether the active adapter/device supports GPU compute frustum culling + `draw_indexed_indirect`.

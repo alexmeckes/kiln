@@ -4,6 +4,8 @@ use super::super::*;
 #[derive(Clone, Copy)]
 pub(super) enum CameraOpaquePass {
     Color,
+    ColorDepthEqual,
+    DepthPrepass,
     SoftDepth,
     Outline { normals: bool },
 }
@@ -43,6 +45,8 @@ pub(super) struct CameraGpuCullRequest<'a> {
     pub(super) frustum: Option<&'a gpu_bounds::FrustumPlanes>,
     pub(super) camera_eye: Vec3,
     pub(super) has_outline_pass: bool,
+    pub(super) target_size: [u32; 2],
+    pub(super) has_msaa: bool,
 }
 
 pub(super) struct ShadowGpuCullRequest<'a> {
@@ -141,7 +145,9 @@ fn push_indirect_op(
 macro_rules! record_opaque_ops_impl {
     ($kind:ident, $enc:expr, $renderer:expr, $programs:expr, $batches:expr, $mode:expr, $sample_count:expr, $ops:expr, $op_batches:expr) => {{
         $enc.set_bind_group(0, $renderer.active_camera_group(), &[]);
-        $enc.set_bind_group(1, &$renderer.shadow_group, &[]);
+        if !matches!($mode, CameraOpaquePass::DepthPrepass) {
+            $enc.set_bind_group(1, &$renderer.shadow_group, &[]);
+        }
         let mut state = BatchPassState::default();
         for (&op, &batch_index) in $ops.iter().zip($op_batches.iter()) {
             let (program, cull_back, material_slot, skin, morph, geometry, source) = match op {
@@ -184,7 +190,10 @@ macro_rules! record_opaque_ops_impl {
                     InstanceBufferSource::GpuCulled,
                 ),
             };
-            let use_culled = matches!($mode, CameraOpaquePass::Color) && cull_back;
+            let use_culled = matches!(
+                $mode,
+                CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
+            ) && cull_back;
             if state.program != Some(program) || state.cull_back != Some(use_culled) {
                 match $mode {
                     CameraOpaquePass::Color => {
@@ -214,6 +223,31 @@ macro_rules! record_opaque_ops_impl {
                             });
                         }
                     }
+                    CameraOpaquePass::ColorDepthEqual => {
+                        if let Some(id) = program {
+                            let pipelines = $programs
+                                .programs
+                                .by_id(id)
+                                .surface_color($renderer.active_hdr, $sample_count);
+                            $enc.set_pipeline(if use_culled {
+                                &pipelines.opaque_culled
+                            } else {
+                                &pipelines.opaque
+                            });
+                        } else if use_culled {
+                            $enc.set_pipeline($renderer.z_prepass.color_equal_pipeline(
+                                $renderer.active_accumulation,
+                                $sample_count,
+                            ));
+                        } else if $sample_count == 4 {
+                            $enc.set_pipeline(&$renderer.msaa_scene_pipelines().opaque);
+                        } else {
+                            $enc.set_pipeline(&$renderer.scene_pipelines().opaque);
+                        }
+                    }
+                    CameraOpaquePass::DepthPrepass => {
+                        $enc.set_pipeline($renderer.z_prepass.depth_pipeline($sample_count));
+                    }
                     CameraOpaquePass::SoftDepth => {
                         if let Some(id) = program {
                             $enc.set_pipeline(&$programs.programs.by_id(id).surface().soft_depth);
@@ -242,7 +276,9 @@ macro_rules! record_opaque_ops_impl {
                 state.program = Some(program);
                 state.cull_back = Some(use_culled);
             }
-            if state.material_slot != Some(material_slot) {
+            if !matches!($mode, CameraOpaquePass::DepthPrepass)
+                && state.material_slot != Some(material_slot)
+            {
                 $enc.set_bind_group(2, &$renderer.materials.binding(material_slot).group, &[]);
                 state.material_slot = Some(material_slot);
             }
@@ -689,6 +725,14 @@ impl SceneRenderer {
         let Some(mut culler) = self.gpu_cull.take() else {
             return;
         };
+        let hiz_active = self.active_camera_slot == 0
+            && !request.has_msaa
+            && self.hi_z.cull_binding(request.target_size).is_some();
+        let min_batch_instances = if hiz_active {
+            1
+        } else {
+            gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES
+        };
         if *prior_view_in_encoder
             && culler.enabled
             && request.frustum.is_some()
@@ -697,15 +741,19 @@ impl SceneRenderer {
                 .iter()
                 .any(|&(batch_index, is_inside)| {
                     let b = &request.batches[batch_index];
-                    (!is_inside || b.lod_chain.is_some())
+                    (!is_inside || b.lod_chain.is_some() || hiz_active)
                         && !b.blended
+                        && b.morph.is_none()
                         && b.world_bounds.is_some()
-                        && b.end.saturating_sub(b.start) >= gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES
+                        && b.end.saturating_sub(b.start) >= min_batch_instances
                 })
         {
             self.flush_open_encoder(open_encoder);
             *prior_view_in_encoder = false;
         }
+        let hiz_binding = (self.active_camera_slot == 0 && !request.has_msaa)
+            .then(|| self.hi_z.cull_binding(request.target_size))
+            .flatten();
         let encoder = open_encoder.get_or_insert_with(|| {
             self.device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -728,6 +776,7 @@ impl SceneRenderer {
                 frustum: request.frustum,
                 camera_eye: request.camera_eye,
                 has_outline_pass: request.has_outline_pass,
+                hiz: hiz_binding,
             },
             |geometry| self.geometry(&geometry).count,
         );
@@ -754,6 +803,7 @@ impl SceneRenderer {
                 .gpu_cull
                 .as_ref()
                 .is_some_and(|culler| culler.enabled && culler.mdi_enabled);
+        let is_depth_prepass = matches!(ctx.mode, CameraOpaquePass::DepthPrepass);
         let mut drawn_batches = 0u32;
         let mut culled_draws = 0u32;
         let mut culled_instances = 0u32;
@@ -762,6 +812,10 @@ impl SceneRenderer {
         while vis_i < ctx.visible.len() {
             let (batch_index, is_inside) = ctx.visible[vis_i];
             let batch = &ctx.batches[batch_index];
+            if is_depth_prepass && !z_prepass::ZPrepassState::is_batch_eligible(batch) {
+                vis_i += 1;
+                continue;
+            }
             let index_count = self.geometry(&batch.geometry).count;
             let push_direct = |ops: &mut Vec<render_bundle::BundleDrawOp>,
                                op_batches: &mut Vec<usize>,
@@ -794,6 +848,13 @@ impl SceneRenderer {
                     let mut run_end = vis_i + 1;
                     while run_end < ctx.visible.len() {
                         let next_batch_idx = ctx.visible[run_end].0;
+                        if is_depth_prepass
+                            && !z_prepass::ZPrepassState::is_batch_eligible(
+                                &ctx.batches[next_batch_idx],
+                            )
+                        {
+                            break;
+                        }
                         let next_has_slots = self
                             .gpu_cull
                             .as_ref()
@@ -941,8 +1002,10 @@ impl SceneRenderer {
                 }
             }
         }
-        if matches!(ctx.mode, CameraOpaquePass::Color)
-            && let Some(culler) = self.gpu_cull.as_mut()
+        if matches!(
+            ctx.mode,
+            CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
+        ) && let Some(culler) = self.gpu_cull.as_mut()
         {
             let mdi_calls = bundle_ops
                 .iter()
@@ -958,7 +1021,12 @@ impl SceneRenderer {
         if bundle_ops.is_empty() {
             return (drawn_batches, culled_draws, culled_instances);
         }
-        let pass_sample_count = if matches!(ctx.mode, CameraOpaquePass::Color) {
+        let pass_sample_count = if matches!(
+            ctx.mode,
+            CameraOpaquePass::Color
+                | CameraOpaquePass::ColorDepthEqual
+                | CameraOpaquePass::DepthPrepass
+        ) {
             ctx.sample_count
         } else {
             1
@@ -968,6 +1036,10 @@ impl SceneRenderer {
                 CameraOpaquePass::Color => {
                     render_bundle::BundlePassMode::Color(self.active_accumulation)
                 }
+                CameraOpaquePass::ColorDepthEqual => {
+                    render_bundle::BundlePassMode::ColorDepthEqual(self.active_accumulation)
+                }
+                CameraOpaquePass::DepthPrepass => render_bundle::BundlePassMode::DepthPrepass,
                 CameraOpaquePass::SoftDepth => render_bundle::BundlePassMode::SoftDepth,
                 CameraOpaquePass::Outline { normals } => {
                     render_bundle::BundlePassMode::Outline { normals }

@@ -284,6 +284,71 @@ impl SceneRenderer {
                 }
                 _ => (&ctx.target.scene, None, &ctx.target.depth),
             };
+        let is_primary_view = self.active_camera_slot == 0;
+        let is_pixel_mode = self
+            .render_cache
+            .borrow()
+            .presentation_config
+            .pixel
+            .is_some()
+            || self.active_accumulation == post::Accumulation::Rgba8UnormSrgb;
+        let has_z_prepass_batches = !ctx.visible_opaque.is_empty()
+            && ctx
+                .visible_opaque
+                .iter()
+                .any(|&(idx, _)| z_prepass::ZPrepassState::is_batch_eligible(&ctx.batches[idx]));
+        let use_z_prepass =
+            self.z_prepass.enabled && is_primary_view && !is_pixel_mode && has_z_prepass_batches;
+        if use_z_prepass {
+            let compiled = self.z_prepass.ensure_pipelines(
+                z_prepass::ZPrepassPipelineInputs {
+                    device: &self.device,
+                    shader: self.scene_builder.shader(),
+                    camera_layout: &self.camera_layout,
+                    skin_layout: &self.skin_layout,
+                    material_pipeline_layout: self.scene_builder.material_pipeline_layout(),
+                },
+                self.active_accumulation,
+                pass_samples,
+            );
+            self.pipeline_prepares += compiled;
+            let timestamp_writes = self
+                .gpu_profiler
+                .begin_pass(crate::gpu_profiler::PassCategory::Opaque);
+            let mut z_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Opaque Z-prepass (depth only)"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes,
+                ..Default::default()
+            });
+            self.set_world_viewport(&mut z_pass, ctx.target.size);
+            let (z_drawn, _, _) = self.draw_camera_opaque_batches(
+                &mut z_pass,
+                &OpaquePassContext {
+                    batches: ctx.batches,
+                    visible: ctx.visible_opaque,
+                    instances: ctx.instances,
+                    instance_world_bounds: ctx.instance_world_bounds,
+                    frustum: ctx.camera_frustum,
+                    mode: CameraOpaquePass::DepthPrepass,
+                    sample_count: pass_samples,
+                    has_debug_lines: ctx.has_debug_lines,
+                },
+                visible_instances,
+                bundle_ops,
+                bundle_op_batches,
+            );
+            self.z_prepass.draws = self.z_prepass.draws.saturating_add(u64::from(z_drawn));
+            self.z_prepass.frames = self.z_prepass.frames.saturating_add(1);
+        }
         {
             let sky_only = self.sky_settings.enabled
                 && ctx.grid_count == 0
@@ -317,7 +382,11 @@ impl SceneRenderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth_view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.),
+                        load: if use_z_prepass {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(1.)
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -351,7 +420,11 @@ impl SceneRenderer {
                         instances: ctx.instances,
                         instance_world_bounds: ctx.instance_world_bounds,
                         frustum: ctx.camera_frustum,
-                        mode: CameraOpaquePass::Color,
+                        mode: if use_z_prepass {
+                            CameraOpaquePass::ColorDepthEqual
+                        } else {
+                            CameraOpaquePass::Color
+                        },
                         sample_count: pass_samples,
                         has_debug_lines: ctx.has_debug_lines,
                     },
