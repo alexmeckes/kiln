@@ -13,6 +13,8 @@ struct ImageWork {
     key: usize,
     srgb: bool,
     aliased: bool,
+    mip_count: u32,
+    needs_gpu_mips: bool,
     image: texture::Image,
     texture: Option<wgpu::Texture>,
     level: usize,
@@ -69,10 +71,14 @@ pub(super) struct MeshUploadMeta {
 
 impl PendingUpload {
     fn image_work(key: usize, image: texture::Image, srgb: bool, aliased: bool) -> Work {
+        let mip_count = image.mip_count.max(image.levels.len() as u32);
+        let needs_gpu_mips = image.needs_gpu_mipmaps();
         Work::Image(ImageWork {
             key,
             srgb,
             aliased,
+            mip_count,
+            needs_gpu_mips,
             image,
             texture: None,
             level: 0,
@@ -232,7 +238,14 @@ impl PendingUpload {
             },
         })
     }
-    fn step(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, budget: usize) -> usize {
+    fn step(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        gpu_mipmaps: &mut crate::gpu_mipmaps::GpuMipmapGenerator,
+        shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+        budget: usize,
+    ) -> usize {
         let (bytes, done) = match self.work.front_mut().unwrap() {
             Work::Image(work) => work.step(device, queue, budget),
             Work::CompressedImage(work) => work.step(device, queue, budget),
@@ -242,6 +255,21 @@ impl PendingUpload {
             match self.work.pop_front().unwrap() {
                 Work::Image(work) => {
                     let tex = work.texture.unwrap();
+                    if work.needs_gpu_mips {
+                        let mut encoder =
+                            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("Staged GPU mipmap generation"),
+                            });
+                        gpu_mipmaps.generate(
+                            device,
+                            shader_cache,
+                            &mut encoder,
+                            &tex,
+                            work.mip_count,
+                            work.srgb,
+                        );
+                        queue.submit([encoder.finish()]);
+                    }
                     if work.aliased {
                         self.views
                             .insert((work.key, true), tex.create_view(&Default::default()));
@@ -412,7 +440,7 @@ impl ImageWork {
                     height: first.height,
                     depth_or_array_layers: 1,
                 },
-                mip_level_count: self.image.levels.len() as u32,
+                mip_level_count: self.mip_count,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: if self.srgb {
@@ -420,7 +448,13 @@ impl ImageWork {
                 } else {
                     wgpu::TextureFormat::Rgba8Unorm
                 },
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | if self.needs_gpu_mips {
+                        wgpu::TextureUsages::RENDER_ATTACHMENT
+                    } else {
+                        wgpu::TextureUsages::empty()
+                    },
                 view_formats: if self.aliased {
                     ALIASED_VIEW_FORMATS
                 } else {
@@ -661,7 +695,13 @@ impl SceneRenderer {
                 metadata: Some(metadata),
             });
         }
-        let bytes = pending.step(&self.device, &self.queue, byte_budget);
+        let bytes = pending.step(
+            &self.device,
+            &self.queue,
+            &mut self.gpu_mipmaps,
+            &mut self.shader_cache,
+            byte_budget,
+        );
         self.pending_upload = Some(pending);
         Ok(UploadProgress {
             bytes,

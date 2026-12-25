@@ -1268,6 +1268,7 @@ impl SceneRenderer {
             material_cache_surgical_invalidations: 0,
             material_cache_retained_on_update: 0,
             shader_cache: crate::shader_cache::ShaderModuleCache::default(),
+            gpu_mipmaps: crate::gpu_mipmaps::GpuMipmapGenerator::new(),
             material_table,
             material_table_flushed_dirty_this_frame: false,
         };

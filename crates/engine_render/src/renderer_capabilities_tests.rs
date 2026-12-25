@@ -8847,3 +8847,184 @@ fn tiled_forward_plus_40_lights_renders_and_matches_forward_path() {
         "0-light tiled frame must clear tile lists completely, got max rgb {max_rgb_0}"
     );
 }
+
+#[test]
+fn gpu_mipmaps_generate_srgb_and_odd_dimension_pyramids_cleanly() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.15,
+                "distance": 4.2,
+                "ortho_height": 4.0,
+                "fov_y": 0.78,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let encode_png = |width: u32, height: u32, rgba: &[u8]| -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut buf,
+            rgba,
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        buf.into_inner()
+    };
+
+    // 1. 256x256 sRGB high-contrast checkerboard (9 mips total => 8 generated on GPU).
+    let mut checker_rgba = vec![0u8; 256 * 256 * 4];
+    for y in 0..256usize {
+        for x in 0..256usize {
+            let idx = (y * 256 + x) * 4;
+            let light = ((x / 16) + (y / 16)) % 2 == 0;
+            let px = if light {
+                [235, 220, 180, 255]
+            } else {
+                [30, 80, 175, 255]
+            };
+            checker_rgba[idx..idx + 4].copy_from_slice(&px);
+        }
+    }
+    let checker_png = encode_png(256, 256, &checker_rgba);
+
+    // 2. Odd non-power-of-two 129x97 gradient texture (8 mips total => 7 generated on GPU).
+    let mut odd_rgba = vec![0u8; 129 * 97 * 4];
+    for y in 0..97usize {
+        for x in 0..129usize {
+            let idx = (y * 129 + x) * 4;
+            odd_rgba[idx] = ((x * 255) / 128) as u8;
+            odd_rgba[idx + 1] = ((y * 255) / 96) as u8;
+            odd_rgba[idx + 2] = 180;
+            odd_rgba[idx + 3] = 255;
+        }
+    }
+    let odd_png = encode_png(129, 97, &odd_rgba);
+
+    // Verify decode_base_only skips CPU pyramid generation while preserving full mip_levels metadata.
+    let prep_checker = PreparedTexture::decode_base_only(&checker_png).unwrap();
+    assert_eq!(prep_checker.rgba().0, 256);
+    assert_eq!(prep_checker.rgba().1, 256);
+    assert_eq!(prep_checker.rgba().2.len(), 256 * 256 * 4);
+    let prep_odd = PreparedTexture::decode_base_only(&odd_png).unwrap();
+    assert_eq!(prep_odd.rgba().0, 129);
+    assert_eq!(prep_odd.rgba().1, 97);
+
+    let initial_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(initial_caps["gpu_mipmaps"]["supported"], true);
+    assert_eq!(initial_caps["gpu_mipmaps"]["generated_textures"], 0);
+    assert_eq!(initial_caps["gpu_mipmaps"]["generated_mips"], 0);
+
+    let checker_id = format!("{:064x}", 0xC001u64);
+    let odd_id = format!("{:064x}", 0xC002u64);
+    let cpu_id = format!("{:064x}", 0xC003u64);
+
+    let checker_meta: serde_json::Value = serde_json::from_str(
+        &renderer
+            .import_prepared_texture(&checker_id, prep_checker)
+            .expect("import base-only 256x256 checkerboard"),
+    )
+    .unwrap();
+    assert_eq!(checker_meta["mip_levels"], 9);
+
+    let odd_meta: serde_json::Value = serde_json::from_str(
+        &renderer
+            .import_prepared_texture(&odd_id, prep_odd)
+            .expect("import base-only odd 129x97 texture"),
+    )
+    .unwrap();
+    assert_eq!(odd_meta["mip_levels"], 8);
+
+    // Backwards compatibility: PreparedTexture::decode (CPU mips) must NOT trigger GPU mipmap generation.
+    let before_cpu_stats = renderer.gpu_mipmap_stats();
+    renderer
+        .import_prepared_texture(&cpu_id, PreparedTexture::decode(&odd_png).unwrap())
+        .expect("import full CPU-mipmapped texture");
+    assert_eq!(
+        renderer.gpu_mipmap_stats(),
+        before_cpu_stats,
+        "PreparedTexture::decode must keep CPU mip chain without invoking GpuMipmapGenerator"
+    );
+
+    // Render both GPU-mipmapped textures onto 3D boxes and verify clean non-black output & 0 faults.
+    let make_textured_box = |id: &str, pos: [f32; 3], scale: [f32; 3], tex: &str| {
+        serde_json::from_value::<RenderEntity>(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "box",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": scale,
+            "color": [1.0, 1.0, 1.0],
+            "color_texture": tex,
+            "roughness": 0.65,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+    let entities = vec![
+        make_textured_box(
+            "e8950000-0000-4000-8000-000000000001",
+            [-1.1, 0.0, 0.0],
+            [1.6, 1.6, 1.6],
+            &checker_id,
+        ),
+        make_textured_box(
+            "e8950000-0000-4000-8000-000000000002",
+            [1.1, 0.0, -0.4],
+            [1.6, 1.6, 1.6],
+            &odd_id,
+        ),
+    ];
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("render GPU-mipmapped textures");
+    let frame = renderer
+        .capture_rgba()
+        .expect("capture GPU-mipmapped frame");
+
+    let bright_pixels = frame
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] > 40 || px[1] > 40 || px[2] > 40)
+        .count();
+    assert!(
+        bright_pixels > 1500,
+        "GPU-mipmapped textured boxes must render cleanly with bright pixels (got {bright_pixels})"
+    );
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["gpu_mipmaps"]["supported"], true);
+    let gen_textures = caps["gpu_mipmaps"]["generated_textures"].as_u64().unwrap();
+    let gen_mips = caps["gpu_mipmaps"]["generated_mips"].as_u64().unwrap();
+    assert!(
+        gen_textures >= 2,
+        "expected gpu_mipmaps.generated_textures >= 2, got {gen_textures} ({caps})"
+    );
+    assert!(
+        gen_mips >= 14,
+        "expected gpu_mipmaps.generated_mips >= 14, got {gen_mips} ({caps})"
+    );
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "GPU mipmap generation and rendering must produce 0 GPU faults"
+    );
+}

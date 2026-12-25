@@ -345,6 +345,8 @@ impl SceneRenderer {
             "capacity": shader_cache_stats.capacity,
             "evictions": shader_cache_stats.evictions,
         });
+        value["gpu_mipmaps"] =
+            serde_json::to_value(self.gpu_mipmaps.stats()).expect("gpu mipmap stats");
         let material_table_stats = self.material_table.stats();
         value["material_table"] = serde_json::json!({
             "supported": material_table_stats.supported,

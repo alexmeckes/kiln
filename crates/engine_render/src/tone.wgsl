@@ -138,13 +138,18 @@ fn sample_contact_shadow(
         return 1.0;
     }
     let origin = select(p0, p0 + n0 * min(thickness * 0.1, 0.01), has_normal);
-    let jitter = ign_noise(vec2<f32>(pixel) + vec2<f32>(3.7, 9.1));
+    // Use half-res pixel coordinates for IGN blue-noise decorrelation across adjacent half-res taps.
+    let jitter = ign_noise(vec2<f32>(pixel) * 0.5 + vec2<f32>(3.7, 9.1));
     let min_dz = thickness * 0.05;
+    let ray_vec = sun_dir * ray_len;
+    let clip_start = settings.ssao_vp * vec4<f32>(origin, 1.0);
+    let clip_delta = settings.ssao_vp * vec4<f32>(ray_vec, 0.0);
+    let origin_z = dot(origin - settings.ssao_eye.xyz, forward);
+    let ray_dz = dot(ray_vec, forward);
     var occ = 0.0;
     for (var i = 0u; i < 8u; i += 1u) {
         let frac = (f32(i) + 0.25 + 0.75 * jitter) * (1.0 / 8.0);
-        let p_step = origin + sun_dir * (ray_len * frac);
-        let clip = settings.ssao_vp * vec4<f32>(p_step, 1.0);
+        let clip = clip_start + clip_delta * frac;
         if clip.w <= 1e-5 {
             break;
         }
@@ -166,7 +171,7 @@ fn sample_contact_shadow(
             continue;
         }
         let ps = reconstruct_world(sample_px, ds, inv_dims);
-        let step_z = dot(p_step - settings.ssao_eye.xyz, forward);
+        let step_z = origin_z + ray_dz * frac;
         let surf_z = dot(ps - settings.ssao_eye.xyz, forward);
         let dz = step_z - surf_z;
         if dz > min_dz && dz < thickness {
@@ -178,9 +183,29 @@ fn sample_contact_shadow(
             );
             let thick_fade = 1.0 - smoothstep(thickness * 0.6, thickness, dz);
             occ = max(occ, dist_fade * edge_fade * thick_fade);
+            if occ >= 0.995 {
+                break;
+            }
         }
     }
     return clamp(1.0 - occ * intensity * ndl_fade, 0.0, 1.0);
+}
+fn bilateral_depth_sigma() -> f32 {
+    let ssao_on = settings.ssao.w > 0.5 && settings.ssao.z > 0.0;
+    let contact_on = settings.contact.w > 0.5 && settings.contact.z > 0.0;
+    let ssao_sigma = max(settings.ssao.x * 0.2, 0.04);
+    let contact_sigma = clamp(
+        min(settings.contact.x * 0.15, settings.contact.y * 0.85),
+        0.02,
+        0.12,
+    );
+    if ssao_on && contact_on {
+        return min(ssao_sigma, max(settings.contact.y * 1.25, 0.04));
+    }
+    if contact_on {
+        return contact_sigma;
+    }
+    return ssao_sigma;
 }
 fn unpack_packed_depth(packed: vec3<f32>) -> f32 {
     return dot(packed, vec3<f32>(65536.0, 256.0, 1.0)) * (255.0 / 16777215.0);
@@ -232,10 +257,10 @@ fn ssao_bilateral_blur(half_pixel: vec2<i32>, axis: vec2<i32>) -> vec4<f32> {
     }
     var ao_sum = center.r * 2.0;
     var w_sum = 2.0;
-    let base_radius = select(settings.contact.x, settings.ssao.x, settings.ssao.w > 0.5);
-    let sigma = max(base_radius * 0.2, 0.04);
+    let ssao_on = settings.ssao.w > 0.5 && settings.ssao.z > 0.0;
+    let sigma = bilateral_depth_sigma();
     for (var tap = -2; tap <= 2; tap += 1) {
-        if tap == 0 {
+        if tap == 0 || (!ssao_on && abs(tap) > 1) {
             continue;
         }
         let np = clamped_hp + axis * tap;
@@ -289,8 +314,7 @@ fn sample_ssao_upsample(pixel: vec2<i32>) -> f32 {
     let p0 = reconstruct_world(pixel, d0, inv_dims);
     let n0 = reconstruct_normal(pixel, full_dims, inv_dims, d0, p0, forward);
     let has_normal = dot(n0, n0) >= 0.5;
-    let base_radius = select(settings.contact.x, settings.ssao.x, settings.ssao.w > 0.5);
-    let sigma = max(base_radius * 0.2, 0.04);
+    let sigma = bilateral_depth_sigma();
     let hpos = vec2<f32>(pixel) * 0.5;
     let base = vec2<i32>(floor(hpos));
     let frac = hpos - vec2<f32>(base);

@@ -305,7 +305,16 @@ impl PreparedTexture {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let decoded = texture::DecodedTexture::decode_any(bytes)?;
+        Self::from_decoded(texture::DecodedTexture::decode_any(bytes)?)
+    }
+
+    /// Decode only mip level 0 on the CPU, deferring mipmap pyramid generation (`1..mip_count`)
+    /// to [`crate::GpuMipmapGenerator`] on the GPU during upload.
+    pub fn decode_base_only(bytes: &[u8]) -> Result<Self, String> {
+        Self::from_decoded(texture::DecodedTexture::decode_any_base_only(bytes)?)
+    }
+
+    fn from_decoded(decoded: texture::DecodedTexture) -> Result<Self, String> {
         let (base_rgba, environment) = match &decoded {
             texture::DecodedTexture::Rgba(image) => {
                 (image.levels[0].rgba.clone(), environment::analyze(image))
@@ -322,6 +331,7 @@ impl PreparedTexture {
                         rgba: base_rgba.clone(),
                     }],
                     has_alpha: decoded.has_alpha(),
+                    mip_count: 1,
                 };
                 let mut env = environment::analyze(&mip0);
                 env.max_mip = (ktx2.levels.len().saturating_sub(1)) as f32;
@@ -729,6 +739,7 @@ pub struct SceneRenderer {
     material_cache_surgical_invalidations: u64,
     material_cache_retained_on_update: u64,
     shader_cache: crate::shader_cache::ShaderModuleCache,
+    gpu_mipmaps: crate::gpu_mipmaps::GpuMipmapGenerator,
     material_table: crate::material_table::GpuMaterialTable,
     material_table_flushed_dirty_this_frame: bool,
 }
@@ -1277,6 +1288,11 @@ impl SceneRenderer {
     /// Telemetry snapshot for the deduplicated GPU material storage buffer table.
     pub fn material_table_stats(&self) -> crate::GpuMaterialTableStats {
         self.material_table.stats()
+    }
+
+    /// Telemetry snapshot for portable GPU mipmap pyramid generation.
+    pub fn gpu_mipmap_stats(&self) -> crate::GpuMipmapStats {
+        self.gpu_mipmaps.stats()
     }
 
     /// Configure opt-in dynamic resolution scaling (`enabled: false` by default).

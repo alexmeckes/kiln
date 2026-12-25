@@ -19,10 +19,21 @@ pub(super) struct Mip {
 pub(super) struct Image {
     pub levels: Vec<Mip>,
     pub has_alpha: bool,
+    pub mip_count: u32,
 }
 impl Image {
+    #[inline]
+    pub fn needs_gpu_mipmaps(&self) -> bool {
+        self.levels.len() == 1 && self.mip_count > 1
+    }
+
     pub fn bytes(&self) -> usize {
-        self.levels.iter().map(|level| level.rgba.len()).sum()
+        if self.needs_gpu_mipmaps() {
+            let base = &self.levels[0];
+            crate::gpu_mipmaps::mip_chain_rgba8_bytes(base.width, base.height, self.mip_count)
+        } else {
+            self.levels.iter().map(|level| level.rgba.len()).sum()
+        }
     }
 }
 
@@ -45,7 +56,7 @@ impl DecodedTexture {
 
     pub fn mip_levels(&self) -> usize {
         match self {
-            Self::Rgba(img) => img.levels.len(),
+            Self::Rgba(img) => img.mip_count as usize,
             Self::Compressed(ktx) => ktx.levels.len(),
         }
     }
@@ -73,6 +84,17 @@ impl DecodedTexture {
         }
         decode(bytes).map(Self::Rgba)
     }
+
+    pub fn decode_any_base_only(bytes: &[u8]) -> Result<Self, String> {
+        if engine_assets::moldpack::is_ktx2(bytes) {
+            let ktx = engine_assets::moldpack::parse_ktx2(bytes)?;
+            if ktx.gpu_bytes() > MAX_TEXTURE_CACHE_BYTES {
+                return Err("KTX2 texture exceeds remaining texture budget".into());
+            }
+            return Ok(Self::Compressed(ktx));
+        }
+        decode_base_only(bytes).map(Self::Rgba)
+    }
 }
 
 pub(super) fn ktx2_to_rgba_image(
@@ -91,7 +113,12 @@ pub(super) fn ktx2_to_rgba_image(
             rgba,
         });
     }
-    Ok(Image { levels, has_alpha })
+    let mip_count = levels.len() as u32;
+    Ok(Image {
+        levels,
+        has_alpha,
+        mip_count,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,7 +195,13 @@ fn image_err(prefix: &str, error: image::ImageError) -> String {
 pub(super) fn decode(bytes: &[u8]) -> Result<Image, String> {
     decode_with_budget(bytes, MAX_TEXTURE_CACHE_BYTES)
 }
-pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, String> {
+pub(super) fn decode_base_only(bytes: &[u8]) -> Result<Image, String> {
+    decode_base_only_with_budget(bytes, MAX_TEXTURE_CACHE_BYTES)
+}
+fn decode_rgba_base_with_budget(
+    bytes: &[u8],
+    budget: usize,
+) -> Result<(u32, u32, Vec<u8>), String> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err("Texture exceeds 32 MiB encoded limit".into());
     }
@@ -197,16 +230,8 @@ pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, S
             "Texture exceeds 4096 dimension or 16,777,216 pixel (64 MiB RGBA8) limit".into(),
         );
     }
-    let mut mip_bytes = 0usize;
-    let (mut w, mut h) = (width, height);
-    loop {
-        mip_bytes += (w * h * 4) as usize;
-        if w == 1 && h == 1 {
-            break;
-        }
-        w = (w / 2).max(1);
-        h = (h / 2).max(1);
-    }
+    let mip_count = crate::gpu_mipmaps::mip_level_count(width, height);
+    let mip_bytes = crate::gpu_mipmaps::mip_chain_rgba8_bytes(width, height, mip_count);
     if mip_bytes > budget {
         return Err("Decoded texture mip chain exceeds remaining texture budget".into());
     }
@@ -223,16 +248,50 @@ pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, S
         .map_err(|e| image_err("Texture decode failed", e))?
         .into_rgba8()
         .into_raw();
+    Ok((width, height, rgba))
+}
+pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, String> {
+    let (width, height, rgba) = decode_rgba_base_with_budget(bytes, budget)?;
     Ok(from_rgba(width, height, rgba))
+}
+pub(super) fn decode_base_only_with_budget(bytes: &[u8], budget: usize) -> Result<Image, String> {
+    let (width, height, rgba) = decode_rgba_base_with_budget(bytes, budget)?;
+    Ok(from_rgba_base_only(width, height, rgba))
 }
 
 pub(super) fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Image {
     from_rgba_with_encoding(width, height, rgba, true, None)
 }
 
+/// Build a base-level-only image (`levels.len() == 1`) with full `mip_count` recorded for GPU mipmap generation.
+pub(super) fn from_rgba_base_only(width: u32, height: u32, rgba: Vec<u8>) -> Image {
+    let has_alpha = rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255);
+    let mip_count = crate::gpu_mipmaps::mip_level_count(width, height);
+    Image {
+        levels: vec![Mip {
+            width,
+            height,
+            rgba,
+        }],
+        has_alpha,
+        mip_count,
+    }
+}
+
 /// Data maps must be averaged as linear channel values, not decoded as sRGB.
 pub(super) fn linear_image(image: &Image) -> Image {
     let base = &image.levels[0];
+    if image.needs_gpu_mipmaps() {
+        return Image {
+            levels: vec![Mip {
+                width: base.width,
+                height: base.height,
+                rgba: base.rgba.clone(),
+            }],
+            has_alpha: image.has_alpha,
+            mip_count: image.mip_count,
+        };
+    }
     from_rgba_with_encoding(
         base.width,
         base.height,
@@ -637,7 +696,12 @@ fn from_rgba_with_encoding_impl(
             rgba,
         });
     }
-    Image { levels, has_alpha }
+    let mip_count = levels.len() as u32;
+    Image {
+        levels,
+        has_alpha,
+        mip_count,
+    }
 }
 
 #[cfg(test)]
