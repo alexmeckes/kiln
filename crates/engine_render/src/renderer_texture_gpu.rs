@@ -80,7 +80,25 @@ pub(super) fn upload_aliased(
     queue: &wgpu::Queue,
     image: &Image,
 ) -> (wgpu::TextureView, wgpu::TextureView) {
+    upload_aliased_with_mipmaps(device, queue, image, None)
+}
+
+pub(super) fn upload_aliased_with_mipmaps(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &Image,
+    gpu_mipmaps: Option<(
+        &mut crate::gpu_mipmaps::GpuMipmapGenerator,
+        &mut crate::shader_cache::ShaderModuleCache,
+    )>,
+) -> (wgpu::TextureView, wgpu::TextureView) {
     let first = &image.levels[0];
+    let needs_gpu_mips = image.needs_gpu_mipmaps() && gpu_mipmaps.is_some();
+    let mip_level_count = if needs_gpu_mips {
+        image.mip_count
+    } else {
+        image.levels.len() as u32
+    };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Material image with sRGB/linear view aliasing"),
         size: wgpu::Extent3d {
@@ -88,11 +106,17 @@ pub(super) fn upload_aliased(
             height: first.height,
             depth_or_array_layers: 1,
         },
-        mip_level_count: image.levels.len() as u32,
+        mip_level_count,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | if needs_gpu_mips {
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+            } else {
+                wgpu::TextureUsages::empty()
+            },
         view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
     });
     for (level, mip) in image.levels.iter().enumerate() {
@@ -116,6 +140,20 @@ pub(super) fn upload_aliased(
             },
         );
     }
+    if needs_gpu_mips && let Some((generator, shader_cache)) = gpu_mipmaps {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("GPU mipmap generation (aliased sRGB)"),
+        });
+        generator.generate(
+            device,
+            shader_cache,
+            &mut encoder,
+            &texture,
+            mip_level_count,
+            true,
+        );
+        queue.submit([encoder.finish()]);
+    }
     let srgb = texture.create_view(&Default::default());
     let linear = texture.create_view(&wgpu::TextureViewDescriptor {
         format: Some(wgpu::TextureFormat::Rgba8Unorm),
@@ -130,7 +168,26 @@ pub(super) fn upload_encoded(
     image: &Image,
     srgb: bool,
 ) -> wgpu::TextureView {
+    upload_encoded_with_mipmaps(device, queue, image, srgb, None)
+}
+
+pub(super) fn upload_encoded_with_mipmaps(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &Image,
+    srgb: bool,
+    gpu_mipmaps: Option<(
+        &mut crate::gpu_mipmaps::GpuMipmapGenerator,
+        &mut crate::shader_cache::ShaderModuleCache,
+    )>,
+) -> wgpu::TextureView {
     let first = &image.levels[0];
+    let needs_gpu_mips = image.needs_gpu_mipmaps() && gpu_mipmaps.is_some();
+    let mip_level_count = if needs_gpu_mips {
+        image.mip_count
+    } else {
+        image.levels.len() as u32
+    };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Material image with role-specific mip chain"),
         size: wgpu::Extent3d {
@@ -138,7 +195,7 @@ pub(super) fn upload_encoded(
             height: first.height,
             depth_or_array_layers: 1,
         },
-        mip_level_count: image.levels.len() as u32,
+        mip_level_count,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: if srgb {
@@ -146,7 +203,13 @@ pub(super) fn upload_encoded(
         } else {
             wgpu::TextureFormat::Rgba8Unorm
         },
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | if needs_gpu_mips {
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+            } else {
+                wgpu::TextureUsages::empty()
+            },
         view_formats: &[],
     });
     for (level, mip) in image.levels.iter().enumerate() {
@@ -169,6 +232,20 @@ pub(super) fn upload_encoded(
                 depth_or_array_layers: 1,
             },
         );
+    }
+    if needs_gpu_mips && let Some((generator, shader_cache)) = gpu_mipmaps {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("GPU mipmap generation"),
+        });
+        generator.generate(
+            device,
+            shader_cache,
+            &mut encoder,
+            &texture,
+            mip_level_count,
+            srgb,
+        );
+        queue.submit([encoder.finish()]);
     }
     texture.create_view(&Default::default())
 }

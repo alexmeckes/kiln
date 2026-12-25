@@ -16,7 +16,7 @@ pub(super) fn pack_vertex_color(rgba: [f32; 4]) -> [u16; 4] {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub(super) struct Vertex {
+pub(crate) struct Vertex {
     pub(super) position: [f32; 3],
     pub(super) normal: [f32; 3],
     pub(super) uv: [f32; 2],
@@ -29,7 +29,29 @@ pub(super) struct Vertex {
     pub(super) tangent: [f32; 4],
 }
 
-const _: () = assert!(cfg!(target_endian = "little") && std::mem::size_of::<Vertex>() == 88);
+const _: () = assert!(
+    cfg!(target_endian = "little")
+        && std::mem::size_of::<Vertex>() == 88
+        && std::mem::size_of::<Vertex>() == crate::gpu_skinning::SKIN_VERTEX_STRIDE
+        && std::mem::size_of::<Vertex>()
+            == std::mem::size_of::<crate::gpu_skinning::GpuSkinVertex>()
+        && std::mem::offset_of!(Vertex, position)
+            == std::mem::offset_of!(crate::gpu_skinning::GpuSkinVertex, position)
+        && std::mem::offset_of!(Vertex, normal)
+            == std::mem::offset_of!(crate::gpu_skinning::GpuSkinVertex, normal)
+        && std::mem::offset_of!(Vertex, uv)
+            == std::mem::offset_of!(crate::gpu_skinning::GpuSkinVertex, uv)
+        && std::mem::offset_of!(Vertex, uv1)
+            == std::mem::offset_of!(crate::gpu_skinning::GpuSkinVertex, uv1)
+        && std::mem::offset_of!(Vertex, joints)
+            == std::mem::offset_of!(crate::gpu_skinning::GpuSkinVertex, joints)
+        && std::mem::offset_of!(Vertex, color)
+            == std::mem::offset_of!(crate::gpu_skinning::GpuSkinVertex, color)
+        && std::mem::offset_of!(Vertex, weights)
+            == std::mem::offset_of!(crate::gpu_skinning::GpuSkinVertex, weights)
+        && std::mem::offset_of!(Vertex, tangent)
+            == std::mem::offset_of!(crate::gpu_skinning::GpuSkinVertex, tangent)
+);
 
 const _: () = assert!(
     engine_assets::MAX_JOINTS <= 256,
@@ -38,7 +60,7 @@ const _: () = assert!(
 
 /// Copies a morph source for upload, storing each vertex index in the unused high joint
 /// bytes. The shader reads it there because WebGL2 has no input slot left for `vertex_index`.
-pub(super) fn with_morph_vertex_indices(vertices: &[Vertex]) -> Vec<Vertex> {
+pub(crate) fn with_morph_vertex_indices(vertices: &[Vertex]) -> Vec<Vertex> {
     let mut output = vertices.to_vec();
     for (index, vertex) in output.iter_mut().enumerate() {
         let bytes = (index as u32).to_le_bytes();

@@ -8847,3 +8847,638 @@ fn tiled_forward_plus_40_lights_renders_and_matches_forward_path() {
         "0-light tiled frame must clear tile lists completely, got max rgb {max_rgb_0}"
     );
 }
+
+#[test]
+fn gpu_mipmaps_generate_srgb_and_odd_dimension_pyramids_cleanly() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.15,
+                "distance": 4.2,
+                "ortho_height": 4.0,
+                "fov_y": 0.78,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let encode_png = |width: u32, height: u32, rgba: &[u8]| -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut buf,
+            rgba,
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        buf.into_inner()
+    };
+
+    // 1. 256x256 sRGB high-contrast checkerboard (9 mips total => 8 generated on GPU).
+    let mut checker_rgba = vec![0u8; 256 * 256 * 4];
+    for y in 0..256usize {
+        for x in 0..256usize {
+            let idx = (y * 256 + x) * 4;
+            let light = ((x / 16) + (y / 16)) % 2 == 0;
+            let px = if light {
+                [235, 220, 180, 255]
+            } else {
+                [30, 80, 175, 255]
+            };
+            checker_rgba[idx..idx + 4].copy_from_slice(&px);
+        }
+    }
+    let checker_png = encode_png(256, 256, &checker_rgba);
+
+    // 2. Odd non-power-of-two 129x97 gradient texture (8 mips total => 7 generated on GPU).
+    let mut odd_rgba = vec![0u8; 129 * 97 * 4];
+    for y in 0..97usize {
+        for x in 0..129usize {
+            let idx = (y * 129 + x) * 4;
+            odd_rgba[idx] = ((x * 255) / 128) as u8;
+            odd_rgba[idx + 1] = ((y * 255) / 96) as u8;
+            odd_rgba[idx + 2] = 180;
+            odd_rgba[idx + 3] = 255;
+        }
+    }
+    let odd_png = encode_png(129, 97, &odd_rgba);
+
+    // Verify decode_base_only skips CPU pyramid generation while preserving full mip_levels metadata.
+    let prep_checker = PreparedTexture::decode_base_only(&checker_png).unwrap();
+    assert_eq!(prep_checker.rgba().0, 256);
+    assert_eq!(prep_checker.rgba().1, 256);
+    assert_eq!(prep_checker.rgba().2.len(), 256 * 256 * 4);
+    let prep_odd = PreparedTexture::decode_base_only(&odd_png).unwrap();
+    assert_eq!(prep_odd.rgba().0, 129);
+    assert_eq!(prep_odd.rgba().1, 97);
+
+    let initial_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(initial_caps["gpu_mipmaps"]["supported"], true);
+    assert_eq!(initial_caps["gpu_mipmaps"]["generated_textures"], 0);
+    assert_eq!(initial_caps["gpu_mipmaps"]["generated_mips"], 0);
+
+    let checker_id = format!("{:064x}", 0xC001u64);
+    let odd_id = format!("{:064x}", 0xC002u64);
+    let cpu_id = format!("{:064x}", 0xC003u64);
+
+    let checker_meta: serde_json::Value = serde_json::from_str(
+        &renderer
+            .import_prepared_texture(&checker_id, prep_checker)
+            .expect("import base-only 256x256 checkerboard"),
+    )
+    .unwrap();
+    assert_eq!(checker_meta["mip_levels"], 9);
+
+    let odd_meta: serde_json::Value = serde_json::from_str(
+        &renderer
+            .import_prepared_texture(&odd_id, prep_odd)
+            .expect("import base-only odd 129x97 texture"),
+    )
+    .unwrap();
+    assert_eq!(odd_meta["mip_levels"], 8);
+
+    // Backwards compatibility: PreparedTexture::decode (CPU mips) must NOT trigger GPU mipmap generation.
+    let before_cpu_stats = renderer.gpu_mipmap_stats();
+    renderer
+        .import_prepared_texture(&cpu_id, PreparedTexture::decode(&odd_png).unwrap())
+        .expect("import full CPU-mipmapped texture");
+    assert_eq!(
+        renderer.gpu_mipmap_stats(),
+        before_cpu_stats,
+        "PreparedTexture::decode must keep CPU mip chain without invoking GpuMipmapGenerator"
+    );
+
+    // Render both GPU-mipmapped textures onto 3D boxes and verify clean non-black output & 0 faults.
+    let make_textured_box = |id: &str, pos: [f32; 3], scale: [f32; 3], tex: &str| {
+        serde_json::from_value::<RenderEntity>(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "box",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": scale,
+            "color": [1.0, 1.0, 1.0],
+            "color_texture": tex,
+            "roughness": 0.65,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+    let entities = vec![
+        make_textured_box(
+            "e8950000-0000-4000-8000-000000000001",
+            [-1.1, 0.0, 0.0],
+            [1.6, 1.6, 1.6],
+            &checker_id,
+        ),
+        make_textured_box(
+            "e8950000-0000-4000-8000-000000000002",
+            [1.1, 0.0, -0.4],
+            [1.6, 1.6, 1.6],
+            &odd_id,
+        ),
+    ];
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("render GPU-mipmapped textures");
+    let frame = renderer
+        .capture_rgba()
+        .expect("capture GPU-mipmapped frame");
+
+    let bright_pixels = frame
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] > 40 || px[1] > 40 || px[2] > 40)
+        .count();
+    assert!(
+        bright_pixels > 1500,
+        "GPU-mipmapped textured boxes must render cleanly with bright pixels (got {bright_pixels})"
+    );
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["gpu_mipmaps"]["supported"], true);
+    let gen_textures = caps["gpu_mipmaps"]["generated_textures"].as_u64().unwrap();
+    let gen_mips = caps["gpu_mipmaps"]["generated_mips"].as_u64().unwrap();
+    assert!(
+        gen_textures >= 2,
+        "expected gpu_mipmaps.generated_textures >= 2, got {gen_textures} ({caps})"
+    );
+    assert!(
+        gen_mips >= 14,
+        "expected gpu_mipmaps.generated_mips >= 14, got {gen_mips} ({caps})"
+    );
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "GPU mipmap generation and rendering must produce 0 GPU faults"
+    );
+}
+
+#[test]
+fn z_prepass_and_tiled_forward_plus_compose_cleanly_together() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([256, 192]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            r#"{"projection":"perspective","target":[0,0,0],"yaw":0,"pitch":0.85,"distance":22,"ortho_height":20,"fov_y":0.7853982,"near":0.1,"far":200}"#,
+        )
+        .expect("set camera");
+
+    let pipe: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f2000000-0000-4000-8000-000000000001",
+        "label": "ZPrepassTiledPipeline",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "environment": {
+                "light_direction": [0.0, 1.0, 0.0],
+                "light_color": [0.0, 0.0, 0.0],
+                "ambient": [0.0, 0.0, 0.0],
+                "clear_color": [0.0, 0.0, 0.0],
+                "fog_density": 0.0,
+                "shadows": false
+            }
+        }
+    }))
+    .unwrap();
+
+    let floor: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f2000000-0000-4000-8000-000000000002",
+        "label": "ZPrepassTiledFloor",
+        "kind": "box",
+        "translation": [0.0, -0.5, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [26.0, 1.0, 26.0],
+        "color": [0.9, 0.9, 0.9],
+        "roughness": 0.75,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let pillar: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "f2000000-0000-4000-8000-000000000003",
+        "label": "ZPrepassTiledPillar",
+        "kind": "sphere",
+        "translation": [0.0, 0.8, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.8, 1.8, 1.8],
+        "color": [0.85, 0.85, 0.88],
+        "roughness": 0.45,
+        "metallic": 0.1,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let mut scene = vec![pipe, floor, pillar];
+    for row in 0..4usize {
+        for col in 0..6usize {
+            let idx = row * 6 + col;
+            let x = -7.5 + col as f32 * 3.0;
+            let z = -4.5 + row as f32 * 3.0;
+            let color = match idx % 3 {
+                0 => [1.0, 0.45, 0.25],
+                1 => [0.35, 1.0, 0.55],
+                _ => [0.35, 0.65, 1.0],
+            };
+            let light: RenderEntity = serde_json::from_value(serde_json::json!({
+                "id": format!("f2100000-0000-4000-8000-{idx:012}"),
+                "label": format!("ComposedPoint{idx}"),
+                "kind": "none",
+                "translation": [x, 1.2, z],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0],
+                "color": [1.0, 1.0, 1.0],
+                "role": "object",
+                "active": true,
+                "light": {
+                    "kind": "point",
+                    "color": color,
+                    "intensity": 9.0,
+                    "range": 4.5,
+                    "cast_shadows": false
+                }
+            }))
+            .unwrap();
+            scene.push(light);
+        }
+    }
+
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&scene).unwrap()).unwrap();
+
+    // Baseline: Tiled Forward+ only (Z-prepass disabled).
+    renderer.set_tiled_lighting_enabled(true);
+    renderer.set_depth_prepass_enabled(false);
+    assert!(renderer.tiled_lighting_enabled());
+    assert!(!renderer.depth_prepass_enabled());
+    renderer
+        .draw_entities(&scene, &[])
+        .expect("tiled-only 24-light render");
+    let baseline = renderer.capture_rgba().expect("capture tiled-only frame");
+
+    // Composed: BOTH Z-prepass AND Tiled Forward+ enabled simultaneously.
+    renderer.set_depth_prepass_enabled(true);
+    assert!(renderer.depth_prepass_enabled());
+    assert!(renderer.tiled_lighting_enabled());
+    renderer
+        .draw_entities(&scene, &[])
+        .expect("composed Z-prepass + Tiled Forward+ frame 1");
+    let composed_1 = renderer.capture_rgba().expect("capture composed frame 1");
+    // Second frame exercises cached RenderBundle replay for both DepthPrepass and tiled ColorDepthEqual.
+    renderer
+        .draw_entities(&scene, &[])
+        .expect("composed Z-prepass + Tiled Forward+ frame 2");
+    let composed_2 = renderer.capture_rgba().expect("capture composed frame 2");
+
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "expected 0 GPU faults with Z-prepass + Tiled Forward+"
+    );
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "expected no renderer fault lock errors"
+    );
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["z_prepass"]["enabled"], true);
+    assert!(
+        caps["z_prepass"]["frames"].as_u64().unwrap() >= 2,
+        "expected z_prepass.frames >= 2, got {}",
+        caps["z_prepass"]
+    );
+    assert!(
+        caps["z_prepass"]["draws"].as_u64().unwrap() >= 2,
+        "expected z_prepass.draws >= 2, got {}",
+        caps["z_prepass"]
+    );
+
+    let tiled_stats = renderer.tiled_lighting_stats();
+    assert!(tiled_stats.enabled);
+    assert!(tiled_stats.dispatches >= 1);
+    assert_eq!(tiled_stats.active_lights, 24);
+    assert_eq!(caps["tiled_lighting"]["active_lights"], 24);
+    assert!(caps["tiled_lighting"]["dispatches"].as_u64().unwrap() >= 1);
+
+    // Verify lit pixels across the viewport (proving all 24 point lights illuminated under Z-prepass).
+    let lit_pixels = composed_2
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0].max(px[1]).max(px[2]) > 20)
+        .count();
+    assert!(
+        lit_pixels > 4000,
+        "expected substantial lit pixels under composed Z-prepass + 24 tiled lights, got {lit_pixels}"
+    );
+
+    let max_diff_1 = baseline
+        .rgba
+        .iter()
+        .zip(&composed_1.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    let max_diff_2 = baseline
+        .rgba
+        .iter()
+        .zip(&composed_2.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff_1 <= 1,
+        "composed frame 1 must match tiled-only baseline within <= 1 LSB (max_diff={max_diff_1})"
+    );
+    assert!(
+        max_diff_2 <= 1,
+        "composed frame 2 must match tiled-only baseline within <= 1 LSB (max_diff={max_diff_2})"
+    );
+}
+
+#[test]
+fn bindless_textures_lifecycle_lazy_bind_group_and_capabilities() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    let initial_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("valid capabilities JSON");
+    let initial_stats = renderer.bindless_textures_stats();
+    assert_eq!(
+        initial_caps["bindless_textures"],
+        serde_json::to_value(initial_stats).unwrap()
+    );
+    assert_eq!(initial_stats.active_slots, 0);
+    assert_eq!(initial_stats.rebuilds, 0);
+    assert_eq!(initial_stats.overflow_fallbacks, 0);
+
+    let make_png = |r: u8, g: u8, b: u8, side: u32| -> (String, Vec<u8>) {
+        let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+        for _ in 0..(side * side) {
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+        let png = CapturedFrame {
+            width: side,
+            height: side,
+            rgba,
+        }
+        .png_bytes()
+        .expect("encode test PNG");
+        let id = format!("{:x}", Sha256::digest(&png));
+        (id, png)
+    };
+
+    let (tex_a, png_a) = make_png(255, 40, 20, 4);
+    let (tex_b, png_b) = make_png(20, 240, 60, 4);
+    let (tex_c, png_c) = make_png(30, 80, 255, 4);
+    let (_, png_a_replaced) = make_png(255, 220, 10, 4);
+
+    renderer
+        .import_texture(&tex_a, &png_a)
+        .expect("import tex_a");
+    renderer
+        .import_texture(&tex_b, &png_b)
+        .expect("import tex_b");
+
+    if !initial_stats.supported {
+        assert!(!initial_stats.enabled);
+        assert_eq!(initial_stats.capacity, 0);
+        assert_eq!(renderer.bindless_texture_slot(&tex_a), None);
+        assert!(renderer.ensure_bindless_textures_bind_group().is_none());
+        renderer.set_bindless_textures_enabled(true);
+        assert!(!renderer.bindless_textures_stats().enabled);
+        assert!(renderer.gpu_failure().is_none());
+        return;
+    }
+
+    assert!(initial_stats.enabled);
+    assert!(initial_stats.capacity >= crate::MIN_BINDLESS_TEXTURES);
+    assert!(initial_stats.capacity <= crate::MAX_BINDLESS_TEXTURES);
+
+    // Slot 0 is permanently reserved for the 1x1 white fallback texture.
+    assert_eq!(renderer.bindless_texture_slot(&tex_a), Some(1));
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), Some(2));
+    assert_eq!(renderer.bindless_textures_stats().active_slots, 2);
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 0);
+
+    // Build lazy bind group padded with fallback white texture across 0..capacity;
+    // verify zero wgpu validation errors.
+    let validation_scope = renderer
+        .device
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 1);
+
+    // Steady-state second call reuses cached bind group with zero rebuilds.
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 1);
+
+    // Replacing tex_a under the same ID updates slot 1 in place and triggers one lazy rebuild.
+    renderer
+        .import_texture(&tex_a, &png_a_replaced)
+        .expect("replace tex_a in place");
+    assert_eq!(renderer.bindless_texture_slot(&tex_a), Some(1));
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), Some(2));
+    assert_eq!(renderer.bindless_textures_stats().active_slots, 2);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 2);
+
+    // Removing tex_a frees slot 1; importing tex_c reuses lowest free slot 1 deterministically.
+    renderer.remove_texture(&tex_a);
+    assert_eq!(renderer.bindless_texture_slot(&tex_a), None);
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), Some(2));
+    assert_eq!(renderer.bindless_textures_stats().active_slots, 1);
+
+    renderer
+        .import_texture(&tex_c, &png_c)
+        .expect("import tex_c into freed slot 1");
+    assert_eq!(renderer.bindless_texture_slot(&tex_c), Some(1));
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), Some(2));
+    assert_eq!(renderer.bindless_textures_stats().active_slots, 2);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 3);
+
+    // Toggle disabled -> hides slots and skips bind group build, then re-enables cleanly.
+    renderer.set_bindless_textures_enabled(false);
+    assert!(!renderer.bindless_textures_stats().enabled);
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), None);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_none());
+    let disabled_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(disabled_caps["bindless_textures"]["enabled"], false);
+
+    renderer.set_bindless_textures_enabled(true);
+    assert!(renderer.bindless_textures_stats().enabled);
+    assert_eq!(renderer.bindless_texture_slot(&tex_c), Some(1));
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), Some(2));
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 4);
+
+    // retain_render_asset_refs clearing all textures syncs bindless table back to 0 active slots
+    // and still builds a valid all-fallback padded bind group.
+    renderer
+        .retain_render_asset_refs(&RenderAssetRefs::default())
+        .expect("retain empty refs");
+    assert_eq!(renderer.bindless_textures_stats().active_slots, 0);
+    assert_eq!(renderer.bindless_texture_slot(&tex_b), None);
+    assert_eq!(renderer.bindless_texture_slot(&tex_c), None);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert_eq!(renderer.bindless_textures_stats().rebuilds, 5);
+
+    let validation_err = pollster::block_on(validation_scope.pop());
+    assert!(
+        validation_err.is_none(),
+        "expected zero wgpu validation errors for bindless texture table, got: {validation_err:?}"
+    );
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "expected zero renderer GPU faults"
+    );
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "expected empty fault slot"
+    );
+
+    let final_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(final_caps["bindless_textures"]["supported"], true);
+    assert_eq!(final_caps["bindless_textures"]["enabled"], true);
+    assert_eq!(final_caps["bindless_textures"]["active_slots"], 0);
+    assert_eq!(final_caps["bindless_textures"]["rebuilds"], 5);
+}
+
+#[test]
+fn bindless_textures_syncs_slots_across_lru_eviction() {
+    use std::io::Cursor;
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+    if !renderer.bindless_textures_stats().supported {
+        return;
+    }
+
+    let mut limits = engine_model::ResourceLimits::for_preset(engine_model::LimitsPreset::Web);
+    limits.texture_cache_mb = 16;
+    limits.lru_evict_textures = true;
+    renderer.set_resource_limits(limits).unwrap();
+
+    let make_1k_png = |r: u8, g: u8, b: u8| -> Vec<u8> {
+        let mut rgba = vec![0u8; 1024 * 1024 * 4];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[r, g, b, 255]);
+        }
+        let mut buf = Cursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut buf,
+            &rgba,
+            1024,
+            1024,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        buf.into_inner()
+    };
+
+    let ids: Vec<String> = (1u64..=4).map(|i| format!("{:064x}", 0xB000 + i)).collect();
+    let colors = [(220, 40, 40), (40, 220, 40), (40, 40, 220), (220, 220, 40)];
+    for (id, (r, g, b)) in ids.iter().zip(colors) {
+        let png = make_1k_png(r, g, b);
+        renderer
+            .import_prepared_texture(id, PreparedTexture::decode(&png).unwrap())
+            .unwrap();
+        renderer.draw_entities(&[], &[]).unwrap();
+    }
+
+    assert!(!renderer.has_render_asset("texture", &ids[0]).unwrap());
+    assert_eq!(
+        renderer.bindless_texture_slot(&ids[0]),
+        None,
+        "LRU-evicted texture must be unregistered from bindless table"
+    );
+    assert!(
+        renderer.bindless_texture_slot(&ids[3]).is_some(),
+        "resident texture must retain a valid bindless slot"
+    );
+    assert_eq!(
+        renderer.bindless_textures_stats().active_slots as usize,
+        renderer.textures.len(),
+        "bindless active_slots must match resident external textures after LRU eviction"
+    );
+
+    let validation_scope = renderer
+        .device
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    assert!(renderer.ensure_bindless_textures_bind_group().is_some());
+    assert!(
+        pollster::block_on(validation_scope.pop()).is_none(),
+        "expected zero wgpu validation errors after LRU eviction rebuild"
+    );
+}
+
+#[test]
+fn gpu_pre_skinning_capabilities_auto_enable_and_toggle_on_native_renderer() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    let stats_initial = renderer.gpu_pre_skinning_stats();
+    assert!(
+        stats_initial.supported,
+        "native desktop adapter should report gpu_pre_skinning supported"
+    );
+    assert!(
+        stats_initial.enabled,
+        "native compute-capable adapter should auto-enable gpu_pre_skinning"
+    );
+    assert_eq!(stats_initial.dispatches, 0);
+    assert_eq!(stats_initial.vertices_skinned, 0);
+    assert_eq!(stats_initial.reused_pass_draws, 0);
+    assert_eq!(stats_initial.buffer_bytes, 0);
+
+    let caps_initial: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("valid capabilities JSON");
+    assert_eq!(caps_initial["gpu_pre_skinning"]["supported"], true);
+    assert_eq!(caps_initial["gpu_pre_skinning"]["enabled"], true);
+    assert_eq!(caps_initial["gpu_pre_skinning"]["dispatches"], 0);
+    assert_eq!(caps_initial["gpu_pre_skinning"]["vertices_skinned"], 0);
+    assert_eq!(caps_initial["gpu_pre_skinning"]["reused_pass_draws"], 0);
+    assert_eq!(caps_initial["gpu_pre_skinning"]["buffer_bytes"], 0);
+
+    renderer.set_gpu_pre_skinning_enabled(false);
+    let stats_disabled = renderer.gpu_pre_skinning_stats();
+    assert!(stats_disabled.supported);
+    assert!(!stats_disabled.enabled);
+    let caps_disabled: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("valid capabilities JSON");
+    assert_eq!(caps_disabled["gpu_pre_skinning"]["enabled"], false);
+
+    renderer.set_gpu_pre_skinning_enabled(true);
+    assert!(renderer.gpu_pre_skinning_stats().enabled);
+}

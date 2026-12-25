@@ -1,5 +1,6 @@
 //! Native desktop entrypoint: Rust simulation, shared wgpu renderer and OS devices.
 mod admission;
+pub mod async_sim;
 pub mod coop;
 pub mod coop_camera;
 pub mod hot_reload;
@@ -7,6 +8,7 @@ pub mod interpolation;
 #[cfg(feature = "native")]
 mod offscreen;
 mod pages;
+pub mod pipeline_cache_disk;
 pub mod pipelined_frame;
 mod presentation_faults;
 mod resources;
@@ -91,7 +93,7 @@ pub enum TraceMode {
     None,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Options {
     pub resources: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
@@ -107,11 +109,50 @@ pub struct Options {
     /// Lock visual presentation to exact fixed-step tick boundaries (`alpha = 1.0`),
     /// disabling high-refresh sub-tick visual interpolation for deterministic capture.
     pub fixed_step_only: bool,
+    /// Enable opaque depth pre-pass + `CompareFunction::Equal` color pass (default `true`,
+    /// disabled via `--no-z-prepass`).
+    pub depth_prepass: bool,
+    /// Enable previous-frame Hi-Z GPU occlusion culling when supported (default `true`,
+    /// disabled via `--no-hi-z`).
+    pub hi_z_occlusion: bool,
+    /// Enable Tiled Forward+ compute light culling when supported (default `true`,
+    /// disabled via `--no-tiled-lighting`).
+    pub tiled_lighting: bool,
+    /// Opt-in dynamic resolution scaling (`default false`, enabled via `--drs`).
+    pub dynamic_resolution: bool,
     pub coop: Option<CoopJoinConfig>,
     pub udp_coop: Option<UdpCoopJoinConfig>,
     pub coop_camera: Option<CoopCameraConfig>,
     pub hot_reload: Option<HotReloadConfig>,
     pub hot_reload_assets: Option<PathBuf>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            resources: None,
+            data_dir: None,
+            verify: false,
+            offscreen: false,
+            script: None,
+            report: None,
+            game_owns_escape: false,
+            window_mode: WindowMode::default(),
+            present_mode: PresentModeOption::default(),
+            trace_mode: None,
+            fps_overlay: false,
+            fixed_step_only: false,
+            depth_prepass: true,
+            hi_z_occlusion: true,
+            tiled_lighting: true,
+            dynamic_resolution: false,
+            coop: None,
+            udp_coop: None,
+            coop_camera: None,
+            hot_reload: None,
+            hot_reload_assets: None,
+        }
+    }
 }
 #[cfg(feature = "native")]
 pub fn main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
@@ -197,6 +238,10 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
             }
             "--fps-overlay" => options.fps_overlay = true,
             "--fixed-step-only" => options.fixed_step_only = true,
+            "--no-z-prepass" => options.depth_prepass = false,
+            "--no-hi-z" => options.hi_z_occlusion = false,
+            "--no-tiled-lighting" => options.tiled_lighting = false,
+            "--drs" => options.dynamic_resolution = true,
             "--coop-join" => {
                 if coop_join.is_some() {
                     return Err("Duplicate --coop-join argument".into());
@@ -765,6 +810,57 @@ mod tests {
 
         let fixed = parse(&["--fixed-step-only"]).unwrap();
         assert!(fixed.fixed_step_only);
+    }
+
+    #[test]
+    fn options_desktop_perf_defaults_and_cli_flags() {
+        let defaults = Options::default();
+        assert!(defaults.depth_prepass);
+        assert!(defaults.hi_z_occlusion);
+        assert!(defaults.tiled_lighting);
+        assert!(!defaults.dynamic_resolution);
+
+        let parsed_defaults = parse(&[]).unwrap();
+        assert!(parsed_defaults.depth_prepass);
+        assert!(parsed_defaults.hi_z_occlusion);
+        assert!(parsed_defaults.tiled_lighting);
+        assert!(!parsed_defaults.dynamic_resolution);
+
+        let with_drs = parse(&["--drs"]).unwrap();
+        assert!(with_drs.depth_prepass);
+        assert!(with_drs.hi_z_occlusion);
+        assert!(with_drs.tiled_lighting);
+        assert!(with_drs.dynamic_resolution);
+
+        let no_z = parse(&["--no-z-prepass"]).unwrap();
+        assert!(!no_z.depth_prepass);
+        assert!(no_z.hi_z_occlusion);
+        assert!(no_z.tiled_lighting);
+        assert!(!no_z.dynamic_resolution);
+
+        let no_hiz = parse(&["--no-hi-z"]).unwrap();
+        assert!(no_hiz.depth_prepass);
+        assert!(!no_hiz.hi_z_occlusion);
+        assert!(no_hiz.tiled_lighting);
+        assert!(!no_hiz.dynamic_resolution);
+
+        let no_tiled = parse(&["--no-tiled-lighting"]).unwrap();
+        assert!(no_tiled.depth_prepass);
+        assert!(no_tiled.hi_z_occlusion);
+        assert!(!no_tiled.tiled_lighting);
+        assert!(!no_tiled.dynamic_resolution);
+
+        let all_toggled = parse(&[
+            "--no-z-prepass",
+            "--no-hi-z",
+            "--no-tiled-lighting",
+            "--drs",
+        ])
+        .unwrap();
+        assert!(!all_toggled.depth_prepass);
+        assert!(!all_toggled.hi_z_occlusion);
+        assert!(!all_toggled.tiled_lighting);
+        assert!(all_toggled.dynamic_resolution);
     }
 
     #[test]

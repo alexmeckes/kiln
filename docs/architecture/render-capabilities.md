@@ -564,3 +564,54 @@ simulation determinism, checkpoint hashes, or WebGL2 fallback behavior:
    dirty-slot range coalescing (uploading zero bytes on unchanged steady-state
    frames), graceful zero-allocation disable on adapters without shader storage
    buffers, and live telemetry under `capabilities_json()["material_table"]`.
+
+### Wave C & Wave D Desktop Performance Capabilities
+
+Building on the six core subsystems above, Wave C and Wave D add six additional
+presentation-only desktop throughput and startup optimizations while keeping
+WebGL2 and fixed-tick simulation determinism unchanged:
+
+- **Portable GPU mipmap generation (`crates/engine_render/src/gpu_mipmaps.rs`, `mipmap_blit.wgsl`)**:
+  replaces CPU box-filter mip pyramid construction with lazy fullscreen-triangle
+  render-pass blits (`RENDER_ATTACHMENT` on both `Rgba8UnormSrgb` and
+  `Rgba8Unorm`, leveraging hardware sRGB-to-linear filtering) across Metal,
+  DX12, Vulkan, WebGPU, and WebGL2, reporting `generated_textures` and
+  `generated_mips` under `capabilities_json()["gpu_mipmaps"]`.
+- **Half-resolution bilateral screen-space contact shadows (`crates/engine_render/src/tone.wgsl`, `renderer_tone.rs`)**:
+  executes screen-space sun contact-shadow raymarching alongside SSAO in the
+  shared half-resolution pass and applies a depth-aware edge-preserving
+  bilateral upsample before tone mapping, eliminating full-resolution per-pixel
+  raymarch cost while preserving crisp silhouette edges and zero-overhead
+  bypass when disabled.
+- **Overlapped background simulation (`AsyncSimDriver`) & `KPLC1` persistent disk `wgpu::PipelineCache` (`crates/engine_desktop/src/native/async_sim.rs`, `pipeline_cache_disk.rs`)**:
+  `AsyncSimDriver` runs fixed-tick simulation stepping and read-only frame
+  extraction on a dedicated `"kiln-sim-worker"` thread backed by a 3-slot
+  `PipelinedFrameChannel` so CPU simulation overlaps GPU command submission in
+  exact FIFO order; `KPLC1` persists SHA-256-verified, symlink-safe driver
+  pipeline cache blobs (capped at 32 MiB and keyed by adapter, driver, and
+  shader fingerprint) to cut cold-start pipeline compilation stalls.
+- **Shared static geometry mega-buffer**:
+  packs immutable static mesh vertices and indices into shared contiguous GPU
+  vertex/index buffers with deterministic sub-allocation and base-vertex/first-index
+  offsets, reducing per-draw vertex/index buffer rebinds and enabling wider
+  coalesced `multi_draw_indexed_indirect` batches on desktop adapters while
+  falling back cleanly to per-mesh buffers on constrained backends.
+- **Opt-in bindless texture descriptor table**:
+  gates `TEXTURE_BINDING_ARRAY` / non-uniform sampled texture indexing behind
+  explicit adapter feature detection so native desktop backends can index
+  resident material textures from a shared descriptor table instead of rebinding
+  per-material texture groups, degrading cleanly to standard per-material bind
+  groups on WebGL2 and adapters without bindless support.
+- **GPU pre-skinning compute pass (`crates/engine_render/src/gpu_skinning.rs`, `skin_compute.wgsl`)**:
+  evaluates the exact 4-weight affine skeletal matrix blend, inverse-transpose
+  normal transform (with the `abs(det) >= 1e-12` singular guard), and linear
+  tangent transform once per animated vertex in a single `@workgroup_size(64, 1, 1)`
+  compute pass into a lazily grown `VERTEX | STORAGE | COPY_SRC` transient
+  deformed vertex buffer (matching `Vertex`'s 88-byte layout byte-for-byte and
+  zeroing `joints`/`weights` so shadow cascades, Z-prepass, outline prepass,
+  and color passes can reuse the deformed slice without re-skinning).
+  Auto-enabled on native compute-capable adapters (`max_storage_buffers_per_shader_stage >= 3`),
+  gracefully `supported: false` on `wasm32`/WebGL2, toggleable via
+  `SceneRenderer::set_gpu_pre_skinning_enabled`, and observable via
+  `SceneRenderer::gpu_pre_skinning_stats()` and
+  `capabilities_json()["gpu_pre_skinning"]`.

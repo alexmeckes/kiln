@@ -5,8 +5,11 @@
 //! Its source can therefore change independently of simulation compatibility.
 #![forbid(unsafe_code)]
 
+pub mod bindless_textures;
 pub mod dynamic_resolution;
+pub mod gpu_mipmaps;
 pub mod gpu_profiler;
+pub mod gpu_skinning;
 #[path = "renderer_ibl.rs"]
 pub mod ibl;
 pub mod material_table;
@@ -21,8 +24,17 @@ pub mod tiled_lighting;
 #[path = "renderer_vat.rs"]
 pub mod vat;
 
+pub use bindless_textures::{
+    BindlessSupport, BindlessTextureStats, BindlessTextureTable, FALLBACK_TEXTURE_SLOT,
+    MAX_BINDLESS_TEXTURES, MIN_BINDLESS_TEXTURES, detect_bindless_support,
+};
 pub use dynamic_resolution::{DynamicResolutionConfig, DynamicResolutionStats};
+pub use gpu_mipmaps::{GpuMipmapGenerator, GpuMipmapStats};
 pub use gpu_profiler::GpuPassTimings;
+pub use gpu_skinning::{
+    GpuPreSkinner, GpuPreSkinningStats, GpuSkinVertex, PreSkinnedSlice, SKIN_COMPUTE_WGSL,
+    SKIN_VERTEX_STRIDE, SKIN_WORKGROUP_SIZE, SkinDispatchHeader,
+};
 pub use material_table::{
     GpuMaterialEntry, GpuMaterialTable, GpuMaterialTableStats, MAX_MATERIAL_TABLE_ENTRIES,
 };

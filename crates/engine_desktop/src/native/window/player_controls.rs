@@ -1,6 +1,26 @@
 //! Player control actions, save/load, hot-reload, input, resize, recovery, and frame draw.
 use super::*;
 
+/// Select the frame-time measurement fed into Dynamic Resolution Scaling:
+/// prefer resolved GPU timestamp total time when supported and `> 0.0`,
+/// otherwise fall back to CPU frame-to-frame elapsed milliseconds.
+pub(super) fn select_drs_frame_time_ms(
+    gpu_timings: &engine_render::GpuPassTimings,
+    cpu_frame_ms: Option<f64>,
+) -> Option<f32> {
+    if gpu_timings.supported && gpu_timings.total_ms.is_finite() && gpu_timings.total_ms > 0.0 {
+        Some(gpu_timings.total_ms)
+    } else if let Some(ms) = cpu_frame_ms
+        && ms.is_finite()
+        && ms > 0.0
+        && ms < 5000.0
+    {
+        Some(ms as f32)
+    } else {
+        None
+    }
+}
+
 impl Player {
     pub(super) fn control(&mut self, op: &Operation, record: bool) -> Result<()> {
         if self.pending.is_some() {
@@ -473,6 +493,7 @@ impl Player {
         let mut candidate =
             pollster::block_on(SceneRenderer::create_native(instance, surface, physical))?;
         candidate.set_present_mode(requested_present_mode(self.present_mode));
+        apply_desktop_perf_config(&mut candidate, self.desktop_perf);
         candidate.set_grid(false);
         candidate.set_gizmos(false);
         candidate.set_camera(&camera_json)?;
@@ -602,7 +623,13 @@ impl Player {
             Default::default()
         };
         self.ui.set_device(Some(device));
-        self.perf_overlay.observe_presented_frame(Instant::now());
+        let cpu_frame_ms = self.perf_overlay.observe_presented_frame(Instant::now());
+        if self.desktop_perf.dynamic_resolution {
+            let gpu_timings = self.renderer.gpu_pass_timings();
+            if let Some(frame_ms) = select_drs_frame_time_ms(&gpu_timings, cpu_frame_ms) {
+                self.renderer.record_frame_time_ms(frame_ms);
+            }
+        }
         let mut handled_by_gpu_ui = false;
         if !self.perf_overlay.enabled && self.gpu_ui.is_some() {
             let draw_list = self.ui.emit_gpu_draw_list_cached(
@@ -662,6 +689,11 @@ impl Player {
             self.ui_upload.record_cpu_fallback_frame();
             if self.perf_overlay.enabled {
                 let stats = self.renderer.frame_stats();
+                let gpu_timings = self.renderer.gpu_pass_timings();
+                let drs_scale = self
+                    .desktop_perf
+                    .dynamic_resolution
+                    .then(|| self.renderer.dynamic_resolution_scale());
                 let tick_summary = self.runtime.tick_timing_summary();
                 let ready = self.perf_hud.prepare_into(
                     overlay.size,
@@ -669,6 +701,8 @@ impl Player {
                     engine.presentation_ref().len(),
                     PerfHudStats {
                         frame: Some(stats),
+                        gpu_timings: Some(gpu_timings),
+                        drs_scale,
                         tick_timing: (tick_summary.sample_count > 0).then_some(tick_summary),
                         coop: self.runtime.coop_stats(),
                         udp_coop: self.runtime.udp_coop_stats(),

@@ -168,7 +168,7 @@ mod terrain;
 mod transform;
 use transform::entity_matrix;
 #[path = "renderer_skin.rs"]
-mod skin;
+pub(crate) mod skin;
 #[path = "renderer_skin_pool.rs"]
 mod skin_pool;
 #[path = "renderer_sky.rs"]
@@ -201,6 +201,9 @@ mod capabilities;
 mod config;
 #[path = "renderer_containers.rs"]
 mod containers;
+pub(crate) use containers::Vertex;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use containers::with_morph_vertex_indices;
 use containers::*;
 #[path = "renderer_frame.rs"]
 mod frame;
@@ -305,7 +308,16 @@ impl PreparedTexture {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let decoded = texture::DecodedTexture::decode_any(bytes)?;
+        Self::from_decoded(texture::DecodedTexture::decode_any(bytes)?)
+    }
+
+    /// Decode only mip level 0 on the CPU, deferring mipmap pyramid generation (`1..mip_count`)
+    /// to [`crate::GpuMipmapGenerator`] on the GPU during upload.
+    pub fn decode_base_only(bytes: &[u8]) -> Result<Self, String> {
+        Self::from_decoded(texture::DecodedTexture::decode_any_base_only(bytes)?)
+    }
+
+    fn from_decoded(decoded: texture::DecodedTexture) -> Result<Self, String> {
         let (base_rgba, environment) = match &decoded {
             texture::DecodedTexture::Rgba(image) => {
                 (image.levels[0].rgba.clone(), environment::analyze(image))
@@ -322,6 +334,7 @@ impl PreparedTexture {
                         rgba: base_rgba.clone(),
                     }],
                     has_alpha: decoded.has_alpha(),
+                    mip_count: 1,
                 };
                 let mut env = environment::analyze(&mip0);
                 env.max_mip = (ktx2.levels.len().saturating_sub(1)) as f32;
@@ -729,8 +742,11 @@ pub struct SceneRenderer {
     material_cache_surgical_invalidations: u64,
     material_cache_retained_on_update: u64,
     shader_cache: crate::shader_cache::ShaderModuleCache,
+    gpu_mipmaps: crate::gpu_mipmaps::GpuMipmapGenerator,
+    gpu_pre_skinning: crate::gpu_skinning::GpuPreSkinner,
     material_table: crate::material_table::GpuMaterialTable,
     material_table_flushed_dirty_this_frame: bool,
+    bindless_textures: crate::bindless_textures::BindlessTextureTable,
 }
 
 pub(super) struct LoadedVatAtlas {
@@ -1277,6 +1293,51 @@ impl SceneRenderer {
     /// Telemetry snapshot for the deduplicated GPU material storage buffer table.
     pub fn material_table_stats(&self) -> crate::GpuMaterialTableStats {
         self.material_table.stats()
+    }
+
+    /// Telemetry snapshot for portable GPU mipmap pyramid generation.
+    pub fn gpu_mipmap_stats(&self) -> crate::GpuMipmapStats {
+        self.gpu_mipmaps.stats()
+    }
+
+    /// Enable or disable the opt-in bindless 2D texture descriptor table when supported by the
+    /// active adapter (gracefully stays disabled on `wasm32`, WebGL2, or unsupported adapters).
+    pub fn set_bindless_textures_enabled(&mut self, enabled: bool) {
+        self.bindless_textures.set_enabled(enabled);
+    }
+
+    /// Resolve the bindless texture descriptor slot index (`1..capacity`) for a currently loaded
+    /// external texture ID, or `None` if bindless textures are disabled/unsupported, the texture
+    /// is not loaded, or the table overflowed to fallback slot `0`.
+    pub fn bindless_texture_slot(&self, id: &str) -> Option<u32> {
+        let handle = self.textures.get_id(id)?;
+        self.bindless_textures.slot_for(handle.0)
+    }
+
+    /// Telemetry snapshot for the opt-in bindless 2D texture descriptor table.
+    pub fn bindless_textures_stats(&self) -> crate::bindless_textures::BindlessTextureStats {
+        self.bindless_textures.stats()
+    }
+
+    /// Lazily build (or reuse) the bindless 2D texture descriptor `wgpu::BindGroup`, padding
+    /// reserved slot `0` and all vacant slots with the renderer's 1x1 white fallback texture.
+    pub fn ensure_bindless_textures_bind_group(&mut self) -> Option<&wgpu::BindGroup> {
+        self.bindless_textures.ensure_bind_group(
+            &self.device,
+            &self.white_texture.srgb,
+            &self.white_texture.sampler,
+        )
+    }
+
+    /// Enable or disable the GPU pre-skinning compute pass when supported by the adapter.
+    /// Gracefully stays disabled on WebGL2 / adapters lacking compute storage buffers.
+    pub fn set_gpu_pre_skinning_enabled(&mut self, enabled: bool) {
+        self.gpu_pre_skinning.set_enabled(enabled);
+    }
+
+    /// Telemetry snapshot for the GPU pre-skinning compute pass.
+    pub fn gpu_pre_skinning_stats(&self) -> crate::gpu_skinning::GpuPreSkinningStats {
+        self.gpu_pre_skinning.stats()
     }
 
     /// Configure opt-in dynamic resolution scaling (`enabled: false` by default).

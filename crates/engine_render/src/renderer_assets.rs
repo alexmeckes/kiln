@@ -436,7 +436,19 @@ impl SceneRenderer {
             last_used_frame: std::cell::Cell::new(self.texture_lru_clock),
         };
         let existing_id = self.textures.get_id(id);
-        self.textures.insert(id.to_owned(), asset);
+        let bindless_view = asset.maps.srgb.clone();
+        let tex_handle = self.textures.insert(id.to_owned(), asset);
+        if existing_id.is_some() {
+            if self
+                .bindless_textures
+                .update(tex_handle.0, bindless_view.clone())
+                .is_none()
+            {
+                self.bindless_textures.register(tex_handle.0, bindless_view);
+            }
+        } else {
+            self.bindless_textures.register(tex_handle.0, bindless_view);
+        }
         self.textures_generation = self.textures_generation.wrapping_add(1);
         self.material_alpha_test_generation = self.material_alpha_test_generation.wrapping_add(1);
         if let Some(old_handle) = existing_id {
@@ -740,8 +752,21 @@ impl SceneRenderer {
         });
         self.assets.retain(|id, _| references.meshes.contains(id));
         let prev_textures = self.textures.len();
+        let removed_texture_handles: Vec<TextureId> = self
+            .textures
+            .iter()
+            .filter(|(id, _)| !references.textures.contains(*id))
+            .filter_map(|(id, _)| self.textures.get_id(id))
+            .collect();
         self.textures
             .retain(|id, _| references.textures.contains(id));
+        if self.textures.is_empty() {
+            self.bindless_textures.clear();
+        } else {
+            for handle in removed_texture_handles {
+                self.bindless_textures.unregister(handle.0);
+            }
+        }
         if self.textures.len() != prev_textures {
             self.textures_generation = self.textures_generation.wrapping_add(1);
         }
@@ -813,6 +838,7 @@ impl SceneRenderer {
         let existing_id = self.textures.get_id(asset_id);
         if self.textures.remove(asset_id).is_some() {
             if let Some(old_handle) = existing_id {
+                self.bindless_textures.unregister(old_handle.0);
                 self.invalidate_materials_for_texture(old_handle);
             }
             self.textures_generation = self.textures_generation.wrapping_add(1);
@@ -1249,6 +1275,9 @@ impl SceneRenderer {
                 }
             }
             if !evicted_handles.is_empty() {
+                for &handle in &evicted_handles {
+                    self.bindless_textures.unregister(handle.0);
+                }
                 self.textures_generation = self.textures_generation.wrapping_add(1);
                 self.material_alpha_test_generation =
                     self.material_alpha_test_generation.wrapping_add(1);

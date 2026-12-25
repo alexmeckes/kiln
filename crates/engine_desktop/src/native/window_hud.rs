@@ -102,12 +102,15 @@ impl PerfOverlay {
     /// Record a presented frame timestamp into the 120-frame rolling ring buffer
     /// even when the visual F3 HUD is hidden (zero heap allocation), so toggling
     /// F3 or exporting `--report` always has live P50/P95/P99 & 1% low telemetry.
-    pub(super) fn observe_presented_frame(&mut self, now: Instant) {
-        if let Some(previous) = self.last_draw {
-            let dt_ms = now.duration_since(previous).as_secs_f64() * 1000.0;
-            self.record_frame_ms(dt_ms);
+    pub(super) fn observe_presented_frame(&mut self, now: Instant) -> Option<f64> {
+        let dt_ms = self
+            .last_draw
+            .map(|previous| now.duration_since(previous).as_secs_f64() * 1000.0);
+        if let Some(ms) = dt_ms {
+            self.record_frame_ms(ms);
         }
         self.last_draw = Some(now);
+        dt_ms
     }
 
     #[cfg(test)]
@@ -265,21 +268,20 @@ pub(super) fn format_tick_timing_hud_line(summary: &engine_core::TickTimingSumma
     out
 }
 
-/// Format compact GPU pass timing and optional Dynamic Resolution Scaling (DRS)
-/// telemetry for the host F3 diagnostics HUD, e.g.
-/// `GPU 4.2ms (shd 1.1 · opq 2.0 · post 0.9) · DRS 0.90x`.
-/// Returns `None` when `!timings.supported && drs_scale.is_none()`.
-#[allow(dead_code)]
-pub(crate) fn format_gpu_timing_hud_line(
+/// Write compact GPU pass timing and optional Dynamic Resolution Scaling (DRS)
+/// telemetry into `out` without allocating once `out` has sufficient capacity.
+/// Returns `false` (leaving `out` empty) when `!timings.supported && drs_scale` is invalid/none.
+pub(super) fn write_gpu_timing_hud_line(
+    out: &mut String,
     timings: &engine_render::GpuPassTimings,
     drs_scale: Option<f32>,
-) -> Option<String> {
+) -> bool {
+    out.clear();
     let valid_drs = drs_scale.filter(|s| s.is_finite() && *s > 0.0);
     if !timings.supported && valid_drs.is_none() {
-        return None;
+        return false;
     }
     let clean_ms = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
-    let mut out = String::with_capacity(64);
     use std::fmt::Write as _;
     if timings.supported {
         let total = clean_ms(timings.total_ms);
@@ -297,7 +299,20 @@ pub(crate) fn format_gpu_timing_hud_line(
         }
         let _ = write!(out, "DRS {scale:.2}x");
     }
-    Some(out)
+    true
+}
+
+/// Format compact GPU pass timing and optional Dynamic Resolution Scaling (DRS)
+/// telemetry for the host F3 diagnostics HUD, e.g.
+/// `GPU 4.2ms (shd 1.1 · opq 2.0 · post 0.9) · DRS 0.90x`.
+/// Returns `None` when `!timings.supported && drs_scale.is_none()`.
+#[cfg(test)]
+pub(crate) fn format_gpu_timing_hud_line(
+    timings: &engine_render::GpuPassTimings,
+    drs_scale: Option<f32>,
+) -> Option<String> {
+    let mut out = String::with_capacity(72);
+    write_gpu_timing_hud_line(&mut out, timings, drs_scale).then_some(out)
 }
 
 /// Write compact live co-op telemetry for the host F3 diagnostics HUD into `out`
@@ -423,6 +438,8 @@ pub(super) struct PreparedPerfHud {
 #[derive(Clone, Copy, Default)]
 pub(super) struct PerfHudStats<'a> {
     pub(super) frame: Option<engine_render::RenderFrameStats>,
+    pub(super) gpu_timings: Option<engine_render::GpuPassTimings>,
+    pub(super) drs_scale: Option<f32>,
     pub(super) tick_timing: Option<engine_core::TickTimingSummary>,
     pub(super) coop: Option<&'a crate::native::CoopStats>,
     pub(super) udp_coop: Option<&'a crate::native::UdpCoopStats>,
@@ -435,7 +452,7 @@ impl PreparedPerfHud {
         let idx = self.line_count;
         self.line_count += 1;
         if idx == self.lines.len() {
-            self.lines.push(String::with_capacity(64));
+            self.lines.push(String::with_capacity(72));
         }
         let slot = &mut self.lines[idx];
         slot.clear();
@@ -446,7 +463,7 @@ impl PreparedPerfHud {
         let idx_a = self.line_count;
         self.line_count += 2;
         while self.lines.len() < self.line_count {
-            self.lines.push(String::with_capacity(64));
+            self.lines.push(String::with_capacity(72));
         }
         let (head, tail) = self.lines.split_at_mut(idx_a + 1);
         let a = &mut head[idx_a];
@@ -476,6 +493,8 @@ impl PreparedPerfHud {
 
         let PerfHudStats {
             frame: frame_stats,
+            gpu_timings,
+            drs_scale,
             tick_timing,
             coop: coop_stats,
             udp_coop: udp_coop_stats,
@@ -489,8 +508,8 @@ impl PreparedPerfHud {
             self.clipped_rect = None;
             return false;
         }
-        if self.lines.capacity() < 9 {
-            self.lines.reserve(9 - self.lines.len());
+        if self.lines.capacity() < 10 {
+            self.lines.reserve(10 - self.lines.len());
         }
         let _ = write!(
             self.next_line_slot(),
@@ -547,6 +566,12 @@ impl PreparedPerfHud {
             if stats.culled_sprites > 0 {
                 let _ = write!(line, " SC:{}", stats.culled_sprites);
             }
+        }
+        let gpu_line_timings = gpu_timings.unwrap_or_default();
+        if gpu_line_timings.supported || drs_scale.is_some_and(|s| s.is_finite() && s > 0.0) {
+            let slot = self.next_line_slot();
+            let wrote = write_gpu_timing_hud_line(slot, &gpu_line_timings, drs_scale);
+            debug_assert!(wrote);
         }
         if let Some(coop) = coop_stats {
             let line = self.next_line_slot();

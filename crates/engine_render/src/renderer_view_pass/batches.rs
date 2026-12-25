@@ -144,8 +144,10 @@ fn push_indirect_op(
 
 macro_rules! record_opaque_ops_impl {
     ($kind:ident, $enc:expr, $renderer:expr, $programs:expr, $batches:expr, $mode:expr, $sample_count:expr, $ops:expr, $op_batches:expr) => {{
-        let use_tiled =
-            matches!($mode, CameraOpaquePass::Color) && $renderer.tiled_lighting_enabled();
+        let use_tiled = matches!(
+            $mode,
+            CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
+        ) && $renderer.tiled_lighting_enabled();
         $enc.set_bind_group(0, $renderer.active_camera_group(), &[]);
         if !matches!($mode, CameraOpaquePass::DepthPrepass) {
             $enc.set_bind_group(
@@ -253,7 +255,28 @@ macro_rules! record_opaque_ops_impl {
                         }
                     }
                     CameraOpaquePass::ColorDepthEqual => {
-                        if let Some(id) = program {
+                        if use_tiled {
+                            if let Some(id) = program {
+                                let pipelines = $programs.programs.by_id(id).surface_color_tiled(
+                                    $renderer.active_accumulation,
+                                    $sample_count,
+                                );
+                                $enc.set_pipeline(if use_culled {
+                                    &pipelines.opaque_culled
+                                } else {
+                                    &pipelines.opaque
+                                });
+                            } else if use_culled {
+                                $enc.set_pipeline($renderer.z_prepass.color_equal_tiled_pipeline(
+                                    $renderer.active_accumulation,
+                                    $sample_count,
+                                ));
+                            } else {
+                                $enc.set_pipeline(
+                                    &$renderer.tiled_mesh_pipelines($sample_count).opaque,
+                                );
+                            }
+                        } else if let Some(id) = program {
                             let pipelines = $programs
                                 .programs
                                 .by_id(id)
@@ -1115,7 +1138,10 @@ impl SceneRenderer {
                 sample_count: pass_sample_count,
                 surface_generation: self.surface_generation,
                 shadow_group_generation: self.shadow_group_generation,
-                tiled_lighting_generation: if matches!(ctx.mode, CameraOpaquePass::Color) {
+                tiled_lighting_generation: if matches!(
+                    ctx.mode,
+                    CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
+                ) {
                     self.tiled_lighting_bundle_generation()
                 } else {
                     0
