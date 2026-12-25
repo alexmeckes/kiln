@@ -279,10 +279,28 @@ impl InputState {
     }
     pub fn validate(&self) -> Result<(), String> {
         const SAFE: f64 = 9_007_199_254_740_991.0;
+        const MAX_INPUT_BYTES: usize = 64 * 1024;
+        // Exact JSON-encoded string length (quotes + escape expansion) without allocating.
+        #[inline]
+        fn json_str_byte_len(s: &str) -> usize {
+            let mut len = s.len() + 2;
+            for &b in s.as_bytes() {
+                if b == b'"' || b == b'\\' {
+                    len += 1;
+                } else if b < 0x20 {
+                    len += match b {
+                        b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 1,
+                        _ => 5,
+                    };
+                }
+            }
+            len
+        }
         if self.messages.len() > 32 {
             return Err("Input admits at most 32 ordered messages per tick".into());
         }
-        let mut bytes = 0;
+        let mut payload_bytes = 0usize;
+        let mut msg_envelope_upper = 0usize;
         for message in &self.messages {
             if message.channel.is_empty()
                 || message.channel.len() > 96
@@ -294,18 +312,38 @@ impl InputState {
                 );
             }
             validate_wire_numbers(&message.payload)?;
-            bytes += canonical_hash::json_byte_len(&message.payload)?;
-            if bytes > 64 * 1024 {
+            let item_bytes = canonical_hash::json_byte_len(&message.payload)?;
+            payload_bytes += item_bytes;
+            if payload_bytes > MAX_INPUT_BYTES {
                 return Err("Input message payloads exceed 64 KiB".into());
             }
+            // `{"channel":<ch>,"entity":"<36-char-uuid>","payload":<val>},` = 72 fixed bytes.
+            msg_envelope_upper += 72 + json_str_byte_len(&message.channel) + item_bytes;
         }
-        if self.actions.len() > 128
-            || self.actions.iter().any(|(k, v)| {
-                k.is_empty() || k.len() > 96 || !v.is_finite() || f64::from(*v).abs() > SAFE
-            })
-        {
-            Err("Input actions must be finite wire-safe numbers; at most 128 named actions.".into())
-        } else if canonical_hash::json_byte_len(self)? > 64 * 1024 {
+        if self.actions.len() > 128 {
+            return Err(
+                "Input actions must be finite wire-safe numbers; at most 128 named actions.".into(),
+            );
+        }
+        // Conservative analytical upper bound for `{"actions":{...},"messages":[...]}`:
+        // Base `{"actions":{}}` = 14 bytes; optional `,"messages":[]` = 14 bytes;
+        // each action entry = key JSON len + `:` (1) + ryu f32 (<= 24) + `,` (1) = key + 26.
+        let mut envelope_upper = 14usize;
+        if !self.messages.is_empty() {
+            envelope_upper += 14 + msg_envelope_upper;
+        }
+        for (k, v) in &self.actions {
+            if k.is_empty() || k.len() > 96 || !v.is_finite() || f64::from(*v).abs() > SAFE {
+                return Err(
+                    "Input actions must be finite wire-safe numbers; at most 128 named actions."
+                        .into(),
+                );
+            }
+            envelope_upper += json_str_byte_len(k) + 26;
+        }
+        if envelope_upper <= MAX_INPUT_BYTES {
+            Ok(())
+        } else if canonical_hash::json_byte_len(self)? > MAX_INPUT_BYTES {
             Err("Input envelope exceeds 64 KiB".into())
         } else {
             Ok(())
@@ -422,4 +460,187 @@ pub struct EntityState {
     pub label: String,
     pub parent: Option<String>,
     pub components: BTreeMap<String, Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        EngineBuilder, Mesh, Shape, SystemDescriptor, Transform,
+        typed_queries::{Read, TypedQuery, Write},
+    };
+    use serde_json::json;
+
+    #[test]
+    fn input_state_validate_analytical_bounds_match_exact_json_size_limit() {
+        // Normal empty and populated inputs pass via fast analytical path.
+        assert!(InputState::default().validate().is_ok());
+        let mut typical = InputState::default();
+        for i in 0..16 {
+            typical.actions.insert(format!("action_{i}"), 0.5);
+        }
+        assert!(typical.validate().is_ok());
+        assert!(canonical_hash::json_byte_len(&typical).unwrap() <= 64 * 1024);
+
+        // Escaped control-character keys that push total JSON size right onto 64 KiB boundary.
+        let mut near_limit = InputState::default();
+        for i in 0..113 {
+            let mut key = format!("{i:03}");
+            key.push_str(&"\u{0001}".repeat(93));
+            near_limit.actions.insert(key, 1.0);
+        }
+        let actual_len = canonical_hash::json_byte_len(&near_limit).unwrap();
+        assert_eq!(near_limit.validate().is_ok(), actual_len <= 64 * 1024);
+
+        // Adversarial payload crossing the exact 65536 vs 65537 byte boundary.
+        let entity = "a1000000-0000-4000-8000-000000000001".to_owned();
+        let make_msg_input = |pad_len: usize| InputState {
+            actions: BTreeMap::from([("move".to_owned(), 1.0)]),
+            messages: vec![InputMessage {
+                channel: "test.channel@1".into(),
+                entity: entity.clone(),
+                payload: Value::String("x".repeat(pad_len)),
+            }],
+        };
+        let base_len = canonical_hash::json_byte_len(&make_msg_input(0)).unwrap();
+        let exact_pad = 64 * 1024 - base_len;
+        let exact_ok = make_msg_input(exact_pad);
+        assert_eq!(canonical_hash::json_byte_len(&exact_ok).unwrap(), 64 * 1024);
+        assert!(exact_ok.validate().is_ok());
+
+        let one_over = make_msg_input(exact_pad + 1);
+        assert_eq!(
+            canonical_hash::json_byte_len(&one_over).unwrap(),
+            64 * 1024 + 1
+        );
+        assert_eq!(
+            one_over.validate().unwrap_err(),
+            "Input envelope exceeds 64 KiB"
+        );
+    }
+
+    #[test]
+    fn engine_world_fine_grained_epochs_track_all_mutation_paths() {
+        #[derive(Clone, Default, Serialize, Deserialize)]
+        struct Score {
+            points: u32,
+        }
+
+        const E1: &str = "b1000000-0000-4000-8000-000000000001";
+        const E2: &str = "b1000000-0000-4000-8000-000000000002";
+        let mesh_a = "a".repeat(64);
+        let mesh_b = "b".repeat(64);
+
+        let mut builder = EngineBuilder::new();
+        builder
+            .register_resource("game.score@1", Score::default(), |_| Ok(()))
+            .unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("move_transform").writes(engine_model::TRANSFORM),
+                |world, _| {
+                    if let Some(t) = world.get_mut::<Transform>(E1) {
+                        t.translation[0] += 0.5;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let scene: engine_model::Scene = serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "b1000000-0000-4000-8000-000000000099",
+            "label": "Epoch fixture",
+            "entities": {
+                E1: {
+                    "label": "Hero",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                        "engine.shape@1": {"kind": "box", "color": [1, 1, 1]},
+                        "engine.mesh@1": {"asset": mesh_a}
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let mut engine = builder.build(scene, 7).unwrap();
+
+        // Stepping a Transform-only system must NOT bump asset_ref, ui, audio, input_map, or persistent epochs.
+        let asset_before = engine.world().asset_ref_epoch();
+        let ui_before = engine.world().ui_mutation_epoch();
+        let audio_before = engine.world().audio_mutation_epoch();
+        let input_before = engine.world().input_map_epoch();
+        let persistent_before = engine.world().persistent_epoch();
+        let pt_before = engine.world().particle_trail_epoch();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(engine.world().asset_ref_epoch(), asset_before);
+        assert_eq!(engine.world().ui_mutation_epoch(), ui_before);
+        assert_eq!(engine.world().audio_mutation_epoch(), audio_before);
+        assert_eq!(engine.world().input_map_epoch(), input_before);
+        assert_eq!(engine.world().persistent_epoch(), persistent_before);
+        assert!(engine.world().particle_trail_epoch() > pt_before);
+
+        // Mutating an asset-ref component via get_mut, get_mut_by_handle, insert, and TypedQuery bumps asset_ref_epoch.
+        let mut world = engine.world().clone_live();
+        let a0 = world.asset_ref_epoch();
+        world.get_mut::<Mesh>(E1).unwrap().asset = mesh_b.clone();
+        let a1 = world.asset_ref_epoch();
+        assert!(a1 > a0);
+
+        let handle = world.entity_handle(E1).unwrap();
+        world.get_mut_by_handle::<Mesh>(handle).unwrap().asset = mesh_a.clone();
+        let a2 = world.asset_ref_epoch();
+        assert!(a2 > a1);
+
+        world
+            .insert(
+                E1,
+                Mesh {
+                    asset: mesh_b.clone(),
+                    node_index: None,
+                },
+            )
+            .unwrap();
+        let a3 = world.asset_ref_epoch();
+        assert!(a3 > a2);
+
+        let mut query = TypedQuery::<(Write<Mesh>, Read<Shape>)>::new();
+        query
+            .for_each(&mut world, |_, (mesh, _)| {
+                mesh.asset = mesh_a.clone();
+                Ok(())
+            })
+            .unwrap();
+        let a4 = world.asset_ref_epoch();
+        assert!(a4 > a3);
+
+        // Mutating a game resource bumps ui_mutation_epoch without bumping ui_component_epoch.
+        let ui_comp_before = world.ui_component_epoch();
+        let ui_mut_before = world.ui_mutation_epoch();
+        world.resource_mut::<Score>().unwrap().points += 10;
+        assert_eq!(world.ui_component_epoch(), ui_comp_before);
+        assert!(world.ui_mutation_epoch() > ui_mut_before);
+
+        // Structural spawn/despawn and fast snapshot restore bump all epochs.
+        let snap = world.fast_snapshot();
+        let topo_before = world.topology_epoch();
+        world
+            .spawn(
+                E2,
+                serde_json::from_value(json!({
+                    "label": "Spawned",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                        "engine.shape@1": {"kind": "box", "color": [0.5, 0.5, 0.5]}
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(world.topology_epoch() > topo_before);
+        let swap_before = world.world_swap_epoch();
+        world.fast_restore(&snap).unwrap();
+        assert!(world.world_swap_epoch() > swap_before);
+    }
 }

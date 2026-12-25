@@ -91,7 +91,6 @@ impl Player {
         self.runtime.replace(PlayerRuntime::Scene(Box::new(
             engine_runtime::Simulation::from_engine(engine),
         )));
-        self.presentation.snap(self.runtime.engine());
         self.interpolator.snap(self.runtime.engine());
         self.particle_trail_cache.clear_retaining_capacity();
         Ok(())
@@ -346,7 +345,6 @@ impl Player {
             )?;
             self.activate_pending_world()?;
             if !self.runtime.is_coop() {
-                self.presentation.observe(self.runtime.engine());
                 self.interpolator.observe(self.runtime.engine());
             }
         }
@@ -751,8 +749,6 @@ impl Player {
         camera: CameraPlacement,
     ) -> Result<()> {
         if !self.runtime.is_coop() {
-            self.presentation.set_enabled(true, self.runtime.engine());
-            self.presentation.snap(self.runtime.engine());
             self.interpolator.snap(self.runtime.engine());
         }
         self.presentation_alpha = 1.;

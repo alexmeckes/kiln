@@ -351,6 +351,15 @@ pub(crate) struct SceneValidatorLiveGuard {
     pub(crate) check_dirty_entity: SceneValidatorDirtyCheck,
 }
 
+pub(crate) mod epoch_flags {
+    pub(crate) const ASSET_REF: u8 = 1 << 0;
+    pub(crate) const UI: u8 = 1 << 1;
+    pub(crate) const AUDIO: u8 = 1 << 2;
+    pub(crate) const INPUT_MAP: u8 = 1 << 3;
+    pub(crate) const PERSISTENT: u8 = 1 << 4;
+    pub(crate) const PARTICLE_TRAIL: u8 = 1 << 5;
+}
+
 #[derive(Clone)]
 pub(crate) struct Registry {
     pub(crate) atomic_commands: Option<atomic_commands::AtomicRegistry>,
@@ -372,6 +381,9 @@ pub(crate) struct Registry {
     /// O(1) dense slot indices parallel to `resources` (populated in `EngineBuilder::prepare_engine`).
     pub(crate) resource_indices_by_type: FastMap<TypeId, usize>,
     pub(crate) resource_indices_by_name: FastMap<String, usize>,
+    /// O(1) precomputed fine-grained dirty-epoch masks (populated in `EngineBuilder::prepare_engine`).
+    pub(crate) component_epoch_flags_by_type: FastMap<TypeId, u8>,
+    pub(crate) resource_epoch_flags_by_slot: Vec<u8>,
     pub(crate) actions: BTreeMap<String, ActionDescriptor>,
     pub(crate) presentation_modifiers: BTreeMap<String, on_demand_presentation::ScopedModifier>,
     pub(crate) progress: Option<progress::ProgressContract>,

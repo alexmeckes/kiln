@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 pub struct NativeInput {
     physical: InputSample,
     preferences: engine_features::InputPreferences,
+    cached_maps_key: Option<(u64, u64, u64, u64)>,
+    cached_resolved_maps: Vec<InputMap>,
     pad_barriers: [bool; 8],
     player_pad_barriers: [bool; 8],
     pending_gamepads: Vec<engine_features::GamepadSample>,
@@ -22,8 +24,7 @@ pub struct NativeInput {
 impl NativeInput {
     /// Validate authored maps against the target's supported device contracts.
     pub fn validate(world: &EngineWorld) -> Result<(), String> {
-        for id in world.query::<InputMap>() {
-            let map = world.get::<InputMap>(&id).ok_or("Input map disappeared")?;
+        for (id, map) in world.iter::<InputMap>() {
             crate::capabilities::input_map(map).map_err(|error| format!("{error} ({id})"))?;
         }
         Ok(())
@@ -184,13 +185,14 @@ impl NativeInput {
         preferences: engine_features::InputPreferences,
     ) -> Result<Vec<engine_features::BindingConflict>, String> {
         let maps: Vec<_> = world
-            .query::<InputMap>()
-            .iter()
-            .filter_map(|id| world.get::<InputMap>(id).cloned())
+            .iter::<InputMap>()
+            .map(|(_, map)| map.clone())
             .collect();
         let (_, conflicts) = engine_features::apply_input_preferences(&maps, &preferences)?;
         self.reset();
         self.preferences = preferences;
+        self.cached_maps_key = None;
+        self.cached_resolved_maps.clear();
         Ok(conflicts)
     }
 
@@ -230,17 +232,47 @@ impl NativeInput {
         ui: InputState,
         keyboard_captured: bool,
     ) -> Result<InputState, String> {
-        let maps: Vec<_> = world
-            .query::<InputMap>()
-            .iter()
-            .filter_map(|id| world.get::<InputMap>(id).cloned())
-            .collect();
-        self.sample_with_maps(&maps, world.has_input_contexts(), ui, keyboard_captured)
+        let key = (
+            world.world_instance_id(),
+            world.world_swap_epoch(),
+            world.topology_epoch(),
+            world.input_map_epoch(),
+        );
+        if self.cached_maps_key != Some(key) {
+            let raw_maps: Vec<InputMap> = world
+                .iter::<InputMap>()
+                .map(|(_, map)| map.clone())
+                .collect();
+            let (resolved, _) =
+                engine_features::apply_input_preferences(&raw_maps, &self.preferences)?;
+            self.cached_resolved_maps = resolved;
+            self.cached_maps_key = Some(key);
+        }
+        let resolved = std::mem::take(&mut self.cached_resolved_maps);
+        let result = self.sample_with_resolved_maps(
+            &resolved,
+            world.has_input_contexts(),
+            ui,
+            keyboard_captured,
+        );
+        self.cached_resolved_maps = resolved;
+        result
     }
 
     /// Sample logical input against pre-extracted `InputMap` components so async simulation
     /// mode can map OS device events on the main thread without locking `EngineWorld`.
     pub fn sample_with_maps(
+        &mut self,
+        maps: &[InputMap],
+        has_input_contexts: bool,
+        ui: InputState,
+        keyboard_captured: bool,
+    ) -> Result<InputState, String> {
+        let (maps, _) = engine_features::apply_input_preferences(maps, &self.preferences)?;
+        self.sample_with_resolved_maps(&maps, has_input_contexts, ui, keyboard_captured)
+    }
+
+    fn sample_with_resolved_maps(
         &mut self,
         maps: &[InputMap],
         has_input_contexts: bool,
@@ -254,7 +286,6 @@ impl NativeInput {
         if keyboard_captured {
             physical.keys.clear();
         }
-        let (maps, _) = engine_features::apply_input_preferences(maps, &self.preferences)?;
         latch_pads(&mut physical.gamepads, &self.pending_gamepads);
         latch_pads(&mut physical.player_gamepads, &self.pending_player_gamepads);
         if keyboard_captured {
@@ -264,7 +295,7 @@ impl NativeInput {
         if self.modal_captured {
             physical = InputSample::default();
         }
-        let mut input = map_inputs(&maps, &physical)?;
+        let mut input = map_inputs(maps, &physical)?;
         for (action, value) in ui.actions {
             let combined = input.actions.entry(action).or_default();
             *combined = (*combined + value).clamp(-1., 1.);
@@ -749,5 +780,41 @@ mod tests {
         assert!(input.has_gamepad_samples());
         input.clear_controllers();
         assert!(!input.has_gamepad_samples());
+    }
+
+    #[test]
+    fn native_input_caches_input_maps_and_invalidates_on_mutation_or_rebind() {
+        let mut engine = engine();
+        let mut input = NativeInput::default();
+        input.key("KeyW", true, false).unwrap();
+
+        let first = input
+            .sample(engine.world(), InputState::default(), false)
+            .unwrap();
+        assert_eq!(first.actions["move"], 1.0);
+        let cached_key = input.cached_maps_key.expect("cache populated");
+
+        // Second sample on same world reuses cached InputMap key.
+        let second = input
+            .sample(engine.world(), InputState::default(), false)
+            .unwrap();
+        assert_eq!(second.actions["move"], 1.0);
+        assert_eq!(input.cached_maps_key, Some(cached_key));
+
+        // Mutating InputMap in the world advances input_map_epoch and invalidates the cache.
+        engine = engine
+            .edited_candidate(|world| {
+                let map = world
+                    .get_mut::<InputMap>("d1000000-0000-4000-8000-000000000002")
+                    .unwrap();
+                map.bindings.clear();
+                Ok(())
+            })
+            .unwrap();
+        let third = input
+            .sample(engine.world(), InputState::default(), false)
+            .unwrap();
+        assert_ne!(input.cached_maps_key, Some(cached_key));
+        assert_eq!(third.actions.get("move").copied().unwrap_or(0.0), 0.0);
     }
 }

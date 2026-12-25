@@ -252,6 +252,7 @@ impl EngineWorld {
         self.ecs = staged.ecs;
         // A boundary tick of the old ECS world means nothing in the new one.
         self.tick_dirty.mark_world_swapped();
+        self.bump_world_swap_epochs();
         let old_entities = std::mem::replace(&mut self.entities, staged.entities);
         self.bump_topology_token();
         self.remap_hierarchy_after_ecs_swap(&old_entities);

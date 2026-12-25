@@ -67,6 +67,17 @@ pub(super) struct Resources {
     hints: BTreeMap<String, &'static str>,
     /// Cached component names declaring asset references for the current engine catalog hash.
     asset_ref_components: Option<(String, Vec<String>)>,
+    /// Per-owner O(1) cache key `(world_instance_id, world_swap_epoch, asset_ref_epoch)` for `own_engine`.
+    owned_engine_cache: BTreeMap<String, (u64, u64, u64)>,
+    #[cfg(test)]
+    pub(super) own_engine_cache_hits: u64,
+    #[cfg(test)]
+    pub(super) own_engine_scans: u64,
+    /// Whether any admitted package audio entry is a rolling multi-segment stream.
+    has_audio_streams: bool,
+    /// Cached `(world_instance_id, world_swap_epoch, audio_mutation_epoch)` for `own_audio`.
+    owned_audio_cache: Option<(u64, u64, u64)>,
+    owned_audio_ready: bool,
     /// Incremented whenever `settle_device` settles an upload or worker result.
     settlement_epoch: u64,
 }
@@ -198,6 +209,7 @@ impl Resources {
         let mut dependencies = BTreeMap::new();
         let mut audio_metadata = NativeAudioAssets::default();
         let mut audio_reservations = BTreeMap::new();
+        let mut has_audio_streams = false;
         if entries.len() >= 4 && degrade.is_none() {
             // Parallel multi-core startup inspection: chunks return strictly in
             // ascending entry order and propagate the exact first error.
@@ -212,6 +224,7 @@ impl Resources {
             for (asset, prepared) in entries.into_iter().zip(chunk_results.into_iter().flatten()) {
                 match prepared {
                     PreparedAssetEntry::Audio { clip, reserved } => {
+                        has_audio_streams |= clip.is_stream();
                         audio_metadata.insert_prepared_metadata(&asset.asset_id, clip)?;
                         audio_reservations.insert(asset.asset_id.clone(), reserved);
                     }
@@ -231,6 +244,7 @@ impl Resources {
                 let admitted = prepare_asset_entry(&package, &asset).and_then(|prepared| {
                     match prepared {
                         PreparedAssetEntry::Audio { clip, reserved } => {
+                            has_audio_streams |= clip.is_stream();
                             audio_metadata.insert_prepared_metadata(&asset.asset_id, clip)?;
                             audio_reservations.insert(asset.asset_id.clone(), reserved);
                         }
@@ -279,6 +293,14 @@ impl Resources {
             degrade,
             hints: BTreeMap::new(),
             asset_ref_components: None,
+            owned_engine_cache: BTreeMap::new(),
+            #[cfg(test)]
+            own_engine_cache_hits: 0,
+            #[cfg(test)]
+            own_engine_scans: 0,
+            has_audio_streams,
+            owned_audio_cache: None,
+            owned_audio_ready: false,
             settlement_epoch: 0,
         })
     }
@@ -289,6 +311,9 @@ impl Resources {
     /// Degrade `id` (F5): record it once, then drop it from every ledger owner so no failed entry
     /// holds readiness false and `ready` cannot fall through to the budget error.
     fn degrade(&mut self, id: &str, kind: &str, reason: &str) -> Result<()> {
+        self.owned_engine_cache.clear();
+        self.owned_audio_cache = None;
+        self.owned_audio_ready = false;
         if let Some(faults) = &self.degrade {
             presentation_faults::lock(faults).record(id, kind, reason);
         }
@@ -357,6 +382,9 @@ impl Resources {
         };
         match prepare_asset_entry_bytes(&asset, &bytes)? {
             PreparedAssetEntry::Audio { clip, reserved } => {
+                self.has_audio_streams |= clip.is_stream();
+                self.owned_audio_cache = None;
+                self.owned_audio_ready = false;
                 self.audio_metadata
                     .insert_prepared_metadata(&asset.asset_id, clip)?;
                 self.audio_reservations
@@ -373,6 +401,11 @@ impl Resources {
     }
 
     pub fn own_ids(&mut self, owner: &str, mut ids: BTreeSet<String>, priority: u8) -> Result<()> {
+        self.owned_engine_cache.remove(owner);
+        if owner == "audio-output" {
+            self.owned_audio_cache = None;
+            self.owned_audio_ready = false;
+        }
         if self.package.hot_reload_assets().is_some() {
             let missing: Vec<String> = ids
                 .iter()
@@ -433,6 +466,23 @@ impl Resources {
         engine: &Engine,
         renderer: &SceneRenderer,
     ) -> Result<()> {
+        let world = engine.world();
+        let cache_key = (
+            world.world_instance_id(),
+            world.world_swap_epoch(),
+            world.asset_ref_epoch(),
+        );
+        if owner != "candidate" && self.owned_engine_cache.get(owner) == Some(&cache_key) {
+            #[cfg(test)]
+            {
+                self.own_engine_cache_hits += 1;
+            }
+            return Ok(());
+        }
+        #[cfg(test)]
+        {
+            self.own_engine_scans += 1;
+        }
         let catalog_hash = engine.catalog_hash();
         let cache_hit = self
             .asset_ref_components
@@ -449,9 +499,9 @@ impl Resources {
             .as_ref()
             .map_or(&[][..], |(_, names)| names.as_slice());
         let mut ids = crate::native_capture::declared_assets_for_components(engine, components)?;
-        let mut textures = engine_features::particle_texture_ids(engine.world());
-        textures.extend(engine_features::trail_texture_ids(engine.world()));
-        textures.extend(engine_features::ui_texture_ids(engine.world()));
+        let mut textures = engine_features::particle_texture_ids(world);
+        textures.extend(engine_features::trail_texture_ids(world));
+        textures.extend(engine_features::ui_texture_ids(world));
         textures.extend(super::sprite_batch_texture_ids(engine));
         let references = renderer.render_asset_refs(engine.presentation_ref(), textures);
         if self.degrade.is_some() {
@@ -471,10 +521,8 @@ impl Resources {
         ids.extend(references.textures);
         ids.extend(references.programs);
         ids.extend(references.instance_tables);
-        if engine
-            .world()
-            .has_component_type::<engine_features::AudioMixer>()
-            && let Some(mix) = engine_features::extract_audio_mix(engine.world())?
+        if world.has_component_type::<engine_features::AudioMixer>()
+            && let Some(mix) = engine_features::extract_audio_mix(world)?
         {
             if self.degrade.is_some() {
                 for voice in &mix.voices {
@@ -491,6 +539,8 @@ impl Resources {
                     self.ledger.retry(&entry.id)?;
                 }
             }
+        } else {
+            self.owned_engine_cache.insert(owner.to_owned(), cache_key);
         }
         Ok(())
     }
@@ -511,12 +561,26 @@ impl Resources {
         {
             return Ok(());
         }
+        let world = engine.world();
+        let audio_key = (
+            world.world_instance_id(),
+            world.world_swap_epoch(),
+            world.audio_mutation_epoch(),
+        );
+        if (!self.has_audio_streams || !audio.has_voices())
+            && self.owned_audio_ready
+            && self.owned_audio_cache == Some(audio_key)
+        {
+            return Ok(());
+        }
         let mut ids = self.required_audio(engine)?;
         ids.extend(audio.callback_assets()?);
         self.own_ids("audio-output", ids, 0)?;
         self.ledger.trim();
         self.cancel_unowned();
         if self.audio_reservations.is_empty() {
+            self.owned_audio_cache = Some(audio_key);
+            self.owned_audio_ready = self.ledger.ready("audio-output");
             return Ok(());
         }
         // A decoder may finish while an old callback snapshot still occupies
@@ -530,6 +594,8 @@ impl Resources {
                 && self.assets[&entry.id].kind == "audio"
         });
         if !has_capacity_retry {
+            self.owned_audio_cache = Some(audio_key);
+            self.owned_audio_ready = self.ledger.ready("audio-output");
             return Ok(());
         }
         let mut available = (crate::native_audio::MAX_NATIVE_AUDIO_BYTES as u64)
@@ -550,6 +616,8 @@ impl Resources {
                 }
             }
         }
+        self.owned_audio_cache = Some(audio_key);
+        self.owned_audio_ready = false;
         Ok(())
     }
     /// The clips the world needs. In degrade mode a voice whose clip has no metadata (it degraded at
@@ -566,6 +634,7 @@ impl Resources {
     }
     #[cfg(feature = "native")]
     pub fn promote(&mut self) -> Result<()> {
+        self.owned_engine_cache.clear();
         self.own_ids("active", self.ledger.ids("candidate"), 0)?;
         self.ledger.release("candidate");
         self.ledger.trim();
@@ -573,6 +642,11 @@ impl Resources {
     }
     #[cfg(feature = "native")]
     pub fn release(&mut self, owner: &str) {
+        self.owned_engine_cache.remove(owner);
+        if owner == "audio-output" {
+            self.owned_audio_cache = None;
+            self.owned_audio_ready = false;
+        }
         self.ledger.release(owner);
         self.cancel_unowned();
     }
@@ -726,6 +800,8 @@ impl Resources {
         audio: &mut NativeAudio,
     ) -> Result<()> {
         self.settlement_epoch = self.settlement_epoch.wrapping_add(1);
+        self.owned_audio_cache = None;
+        self.owned_audio_ready = false;
         let id = &ticket.request.id;
         let kind = &self.assets[id].kind;
         if result.is_err() {
@@ -838,6 +914,7 @@ impl Resources {
     /// Ledger ownership, pending workers and audio residency stay unchanged.
     #[cfg(feature = "native")]
     pub fn reconstruct_gpu(&mut self, renderer: &mut SceneRenderer) -> Result<()> {
+        self.owned_engine_cache.clear();
         if let Some(ticket) = self.upload.take() {
             self.ledger
                 .settle(&ticket, Err("GPU lost during upload".into()))?;
@@ -1421,6 +1498,8 @@ mod desktop_resource_tests {
         for (kind, bytes) in assets {
             let id = sha(bytes);
             let ext = match *kind {
+                "mesh" => "glb",
+                "texture" => "png",
                 "audio" => "wav",
                 "material_program" => "material",
                 _ => "bin",
@@ -1566,5 +1645,135 @@ mod desktop_resource_tests {
             );
             assert!(!resources.assets.contains_key(&linked_id));
         }
+    }
+
+    #[test]
+    fn own_engine_hits_cache_on_unchanged_ticks_and_invalidates_on_asset_mutation_or_topology() {
+        use engine_core::{EngineBuilder, InputState, Mesh, SystemDescriptor, Transform};
+
+        const HERO: &str = "e1000000-0000-4000-8000-000000000001";
+        const SPAWNED: &str = "e1000000-0000-4000-8000-000000000002";
+
+        let mesh_a_bytes = b"mesh-a-payload".to_vec();
+        let mesh_b_bytes = b"mesh-b-payload".to_vec();
+        let mesh_c_bytes = b"mesh-c-payload".to_vec();
+        let mesh_a = format!("{:x}", Sha256::digest(&mesh_a_bytes));
+        let mesh_b = format!("{:x}", Sha256::digest(&mesh_b_bytes));
+        let mesh_c = format!("{:x}", Sha256::digest(&mesh_c_bytes));
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let pkg = desktop_package(
+            &root,
+            &[
+                ("mesh", &mesh_a_bytes),
+                ("mesh", &mesh_b_bytes),
+                ("mesh", &mesh_c_bytes),
+            ],
+        );
+        let mut resources = Resources::new(pkg).unwrap();
+        let renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([64, 64])).unwrap();
+
+        let mesh_b_for_sys = mesh_b.clone();
+        let mut builder = EngineBuilder::new();
+        builder
+            .add_system(
+                SystemDescriptor::new("move_hero").writes(engine_model::TRANSFORM),
+                |world, _| {
+                    if let Some(t) = world.get_mut::<Transform>(HERO) {
+                        t.translation[0] += 0.25;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let scene: engine_model::Scene = serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "e1000000-0000-4000-8000-000000000099",
+            "label": "OwnEngine cache fixture",
+            "entities": {
+                HERO: {
+                    "label": "Hero",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                        "engine.mesh@1": {"asset": mesh_a}
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let mut engine = builder.build(scene, 1).unwrap();
+
+        // First call scans and owns mesh_a.
+        resources.own_engine("active", &engine, &renderer).unwrap();
+        assert_eq!(resources.own_engine_scans, 1);
+        assert_eq!(resources.own_engine_cache_hits, 0);
+        assert_eq!(
+            resources.ledger.ids("active"),
+            BTreeSet::from([mesh_a.clone()])
+        );
+
+        // Stepping 5 ticks that only mutate Transform hits the O(1) cache every tick!
+        for _ in 0..5 {
+            engine.step(InputState::default()).unwrap();
+            resources.own_engine("active", &engine, &renderer).unwrap();
+        }
+        assert_eq!(resources.own_engine_scans, 1);
+        assert_eq!(resources.own_engine_cache_hits, 5);
+
+        // Mutating an asset-ref component (`Mesh`) invalidates immediately.
+        let mutated = engine
+            .edited_candidate(|world| {
+                world.get_mut::<Mesh>(HERO).unwrap().asset = mesh_b_for_sys.clone();
+                Ok(())
+            })
+            .unwrap();
+        resources.own_engine("active", &mutated, &renderer).unwrap();
+        assert_eq!(resources.own_engine_scans, 2);
+        assert_eq!(
+            resources.ledger.ids("active"),
+            BTreeSet::from([mesh_b.clone()])
+        );
+
+        // Unchanged call on `mutated` hits cache again.
+        resources.own_engine("active", &mutated, &renderer).unwrap();
+        assert_eq!(resources.own_engine_scans, 2);
+        assert_eq!(resources.own_engine_cache_hits, 6);
+
+        // Spawning a new entity with mesh_c invalidates immediately.
+        let spawned = mutated
+            .edited_candidate(|world| {
+                world.spawn(
+                    SPAWNED,
+                    serde_json::from_value(json!({
+                        "label": "Extra",
+                        "parent": null,
+                        "components": {
+                            "engine.transform3d@1": {"translation": [1, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                            "engine.mesh@1": {"asset": mesh_c}
+                        }
+                    }))
+                    .unwrap(),
+                )
+            })
+            .unwrap();
+        resources.own_engine("active", &spawned, &renderer).unwrap();
+        assert_eq!(resources.own_engine_scans, 3);
+        assert_eq!(
+            resources.ledger.ids("active"),
+            BTreeSet::from([mesh_b.clone(), mesh_c.clone()])
+        );
+
+        // Despawning the entity invalidates immediately and drops mesh_c.
+        let despawned = spawned
+            .edited_candidate(|world| world.despawn(SPAWNED).map(|_| ()))
+            .unwrap();
+        resources
+            .own_engine("active", &despawned, &renderer)
+            .unwrap();
+        assert_eq!(resources.own_engine_scans, 4);
+        assert_eq!(resources.ledger.ids("active"), BTreeSet::from([mesh_b]));
     }
 }
