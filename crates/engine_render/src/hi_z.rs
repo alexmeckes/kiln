@@ -34,7 +34,7 @@ struct HiZPipelines {
 }
 
 impl HiZPipelines {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, pipeline_cache: Option<&wgpu::PipelineCache>) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Hi-Z conservative max-depth downsample"),
             source: wgpu::ShaderSource::Wgsl(HIZ_DOWNSAMPLE_WGSL.into()),
@@ -99,7 +99,7 @@ impl HiZPipelines {
             module: &shader,
             entry_point: Some("copy_depth_mip0"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: pipeline_cache,
         });
         let downsample_pipeline =
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -108,7 +108,7 @@ impl HiZPipelines {
                 module: &shader,
                 entry_point: Some("downsample_mip"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: pipeline_cache,
             });
         Self {
             depth_copy_layout,
@@ -202,6 +202,7 @@ pub(super) struct HiZPyramid {
     supported: bool,
     enabled: bool,
     pipelines: Option<HiZPipelines>,
+    pipeline_cache: Option<wgpu::PipelineCache>,
     pyramid: Option<HiZTextures>,
     pyramid_generation: u64,
     frame_generation: u64,
@@ -225,6 +226,7 @@ impl HiZPyramid {
             supported,
             enabled: false,
             pipelines: None,
+            pipeline_cache: None,
             pyramid: None,
             pyramid_generation: 0,
             frame_generation: 0,
@@ -232,6 +234,10 @@ impl HiZPyramid {
             prev_view_proj: Mat4::IDENTITY,
             frames_built: 0,
         }
+    }
+
+    pub(super) fn set_pipeline_cache(&mut self, cache: Option<wgpu::PipelineCache>) {
+        self.pipeline_cache = cache;
     }
 
     #[inline]
@@ -316,9 +322,10 @@ impl HiZPyramid {
             self.pyramid_ready = false;
             return;
         }
+        let pipeline_cache = self.pipeline_cache.as_ref();
         let pipelines = self
             .pipelines
-            .get_or_insert_with(|| HiZPipelines::new(device));
+            .get_or_insert_with(|| HiZPipelines::new(device, pipeline_cache));
         let needs_alloc = self.pyramid.as_ref().is_none_or(|tex| tex.size != size);
         if needs_alloc {
             self.pyramid = Some(HiZTextures::new(

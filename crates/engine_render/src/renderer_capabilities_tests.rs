@@ -10347,3 +10347,55 @@ fn mega_buffer_renders_static_meshes_identically_and_reuses_freed_slots() {
         "mega-buffer test must produce 0 GPU faults"
     );
 }
+
+#[test]
+fn capabilities_pipeline_cache_reports_status_and_shader_fingerprint() {
+    let fp1 = crate::engine_shader_fingerprint();
+    let fp2 = crate::engine_shader_fingerprint();
+    assert_eq!(fp1, fp2);
+    assert_eq!(fp1.len(), 64);
+    assert!(
+        fp1.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "engine_shader_fingerprint must be lowercase 64-char SHA-256 hex, got {fp1}"
+    );
+
+    let mut hook_called = false;
+    let mut observed_backend = None;
+    let renderer = pollster::block_on(SceneRenderer::create_native_offscreen_with_pipeline_cache(
+        [64, 64],
+        false,
+        |device, info| {
+            hook_called = true;
+            observed_backend = Some(info.backend);
+            // Safe hook receives live device & AdapterInfo without unsafe code in engine_render.
+            let _ = device.features();
+            PipelineCacheAttachment::default_for_backend(info.backend)
+        },
+    ))
+    .expect("native offscreen renderer with pipeline cache hook");
+
+    assert!(hook_called);
+    assert_eq!(observed_backend, Some(renderer.adapter_info().backend));
+
+    let status = renderer.pipeline_cache_status();
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let pc = &caps["pipeline_cache"];
+    assert_eq!(pc["supported"], status.supported);
+    assert_eq!(pc["active"], status.active);
+    assert_eq!(pc["os_managed"], status.os_managed);
+    assert_eq!(pc["loaded_bytes"], status.loaded_bytes);
+    assert!(!status.active);
+    assert_eq!(status.loaded_bytes, 0);
+
+    if renderer.adapter_info().backend == wgpu::Backend::Metal {
+        assert!(
+            status.os_managed,
+            "Metal must report pipeline_cache.os_managed = true"
+        );
+    }
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "pipeline cache hook initialization must produce 0 GPU faults"
+    );
+}

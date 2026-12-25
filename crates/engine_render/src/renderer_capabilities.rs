@@ -345,6 +345,8 @@ impl SceneRenderer {
             "capacity": shader_cache_stats.capacity,
             "evictions": shader_cache_stats.evictions,
         });
+        value["pipeline_cache"] =
+            serde_json::to_value(self.pipeline_cache_status()).expect("pipeline cache status");
         value["gpu_mipmaps"] =
             serde_json::to_value(self.gpu_mipmaps.stats()).expect("gpu mipmap stats");
         value["gpu_pre_skinning"] =

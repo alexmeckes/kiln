@@ -26,6 +26,21 @@ impl Player {
         if self.pending.is_some() {
             return Err("Resource admission is still pending".into());
         }
+        if let Operation::Pause { paused } = op
+            && let Some(session) = self.async_sim.as_mut()
+        {
+            if !paused {
+                self.page_suspended = false;
+            }
+            session.set_paused(*paused);
+            self.host_paused = *paused && !session.has_player_controls;
+            self.reset_capture();
+            return Ok(());
+        }
+        let was_async = self.is_async_sim_active();
+        if was_async {
+            self.deactivate_async_sim()?;
+        }
         match op {
             Operation::PageCenters {
                 tiles,
@@ -35,7 +50,7 @@ impl Player {
                 if tiles.len() + terrain.len() > 8 {
                     return Err("Script page-center batch exceeds eight owners".into());
                 }
-                let PlayerRuntime::Scene(scene) = &mut self.runtime else {
+                let PlayerRuntime::Scene(scene) = &mut *self.runtime else {
                     return Err("Page-center script requires a scene fixture".into());
                 };
                 *scene.engine_mut() = scene.engine().edited_candidate(|world| {
@@ -69,7 +84,7 @@ impl Player {
                 }
             }
             Operation::TerrainEdit { entity, brushes } => {
-                let PlayerRuntime::Scene(scene) = &mut self.runtime else {
+                let PlayerRuntime::Scene(scene) = &mut *self.runtime else {
                     return Err("Terrain-edit script requires a scene fixture".into());
                 };
                 *scene.engine_mut() = scene.engine().edited_candidate(|world| {
@@ -86,7 +101,7 @@ impl Player {
                 }
             }
             Operation::Travel { transition, cancel } => {
-                let PlayerRuntime::World(world) = &mut self.runtime else {
+                let PlayerRuntime::World(world) = &mut *self.runtime else {
                     return Err("Travel requires a world".into());
                 };
                 world
@@ -142,6 +157,9 @@ impl Player {
                 self.runtime.write_slot(&self.store, &self.app_id)?;
                 if record {
                     self.record(json!({"op":"save"}))?;
+                }
+                if was_async {
+                    self.activate_async_sim_if_eligible(self.strict_trace)?;
                 }
             }
             Operation::Load => {
@@ -201,7 +219,7 @@ impl Player {
             } else {
                 CameraPlacement::FrameScene
             };
-        self.runtime = candidate;
+        self.runtime.replace(candidate);
         self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
         self.host_paused = self.runtime.engine().player_controls().is_none();
         self.accept_devices(devices, camera)?;
@@ -326,7 +344,7 @@ impl Player {
             self.perf_overlay.toggle();
             return Ok(());
         }
-        if down && !repeat && code == "F4" && !self.strict_trace && self.runtime.is_coop() {
+        if down && !repeat && code == "F4" && !self.strict_trace && self.is_coop() {
             self.coop_camera.cycle_mode();
             return Ok(());
         }
@@ -386,11 +404,8 @@ impl Player {
 
     pub(super) fn manual_key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
         let storage_control = down && !repeat && matches!(code, "F5" | "F9");
-        let coop_pause_control = self.runtime.is_coop()
-            && down
-            && !repeat
-            && code == "Escape"
-            && !self.game_owns_escape();
+        let coop_pause_control =
+            self.is_coop() && down && !repeat && code == "Escape" && !self.game_owns_escape();
         match self.key(code, down, repeat) {
             Ok(()) => {
                 if storage_control {
@@ -480,6 +495,10 @@ impl Player {
         if self.device_recoveries >= 3 {
             return Err("GPU recovery limit reached (3 losses per launch)".into());
         }
+        let was_async = self.is_async_sim_active();
+        if was_async {
+            self.deactivate_async_sim()?;
+        }
         self.device_recoveries += 1;
         let physical = window_surface(&self.window, self.pinned_surface);
         let camera_json = self.renderer.camera_json();
@@ -490,8 +509,12 @@ impl Player {
         let surface = instance
             .create_surface(self.window.clone())
             .map_err(|e| e.to_string())?;
-        let mut candidate =
-            pollster::block_on(SceneRenderer::create_native(instance, surface, physical))?;
+        let mut candidate = pollster::block_on(SceneRenderer::create_native_with_pipeline_cache(
+            instance,
+            surface,
+            physical,
+            |device, info| self.pipeline_cache.attach_for_renderer(device, info),
+        ))?;
         candidate.set_present_mode(requested_present_mode(self.present_mode));
         apply_desktop_perf_config(&mut candidate, self.desktop_perf);
         candidate.set_grid(false);
@@ -515,6 +538,9 @@ impl Player {
         self.last_ui_views_key = None;
         self.pixel_fit_stale = true;
         self.recovery_clock_reset = true;
+        if was_async {
+            self.activate_async_sim_if_eligible(self.strict_trace)?;
+        }
         Ok(())
     }
 
@@ -527,6 +553,9 @@ impl Player {
     }
 
     pub(super) fn draw(&mut self) -> Result<()> {
+        if self.async_sim.is_some() {
+            return self.draw_async();
+        }
         if matches!(
             self.renderer.status(),
             engine_render::RenderStatus::Lost { .. }
@@ -704,6 +733,7 @@ impl Player {
                         gpu_timings: Some(gpu_timings),
                         drs_scale,
                         tick_timing: (tick_summary.sample_count > 0).then_some(tick_summary),
+                        async_sim: None,
                         coop: self.runtime.coop_stats(),
                         udp_coop: self.runtime.udp_coop_stats(),
                         coop_camera: self.runtime.is_coop().then(|| self.coop_camera.hud_tag()),
@@ -819,6 +849,157 @@ impl Player {
             &frame_snapshot.trails,
         );
         self.pipelined_frames.recycle(frame_snapshot);
+        if pixel_fit_refresh_due(
+            self.pixel_fit_stale,
+            result.is_ok(),
+            presented,
+            self.renderer.frame_count(),
+        ) {
+            self.pixel_fit_stale = false;
+            self.pixel_fit = renderer_pixel_fit(&self.renderer);
+        }
+        if result.is_err()
+            && matches!(
+                self.renderer.status(),
+                engine_render::RenderStatus::Lost { .. }
+            )
+        {
+            self.recover_renderer()?;
+            return self.draw();
+        }
+        result
+    }
+
+    fn draw_async(&mut self) -> Result<()> {
+        if matches!(
+            self.renderer.status(),
+            engine_render::RenderStatus::Lost { .. }
+        ) {
+            self.recover_renderer()?;
+        }
+        let (frame_snapshot, async_stats) = {
+            let Some(session) = self.async_sim.as_mut() else {
+                return Ok(());
+            };
+            if let Some(error) = session.driver.last_error() {
+                return Err(error);
+            }
+            let _ = session.consume_latest_frame();
+            let stats = session.driver.stats();
+            let frame = session
+                .active_frame
+                .take()
+                .ok_or("Async simulation session missing active frame snapshot")?;
+            (frame, stats)
+        };
+
+        let cpu_frame_ms = self.perf_overlay.observe_presented_frame(Instant::now());
+        if self.desktop_perf.dynamic_resolution {
+            let gpu_timings = self.renderer.gpu_pass_timings();
+            if let Some(frame_ms) = select_drs_frame_time_ms(&gpu_timings, cpu_frame_ms) {
+                self.renderer.record_frame_time_ms(frame_ms);
+            }
+        }
+        let overlay_surface = self.cached_ui_device().surface;
+        if self.perf_overlay.enabled {
+            let stats = self.renderer.frame_stats();
+            let gpu_timings = self.renderer.gpu_pass_timings();
+            let drs_scale = self
+                .desktop_perf
+                .dynamic_resolution
+                .then(|| self.renderer.dynamic_resolution_scale());
+            let ready = self.perf_hud.prepare_into(
+                overlay_surface,
+                &self.perf_overlay,
+                frame_snapshot.entities.len(),
+                PerfHudStats {
+                    frame: Some(stats),
+                    gpu_timings: Some(gpu_timings),
+                    drs_scale,
+                    tick_timing: None,
+                    async_sim: Some(async_stats),
+                    coop: None,
+                    udp_coop: None,
+                    coop_camera: None,
+                    hot_reload: None,
+                },
+            );
+            let hud_rect = ready.then(|| self.perf_hud.rect()).flatten();
+            let byte_len = (overlay_surface[0] as usize)
+                .saturating_mul(overlay_surface[1] as usize)
+                .saturating_mul(4);
+            if self.async_sim_overlay_rgba.len() != byte_len {
+                self.async_sim_overlay_rgba.clear();
+                self.async_sim_overlay_rgba.resize(byte_len, 0);
+            }
+            let perf_ref = &self.perf_overlay;
+            let hud_ref = &self.perf_hud;
+            let upload_result = self.ui_upload.upload_with_hints_and_hud(
+                &mut self.renderer,
+                crate::native::ui_upload::UiOverlayUpload {
+                    size: overlay_surface,
+                    base_rgba: &self.async_sim_overlay_rgba,
+                    base_paint_key: [0u8; 32],
+                    base_dirty_hints: None,
+                    hud_rect,
+                },
+                &mut self.perf_overlay_scratch,
+                |buf, rect| {
+                    if ready {
+                        hud_ref.stamp_into_region(buf, rect, overlay_surface, perf_ref);
+                    }
+                },
+            );
+            if let Err(error) = upload_result {
+                if let Some(session) = self.async_sim.as_mut() {
+                    session.active_frame = Some(frame_snapshot);
+                }
+                return Err(error);
+            }
+        } else if !self.perf_overlay_scratch.is_empty() {
+            self.perf_overlay_scratch = Vec::new();
+        }
+
+        let setup_result = (|| -> Result<()> {
+            self.renderer
+                .set_scene_camera(&frame_snapshot.entities, frame_snapshot.camera.clone());
+            self.renderer
+                .set_presentation_tick(frame_snapshot.tick, frame_snapshot.presentation_alpha)?;
+            self.renderer
+                .set_presentation_time(frame_snapshot.presentation_time)?;
+            if let Some(batches) = &frame_snapshot.sprite_batches {
+                self.renderer.set_sprite_batches_shared(batches.clone())?;
+            } else {
+                self.renderer.clear_sprite_batches();
+            }
+            if !self
+                .renderer
+                .render_pipeline_ready(&frame_snapshot.entities)
+            {
+                pollster::block_on(
+                    self.renderer
+                        .prepare_scene_render_pipeline(&frame_snapshot.entities)?,
+                )?;
+                self.pixel_fit_stale = true;
+            }
+            Ok(())
+        })();
+        if let Err(err) = setup_result {
+            if let Some(session) = self.async_sim.as_mut() {
+                session.active_frame = Some(frame_snapshot);
+            }
+            return Err(err);
+        }
+
+        let presented = self.renderer.frame_count();
+        let result = self.renderer.draw_entities_with_trails(
+            &frame_snapshot.entities,
+            &frame_snapshot.particles,
+            &frame_snapshot.trails,
+        );
+        if let Some(session) = self.async_sim.as_mut() {
+            session.active_frame = Some(frame_snapshot);
+        }
         if pixel_fit_refresh_due(
             self.pixel_fit_stale,
             result.is_ok(),

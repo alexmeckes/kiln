@@ -42,6 +42,8 @@ pub struct ExtractedFrameBuffer {
     pub entities: Vec<RenderEntity>,
     pub particles: Vec<ParticleRenderInstance>,
     pub trails: Vec<TrailRenderStrip>,
+    pub camera: Option<engine_features::FollowCameraView>,
+    pub sprite_batches: Option<Arc<engine_model::SpriteBatches2d>>,
     pub tick: u64,
     pub presentation_alpha: f32,
     pub presentation_time: f32,
@@ -72,6 +74,8 @@ impl ExtractedFrameBuffer {
             entities: Vec::with_capacity(entities),
             particles: Vec::with_capacity(particles),
             trails: Vec::with_capacity(trails),
+            camera: None,
+            sprite_batches: None,
             tick: 0,
             presentation_alpha: 0.0,
             presentation_time: 0.0,
@@ -84,6 +88,8 @@ impl ExtractedFrameBuffer {
         self.entities.clear();
         self.particles.clear();
         self.trails.clear();
+        self.camera = None;
+        self.sprite_batches = None;
         self.tick = 0;
         self.presentation_alpha = 0.0;
         self.presentation_time = 0.0;
@@ -139,6 +145,8 @@ impl ExtractedFrameBuffer {
         } else {
             self.trails.clear();
         }
+        self.camera = engine_features::follow_camera_view(world)?;
+        self.sprite_batches = None;
         self.tick = tick;
         self.presentation_alpha = presentation_alpha;
         self.presentation_time = presentation_time;

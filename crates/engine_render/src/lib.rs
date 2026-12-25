@@ -47,6 +47,7 @@ pub use morph_gpu::{
     GpuMorphBinding, GpuMorphTable, GpuMorphUniforms, MAX_MORPH_TARGETS, PackedMorphAtlas,
 };
 pub use shader_cache::{DEFAULT_SHADER_CACHE_CAPACITY, ShaderModuleCache, ShaderModuleCacheStats};
+pub use source_stamp::engine_shader_fingerprint;
 pub use sprite_programs::{DEFAULT_SPRITE_PIPELINE_CACHE_CAPACITY, SpritePipelineCacheStats};
 pub use tiled_lighting::{MAX_LIGHTS_PER_TILE, MAX_TILED_LIGHTS, TILE_SIZE, TiledLightingStats};
 pub use vat::{
@@ -72,9 +73,9 @@ pub use renderer::{
     MOLD_Z_UP_TO_KILN_Y_UP, MoldPackAnimBlender, MoldPackBatchCache, MoldPackBoneSockets,
     MoldPackImportedLod, MoldPackLiveActor, MoldPackLiveZone, MoldPackLodSelector, MoldPackLodSet,
     MoldPackPoseEvaluator, MoldPackReloadReport, MoldPackWindParams, MoldPackZoneInstance,
-    PreparedMesh, PreparedTexture, RenderAssetRefs, RenderFrameStats, RenderStatus,
-    ResolvedSocketTransform, SceneRenderer, UiUploadMode, UploadProgress,
-    build_moldpack_character_entities, moldpack_skinned_render_entity,
+    PipelineCacheAttachment, PipelineCacheStatus, PreparedMesh, PreparedTexture, RenderAssetRefs,
+    RenderFrameStats, RenderStatus, ResolvedSocketTransform, SceneRenderer, UiUploadMode,
+    UploadProgress, build_moldpack_character_entities, moldpack_skinned_render_entity,
     moldpack_socket_render_entities,
 };
 

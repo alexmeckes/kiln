@@ -380,7 +380,11 @@ pub(super) struct Passes {
 /// Pipelines compiled for each accumulation format.
 pub(super) const PIPELINES_PER_FORMAT: u32 = 3;
 impl Passes {
-    pub fn new(device: &wgpu::Device, hdr: bool) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        hdr: bool,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let entries = [
             post::texture_layout(0),
             post::texture_layout(1),
@@ -423,6 +427,7 @@ impl Passes {
                 &pipeline_layout,
                 &crease_pipeline_layout,
                 wgpu::TextureFormat::Rgba8Unorm,
+                pipeline_cache,
             ),
             hdr: None,
             srgb: None,
@@ -432,25 +437,37 @@ impl Passes {
             pipeline_layout,
             crease_pipeline_layout,
         };
-        passes.hdr = hdr.then(|| passes.pipelines(device, wgpu::TextureFormat::Rgba16Float));
+        passes.hdr =
+            hdr.then(|| passes.pipelines(device, wgpu::TextureFormat::Rgba16Float, pipeline_cache));
         passes
     }
-    fn pipelines(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipelines {
+    fn pipelines(
+        &self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Pipelines {
         Pipelines::new(
             device,
             &self.shader,
             &self.pipeline_layout,
             &self.crease_pipeline_layout,
             format,
+            pipeline_cache,
         )
     }
     /// Compile the `Rgba8UnormSrgb` pipelines once; returns how many it compiled.
     /// The shader writes linear colour, which the sRGB attachment encodes.
-    pub fn ensure_srgb(&mut self, device: &wgpu::Device) -> u32 {
+    pub fn ensure_srgb(
+        &mut self,
+        device: &wgpu::Device,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> u32 {
         if self.srgb.is_some() {
             return 0;
         }
-        self.srgb = Some(self.pipelines(device, wgpu::TextureFormat::Rgba8UnormSrgb));
+        self.srgb =
+            Some(self.pipelines(device, wgpu::TextureFormat::Rgba8UnormSrgb, pipeline_cache));
         PIPELINES_PER_FORMAT
     }
     pub fn target(
@@ -595,9 +612,18 @@ impl Pipelines {
         layout: &wgpu::PipelineLayout,
         crease_layout: &wgpu::PipelineLayout,
         format: wgpu::TextureFormat,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let make = |layout, entry, blend| {
-            post::fullscreen_pipeline_blend(device, layout, shader, entry, format, blend)
+            post::fullscreen_pipeline_blend(
+                device,
+                layout,
+                shader,
+                entry,
+                format,
+                blend,
+                pipeline_cache,
+            )
         };
         let component = |src_factor, dst_factor| wgpu::BlendComponent {
             src_factor,

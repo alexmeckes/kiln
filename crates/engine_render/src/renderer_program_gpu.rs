@@ -48,6 +48,7 @@ pub(super) struct TiledSurfaceEnsureParams<'a> {
     pub accumulation: super::post::Accumulation,
     pub sample_count: u32,
     pub weighted: bool,
+    pub pipeline_cache: Option<&'a wgpu::PipelineCache>,
 }
 
 #[derive(Clone)]
@@ -150,6 +151,7 @@ impl Program {
             accumulation,
             sample_count,
             weighted,
+            pipeline_cache,
         } = params;
         let Some(surface) = &mut self.surface else {
             return 0;
@@ -197,6 +199,7 @@ impl Program {
                     format,
                     super::GeometryPass::Opaque,
                     sample_count,
+                    pipeline_cache,
                 ),
                 opaque_culled: super::pipelines::geometry_pipeline_mode_samples(
                     device,
@@ -205,6 +208,7 @@ impl Program {
                     format,
                     super::GeometryPass::OpaqueCulled,
                     sample_count,
+                    pipeline_cache,
                 ),
                 blend: super::pipelines::geometry_pipeline_mode_samples(
                     device,
@@ -213,6 +217,7 @@ impl Program {
                     format,
                     super::GeometryPass::Blend,
                     sample_count,
+                    pipeline_cache,
                 ),
             });
             if sample_count == 4 {
@@ -237,6 +242,7 @@ impl Program {
                     &layout,
                     wgpu::TextureFormat::Rgba16Float,
                     super::GeometryPass::Oit(super::oit::Phase::Accumulation),
+                    pipeline_cache,
                 ),
                 revealage: super::geometry_pipeline_mode(
                     device,
@@ -244,6 +250,7 @@ impl Program {
                     &layout,
                     wgpu::TextureFormat::Rgba8Unorm,
                     super::GeometryPass::Oit(super::oit::Phase::Revealage),
+                    pipeline_cache,
                 ),
             });
             compiled += 2;
@@ -404,6 +411,7 @@ fn build_sprite_color_pipelines(
         texture: layouts.texture,
         material: layouts.material,
         soft: layouts.soft,
+        cache: layouts.cache,
     };
     SpriteColorPipelines {
         sprite: sprites_gpu::pipeline_with_shader_samples(
@@ -479,6 +487,7 @@ fn build_surface_color_pipelines(
             format,
             super::GeometryPass::Opaque,
             sample_count,
+            layouts.cache,
         ),
         opaque_culled: super::pipelines::geometry_pipeline_mode_samples(
             device,
@@ -487,6 +496,7 @@ fn build_surface_color_pipelines(
             format,
             super::GeometryPass::OpaqueCulled,
             sample_count,
+            layouts.cache,
         ),
         blend: super::pipelines::geometry_pipeline_mode_samples(
             device,
@@ -495,6 +505,7 @@ fn build_surface_color_pipelines(
             format,
             super::GeometryPass::Blend,
             sample_count,
+            layouts.cache,
         ),
         sprite: sprites_gpu::pipeline_samples_cached(
             device,
@@ -504,6 +515,7 @@ fn build_surface_color_pipelines(
                 texture: layouts.texture,
                 material: layouts.material,
                 soft: layouts.soft,
+                cache: layouts.cache,
             },
             sprites_gpu::Configuration {
                 oit: None,
@@ -522,6 +534,7 @@ fn build_surface_color_pipelines(
                 texture: layouts.texture,
                 material: layouts.material,
                 soft: layouts.soft,
+                cache: layouts.cache,
             },
             sprites_gpu::Configuration {
                 oit: None,
@@ -540,6 +553,7 @@ fn build_surface_color_pipelines(
                 texture: layouts.texture,
                 material: layouts.material,
                 soft: layouts.soft,
+                cache: layouts.cache,
             },
             sprites_gpu::Cutout::Color,
             format,
@@ -571,6 +585,7 @@ pub(super) struct Layouts<'a> {
     pub texture: &'a wgpu::BindGroupLayout,
     pub post: &'a wgpu::BindGroupLayout,
     pub soft: &'a wgpu::BindGroupLayout,
+    pub cache: Option<&'a wgpu::PipelineCache>,
 }
 pub(super) struct PrepareRequest<'a> {
     pub source: MaterialProgram,
@@ -654,6 +669,7 @@ pub(super) fn prepare(
                 "post_fragment",
                 format,
                 false,
+                layouts.cache,
             )
         };
         let post = super::effects::Pipelines {
@@ -732,6 +748,7 @@ pub(super) fn prepare(
             &layout,
             wgpu::TextureFormat::Rgba8Unorm,
             super::GeometryPass::Outline,
+            layouts.cache,
         ),
         outline_normals: super::geometry_pipeline_mode(
             device,
@@ -739,6 +756,7 @@ pub(super) fn prepare(
             &layout,
             wgpu::TextureFormat::Rgba8Unorm,
             super::GeometryPass::OutlineNormals,
+            layouts.cache,
         ),
         oit: hdr.then(|| super::oit::Pair {
             accumulation: super::geometry_pipeline_mode(
@@ -747,6 +765,7 @@ pub(super) fn prepare(
                 &layout,
                 wgpu::TextureFormat::Rgba16Float,
                 super::GeometryPass::Oit(super::oit::Phase::Accumulation),
+                layouts.cache,
             ),
             revealage: super::geometry_pipeline_mode(
                 device,
@@ -754,6 +773,7 @@ pub(super) fn prepare(
                 &layout,
                 wgpu::TextureFormat::Rgba8Unorm,
                 super::GeometryPass::Oit(super::oit::Phase::Revealage),
+                layouts.cache,
             ),
         }),
         soft_depth: geometry_pipeline_kind(
@@ -764,6 +784,7 @@ pub(super) fn prepare(
             false,
             false,
             true,
+            layouts.cache,
         ),
         ldr,
         hdr: hdr_color,
@@ -782,6 +803,7 @@ pub(super) fn prepare(
             wgpu::TextureFormat::Rgba8Unorm,
             true,
             false,
+            layouts.cache,
         ),
     };
     Program {

@@ -279,6 +279,16 @@ impl TiledLightCuller {
         device: &wgpu::Device,
         shader_cache: &mut crate::shader_cache::ShaderModuleCache,
     ) -> Self {
+        Self::new_with_cache(device, shader_cache, None)
+    }
+
+    /// Construct GPU compute pipeline and storage buffers for Tiled Forward+ culling using
+    /// an optional `wgpu::PipelineCache`.
+    pub fn new_with_cache(
+        device: &wgpu::Device,
+        shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = shader_cache.get_or_compile(
             device,
             Some("Tiled Forward+ compute light culler"),
@@ -331,7 +341,7 @@ impl TiledLightCuller {
             module: &shader,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: pipeline_cache,
         });
         let cull_params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Tiled light cull uniforms"),

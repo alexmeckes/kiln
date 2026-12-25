@@ -26,6 +26,7 @@ fn build_depth_only_pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     sample_count: u32,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
     let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
@@ -56,7 +57,7 @@ fn build_depth_only_pipeline(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache: pipeline_cache,
     })
 }
 
@@ -67,6 +68,7 @@ fn build_equal_color_pipeline(
     format: wgpu::TextureFormat,
     sample_count: u32,
     label: &'static str,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
     let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
@@ -106,7 +108,7 @@ fn build_equal_color_pipeline(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache: pipeline_cache,
     })
 }
 
@@ -135,6 +137,7 @@ pub(super) struct ZPrepassDepthInputs<'a> {
     pub(super) shader: &'a wgpu::ShaderModule,
     pub(super) camera_layout: &'a wgpu::BindGroupLayout,
     pub(super) skin_layout: &'a wgpu::BindGroupLayout,
+    pub(super) pipeline_cache: Option<&'a wgpu::PipelineCache>,
 }
 
 pub(super) struct ZPrepassTiledInputs<'a> {
@@ -144,6 +147,7 @@ pub(super) struct ZPrepassTiledInputs<'a> {
     pub(super) tiled_shadow_layout: &'a wgpu::BindGroupLayout,
     pub(super) material_layout: &'a wgpu::BindGroupLayout,
     pub(super) skin_layout: &'a wgpu::BindGroupLayout,
+    pub(super) pipeline_cache: Option<&'a wgpu::PipelineCache>,
 }
 
 impl ZPrepassState {
@@ -187,6 +191,7 @@ impl ZPrepassState {
                 inputs.shader,
                 depth_layout,
                 sample_count,
+                inputs.pipeline_cache,
             ));
             1
         } else {
@@ -203,6 +208,7 @@ impl ZPrepassState {
         material_pipeline_layout: &wgpu::PipelineLayout,
         accumulation: Accumulation,
         sample_count: u32,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> u32 {
         let format = accumulation.format();
         let color_slot = match (accumulation, sample_count == 4) {
@@ -219,6 +225,7 @@ impl ZPrepassState {
                 format,
                 sample_count,
                 "Opaque Z-prepass equal-depth color pipeline",
+                pipeline_cache,
             ));
             1
         } else {
@@ -273,6 +280,7 @@ impl ZPrepassState {
             format,
             sample_count,
             "Opaque Z-prepass equal-depth tiled color pipeline",
+            inputs.pipeline_cache,
         );
         match (accumulation, sample_count == 4) {
             (Accumulation::Rgba16Float, false) => self.color_equal_tiled_hdr_1x = Some(built),

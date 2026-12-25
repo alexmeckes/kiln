@@ -104,14 +104,10 @@ impl HostLoop {
     }
 
     pub(super) fn pointer_lock_allowed(&self) -> bool {
-        self.player.focused
-            && self.player.visible
-            && !self.player.paused()
-            && self.player.pending.is_none()
-            && !self.player.ui.pointer_captured()
-            && !self.player.ui.input_captured()
-            && self
-                .player
+        let authored_pointer_lock = if let Some(session) = &self.player.async_sim {
+            session.pointer_lock_authored
+        } else {
+            self.player
                 .runtime
                 .engine()
                 .world()
@@ -125,6 +121,14 @@ impl HostLoop {
                         .get::<engine_features::InputMap>(id)
                         .is_some_and(|map| map.pointer_lock)
                 })
+        };
+        self.player.focused
+            && self.player.visible
+            && !self.player.paused()
+            && self.player.pending.is_none()
+            && !self.player.ui.pointer_captured()
+            && !self.player.ui.input_captured()
+            && authored_pointer_lock
     }
 
     pub(super) fn pointer_button(&mut self, button: u8, down: bool, window: &Window) -> Result<()> {
@@ -470,14 +474,16 @@ impl HostLoop {
                 self.player.gamepads.reset();
             }
         }
-        self.player.gamepads.feedback(
-            self.player.runtime.engine().world(),
-            !self.player.audio_paused(),
-        );
-        if self.script.is_none() {
-            self.player.poll_hot_reload(now)?;
+        if !self.player.is_async_sim_active() {
+            self.player.gamepads.feedback(
+                self.player.runtime.engine().world(),
+                !self.player.audio_paused(),
+            );
+            if self.script.is_none() {
+                self.player.poll_hot_reload(now)?;
+            }
+            self.player.poll_resources()?;
         }
-        self.player.poll_resources()?;
         if self.player.pending.is_some() {
             self.reset_clock(now);
             if self.start.elapsed() > Duration::from_secs(60) && self.script.is_some() {
@@ -520,7 +526,20 @@ impl HostLoop {
             if self.start.elapsed() > Duration::from_secs(60) {
                 return Err("Native script timed out".into());
             }
-        } else if (self.player.focused && self.player.visible) || self.player.runtime.is_coop() {
+        } else if self.player.is_async_sim_active() {
+            if self.player.focused && self.player.visible {
+                self.accumulator += now.duration_since(self.last);
+                self.max_backlog_seconds =
+                    self.max_backlog_seconds.max(self.accumulator.as_secs_f64());
+                let dt = Duration::from_secs_f64(FIXED_DT);
+                let mut ticks = 0u32;
+                while ticks < 8 && self.accumulator >= dt {
+                    self.accumulator -= dt;
+                    ticks += 1;
+                }
+                self.player.step_async(ticks)?;
+            }
+        } else if (self.player.focused && self.player.visible) || self.player.is_coop() {
             self.accumulator += now.duration_since(self.last);
             self.max_backlog_seconds = self.max_backlog_seconds.max(self.accumulator.as_secs_f64());
             let dt = Duration::from_secs_f64(FIXED_DT);
@@ -550,7 +569,7 @@ impl HostLoop {
                 fixed_step_only,
                 self.player.paused(),
             );
-            if self.player.runtime.is_coop() {
+            if self.player.is_coop() {
                 let elapsed = self.accumulator.as_secs_f32().clamp(0.0, 0.25);
                 self.player.runtime.set_coop_render_elapsed(elapsed)?;
             }
@@ -561,8 +580,18 @@ impl HostLoop {
     }
 
     pub(super) fn finish(&mut self, mut failure: Option<String>) -> i32 {
+        if let Err(error) = self.player.deactivate_async_sim() {
+            eprintln!("Native player async sim shutdown: {error}");
+            if failure.is_none() {
+                failure = Some(error);
+            }
+        }
         self.player.pipelined_frames.close();
-        if let Err(error) = self.player.runtime.disconnect_coop() {
+        self.player.persist_pipeline_cache();
+        if let Some(runtime) = self.player.runtime.as_ref()
+            && runtime.is_coop()
+            && let Err(error) = self.player.runtime.disconnect_coop()
+        {
             eprintln!("Native player co-op disconnect: {error}");
         }
         if failure.is_none()
@@ -582,7 +611,7 @@ impl HostLoop {
                 "frame_time_stats":frame_time_stats_json(&self.player.perf_overlay, self.player.renderer.as_ref().map(|r| present_mode_label(r.present_mode()))),
                 "ui":NativeUi::capabilities(), "ui_stats":self.player.ui.stats(), "audio":self.player.audio.stats(), "trace":self.player.trace,
                 "trace_bytes":self.player.trace_bytes, "trace_truncated":self.player.trace_truncated,
-                "paused":self.player.paused(), "host_pause_fallback":self.player.runtime.engine().player_controls().is_none(),
+                "paused":self.player.paused(), "host_pause_fallback":self.player.runtime.as_ref().is_some_and(|rt| rt.engine().player_controls().is_none()),
                 "controllers":{"backend":"gilrs","initialized":true,"hardware_tested":false,"connected":self.player.gamepads.connections(),"last_output_error":self.player.gamepads.last_output_error,"rumble_platform_supported":cfg!(target_os = "windows")},
                 "physical_key_events":self.player.physical_keys, "physical_mouse_events":self.player.physical_clicks,
                 "rejected_save_controls":self.player.rejected_save_controls, "last_save_error":self.player.last_save_error,
@@ -605,7 +634,7 @@ impl HostLoop {
                     "max_transfer_ms":self.player.resources.max_transfer_ms,
                     "cancelled":self.player.resources.cancelled_uploads,
                 },
-                "elapsed_seconds":self.start.elapsed().as_secs_f64(), "final":self.player.runtime.observation().ok(),
+                "elapsed_seconds":self.start.elapsed().as_secs_f64(), "final":self.player.runtime.as_ref().and_then(|rt| rt.observation().ok()),
             });
             if let Err(error) = write_report(path, &report) {
                 failure = Some(error);
@@ -645,6 +674,12 @@ pub(super) fn window_report(player: &Player) -> Value {
             "tiled_lighting":player.renderer.as_ref().is_some_and(SceneRenderer::tiled_lighting_enabled),
             "dynamic_resolution":player.renderer.as_ref().is_some_and(|r| r.dynamic_resolution_stats().enabled),
             "drs_scale":player.renderer.as_ref().map_or(1.0_f32, SceneRenderer::dynamic_resolution_scale),
+            "pipeline_cache":player.pipeline_cache.telemetry(player.renderer.as_ref()),
+            "async_sim":async_sim_telemetry_json(
+                player.desktop_perf.async_sim,
+                player.is_async_sim_active() || player.async_sim_was_active,
+                player.combined_async_sim_stats(),
+            ),
         },
         "monitor":player.window.current_monitor().map(|monitor| {
             let size = monitor.size();

@@ -66,6 +66,16 @@ impl GpuUiRenderer {
         target_format: wgpu::TextureFormat,
         atlas_size: [u32; 2],
     ) -> Self {
+        Self::new_with_cache(device, queue, target_format, atlas_size, None)
+    }
+
+    pub fn new_with_cache(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        target_format: wgpu::TextureFormat,
+        atlas_size: [u32; 2],
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let atlas_size = [
             atlas_size[0].clamp(64, GPU_UI_ATLAS_MAX_SIZE),
             atlas_size[1].clamp(64, GPU_UI_ATLAS_MAX_SIZE),
@@ -188,7 +198,7 @@ impl GpuUiRenderer {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache: pipeline_cache,
         });
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -248,11 +258,12 @@ impl GpuUiRenderer {
     /// A UI renderer on `renderer`'s own device, so its pixels can reach that renderer's surface.
     pub fn for_renderer(renderer: &SceneRenderer) -> Self {
         let (device, queue) = renderer.gpu_handles();
-        Self::new(
+        Self::new_with_cache(
             Arc::new(device),
             Arc::new(queue),
             wgpu::TextureFormat::Rgba8Unorm,
             [GPU_UI_ATLAS_DEFAULT_SIZE, GPU_UI_ATLAS_DEFAULT_SIZE],
+            renderer.pipeline_cache(),
         )
     }
 

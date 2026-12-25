@@ -315,6 +315,25 @@ pub(crate) fn format_gpu_timing_hud_line(
     write_gpu_timing_hud_line(&mut out, timings, drs_scale).then_some(out)
 }
 
+/// Write compact background async simulation telemetry for the host F3 diagnostics HUD
+/// into `out` without allocating once `out` has sufficient capacity.
+pub(super) fn write_async_sim_hud_line(out: &mut String, stats: &crate::native::AsyncSimStats) {
+    use std::fmt::Write as _;
+    out.clear();
+    let _ = write!(
+        out,
+        "ASYNC T:{} PUB:{} DROP:{}",
+        stats.ticks_stepped, stats.frames_published, stats.dropped_stale_frames
+    );
+}
+
+#[cfg(test)]
+pub(super) fn format_async_sim_hud_line(stats: &crate::native::AsyncSimStats) -> String {
+    let mut out = String::with_capacity(48);
+    write_async_sim_hud_line(&mut out, stats);
+    out
+}
+
 /// Write compact live co-op telemetry for the host F3 diagnostics HUD into `out`
 /// without allocating once `out` has sufficient capacity.
 /// Uses `CoopStats` only, so private invitation tickets can never appear.
@@ -441,6 +460,7 @@ pub(super) struct PerfHudStats<'a> {
     pub(super) gpu_timings: Option<engine_render::GpuPassTimings>,
     pub(super) drs_scale: Option<f32>,
     pub(super) tick_timing: Option<engine_core::TickTimingSummary>,
+    pub(super) async_sim: Option<crate::native::AsyncSimStats>,
     pub(super) coop: Option<&'a crate::native::CoopStats>,
     pub(super) udp_coop: Option<&'a crate::native::UdpCoopStats>,
     pub(super) coop_camera: Option<&'static str>,
@@ -496,6 +516,7 @@ impl PreparedPerfHud {
             gpu_timings,
             drs_scale,
             tick_timing,
+            async_sim: async_sim_stats,
             coop: coop_stats,
             udp_coop: udp_coop_stats,
             coop_camera: coop_camera_tag,
@@ -508,8 +529,8 @@ impl PreparedPerfHud {
             self.clipped_rect = None;
             return false;
         }
-        if self.lines.capacity() < 10 {
-            self.lines.reserve(10 - self.lines.len());
+        if self.lines.capacity() < 11 {
+            self.lines.reserve(11 - self.lines.len());
         }
         let _ = write!(
             self.next_line_slot(),
@@ -572,6 +593,9 @@ impl PreparedPerfHud {
             let slot = self.next_line_slot();
             let wrote = write_gpu_timing_hud_line(slot, &gpu_line_timings, drs_scale);
             debug_assert!(wrote);
+        }
+        if let Some(async_sim) = async_sim_stats {
+            write_async_sim_hud_line(self.next_line_slot(), &async_sim);
         }
         if let Some(coop) = coop_stats {
             let line = self.next_line_slot();

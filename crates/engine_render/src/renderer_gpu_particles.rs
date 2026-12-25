@@ -147,6 +147,7 @@ fn uniform_entry() -> wgpu::BindGroupLayoutEntry {
         count: None,
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn render_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
@@ -155,6 +156,7 @@ fn render_pipeline(
     additive: bool,
     weighted: Option<oit::Phase>,
     sample_count: u32,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let attributes = wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4];
     let blend = if additive {
@@ -219,7 +221,7 @@ fn render_pipeline(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache: pipeline_cache,
     })
 }
 impl Cache {
@@ -228,6 +230,7 @@ impl Cache {
         texture_layout: &wgpu::BindGroupLayout,
         soft_layout: &wgpu::BindGroupLayout,
         hdr: bool,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU particle compute and billboard shader"),
@@ -265,7 +268,7 @@ impl Cache {
             module: &shader,
             entry_point: Some("simulate"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: pipeline_cache,
         });
         let render_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("GPU particles render"),
@@ -278,8 +281,26 @@ impl Cache {
         });
         let make = |format| {
             [
-                render_pipeline(device, &render_layout, &shader, format, false, None, 1),
-                render_pipeline(device, &render_layout, &shader, format, true, None, 1),
+                render_pipeline(
+                    device,
+                    &render_layout,
+                    &shader,
+                    format,
+                    false,
+                    None,
+                    1,
+                    pipeline_cache,
+                ),
+                render_pipeline(
+                    device,
+                    &render_layout,
+                    &shader,
+                    format,
+                    true,
+                    None,
+                    1,
+                    pipeline_cache,
+                ),
             ]
         };
         let ldr = make(wgpu::TextureFormat::Rgba8Unorm);
@@ -293,6 +314,7 @@ impl Cache {
                 false,
                 Some(oit::Phase::Accumulation),
                 1,
+                pipeline_cache,
             ),
             revealage: render_pipeline(
                 device,
@@ -302,6 +324,7 @@ impl Cache {
                 false,
                 Some(oit::Phase::Revealage),
                 1,
+                pipeline_cache,
             ),
         });
         Self {
@@ -318,7 +341,12 @@ impl Cache {
             owners: BTreeMap::new(),
         }
     }
-    fn ensure_msaa(&mut self, device: &wgpu::Device, hdr: bool) -> u32 {
+    fn ensure_msaa(
+        &mut self,
+        device: &wgpu::Device,
+        hdr: bool,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> u32 {
         let use_hdr = hdr && self.hdr.is_some();
         let slot = if use_hdr {
             &mut self.msaa_hdr
@@ -342,6 +370,7 @@ impl Cache {
                 false,
                 None,
                 4,
+                pipeline_cache,
             ),
             render_pipeline(
                 device,
@@ -351,6 +380,7 @@ impl Cache {
                 true,
                 None,
                 4,
+                pipeline_cache,
             ),
         ]);
         2
@@ -547,6 +577,7 @@ impl SceneRenderer {
                                 &self.texture_layout,
                                 &self.soft_layout,
                                 self.scene_hdr.is_some(),
+                                self.pipeline_cache.as_ref(),
                             )
                         }),
                 )
@@ -820,7 +851,7 @@ impl SceneRenderer {
         let mut compiled = 0u32;
         for entry in state.prepared.values_mut() {
             if let Some(cache) = &mut entry.cache {
-                compiled += cache.ensure_msaa(&self.device, hdr);
+                compiled += cache.ensure_msaa(&self.device, hdr, self.pipeline_cache.as_ref());
             }
         }
         compiled

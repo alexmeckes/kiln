@@ -82,6 +82,7 @@ impl SceneRenderer {
                     skin_layout: &self.skin_layout,
                     texture_layout: &self.texture_layout,
                     soft_layout: &self.soft_layout,
+                    pipeline_cache: self.pipeline_cache.as_ref(),
                 },
                 &mut self.shader_cache,
                 format,
@@ -104,6 +105,7 @@ impl SceneRenderer {
                 texture: &self.texture_layout,
                 post: &self.post_passes.effects,
                 soft: &self.soft_layout,
+                cache: self.pipeline_cache.as_ref(),
             };
             let device = &self.device;
             let shader_cache = &mut self.shader_cache;
@@ -139,7 +141,11 @@ impl SceneRenderer {
             self.scene_builder
                 .build(wgpu::TextureFormat::Rgba8UnormSrgb),
         );
-        let compiled = SceneBuilder::PIPELINES + self.post_passes.outline.ensure_srgb(&self.device);
+        let compiled = SceneBuilder::PIPELINES
+            + self
+                .post_passes
+                .outline
+                .ensure_srgb(&self.device, self.pipeline_cache.as_ref());
         self.pipeline_prepares += compiled;
         compiled
     }

@@ -31,7 +31,11 @@ pub(super) struct Overlay {
     max_viewport: u32,
 }
 impl Overlay {
-    pub fn new(device: &wgpu::Device, surface: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        surface: wgpu::TextureFormat,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let layout = super::texture_gpu::layout(device);
         // Keep both choices resident: changing the host frame's text policy
         // selects a binding without reallocating the texture or sampler.
@@ -83,7 +87,7 @@ impl Overlay {
                 depth_stencil: None,
                 multisample: Default::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: pipeline_cache,
             })
         });
         Self {

@@ -28,7 +28,11 @@ pub(super) struct Views {
     encode: bool,
 }
 impl Views {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("UI camera texture bindings"),
             entries: &[
@@ -52,6 +56,7 @@ impl Views {
             "ui_view_fragment",
             format,
             false,
+            pipeline_cache,
         );
         Self {
             layout,
