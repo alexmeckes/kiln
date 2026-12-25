@@ -310,6 +310,62 @@ pub(super) fn blend(vertex: &Vertex, palette: &[Mat4]) -> Mat4 {
         + joint_matrix(palette, vertex.joints[3]) * vertex.weights[3]
 }
 
+/// Deform vertices in mesh-local space using the exact four-weight affine matrix blend,
+/// inverse-transpose normal transform (with `abs(det) >= 1e-12` guard), and tangent
+/// linear transform matching `skin_compute.wgsl` and `arena.wgsl`.
+///
+/// Preserves `uv`, `uv1`, `color`, and `tangent.w`, and resets `joints` / `weights` to
+/// zero so downstream passes can draw the pre-skinned slice directly without re-skinning.
+#[allow(dead_code)]
+pub(crate) fn deform_vertices(vertices: &[Vertex], palette: &[Mat4]) -> Vec<Vertex> {
+    let mut out = Vec::with_capacity(vertices.len());
+    for vertex in vertices {
+        let skin = blend(vertex, palette);
+        let pos = skin.transform_point3(Vec3::from_array(vertex.position));
+
+        let a = skin.x_axis.truncate();
+        let b = skin.y_axis.truncate();
+        let c = skin.z_axis.truncate();
+        let c0 = b.cross(c);
+        let det = a.dot(c0);
+        let raw_normal = Vec3::from_array(vertex.normal);
+        let normal = if det.is_finite() && det.abs() >= 1e-12 {
+            let c1 = c.cross(a);
+            let c2 = a.cross(b);
+            let transformed = (c0 * raw_normal.x + c1 * raw_normal.y + c2 * raw_normal.z) / det;
+            let len_sq = transformed.length_squared();
+            if len_sq.is_finite() && len_sq > 1e-24 {
+                transformed / len_sq.sqrt()
+            } else {
+                raw_normal
+            }
+        } else {
+            raw_normal
+        };
+
+        let raw_tan = Vec3::new(vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]);
+        let skinned_tan = a * raw_tan.x + b * raw_tan.y + c * raw_tan.z;
+        let tan_len_sq = skinned_tan.length_squared();
+        let tan_xyz = if tan_len_sq.is_finite() && tan_len_sq > 1e-24 {
+            skinned_tan / tan_len_sq.sqrt()
+        } else {
+            raw_tan
+        };
+
+        out.push(Vertex {
+            position: pos.to_array(),
+            normal: normal.to_array(),
+            uv: vertex.uv,
+            uv1: vertex.uv1,
+            joints: [0; 4],
+            color: vertex.color,
+            weights: [0.0; 4],
+            tangent: [tan_xyz.x, tan_xyz.y, tan_xyz.z, vertex.tangent[3]],
+        });
+    }
+    out
+}
+
 #[inline]
 fn validate_linear(skin: Mat4) -> Result<(), String> {
     // Inverse-transpose of the blended linear transform is used in the shader.
