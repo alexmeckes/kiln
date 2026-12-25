@@ -20,6 +20,16 @@ pub struct TextureInspection {
     pub format: String,
 }
 
+/// Decoded 8-bit RGBA image bytes paired with validated texture metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedTextureRgba {
+    pub width: u32,
+    pub height: u32,
+    /// The actual byte encoding: `png` or `jpeg`, independent of a file extension.
+    pub format: String,
+    pub rgba: Vec<u8>,
+}
+
 /// Fully decode a bounded PNG/JPEG without storing it or creating runtime state.
 ///
 /// Admission follows shared GLB texture bounds: at most 16 MiB encoded, 4096 per
@@ -29,6 +39,18 @@ pub struct TextureInspection {
 pub fn inspect_texture(bytes: &[u8]) -> Result<TextureInspection, Vec<Diagnostic>> {
     decode_dynamic_image(bytes)
         .map(|(info, _)| info)
+        .map_err(|diagnostic| vec![diagnostic])
+}
+
+/// Fully decode a bounded PNG or JPEG byte slice into canonical 8-bit RGBA pixels.
+pub fn decode_texture_rgba(bytes: &[u8]) -> Result<DecodedTextureRgba, Vec<Diagnostic>> {
+    decode_texture(bytes)
+        .map(|(info, img)| DecodedTextureRgba {
+            width: info.width,
+            height: info.height,
+            format: info.format,
+            rgba: img.into_raw(),
+        })
         .map_err(|diagnostic| vec![diagnostic])
 }
 
