@@ -287,7 +287,8 @@ fn sq_f64(value: f64) -> f64 {
 ///
 /// When `previous_tier` is `Some`, degrading across a boundary `T` requires
 /// `dist_sq > (T + hysteresis)^2`, while upgrading back across `T` requires
-/// `dist_sq <= (T - hysteresis).max(0)^2`.
+/// `dist_sq <= (T - min(hysteresis, T / 2))^2`. Capping the upgrade margin at half the
+/// threshold keeps higher tiers reachable when `hysteresis` is as large as `T`.
 pub fn select_tier_with_hysteresis(
     lod: &AnimationLod,
     dist_sq: f64,
@@ -302,9 +303,9 @@ pub fn select_tier_with_hysteresis(
     let up_mid_sq = sq_f64(mid + h);
     let up_far_sq = sq_f64(far + h);
 
-    let down_near_sq = sq_f64((near - h).max(0.0));
-    let down_mid_sq = sq_f64((mid - h).max(0.0));
-    let down_far_sq = sq_f64((far - h).max(0.0));
+    let down_near_sq = sq_f64(near - h.min(near * 0.5));
+    let down_mid_sq = sq_f64(mid - h.min(mid * 0.5));
+    let down_far_sq = sq_f64(far - h.min(far * 0.5));
 
     match previous_tier {
         None => {
@@ -1075,6 +1076,67 @@ mod tests {
             "upgrading Frozen -> Distant must evaluate pose immediately even off-cadence"
         );
         assert!(!d_approach.evaluate_secondary_solvers);
+    }
+
+    #[test]
+    fn upgrade_margin_is_capped_at_half_the_threshold() {
+        use AnimationLodTier::{Distant, Frozen, Full, Reduced};
+        let select = |lod: &AnimationLod, distance: f64, previous| {
+            select_tier_with_hysteresis(lod, distance * distance, Some(previous))
+        };
+        // Hysteresis above every threshold still leaves an upgrade distance.
+        let small = AnimationLod {
+            near_distance: 2.0,
+            mid_distance: 4.0,
+            far_distance: 6.0,
+            hysteresis: 10.0,
+            ..Default::default()
+        };
+        validate_animation_lod(&small).unwrap();
+        for previous in [Reduced, Distant, Frozen] {
+            assert_eq!(select(&small, 1.0, previous), Full);
+        }
+        assert_eq!(select(&small, 1.01, Reduced), Reduced);
+        assert_eq!(select(&small, 2.0, Distant), Reduced);
+        assert_eq!(select(&small, 2.01, Distant), Distant);
+        assert_eq!(select(&small, 3.0, Frozen), Distant);
+        assert_eq!(select(&small, 3.01, Frozen), Frozen);
+        // Degrading still uses the whole margin.
+        assert_eq!(select(&small, 12.0, Full), Full);
+        assert_eq!(select(&small, 12.01, Full), Reduced);
+
+        // The default margin equals this near distance.
+        let near_two = AnimationLod {
+            near_distance: 2.0,
+            ..Default::default()
+        };
+        assert_eq!(select(&near_two, 1.0, Reduced), Full);
+
+        // Up to half the threshold the boundary is exactly `(T - h)^2`.
+        for (near, h) in [(25.0f32, 2.0f32), (25.0, 12.5), (0.3, 0.1), (4.0, 2.0)] {
+            let lod = AnimationLod {
+                near_distance: near,
+                hysteresis: h,
+                ..Default::default()
+            };
+            let boundary = sq_f64(f64::from(near) - f64::from(h));
+            assert_eq!(
+                select_tier_with_hysteresis(&lod, boundary, Some(Reduced)),
+                Full
+            );
+            assert_eq!(
+                select_tier_with_hysteresis(&lod, boundary.next_up(), Some(Reduced)),
+                Reduced
+            );
+        }
+
+        // A zero threshold keeps its meaning: Full only at the focus point itself.
+        let zero = AnimationLod {
+            near_distance: 0.0,
+            ..Default::default()
+        };
+        assert_eq!(select(&zero, 0.0, Reduced), Full);
+        assert_eq!(select(&zero, 1e-3, Reduced), Reduced);
     }
 
     #[test]

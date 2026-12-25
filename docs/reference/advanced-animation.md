@@ -191,6 +191,8 @@ are registered and validated by default in `FeaturesTypesPlugin`,
   secondary IK/foot-plant/constraint solvers based on deterministic squared
   distance to `AnimationLodFocus` (with hysteresis and FNV-1a UUID cadence
   staggering), while advancing clip clocks every tick.
+  A rig drops a tier beyond `threshold + hysteresis` and regains it within
+  `threshold - min(hysteresis, threshold / 2)`.
 - Games can populate `AnimationLodFocus` manually or call
   `engine_runtime::sync_animation_lod_focus_from_players(world)`, which updates
   focus points deterministically from active `NetworkOwner` entities (falling
