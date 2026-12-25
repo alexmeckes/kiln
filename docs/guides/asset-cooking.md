@@ -82,7 +82,7 @@ kiln assets cook \
 - `result.ok` / `result.budget_audit.passed` — `true` when zero budget violations occurred.
 - `result.rig_compression` — counts, `scenes_updated`, total byte savings, and per-rig entries (`old_id`, `new_id`, `raw_bytes`, `cooked_bytes`, `compression_ratio`, `keys_before`, `keys_after`, `constant_tracks_collapsed`), plus `retained_count` and `retained` (`old_id`, `path`, `bytes`, `reason`, `details`).
 - `result.mesh_lods` — generated LOD chains with per-tier `asset_id`, `triangles`, `triangles_saved`, `reduction_percent`, and `bytes_saved_vs_lod0`, plus `skipped` diagnostics.
-- `result.budget_audit` — `passed`, `total_bytes_before`, `total_bytes_after`, `bytes_saved`, `violations`, `warnings`, and actionable `remediation_tips`.
+- `result.budget_audit` — `passed`, `total_bytes_before`, `total_bytes_after`, `bytes_saved`, `violations`, `warnings`, and actionable `remediation_tips`. Totals count each file in `assets/` once, including retained rigs and cooked output that already existed or that several source rigs share.
 
 ## Retained rigs
 

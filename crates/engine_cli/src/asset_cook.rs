@@ -281,7 +281,10 @@ struct RigStageOutcome {
     scenes_updated: Vec<String>,
     raw_bytes_total: u64,
     cooked_bytes_total: u64,
+    /// Asset bytes before minus after this stage, counting each file on disk once.
     bytes_saved: u64,
+    /// Total asset bytes once compressed rigs are written and superseded ones removed.
+    asset_bytes_after: u64,
     rig_joint_counts: Vec<(String, usize)>,
 }
 
@@ -343,8 +346,8 @@ pub fn cook_project(args: &AssetCookArgs) -> Result<Value, CliError> {
     )?;
 
     // Stage 3: Target platform budget validation (`web`, `mobile`, `desktop`).
-    let total_bytes_after = total_bytes_before
-        .saturating_sub(rig_stage.bytes_saved)
+    let total_bytes_after = rig_stage
+        .asset_bytes_after
         .saturating_add(mesh_stage.total_lod_bytes_added);
     let bytes_saved = total_bytes_before.saturating_sub(total_bytes_after);
     let net_bytes_delta = total_bytes_after as i64 - total_bytes_before as i64;
@@ -697,7 +700,22 @@ fn run_rig_compression_stage(
         }
     }
 
-    let bytes_saved = raw_bytes_total.saturating_sub(cooked_bytes_total);
+    // Rigs can share one KRIG2 output, and it may already exist, so sum unique files.
+    let mut files: BTreeMap<&str, u64> = assets
+        .iter()
+        .map(|asset| (asset.rel_path.as_str(), asset.bytes))
+        .collect();
+    let bytes_before: u64 = files.values().sum();
+    for entry in &compressed {
+        if !retained.iter().any(|kept| kept.path == entry.old_path) {
+            files.remove(entry.old_path.as_str());
+        }
+    }
+    for entry in &compressed {
+        files.insert(&entry.new_path, entry.cooked_bytes as u64);
+    }
+    let asset_bytes_after = files.values().sum();
+    let bytes_saved = bytes_before.saturating_sub(asset_bytes_after);
 
     Ok(RigStageOutcome {
         scanned,
@@ -709,6 +727,7 @@ fn run_rig_compression_stage(
         raw_bytes_total,
         cooked_bytes_total,
         bytes_saved,
+        asset_bytes_after,
         rig_joint_counts,
     })
 }
@@ -2478,6 +2497,57 @@ mod tests {
             "reference_scan_incomplete"
         );
         assert!(root.join(format!("assets/{old_id}.rig")).is_file());
+    }
+
+    #[test]
+    fn total_bytes_after_counts_each_remaining_file_once() {
+        let assets_on_disk = |root: &Path| -> u64 {
+            fs::read_dir(root.join("assets"))
+                .unwrap()
+                .map(|entry| entry.unwrap().metadata().unwrap().len())
+                .sum()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let old_id = write_v1_rig(root);
+        let old_path = root.join(format!("assets/{old_id}.rig"));
+        let v1 = fs::read(&old_path).unwrap();
+        // Same clips with different whitespace: a second source for one KRIG2 output.
+        let mut twin = v1.clone();
+        twin.push(b'\n');
+        let twin_path = root.join(format!("assets/{}.rig", digest(&twin)));
+        fs::write(&twin_path, &twin).unwrap();
+        write_scene_with_rig(root, &old_id, 4);
+
+        // Two sources share one output.
+        let dry = cook_project(&make_default_args(root, CookProfile::Web, true)).unwrap();
+        let live = cook_project(&make_default_args(root, CookProfile::Web, false)).unwrap();
+        assert_eq!(live["rig_compression"]["compressed_count"], 2);
+        let cooked = assets_on_disk(root);
+        assert_eq!(live["budget_audit"]["total_bytes_after"], cooked);
+        assert_eq!(
+            dry["budget_audit"]["total_bytes_after"],
+            live["budget_audit"]["total_bytes_after"]
+        );
+
+        // The output already exists, and one superseded source is retained.
+        fs::write(&old_path, &v1).unwrap();
+        fs::write(&twin_path, &twin).unwrap();
+        fs::write(root.join("notes.txt"), &old_id).unwrap();
+        let expected = cooked + v1.len() as u64;
+        let mut args = make_default_args(root, CookProfile::Web, true);
+        args.max_bundle_mb = Some(expected as f64 / MIB as f64);
+        let dry = cook_project(&args).unwrap();
+        args.dry_run = false;
+        let live = cook_project(&args).unwrap();
+        assert_eq!(assets_on_disk(root), expected);
+        assert_eq!(live["budget_audit"]["total_bytes_after"], expected);
+        assert_eq!(live["budget_audit"]["passed"], true);
+        assert_eq!(live["rig_compression"]["bytes_saved"], twin.len());
+        assert_eq!(
+            dry["budget_audit"]["total_bytes_after"],
+            live["budget_audit"]["total_bytes_after"]
+        );
     }
 
     #[test]
