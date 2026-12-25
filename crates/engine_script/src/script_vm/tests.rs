@@ -4487,3 +4487,149 @@ fn maximum_size_sources_compile_without_overflowing_bytecode_indices() {
         }
     }
 }
+
+/// Sources whose expression tree is exactly `depth` levels tall.
+fn expression_sources_of_depth(depth: usize) -> Vec<(&'static str, String)> {
+    let chain = |head: &str, link: &str, n: usize| format!("{head}{}", link.repeat(n));
+    // One loop per precedence level, each extending the operand built by the tighter level.
+    let mixed = |total: usize| {
+        let per = total / 6;
+        let mut src = chain("a", "*a", total - 5 * per);
+        for link in ["+a", "<a", "==a", "&&a", "||a"] {
+            src.push_str(&link.repeat(per));
+        }
+        src
+    };
+    let links = depth - 1;
+    vec![
+        ("or", format!("let r = {};", chain("a", "||a", links))),
+        ("and", format!("let r = {};", chain("a", "&&a", links))),
+        ("equality", format!("let r = {};", chain("a", "==a", links))),
+        (
+            "comparison",
+            format!("let r = {};", chain("a", "<a", links)),
+        ),
+        ("term", format!("let r = {};", chain("a", "+a", links))),
+        ("factor", format!("let r = {};", chain("a", "*a", links))),
+        ("field", format!("let r = {};", chain("a", ".x", links))),
+        ("mixed", format!("let r = {};", mixed(links))),
+        ("compound", format!("a += {};", chain("a", "+a", links - 1))),
+        (
+            "call",
+            format!("let r = str({});", chain("a", "+a", links - 1)),
+        ),
+        (
+            "unary",
+            format!("let r = -({});", chain("a", "+a", links - 1)),
+        ),
+        (
+            "right operand",
+            format!("let r = a+({});", chain("a", "*a", links - 1)),
+        ),
+        (
+            "grouped",
+            format!(
+                "let r = {}{}{};",
+                "(".repeat(60),
+                chain("a", "+a", links - 60),
+                "+a)".repeat(60)
+            ),
+        ),
+        ("condition", format!("if {} {{}}", chain("a", "+a", links))),
+        (
+            "nested blocks",
+            format!(
+                "{}let r = {};{}",
+                "while true {".repeat(MAX_AST_DEPTH),
+                chain("a", "+a", links),
+                "}".repeat(MAX_AST_DEPTH)
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn expression_depth_is_bounded_for_operator_and_field_chains() {
+    for (name, source) in expression_sources_of_depth(MAX_EXPR_DEPTH) {
+        let source = format!("let a = 1; {source}");
+        if let Err(err) = parse_program(&source) {
+            panic!("{name}: {err}");
+        }
+    }
+    for (name, source) in expression_sources_of_depth(MAX_EXPR_DEPTH + 1) {
+        let err = parse_program(&format!("let a = 1;\n{source}")).unwrap_err();
+        assert!(
+            err.message.contains("nesting depth exceeds maximum of 512"),
+            "{name}: {err}"
+        );
+        assert_eq!(err.line, 2, "{name}");
+    }
+
+    // Many wide-but-shallow siblings are not limited by the depth cap.
+    let call = format!("max({}1)", "a+a,".repeat(200));
+    parse_program(&format!("let a = 1; let r = {call} + {call};")).unwrap();
+
+    // The longest chain that fits in a source fails cleanly.
+    let err = parse_program(&format!("let x = 1; x = x{};", "+x".repeat(7_900))).unwrap_err();
+    assert!(err.message.contains("nesting depth"), "{err}");
+
+    // Adversarial nesting outside operator chains stays bounded by MAX_AST_DEPTH.
+    for source in [
+        format!("let r = {}1;", "-".repeat(16_000)),
+        format!("let r = {}true;", "!".repeat(16_000)),
+        format!("if a {{}}{}", " else if a {}".repeat(1_200)),
+        "if a {".repeat(2_500),
+        "while a {".repeat(1_700),
+        format!("let r = {}", "str(".repeat(4_000)),
+    ] {
+        let err = parse_program(&source).unwrap_err();
+        assert!(err.message.contains("nesting depth"), "{err}");
+    }
+}
+
+/// Run `f` after consuming `used` bytes of the current thread's stack. Requesting a smaller
+/// thread instead is unreliable: glibc may hand out a larger cached stack from a finished thread.
+fn with_stack_used(base: usize, used: usize, f: &dyn Fn()) {
+    let pad = std::hint::black_box([0u8; 4096]);
+    if base.abs_diff(pad.as_ptr() as usize) < used {
+        with_stack_used(base, used, f);
+    } else {
+        f();
+    }
+}
+
+#[test]
+fn maximum_depth_expressions_run_on_a_small_thread_stack() {
+    const THREAD_STACK_BYTES: usize = 2 * 1024 * 1024;
+    const RESERVED_BYTES: usize = 640 * 1024;
+    for (name, source) in expression_sources_of_depth(MAX_EXPR_DEPTH) {
+        std::thread::Builder::new()
+            .name(name.into())
+            .stack_size(THREAD_STACK_BYTES)
+            .spawn(move || {
+                let marker = std::hint::black_box(0u8);
+                let base = std::ptr::from_ref(&marker) as usize;
+                with_stack_used(base, RESERVED_BYTES, &|| {
+                    let program = parse_program(&format!("let a = 1; {source}")).unwrap();
+                    let copy = program.clone();
+                    assert_eq!(copy, program);
+                    let mut host = MockHost::default();
+                    // Some shapes end in a type or fuel error; only stack use matters here.
+                    let _ = evaluate_program(&program, &mut host, MAX_SCRIPT_FUEL);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    let sum = format!("let a = 1; set_var(\"sum\", a{});", "+a".repeat(400));
+    let mut host = MockHost::default();
+    evaluate_program(
+        &parse_program(&sum).unwrap(),
+        &mut host,
+        DEFAULT_SCRIPT_FUEL,
+    )
+    .unwrap();
+    assert_eq!(host.vars.get("sum"), Some(&ScriptValue::Int(401)));
+}
