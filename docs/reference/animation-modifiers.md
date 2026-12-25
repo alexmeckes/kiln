@@ -58,9 +58,9 @@ captures a fixed world anchor. Later contact positions do not slide it. Incremen
 zero means immediate capture/release. Configuration changes to blend duration
 also begin a fresh acquisition. Multiple explicit samples in one tick do not
 advance a fade twice. Paused rigs preserve the old sample until resumed or sampled
-explicitly. When animation LOD has skipped the solvers of a playing rig, its return
-to the `Full` tier also begins a fresh acquisition instead of reusing the anchor
-from before that gap.
+explicitly. Animation LOD skips the solvers below the `Full` tier: a rig that plays
+there loses its plants, and its return to `Full` begins a fresh acquisition even
+if the rig has stopped meanwhile. A rig that stays paused keeps them.
 
 Each sample converts the captured anchor using the current rig frame and scales
 that modifier's IK weight by the plant strength. An unplanted foot contributes

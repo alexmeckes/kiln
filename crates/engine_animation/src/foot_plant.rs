@@ -171,7 +171,6 @@ pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
     id: &str,
     ik: &mut TwoBoneIkState,
     tier_override: Option<crate::AnimationLodTier>,
-    stale_before: Option<u64>,
 ) -> Result<Option<FootPlantState>, String> {
     if crate::animation_lod::secondary_solvers_disabled_with_tier(
         world,
@@ -195,11 +194,8 @@ pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
     if let Some(previous) = previous {
         validate_state(previous)?;
     }
-    // Contacts are not sampled while LOD disables the solvers, so an anchor from before that
-    // gap is stale.
     let fresh = previous.is_none_or(|p| {
-        stale_before.is_some_and(|tick| p.sampled_tick < tick)
-            || p.surface.as_ref().map(|s| &s.entity) != surface.map(|s| &s.surface)
+        p.surface.as_ref().map(|s| &s.entity) != surface.map(|s| &s.surface)
             || p.sampled.tracking != definition.tracking
             || p.sampled.generation != definition.generation
             || p.sampled.blend_ticks != definition.blend_ticks
@@ -285,6 +281,38 @@ pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
     ik.target_in_rig = state.target_in_rig;
     ik.sampled.weight *= state.blend_weight;
     Ok(Some(state))
+}
+/// Released plants for every foot of `rig` still holding a contact. Contacts are not sampled
+/// while LOD disables the solvers, so a rig that plays on without them loses its locks and the
+/// next solve begins a fresh acquisition.
+pub(crate) fn released<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    rig: &str,
+) -> Result<Vec<(String, FootPlantState)>, String> {
+    let mut feet = Vec::new();
+    if !world.has_component_type::<FootPlantState>() {
+        return Ok(feet);
+    }
+    let mut ids = Vec::new();
+    world.for_each::<TwoBoneIk>(|id, definition| {
+        if definition.rig == rig {
+            ids.push(id.to_owned());
+        }
+    })?;
+    for id in ids {
+        if let Some(state) = world.get::<FootPlantState>(&id)?
+            && state.anchor_world.is_some()
+        {
+            let mut state = state.clone();
+            state.surface = None;
+            state.sampled.contact = None;
+            state.anchor_world = None;
+            state.blend_position = 0;
+            state.blend_weight = 0.;
+            feet.push((id, state));
+        }
+    }
+    Ok(feet)
 }
 pub(crate) fn validate_sample<W: crate::world_read::AnimWorldRead>(
     world: &W,

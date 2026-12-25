@@ -549,17 +549,14 @@ pub(crate) fn prepare_sample<W: crate::world_read::AnimWorldRead>(
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<PreparedModifiers, String> {
-    prepare_sample_with_tier(world, rig, poses, None, None)
+    prepare_sample_with_tier(world, rig, poses, None)
 }
 
-/// `stale_before` is set on the first solve after animation LOD had disabled this rig's
-/// secondary solvers: foot samples captured before that tick must be reacquired.
 pub(crate) fn prepare_sample_with_tier<W: crate::world_read::AnimWorldRead>(
     world: &W,
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
     tier_override: Option<crate::AnimationLodTier>,
-    stale_before: Option<u64>,
 ) -> Result<PreparedModifiers, String> {
     if crate::animation_lod::secondary_solvers_disabled_with_tier(world, rig, tier_override)? {
         return Ok(PreparedModifiers::empty());
@@ -583,7 +580,7 @@ pub(crate) fn prepare_sample_with_tier<W: crate::world_read::AnimWorldRead>(
             for (id, definition) in definitions {
                 let mut input = sample_input(world, &definition)?;
                 if let Some(foot) =
-                    crate::foot_plant::prepare(world, &id, &mut input, tier_override, stale_before)?
+                    crate::foot_plant::prepare(world, &id, &mut input, tier_override)?
                 {
                     feet.push((id.clone(), foot));
                 }

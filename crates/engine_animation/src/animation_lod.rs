@@ -200,25 +200,6 @@ impl AnimationLodDecision {
         self.evaluate_pose || (finished && self.tier != AnimationLodTier::Frozen)
     }
 
-    /// On the first solve since LOD disabled the secondary solvers, the tick before which
-    /// captured solver samples are stale. A playing rig moved on during that gap, so every
-    /// earlier sample is stale. A stopped rig keeps a sample that is still its latest pose.
-    #[inline]
-    pub(crate) fn stale_before(
-        &self,
-        previous: Option<&AnimationLodState>,
-        playing: bool,
-        tick: u64,
-    ) -> Option<u64> {
-        if !self.tier_upgraded || !self.tier.secondary_solvers_enabled() {
-            None
-        } else if playing {
-            Some(tick)
-        } else {
-            previous.and_then(|s| s.last_evaluated_tick)
-        }
-    }
-
     /// Decision to record for a rig that was not re-posed because it is inactive. An upgrade
     /// keeps the previous tier, so the first active tick still sees it and re-poses.
     #[inline]
@@ -2172,6 +2153,78 @@ mod tests {
                 hashes.push(engine.state_hash().unwrap());
             }
             assert_eq!(hashes[0], hashes[1]);
+        }
+    }
+
+    /// However a rig stops after playing below Full, its next solve must not reuse the anchor.
+    #[test]
+    fn foot_plant_reacquires_when_the_rig_stops_below_full() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Stop {
+            Pause,
+            Finish,
+        }
+        let old = [10.5, 0.5, 0.25];
+        let new = [10.25, 0.75, -0.5];
+        for blend_ticks in [0, 4] {
+            let foot = FootPlant {
+                tracking: false,
+                contact: Some(old),
+                generation: 0,
+                blend_ticks,
+            };
+            // Two start ticks cover both cadence phases of `Reduced`, so one of them pauses
+            // before any pose was evaluated below Full.
+            for (x, stop, start) in [
+                (40.0, Stop::Pause, 6),
+                (40.0, Stop::Pause, 7),
+                (90.0, Stop::Pause, 6),
+                (90.0, Stop::Pause, 7),
+                (200.0, Stop::Pause, 6),
+                (40.0, Stop::Finish, 6),
+                (90.0, Stop::Finish, 6),
+                (200.0, Stop::Finish, 6),
+            ] {
+                let context = format!("x={x} stop={stop:?} start={start} blend={blend_ticks}");
+                let clips = make_walk_clips(10, stop == Stop::Pause);
+                let mut hashes = Vec::new();
+                for use_parallel_write in [false, true] {
+                    let (mut engine, rig, modifier) =
+                        ik_engine(use_parallel_write, 10.0, &clips, Some(foot.clone()));
+                    for _ in 0..start {
+                        engine.step(Default::default()).unwrap();
+                    }
+                    let planted = |engine: &engine_core::Engine| {
+                        let state = engine.world().get::<FootPlantState>(&modifier).unwrap();
+                        (state.anchor_world, state.blend_position)
+                    };
+                    assert_eq!(planted(&engine), (Some(old), blend_ticks), "{context}");
+
+                    engine = move_rig(&engine, &rig[0], x);
+                    let below = if stop == Stop::Pause { 1 } else { 6 };
+                    for _ in 0..below {
+                        engine.step(Default::default()).unwrap();
+                        engine = restored(&engine);
+                    }
+                    if stop == Stop::Pause {
+                        engine = engine
+                            .edited_candidate(|world| crate::pause_rig(world, &rig[0]))
+                            .unwrap();
+                    }
+                    assert!(!engine.world().get::<RigState>(&rig[0]).unwrap().playing);
+                    engine = restored(&set_contact(&engine, &modifier, new));
+                    engine.step(Default::default()).unwrap();
+                    engine = move_rig(&engine, &rig[0], 10.0);
+                    engine.step(Default::default()).unwrap();
+                    assert_eq!(
+                        planted(&engine),
+                        (Some(new), blend_ticks.min(1)),
+                        "{context}"
+                    );
+                    hashes.push(restored(&engine).state_hash().unwrap());
+                }
+                assert_eq!(hashes[0], hashes[1], "{context}");
+            }
         }
     }
 
