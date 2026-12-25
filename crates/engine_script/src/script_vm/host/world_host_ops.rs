@@ -77,23 +77,29 @@ impl WorldScriptHost<'_> {
         name_prefix: &str,
         max_radius: f64,
     ) -> Option<EntityHandle> {
-        let [ox, oy, oz] = self.get_pos();
+        if !max_radius.is_finite() || max_radius < 0.0 {
+            return None;
+        }
+        let origin = self.get_pos();
+        let [ox, oy, oz] = origin;
+        let mut spatial = self.spatial_index.borrow_mut();
+        spatial.ensure_built(self.world, max_radius);
         let mut best: Option<(f64, EntityHandle)> = None;
-        for (handle, t) in self.world.iter_handles::<Transform>() {
+        spatial.for_each_in_radius(origin, max_radius, |handle, pos| {
             if handle == self.entity_handle {
-                continue;
+                return;
             }
-            let dx = f64::from(t.translation[0]) - ox;
+            let dx = f64::from(pos[0]) - ox;
             if dx.abs() > max_radius {
-                continue;
+                return;
             }
-            let dy = f64::from(t.translation[1]) - oy;
+            let dy = f64::from(pos[1]) - oy;
             if dy.abs() > max_radius {
-                continue;
+                return;
             }
-            let dz = f64::from(t.translation[2]) - oz;
+            let dz = f64::from(pos[2]) - oz;
             if dz.abs() > max_radius {
-                continue;
+                return;
             }
             if !name_prefix.is_empty() {
                 let label_match = self
@@ -106,25 +112,30 @@ impl WorldScriptHost<'_> {
                         .entity_id(handle)
                         .is_some_and(|id| id.starts_with(name_prefix))
                 {
-                    continue;
+                    return;
                 }
             }
             if !self.is_handle_active_fast(handle) {
-                continue;
+                return;
             }
             let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
             if !dist.is_finite() || dist > max_radius {
-                continue;
+                return;
             }
-            // Ascending UUID iteration order guarantees deterministic lexicographic tie-breaking.
+            // Bit-exact ascending-UUID tie-breaking matching linear `iter_handles::<Transform>()`.
             let is_closer = match best {
                 None => true,
-                Some((best_dist, _)) => dist < best_dist,
+                Some((best_dist, best_h)) => {
+                    dist < best_dist
+                        || (dist == best_dist
+                            && self.world.entity_id(handle).unwrap_or("")
+                                < self.world.entity_id(best_h).unwrap_or(""))
+                }
             };
             if is_closer {
                 best = Some((dist, handle));
             }
-        }
+        });
         best.map(|(_, h)| h)
     }
 
@@ -133,18 +144,7 @@ impl WorldScriptHost<'_> {
         if label.is_empty() {
             return None;
         }
-        let mut cache = self.label_cache.borrow_mut();
-        if let Some(cached_handle) = cache.get(label) {
-            return cached_handle.filter(|&h| self.world.contains_handle(h));
-        }
-        let found = self
-            .world
-            .handles()
-            .iter()
-            .copied()
-            .find(|&h| self.world.label_by_handle(h) == Some(label));
-        cache.insert(label, found);
-        found
+        self.label_index.borrow_mut().get(self.world, label)
     }
 
     pub(super) fn find_nearest_with_component_handle(
@@ -160,39 +160,84 @@ impl WorldScriptHost<'_> {
         {
             return None;
         }
-        let [ox, oy, oz] = self.get_pos();
+        let origin = self.get_pos();
+        let [ox, oy, oz] = origin;
+        let mut spatial = self.spatial_index.borrow_mut();
+        spatial.ensure_built(self.world, max_dist.unwrap_or(8.0));
         let mut best: Option<(f64, EntityHandle)> = None;
-        for (handle, t) in self.world.iter_handles::<Transform>() {
+        let consider = |handle: EntityHandle, pos: [f32; 3]| {
             if handle == self.entity_handle {
-                continue;
+                return;
             }
-            let dx = f64::from(t.translation[0]) - ox;
-            let dy = f64::from(t.translation[1]) - oy;
-            let dz = f64::from(t.translation[2]) - oz;
+            let dx = f64::from(pos[0]) - ox;
+            let dy = f64::from(pos[1]) - oy;
+            let dz = f64::from(pos[2]) - oz;
             if let Some(limit) = max_dist
                 && (dx.abs() > limit || dy.abs() > limit || dz.abs() > limit)
             {
-                continue;
+                return;
             }
             let Some(id) = self.world.entity_id(handle) else {
-                continue;
+                return;
             };
             if !self.world.has_component_named(id, kind) || !self.is_handle_active_fast(handle) {
-                continue;
+                return;
             }
             let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
             if !dist.is_finite() || max_dist.is_some_and(|limit| dist > limit) {
-                continue;
+                return;
             }
             let is_closer = match best {
                 None => true,
-                Some((best_dist, _)) => dist < best_dist,
+                Some((best_dist, best_h)) => {
+                    dist < best_dist
+                        || (dist == best_dist && id < self.world.entity_id(best_h).unwrap_or(""))
+                }
             };
             if is_closer {
                 best = Some((dist, handle));
             }
+        };
+        if let Some(limit) = max_dist {
+            spatial.for_each_in_radius(origin, limit, consider);
+        } else {
+            spatial.for_each_all(consider);
         }
         best.map(|(_, h)| h)
+    }
+
+    pub(super) fn count_entities_in_radius_impl(&self, center: [f64; 3], radius: f64) -> usize {
+        if !radius.is_finite() || radius < 0.0 {
+            return 0;
+        }
+        let mut spatial = self.spatial_index.borrow_mut();
+        spatial.ensure_built(self.world, radius);
+        let mut count = 0usize;
+        spatial.for_each_in_radius(center, radius, |handle, pos| {
+            if handle == self.entity_handle {
+                return;
+            }
+            let dx = f64::from(pos[0]) - center[0];
+            if dx.abs() > radius {
+                return;
+            }
+            let dy = f64::from(pos[1]) - center[1];
+            if dy.abs() > radius {
+                return;
+            }
+            let dz = f64::from(pos[2]) - center[2];
+            if dz.abs() > radius {
+                return;
+            }
+            if !self.is_handle_active_fast(handle) {
+                return;
+            }
+            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+            if dist.is_finite() && dist <= radius {
+                count += 1;
+            }
+        });
+        count
     }
 
     pub(super) fn find_entity_in_radius_handle(
@@ -201,32 +246,37 @@ impl WorldScriptHost<'_> {
         radius: f64,
         index: usize,
     ) -> Option<EntityHandle> {
+        if !radius.is_finite() || radius < 0.0 {
+            return None;
+        }
+        let mut spatial = self.spatial_index.borrow_mut();
+        spatial.ensure_built(self.world, radius);
         let mut matches = self.radius_matches.borrow_mut();
         matches.clear();
-        for (handle, t) in self.world.iter_handles::<Transform>() {
+        spatial.for_each_in_radius(center, radius, |handle, pos| {
             if handle == self.entity_handle {
-                continue;
+                return;
             }
-            let dx = f64::from(t.translation[0]) - center[0];
+            let dx = f64::from(pos[0]) - center[0];
             if dx.abs() > radius {
-                continue;
+                return;
             }
-            let dy = f64::from(t.translation[1]) - center[1];
+            let dy = f64::from(pos[1]) - center[1];
             if dy.abs() > radius {
-                continue;
+                return;
             }
-            let dz = f64::from(t.translation[2]) - center[2];
+            let dz = f64::from(pos[2]) - center[2];
             if dz.abs() > radius {
-                continue;
+                return;
             }
             if !self.is_handle_active_fast(handle) {
-                continue;
+                return;
             }
             let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
             if dist.is_finite() && dist <= radius && self.world.entity_id(handle).is_some() {
                 matches.push((dist, handle));
             }
-        }
+        });
         matches.sort_by(|(da, ha), (db, hb)| {
             da.total_cmp(db).then_with(|| {
                 self.world
@@ -248,7 +298,8 @@ impl WorldScriptHost<'_> {
     }
 
     pub(super) fn get_cd_global_fallback(&self, key: &str) -> Option<ScriptValue> {
-        if let Some(rest) = key.strip_prefix("__cd:")
+        if self.dense_globals.loaded
+            && let Some(rest) = key.strip_prefix("__cd:")
             && let Some((uuid, cd_name)) = rest.split_once(':')
             && let Some(handle) = self.world.entity_handle(uuid)
             && let Some(cd_id) = self.interner.get(cd_name)
@@ -287,6 +338,7 @@ impl WorldScriptHost<'_> {
         }
         transform.translation = next;
         self.transform_dirty = true;
+        self.translation_dirty = true;
         Ok(())
     }
 
@@ -317,8 +369,12 @@ impl WorldScriptHost<'_> {
             }
             *dst = canonical_f32(val as f32);
         }
+        if transform.translation.map(f32::to_bits) == next.map(f32::to_bits) {
+            return Ok(());
+        }
         transform.translation = next;
         self.transform_dirty = true;
+        self.translation_dirty = true;
         Ok(())
     }
 
@@ -344,6 +400,7 @@ impl WorldScriptHost<'_> {
             if transform.translation.map(f32::to_bits) != next.map(f32::to_bits) {
                 transform.translation = next;
                 self.transform_dirty = true;
+                self.translation_dirty = true;
             }
             return Ok(true);
         }
@@ -359,6 +416,7 @@ impl WorldScriptHost<'_> {
         if let Some(transform) = self.world.get_mut_by_handle::<Transform>(handle) {
             transform.translation = next;
         }
+        self.spatial_index.borrow_mut().update_pos(handle, next);
         Ok(true)
     }
 
@@ -841,6 +899,8 @@ impl WorldScriptHost<'_> {
             active: true,
             role: "object".into(),
         };
+        let spawned_label = label_str.clone();
+        let spawned_translation = transform.translation;
         let entity = EntityDef {
             label: label_str,
             parent: None,
@@ -851,8 +911,14 @@ impl WorldScriptHost<'_> {
             ]),
         };
         self.world.spawn(&uuid, entity)?;
-        // Invalidate per-tick label cache so same-tick `find_entity_by_label` sees this spawn.
-        self.label_cache.borrow_mut().clear();
+        if let Some(new_handle) = self.world.entity_handle(&uuid) {
+            self.spatial_index
+                .borrow_mut()
+                .insert(new_handle, spawned_translation);
+            self.label_index
+                .borrow_mut()
+                .on_spawn(self.world, new_handle, &spawned_label);
+        }
         Ok(uuid)
     }
 
@@ -868,15 +934,22 @@ impl WorldScriptHost<'_> {
         let Some(target_handle) = self.world.entity_handle(entity_id) else {
             return Ok(false);
         };
-        self.dense_globals.flush_cooldowns_for_handle(
-            target_handle,
-            entity_id,
-            self.state,
-            self.interner,
-        );
+        let old_label = self.world.label_by_handle(target_handle).map(str::to_owned);
+        if self.dense_globals.loaded {
+            self.dense_globals.flush_cooldowns_for_handle(
+                target_handle,
+                entity_id,
+                self.state,
+                self.interner,
+            );
+        }
         self.world.despawn(entity_id)?;
         self.state.entity_vars.remove(entity_id);
-        self.label_cache.borrow_mut().clear();
+        self.entity_vars_shadow.invalidate_handle(target_handle);
+        self.spatial_index.borrow_mut().remove(target_handle);
+        self.label_index
+            .borrow_mut()
+            .on_despawn(self.world, target_handle, old_label.as_deref());
         Ok(true)
     }
 }

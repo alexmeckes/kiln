@@ -2,8 +2,8 @@
 //! `EngineWorld`, dense variable stores, inputs, signals, events, and audio cues.
 
 use super::stores::{
-    DenseEntityVarsStore, DenseGlobalsStore, DenseParamsStore, INVALID_VAR_ID, PooledLabelCache,
-    VarInterner,
+    DenseGlobalsStore, DenseParamsStore, EntityVarsShadow, INVALID_VAR_ID, ScriptLabelIndex,
+    ScriptSpatialIndex, VarInterner,
 };
 use super::{canonical_f32, transform_scale, transform_yaw};
 use crate::script_vm::eval::{HostValueTag, ScriptHost};
@@ -25,18 +25,21 @@ pub(super) struct WorldScriptHost<'a> {
     pub(super) tick: &'a TickContext,
     pub(super) entity_handle: EntityHandle,
     pub(super) entity_id: &'a str,
+    pub(super) entity_handles: &'a [EntityHandle],
     pub(super) lit_var_ids: &'a [u16],
     pub(super) active_signals: &'a [String],
-    pub(super) label_cache: &'a RefCell<PooledLabelCache>,
+    pub(super) label_index: &'a RefCell<ScriptLabelIndex>,
+    pub(super) spatial_index: &'a RefCell<ScriptSpatialIndex>,
     pub(super) radius_matches: &'a RefCell<Vec<(f64, EntityHandle)>>,
     pub(super) event_buf: &'a mut String,
     pub(super) state: &'a mut ScriptState,
     pub(super) interner: &'a mut VarInterner,
     pub(super) dense_globals: &'a mut DenseGlobalsStore,
-    pub(super) dense_entity_vars: &'a mut DenseEntityVarsStore,
+    pub(super) entity_vars_shadow: &'a mut EntityVarsShadow,
     pub(super) dense_params: &'a DenseParamsStore,
     pub(super) cached_transform: Option<Transform>,
     pub(super) transform_dirty: bool,
+    pub(super) translation_dirty: bool,
     pub(super) has_activation: bool,
     pub(super) despawn_requested: bool,
 }
@@ -54,6 +57,12 @@ impl WorldScriptHost<'_> {
                 dst.translation = cached.translation;
                 dst.rotation = cached.rotation;
                 dst.scale = cached.scale;
+                if self.translation_dirty {
+                    self.translation_dirty = false;
+                    self.spatial_index
+                        .borrow_mut()
+                        .update_pos(self.entity_handle, cached.translation);
+                }
             }
         }
     }
@@ -138,32 +147,7 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn count_entities_in_radius(&self, center: [f64; 3], radius: f64) -> usize {
-        let mut count = 0usize;
-        for (handle, t) in self.world.iter_handles::<Transform>() {
-            if handle == self.entity_handle {
-                continue;
-            }
-            let dx = f64::from(t.translation[0]) - center[0];
-            if dx.abs() > radius {
-                continue;
-            }
-            let dy = f64::from(t.translation[1]) - center[1];
-            if dy.abs() > radius {
-                continue;
-            }
-            let dz = f64::from(t.translation[2]) - center[2];
-            if dz.abs() > radius {
-                continue;
-            }
-            if !self.is_handle_active_fast(handle) {
-                continue;
-            }
-            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
-            if dist.is_finite() && dist <= radius {
-                count += 1;
-            }
-        }
-        count
+        self.count_entities_in_radius_impl(center, radius)
     }
 
     fn find_entity_in_radius(&self, center: [f64; 3], radius: f64, index: usize) -> Option<String> {
@@ -357,9 +341,12 @@ impl ScriptHost for WorldScriptHost<'_> {
         self.set_scale_impl(scale)
     }
     fn get_var(&self, key: &str) -> Option<ScriptValue> {
-        if self.dense_entity_vars.loaded {
+        if let Some(bucket) = self
+            .entity_vars_shadow
+            .get_loaded_bucket(self.entity_handle)
+        {
             let var_id = self.interner.get(key)?;
-            return self.dense_entity_vars.get_by_id(var_id);
+            return bucket.get_by_id(var_id);
         }
         self.state
             .entity_vars
@@ -369,19 +356,19 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn set_var(&mut self, key: &str, value: ScriptValue) -> Result<(), String> {
-        self.dense_entity_vars
-            .ensure_loaded(self.entity_id, self.state, self.interner);
         let var_id = self.interner.intern(key);
         if var_id != INVALID_VAR_ID {
-            return self.dense_entity_vars.set_by_id(
+            return self.entity_vars_shadow.set_by_id(
+                self.entity_handle,
                 self.entity_id,
                 var_id,
                 value,
-                self.state.entity_vars.len(),
+                self.state,
                 self.interner,
             );
         }
         // Fallback only if interner hit 65,535 distinct names.
+        self.entity_vars_shadow.has_unshadowed_writes = true;
         if !is_valid_script_name(key) {
             return Err(format!("Invalid entity variable name '{key}'"));
         }
@@ -415,27 +402,30 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn get_var_lit(&mut self, lit_idx: u16, key: &str) -> Option<ScriptValue> {
-        self.dense_entity_vars
-            .ensure_loaded(self.entity_id, self.state, self.interner);
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
+            && let Some(bucket) = self.entity_vars_shadow.ensure_loaded(
+                self.entity_handle,
+                self.entity_id,
+                self.state,
+                self.interner,
+            )
         {
-            return self.dense_entity_vars.get_by_id(var_id);
+            return bucket.get_by_id(var_id);
         }
         self.get_var(key)
     }
 
     fn set_var_lit(&mut self, lit_idx: u16, key: &str, value: ScriptValue) -> Result<(), String> {
-        self.dense_entity_vars
-            .ensure_loaded(self.entity_id, self.state, self.interner);
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
         {
-            return self.dense_entity_vars.set_by_id(
+            return self.entity_vars_shadow.set_by_id(
+                self.entity_handle,
                 self.entity_id,
                 var_id,
                 value,
-                self.state.entity_vars.len(),
+                self.state,
                 self.interner,
             );
         }
@@ -449,12 +439,16 @@ impl ScriptHost for WorldScriptHost<'_> {
         key: &str,
         out_str: &mut String,
     ) -> Option<HostValueTag> {
-        self.dense_entity_vars
-            .ensure_loaded(self.entity_id, self.state, self.interner);
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
+            && let Some(bucket) = self.entity_vars_shadow.ensure_loaded(
+                self.entity_handle,
+                self.entity_id,
+                self.state,
+                self.interner,
+            )
         {
-            return self.dense_entity_vars.read_by_id_into(var_id, out_str);
+            return bucket.read_by_id_into(var_id, out_str);
         }
         self.get_var(key)
             .map(|v| HostValueTag::from_script_into(v, out_str))
@@ -467,16 +461,15 @@ impl ScriptHost for WorldScriptHost<'_> {
         key: &str,
         tag: HostValueTag,
     ) -> Result<(), String> {
-        self.dense_entity_vars
-            .ensure_loaded(self.entity_id, self.state, self.interner);
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
         {
-            return self.dense_entity_vars.set_tag_by_id(
+            return self.entity_vars_shadow.set_tag_by_id(
+                self.entity_handle,
                 self.entity_id,
                 var_id,
                 tag,
-                self.state.entity_vars.len(),
+                self.state,
                 self.interner,
             );
         }
@@ -484,16 +477,15 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn set_var_lit_str(&mut self, lit_idx: u16, key: &str, val: &str) -> Result<(), String> {
-        self.dense_entity_vars
-            .ensure_loaded(self.entity_id, self.state, self.interner);
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
         {
-            return self.dense_entity_vars.set_str_by_id(
+            return self.entity_vars_shadow.set_str_by_id(
+                self.entity_handle,
                 self.entity_id,
                 var_id,
                 val,
-                self.state.entity_vars.len(),
+                self.state,
                 self.interner,
             );
         }
@@ -501,6 +493,9 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn get_global(&self, key: &str) -> Option<ScriptValue> {
+        if !self.dense_globals.loaded {
+            return self.state.globals.get(key).cloned();
+        }
         if key.starts_with("__cd:") {
             return self.get_cd_global_fallback(key);
         }
@@ -511,6 +506,12 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn set_global(&mut self, key: &str, value: ScriptValue) -> Result<(), String> {
+        self.dense_globals.ensure_loaded(
+            self.world,
+            self.entity_handles,
+            self.state,
+            self.interner,
+        );
         if key.starts_with("__cd:") {
             if !crate::script_vm::is_valid_global_key(key) {
                 return Err(format!("Invalid global variable name '{key}'"));
@@ -525,38 +526,10 @@ impl ScriptHost for WorldScriptHost<'_> {
             {
                 let cd_id = self.interner.intern(cd_name);
                 if cd_id != INVALID_VAR_ID {
-                    let h_idx = handle.index();
-                    if let Some(list) = self.dense_globals.cooldowns_by_handle.get_mut(h_idx)
-                        && let Some(entry) = list.iter_mut().find(|(id, _)| *id == cd_id)
-                    {
-                        entry.1 = last;
-                        self.dense_globals
-                            .dirty_cooldowns
-                            .push((handle, cd_id, last));
-                        return Ok(());
-                    }
-                    if self.dense_globals.total_count >= MAX_SCRIPT_GLOBALS {
-                        return Err(format!(
-                            "ScriptState globals capacity ({MAX_SCRIPT_GLOBALS}) exceeded"
-                        ));
-                    }
-                    self.dense_globals.total_count += 1;
-                    if self.dense_globals.cooldowns_by_handle.len() <= h_idx {
-                        self.dense_globals
-                            .cooldowns_by_handle
-                            .resize_with(h_idx + 1, Vec::new);
-                    }
-                    let list = &mut self.dense_globals.cooldowns_by_handle[h_idx];
-                    if list.is_empty() {
-                        self.dense_globals.cooldown_handles_used.push(h_idx);
-                    }
-                    list.push((cd_id, last));
-                    self.dense_globals
-                        .dirty_cooldowns
-                        .push((handle, cd_id, last));
-                    return Ok(());
+                    return self.dense_globals.apply_cooldown_write(handle, cd_id, last);
                 }
             }
+            self.dense_globals.has_unshadowed_writes = true;
             if let Some(slot) = self.state.globals.get_mut(key) {
                 *slot = value;
                 return Ok(());
@@ -574,6 +547,7 @@ impl ScriptHost for WorldScriptHost<'_> {
         if var_id != INVALID_VAR_ID {
             return self.dense_globals.set_by_id(var_id, value, self.interner);
         }
+        self.dense_globals.has_unshadowed_writes = true;
         if !crate::script_vm::is_valid_global_key(key) {
             return Err(format!("Invalid global variable name '{key}'"));
         }
@@ -594,6 +568,12 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn get_global_lit(&mut self, lit_idx: u16, key: &str) -> Option<ScriptValue> {
+        self.dense_globals.ensure_loaded(
+            self.world,
+            self.entity_handles,
+            self.state,
+            self.interner,
+        );
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
             && !self.interner.is_cd_prefix[var_id as usize]
@@ -609,6 +589,12 @@ impl ScriptHost for WorldScriptHost<'_> {
         key: &str,
         value: ScriptValue,
     ) -> Result<(), String> {
+        self.dense_globals.ensure_loaded(
+            self.world,
+            self.entity_handles,
+            self.state,
+            self.interner,
+        );
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
             && !self.interner.is_cd_prefix[var_id as usize]
@@ -619,6 +605,12 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn get_var_or_lit(&mut self, lit_idx: u16, key: &str) -> Option<ScriptValue> {
+        self.dense_globals.ensure_loaded(
+            self.world,
+            self.entity_handles,
+            self.state,
+            self.interner,
+        );
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
             && !self.interner.is_cd_prefix[var_id as usize]
@@ -626,9 +618,14 @@ impl ScriptHost for WorldScriptHost<'_> {
             if let Some(val) = self.dense_globals.get_by_id(var_id) {
                 return Some(val);
             }
-            self.dense_entity_vars
-                .ensure_loaded(self.entity_id, self.state, self.interner);
-            return self.dense_entity_vars.get_by_id(var_id);
+            if let Some(bucket) = self.entity_vars_shadow.ensure_loaded(
+                self.entity_handle,
+                self.entity_id,
+                self.state,
+                self.interner,
+            ) {
+                return bucket.get_by_id(var_id);
+            }
         }
         self.get_global(key).or_else(|| self.get_var(key))
     }
@@ -640,6 +637,12 @@ impl ScriptHost for WorldScriptHost<'_> {
         key: &str,
         out_str: &mut String,
     ) -> Option<HostValueTag> {
+        self.dense_globals.ensure_loaded(
+            self.world,
+            self.entity_handles,
+            self.state,
+            self.interner,
+        );
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
             && !self.interner.is_cd_prefix[var_id as usize]
@@ -657,6 +660,12 @@ impl ScriptHost for WorldScriptHost<'_> {
         key: &str,
         tag: HostValueTag,
     ) -> Result<(), String> {
+        self.dense_globals.ensure_loaded(
+            self.world,
+            self.entity_handles,
+            self.state,
+            self.interner,
+        );
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
             && !self.interner.is_cd_prefix[var_id as usize]
@@ -667,6 +676,12 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn set_global_lit_str(&mut self, lit_idx: u16, key: &str, val: &str) -> Result<(), String> {
+        self.dense_globals.ensure_loaded(
+            self.world,
+            self.entity_handles,
+            self.state,
+            self.interner,
+        );
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
             && !self.interner.is_cd_prefix[var_id as usize]
@@ -682,6 +697,12 @@ impl ScriptHost for WorldScriptHost<'_> {
         key: &str,
         out_str: &mut String,
     ) -> Option<HostValueTag> {
+        self.dense_globals.ensure_loaded(
+            self.world,
+            self.entity_handles,
+            self.state,
+            self.interner,
+        );
         if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
             && var_id != INVALID_VAR_ID
             && !self.interner.is_cd_prefix[var_id as usize]
@@ -689,9 +710,14 @@ impl ScriptHost for WorldScriptHost<'_> {
             if let Some(tag) = self.dense_globals.read_by_id_into(var_id, out_str) {
                 return Some(tag);
             }
-            self.dense_entity_vars
-                .ensure_loaded(self.entity_id, self.state, self.interner);
-            return self.dense_entity_vars.read_by_id_into(var_id, out_str);
+            if let Some(bucket) = self.entity_vars_shadow.ensure_loaded(
+                self.entity_handle,
+                self.entity_id,
+                self.state,
+                self.interner,
+            ) {
+                return bucket.read_by_id_into(var_id, out_str);
+            }
         }
         self.get_global(key)
             .or_else(|| self.get_var(key))
@@ -704,6 +730,12 @@ impl ScriptHost for WorldScriptHost<'_> {
         cd_name: &str,
         interval: u64,
     ) -> Result<Option<bool>, String> {
+        self.dense_globals.ensure_loaded(
+            self.world,
+            self.entity_handles,
+            self.state,
+            self.interner,
+        );
         let cd_id = if let Some(idx) = lit_idx
             && let Some(&id) = self.lit_var_ids.get(idx as usize)
             && id != INVALID_VAR_ID

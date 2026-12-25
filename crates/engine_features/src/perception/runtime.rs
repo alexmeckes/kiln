@@ -5,6 +5,140 @@ use std::collections::BTreeMap;
 
 /// Minimum active sensors before resolving memories and validating states in parallel.
 const PARALLEL_PERCEPTION_RESOLVE_THRESHOLD: usize = 4;
+const MAX_PERCEPTION_TARGETS: usize = 128;
+
+#[inline]
+fn perception_cell_coord(value: f32, inv_cell_size: f32) -> i32 {
+    libm::floorf(value * inv_cell_size).clamp(-1_000_000_000.0, 1_000_000_000.0) as i32
+}
+
+/// Deterministic per-tick 3D spatial hash over UUID-ordered target transforms for `Xyz` sensors.
+struct PerceptionSpatialGrid3d {
+    inv_cell_size: f32,
+    entries: Vec<(i32, i32, i32, usize)>,
+}
+
+impl PerceptionSpatialGrid3d {
+    fn build(observed_positions: &[Option<[f32; 3]>], max_range: f32) -> Self {
+        let cell_size = max_range.clamp(1.0, 64.0);
+        let inv_cell_size = 1.0 / cell_size;
+        let mut entries = Vec::with_capacity(observed_positions.len());
+        for (idx, pos) in observed_positions.iter().enumerate() {
+            if let Some(p) = *pos {
+                entries.push((
+                    perception_cell_coord(p[0], inv_cell_size),
+                    perception_cell_coord(p[1], inv_cell_size),
+                    perception_cell_coord(p[2], inv_cell_size),
+                    idx,
+                ));
+            }
+        }
+        entries.sort_unstable();
+        Self {
+            inv_cell_size,
+            entries,
+        }
+    }
+
+    fn query_range(&self, origin: [f32; 3], range: f32, out_indices: &mut Vec<usize>) {
+        out_indices.clear();
+        if self.entries.is_empty() {
+            return;
+        }
+        let pad = range * 1.0001 + 1e-4;
+        let min_cx = perception_cell_coord(origin[0] - pad, self.inv_cell_size);
+        let max_cx = perception_cell_coord(origin[0] + pad, self.inv_cell_size);
+        let min_cy = perception_cell_coord(origin[1] - pad, self.inv_cell_size);
+        let max_cy = perception_cell_coord(origin[1] + pad, self.inv_cell_size);
+        let min_cz = perception_cell_coord(origin[2] - pad, self.inv_cell_size);
+        let max_cz = perception_cell_coord(origin[2] + pad, self.inv_cell_size);
+        let cell_count = (i64::from(max_cx) - i64::from(min_cx) + 1)
+            .saturating_mul(i64::from(max_cy) - i64::from(min_cy) + 1)
+            .saturating_mul(i64::from(max_cz) - i64::from(min_cz) + 1);
+        if self.entries.len() <= 8 || cell_count >= self.entries.len() as i64 {
+            out_indices.extend(self.entries.iter().map(|&(_, _, _, idx)| idx));
+            out_indices.sort_unstable();
+            return;
+        }
+        for cx in min_cx..=max_cx {
+            for cy in min_cy..=max_cy {
+                for cz in min_cz..=max_cz {
+                    let key = (cx, cy, cz);
+                    let start = self
+                        .entries
+                        .partition_point(|&(gx, gy, gz, _)| (gx, gy, gz) < key);
+                    for &(gx, gy, gz, idx) in &self.entries[start..] {
+                        if (gx, gy, gz) != key {
+                            break;
+                        }
+                        out_indices.push(idx);
+                    }
+                }
+            }
+        }
+        out_indices.sort_unstable();
+    }
+}
+
+/// Deterministic per-tick 2D XY spatial hash over UUID-ordered target transforms for `Xy` sensors.
+struct PerceptionSpatialGrid2d {
+    inv_cell_size: f32,
+    entries: Vec<(i32, i32, usize)>,
+}
+
+impl PerceptionSpatialGrid2d {
+    fn build(observed_positions: &[Option<[f32; 3]>], max_range: f32) -> Self {
+        let cell_size = max_range.clamp(1.0, 64.0);
+        let inv_cell_size = 1.0 / cell_size;
+        let mut entries = Vec::with_capacity(observed_positions.len());
+        for (idx, pos) in observed_positions.iter().enumerate() {
+            if let Some(p) = *pos {
+                entries.push((
+                    perception_cell_coord(p[0], inv_cell_size),
+                    perception_cell_coord(p[1], inv_cell_size),
+                    idx,
+                ));
+            }
+        }
+        entries.sort_unstable();
+        Self {
+            inv_cell_size,
+            entries,
+        }
+    }
+
+    fn query_range(&self, origin: [f32; 3], range: f32, out_indices: &mut Vec<usize>) {
+        out_indices.clear();
+        if self.entries.is_empty() {
+            return;
+        }
+        let pad = range * 1.0001 + 1e-4;
+        let min_cx = perception_cell_coord(origin[0] - pad, self.inv_cell_size);
+        let max_cx = perception_cell_coord(origin[0] + pad, self.inv_cell_size);
+        let min_cy = perception_cell_coord(origin[1] - pad, self.inv_cell_size);
+        let max_cy = perception_cell_coord(origin[1] + pad, self.inv_cell_size);
+        let cell_count = (i64::from(max_cx) - i64::from(min_cx) + 1)
+            .saturating_mul(i64::from(max_cy) - i64::from(min_cy) + 1);
+        if self.entries.len() <= 8 || cell_count >= self.entries.len() as i64 {
+            out_indices.extend(self.entries.iter().map(|&(_, _, idx)| idx));
+            out_indices.sort_unstable();
+            return;
+        }
+        for cx in min_cx..=max_cx {
+            for cy in min_cy..=max_cy {
+                let key = (cx, cy);
+                let start = self.entries.partition_point(|&(gx, gy, _)| (gx, gy) < key);
+                for &(gx, gy, idx) in &self.entries[start..] {
+                    if (gx, gy) != key {
+                        break;
+                    }
+                    out_indices.push(idx);
+                }
+            }
+        }
+        out_indices.sort_unstable();
+    }
+}
 
 pub fn emit_perception_sound(
     world: &mut EngineWorld,
@@ -114,6 +248,24 @@ pub(super) fn resolve(
     previous: &[PerceptionMemory],
     frame: &PerceptionFrame,
 ) -> (Vec<PerceptionMemory>, Option<String>) {
+    resolve_impl(source, previous, frame, None)
+}
+
+fn resolve_with_candidates(
+    source: &Perception,
+    previous: &[PerceptionMemory],
+    frame: &PerceptionFrame,
+    sight_candidates: Option<&[usize]>,
+) -> (Vec<PerceptionMemory>, Option<String>) {
+    resolve_impl(source, previous, frame, sight_candidates)
+}
+
+fn resolve_impl(
+    source: &Perception,
+    previous: &[PerceptionMemory],
+    frame: &PerceptionFrame,
+    sight_candidates: Option<&[usize]>,
+) -> (Vec<PerceptionMemory>, Option<String>) {
     let mut memories: BTreeMap<String, PerceptionMemory> = previous
         .iter()
         .filter_map(|m| {
@@ -126,7 +278,7 @@ pub(super) fn resolve(
         .collect();
     let origin = Vec3::from_array(frame.origin);
     let forward = Vec3::from_array(frame.forward);
-    for sample in &frame.sight {
+    let mut process_sample = |sample: &PerceptionSightSample| {
         let delta = planar(Vec3::from_array(sample.position) - origin, source.dimension);
         let distance = delta.length();
         if distance <= source.range
@@ -145,6 +297,15 @@ pub(super) fn resolve(
                     heard: false,
                 },
             );
+        }
+    };
+    if let Some(indices) = sight_candidates {
+        for &idx in indices {
+            process_sample(&frame.sight[idx]);
+        }
+    } else {
+        for sample in &frame.sight {
+            process_sample(sample);
         }
     }
     for sound in &frame.sounds {
@@ -239,83 +400,187 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         origin: [f32; 3],
         forward: [f32; 3],
         sight: Vec<PerceptionSightSample>,
+        sight_candidates: Option<Vec<usize>>,
         frame: Option<PerceptionFrame>,
         previous: Vec<PerceptionMemory>,
         state: Option<PerceptionState>,
     }
 
-    let mut work: Vec<SensorWork> = Vec::with_capacity(sensors.len());
+    struct PreparedSensor {
+        handle: EntityHandle,
+        id: String,
+        origin: [f32; 3],
+        forward: [f32; 3],
+        batch_query: Option<PerceptionRayBatchQuery>,
+        samples_sight: bool,
+        dimension: PerceptionDimension,
+        range: f32,
+        cone_cos: f32,
+        target_mask: u32,
+        memberships: u32,
+        filter: u32,
+    }
+
+    let mut prepared_sensors = Vec::with_capacity(sensors.len());
+    let mut has_sampled_xyz = false;
+    let mut max_xyz_range = 0.0_f32;
+    let mut has_sampled_xy = false;
+    let mut max_xy_range = 0.0_f32;
+
+    for (handle, id) in sensors {
+        let source = world.get_by_handle::<Perception>(handle).unwrap();
+        let (origin_arr, forward_arr) = validation::frame(world.world_matrix(&id)?, source)?;
+        let batch_query = validation::provider_batch(world, source)?;
+        let samples_sight = pass.as_ref().is_none_or(|p| p.samples(&id));
+        if samples_sight {
+            match source.dimension {
+                PerceptionDimension::Xyz => {
+                    has_sampled_xyz = true;
+                    max_xyz_range = max_xyz_range.max(source.range);
+                }
+                PerceptionDimension::Xy => {
+                    has_sampled_xy = true;
+                    max_xy_range = max_xy_range.max(source.range);
+                }
+            }
+        }
+        prepared_sensors.push(PreparedSensor {
+            handle,
+            id,
+            origin: origin_arr,
+            forward: forward_arr,
+            batch_query,
+            samples_sight,
+            dimension: source.dimension,
+            range: source.range,
+            cone_cos: source.cone_cos,
+            target_mask: source.target_mask,
+            memberships: source.memberships,
+            filter: source.filter,
+        });
+    }
+
+    // Lazily observe each relevant target transform once in canonical UUID order
+    // (irrelevant targets remain unobserved, preserving `targets.rs` semantics).
+    let mut observed_positions: Vec<Option<[f32; 3]>> = vec![None; targets.len()];
+    if has_sampled_xyz || has_sampled_xy {
+        for (t_idx, target) in targets.iter_mut().enumerate() {
+            if !target.enabled {
+                continue;
+            }
+            let relevant_to_any = prepared_sensors.iter().any(|s| {
+                s.samples_sight && target.id != s.id && (target.groups & s.target_mask) != 0
+            });
+            if relevant_to_any {
+                observed_positions[t_idx] = Some(target.position()?);
+            }
+        }
+    }
+
+    // Build deterministic per-tick spatial hash grids for sampled dimensions.
+    let grid_3d =
+        has_sampled_xyz.then(|| PerceptionSpatialGrid3d::build(&observed_positions, max_xyz_range));
+    let grid_2d =
+        has_sampled_xy.then(|| PerceptionSpatialGrid2d::build(&observed_positions, max_xy_range));
+
+    let mut work: Vec<SensorWork> = Vec::with_capacity(prepared_sensors.len());
     let mut xy_rays: Vec<PerceptionRay> = Vec::new();
     let mut xy_slots: Vec<(usize, usize)> = Vec::new();
     let mut xy_batch: Option<PerceptionRayBatchQuery> = None;
     let mut xyz_rays: Vec<PerceptionRay> = Vec::new();
     let mut xyz_slots: Vec<(usize, usize)> = Vec::new();
     let mut xyz_batch: Option<PerceptionRayBatchQuery> = None;
+    let mut query_candidates: Vec<usize> = Vec::new();
 
-    for (handle, id) in sensors {
-        let source = world.get_by_handle::<Perception>(handle).unwrap();
-        let (origin_arr, forward_arr) = validation::frame(world.world_matrix(&id)?, source)?;
-        let origin = Vec3::from_array(origin_arr);
-        let forward = Vec3::from_array(forward_arr);
-        let batch_query = validation::provider_batch(world, source)?;
+    for sensor in prepared_sensors {
+        let origin = Vec3::from_array(sensor.origin);
+        let forward = Vec3::from_array(sensor.forward);
         let sensor_idx = work.len();
         let mut sight = Vec::new();
-        if pass.as_ref().is_none_or(|p| p.samples(&id)) {
+        let mut sight_candidates = None;
+        if sensor.samples_sight {
             sight.reserve(targets.len());
-            for target in &mut targets {
-                if target.id == id || !target.enabled || target.groups & source.target_mask == 0 {
+            let mut target_to_sight = [u16::MAX; MAX_PERCEPTION_TARGETS];
+            for (t_idx, target) in targets.iter().enumerate() {
+                if target.id == sensor.id
+                    || !target.enabled
+                    || target.groups & sensor.target_mask == 0
+                {
                     continue;
                 }
-                let position = Vec3::from_array(target.position()?);
-                let delta = planar(position - origin, source.dimension);
-                let distance = delta.length();
-                let in_cone = distance <= source.range
-                    && (distance < 1e-6 || delta.dot(forward) >= distance * source.cone_cos);
-                let sight_idx = sight.len();
-                if in_cone
-                    && distance > 0.0002
-                    && let Some(batch_fn) = batch_query
-                {
-                    let ray = PerceptionRay {
-                        origin: (planar(origin, source.dimension) + delta / distance * 0.0001)
-                            .to_array(),
-                        direction: (delta / distance).to_array(),
-                        max_distance: distance - 0.0002,
-                        memberships: source.memberships,
-                        filter: source.filter,
-                        excluded_entities: vec![id.clone(), target.id.clone()],
-                    };
-                    match source.dimension {
-                        PerceptionDimension::Xy => {
-                            xy_batch = Some(batch_fn);
-                            xy_rays.push(ray);
-                            xy_slots.push((sensor_idx, sight_idx));
-                        }
-                        PerceptionDimension::Xyz => {
-                            xyz_batch = Some(batch_fn);
-                            xyz_rays.push(ray);
-                            xyz_slots.push((sensor_idx, sight_idx));
-                        }
-                    }
-                }
+                let pos = observed_positions[t_idx].expect("relevant target observed");
+                target_to_sight[t_idx] = sight.len() as u16;
                 sight.push(PerceptionSightSample {
                     target: target.id.clone(),
-                    position: position.to_array(),
+                    position: pos,
                     blocked: false,
                 });
             }
+            match sensor.dimension {
+                PerceptionDimension::Xyz => {
+                    if let Some(grid) = &grid_3d {
+                        grid.query_range(sensor.origin, sensor.range, &mut query_candidates);
+                    }
+                }
+                PerceptionDimension::Xy => {
+                    if let Some(grid) = &grid_2d {
+                        grid.query_range(sensor.origin, sensor.range, &mut query_candidates);
+                    }
+                }
+            }
+            let mut local_candidates = Vec::with_capacity(query_candidates.len());
+            for &t_idx in &query_candidates {
+                let sight_slot = target_to_sight[t_idx];
+                if sight_slot == u16::MAX {
+                    continue;
+                }
+                let sight_idx = usize::from(sight_slot);
+                local_candidates.push(sight_idx);
+                if let Some(batch_fn) = sensor.batch_query {
+                    let position = Vec3::from_array(sight[sight_idx].position);
+                    let delta = planar(position - origin, sensor.dimension);
+                    let distance = delta.length();
+                    let in_cone = distance <= sensor.range
+                        && (distance < 1e-6 || delta.dot(forward) >= distance * sensor.cone_cos);
+                    if in_cone && distance > 0.0002 {
+                        let ray = PerceptionRay {
+                            origin: (planar(origin, sensor.dimension) + delta / distance * 0.0001)
+                                .to_array(),
+                            direction: (delta / distance).to_array(),
+                            max_distance: distance - 0.0002,
+                            memberships: sensor.memberships,
+                            filter: sensor.filter,
+                            excluded_entities: vec![sensor.id.clone(), targets[t_idx].id.clone()],
+                        };
+                        match sensor.dimension {
+                            PerceptionDimension::Xy => {
+                                xy_batch = Some(batch_fn);
+                                xy_rays.push(ray);
+                                xy_slots.push((sensor_idx, sight_idx));
+                            }
+                            PerceptionDimension::Xyz => {
+                                xyz_batch = Some(batch_fn);
+                                xyz_rays.push(ray);
+                                xyz_slots.push((sensor_idx, sight_idx));
+                            }
+                        }
+                    }
+                }
+            }
+            sight_candidates = Some(local_candidates);
         }
         let previous = world
-            .get_by_handle::<PerceptionState>(handle)
+            .get_by_handle::<PerceptionState>(sensor.handle)
             .unwrap()
             .memories
             .clone();
         work.push(SensorWork {
-            handle,
-            id,
-            origin: origin_arr,
-            forward: forward_arr,
+            handle: sensor.handle,
+            id: sensor.id,
+            origin: sensor.origin,
+            forward: sensor.forward,
             sight,
+            sight_candidates,
             frame: None,
             previous,
             state: None,
@@ -342,6 +607,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     for item in &mut work {
         if item.sight.windows(2).any(|w| w[0].target > w[1].target) {
             item.sight.sort_by(|a, b| a.target.cmp(&b.target));
+            item.sight_candidates = None;
         }
         let frame = PerceptionFrame {
             origin: item.origin,
@@ -364,7 +630,8 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         let source = world_ref.get_by_handle::<Perception>(item.handle).unwrap();
         let frame = item.frame.take().unwrap();
         let previous = std::mem::take(&mut item.previous);
-        let (memories, selected) = resolve(source, &previous, &frame);
+        let (memories, selected) =
+            resolve_with_candidates(source, &previous, &frame, item.sight_candidates.as_deref());
         let state = PerceptionState {
             source_hash: validation::source_hash(source)?,
             sampled_tick: tick,
@@ -500,5 +767,88 @@ mod parallel_tests {
         let mut restored = build();
         restored.restore(cp).unwrap();
         assert_eq!(restored.state_hash().unwrap(), run_a.state_hash().unwrap());
+    }
+
+    #[test]
+    fn spatial_hash_perception_matches_bruteforce_all_pairs_bit_exact() {
+        let mut observed_positions: Vec<Option<[f32; 3]>> = Vec::with_capacity(96);
+        let mut sight_samples: Vec<PerceptionSightSample> = Vec::with_capacity(96);
+        for i in 0..96usize {
+            let enabled = i % 11 != 0;
+            let pos = [
+                (i % 12) as f32 * 4.5 - 25.0,
+                ((i / 12) % 4) as f32 * 3.0 - 4.5,
+                (i / 48) as f32 * 18.0 - 9.0,
+            ];
+            if enabled {
+                observed_positions.push(Some(pos));
+                sight_samples.push(PerceptionSightSample {
+                    target: format!("f7010000-0000-4000-8000-{i:012x}"),
+                    position: pos,
+                    blocked: i % 9 == 0,
+                });
+            } else {
+                observed_positions.push(None);
+            }
+        }
+        let grid_3d = PerceptionSpatialGrid3d::build(&observed_positions, 15.0);
+        let grid_2d = PerceptionSpatialGrid2d::build(&observed_positions, 15.0);
+
+        let mut target_to_sight = [u16::MAX; MAX_PERCEPTION_TARGETS];
+        let mut s_idx = 0u16;
+        for (t_idx, pos) in observed_positions.iter().enumerate() {
+            if pos.is_some() {
+                target_to_sight[t_idx] = s_idx;
+                s_idx += 1;
+            }
+        }
+
+        let mut cand_targets = Vec::new();
+        for &(dim, forward) in &[
+            (PerceptionDimension::Xyz, [1.0, 0.0, 0.0]),
+            (PerceptionDimension::Xy, [0.0, 1.0, 0.0]),
+        ] {
+            for &range in &[2.5_f32, 9.0, 15.0, 80.0] {
+                for &origin in &[[0.0_f32, 0.0, 0.0], [-12.0, 2.0, 8.5], [18.0, -3.0, -7.0]] {
+                    let source = Perception {
+                        dimension: dim,
+                        range,
+                        cone_cos: 0.1,
+                        forward,
+                        memory_ticks: 16,
+                        occlusion: false,
+                        ..Default::default()
+                    };
+                    let frame = PerceptionFrame {
+                        origin,
+                        forward,
+                        sight: sight_samples.clone(),
+                        sounds: Vec::new(),
+                    };
+                    match dim {
+                        PerceptionDimension::Xyz => {
+                            grid_3d.query_range(origin, range, &mut cand_targets);
+                        }
+                        PerceptionDimension::Xy => {
+                            grid_2d.query_range(origin, range, &mut cand_targets);
+                        }
+                    }
+                    let sight_candidates: Vec<usize> = cand_targets
+                        .iter()
+                        .filter_map(|&t| {
+                            let slot = target_to_sight[t];
+                            (slot != u16::MAX).then_some(usize::from(slot))
+                        })
+                        .collect();
+                    let expected = resolve(&source, &[], &frame);
+                    let actual =
+                        resolve_with_candidates(&source, &[], &frame, Some(&sight_candidates));
+                    assert_eq!(
+                        actual, expected,
+                        "spatial hash perception resolve mismatch dim={dim:?} range={range} origin={origin:?}"
+                    );
+                }
+            }
+        }
     }
 }
