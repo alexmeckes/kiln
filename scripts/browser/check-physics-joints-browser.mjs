@@ -59,7 +59,11 @@ const document = `<!doctype html>
     const source = await (await fetch('/__scene.json')).text();
     const sim = new WasmSimulation(source, 17);
     const canvas = document.getElementById('canvas');
-    const backend = new URL(location.href).searchParams.get('backend');
+    const params = new URL(location.href).searchParams;
+    const backend = params.get('backend');
+    // CPU rasterizers cannot draw every tick in bounded time. The simulation still
+    // steps every tick, and every retained cut is drawn before it is observed.
+    const drawEvery = params.get('software') === '1' ? 30 : 1;
     const renderer = await ArenaRenderer.create(canvas, backend);
     resizeRenderer(canvas, renderer, 1);
     configureGameCamera(renderer, sim);
@@ -81,9 +85,11 @@ const document = `<!doctype html>
 
     window.advanceTo = async (tick) => {
       while (sim.current_tick() < tick) {
-        await new Promise(requestAnimationFrame);
+        const next = sim.current_tick() + 1;
+        const shouldDraw = next === tick || next % drawEvery === 0;
+        if (shouldDraw) await new Promise(requestAnimationFrame);
         sim.action_step(1, '{"actions":{}}');
-        draw();
+        if (shouldDraw) draw();
       }
       await new Promise(requestAnimationFrame);
       return {
@@ -115,8 +121,9 @@ const report = {
   backends,
   software_forced: options.has('software'),
   viewport: { width: 1280, height: 800, device_scale_factor: 1 },
+  draw_every_ticks: options.has('software') ? 30 : 1,
   scope:
-    'Actual renderer and GameHost preview; one simulation tick per RAF, exact native checkpoints at retained cuts. No performance, Studio authoring, or human artistic claim.',
+    'Actual renderer and GameHost preview; one simulation tick per drawn RAF (software runs skip intermediate draws), exact native checkpoints at retained cuts. No performance, Studio authoring, or human artistic claim.',
   runs: [],
 };
 let browser;
@@ -148,7 +155,8 @@ try {
       run.request_failures.push({ url: request.url(), error: request.failure() }),
     );
     try {
-      await page.goto(`${server.url}/__joints.html?backend=${selected}`, {
+      const software = options.has('software') ? '1' : '0';
+      await page.goto(`${server.url}/__joints.html?backend=${selected}&software=${software}`, {
         waitUntil: 'networkidle',
       });
       await withTimeout(
