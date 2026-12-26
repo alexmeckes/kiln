@@ -51,8 +51,8 @@ impl BuildHasher for FastBuildHasher {
     }
 }
 
-pub(super) type FastMap<K, V> = std::collections::HashMap<K, V, FastBuildHasher>;
-pub(super) type FastSet<K> = std::collections::HashSet<K, FastBuildHasher>;
+pub(crate) type FastMap<K, V> = std::collections::HashMap<K, V, FastBuildHasher>;
+pub(crate) type FastSet<K> = std::collections::HashSet<K, FastBuildHasher>;
 
 pub(super) trait Handle: Copy + Eq + Ord {
     fn from_index(index: usize) -> Self;
@@ -62,7 +62,7 @@ pub(super) trait Handle: Copy + Eq + Ord {
 macro_rules! define_handle {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub(super) struct $name(pub u32);
+        pub(crate) struct $name(pub u32);
         impl Handle for $name {
             #[inline]
             fn from_index(index: usize) -> Self {
@@ -85,7 +85,7 @@ define_handle!(ProceduralId);
 
 /// Variant order matches lexicographical string order ("capsule" < "cylinder" < "ring").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum CurvedKind {
+pub(crate) enum CurvedKind {
     Capsule = 0,
     Cylinder = 1,
     Ring = 2,

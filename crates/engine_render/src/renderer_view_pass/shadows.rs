@@ -24,15 +24,78 @@ pub(super) struct ViewLightingInputs<'a> {
     pub(super) presence: EntityPresence,
     pub(super) lighting2d_active: bool,
     pub(super) lighting2d_scratch: Option<&'a lighting2d::Uniforms>,
+    pub(super) retained_scene_bounds: Option<(Vec3, Vec3)>,
 }
 
 pub(super) struct ShadowSceneData<'a> {
     pub(super) batches: &'a [Batch],
     pub(super) instances: &'a [Instance],
+    /// When `RetainedScene` is active, opaque instances reside in `(static_slice, dynamic_slice)`
+    /// without copying static instances into `instances`.
+    pub(super) retained_instances: Option<(&'a [Instance], &'a [Instance])>,
     pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
     /// Pre-extracted directional + local shadow frustum planes when already computed
     /// for skin visibility culling (layout: `[dir_0, (dir_1 if cascade_count==2), local_0..]`).
     pub(super) precomputed_frustums: &'a [gpu_bounds::FrustumPlanes],
+    /// Old world AABBs of entities promoted static -> dynamic this frame (used to preserve
+    /// unaffected static shadow tiles without re-rasterization).
+    pub(super) promoted_old_aabbs: &'a [(Vec3, Vec3)],
+    pub(super) static_promotion_only: bool,
+}
+
+#[inline]
+fn mix_shadow_hash(state: &mut [u64; 2], word: u64) {
+    state[0] = (state[0] ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+    state[1] = (state[1].rotate_left(13) ^ word.wrapping_add(0x9e37_79b9_7f4a_7c15))
+        .wrapping_mul(0x517c_c1b7_2722_0a95);
+}
+
+#[inline]
+fn mix_shadow_bytes(state: &mut [u64; 2], bytes: &[u8]) {
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        mix_shadow_hash(state, u64::from_le_bytes(*chunk));
+    }
+    if !rem.is_empty() {
+        let mut tail = [0u8; 8];
+        tail[..rem.len()].copy_from_slice(rem);
+        mix_shadow_hash(state, u64::from_le_bytes(tail));
+    }
+}
+
+struct DynamicTileSignatureInput<'a> {
+    batches: &'a [Batch],
+    instances: &'a [Instance],
+    retained_instances: Option<(&'a [Instance], &'a [Instance])>,
+    instance_world_bounds: &'a [(Vec3, Vec3)],
+    camera_eye_bits: [u32; 3],
+    presentation_time_bits: u32,
+}
+
+#[inline]
+fn lookup_shadow_instance<'a>(
+    instances: &'a [Instance],
+    retained: Option<(&'a [Instance], &'a [Instance])>,
+    idx: usize,
+) -> Option<&'a Instance> {
+    if let Some((stat, dyn_)) = retained {
+        if idx < stat.len() {
+            stat.get(idx)
+        } else {
+            dyn_.get(idx - stat.len())
+        }
+    } else {
+        instances.get(idx)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DirtyShadowTilePlan {
+    static_work_idx: Option<usize>,
+    dynamic_work_idx: Option<usize>,
+    key: ShadowTileKey,
+    empty_bvh_culled_draws: u32,
+    empty_bvh_culled_instances: u32,
 }
 
 pub(super) struct ShadowPassScratch<'a> {
@@ -60,6 +123,7 @@ impl SceneRenderer {
             presence,
             lighting2d_active,
             lighting2d_scratch,
+            retained_scene_bounds,
         } = lighting;
         let tiled_mode = self.tiled_lighting_enabled();
         let (lights, tiled_lights, light_count, local_plan) = if presence.light {
@@ -155,12 +219,19 @@ impl SceneRenderer {
                 )
             }
         } else {
-            let (mut min, mut max) = self.scene_bounds_iter(
-                entities
-                    .iter()
-                    .filter(|e| !(exclude_view_textures && e.view_texture.is_some()))
-                    .chain(mesh_particles),
-            );
+            let (mut min, mut max) = if let Some(bounds) = retained_scene_bounds
+                && mesh_particles.is_empty()
+                && !exclude_view_textures
+            {
+                bounds
+            } else {
+                self.scene_bounds_iter(
+                    entities
+                        .iter()
+                        .filter(|e| !(exclude_view_textures && e.view_texture.is_some()))
+                        .chain(mesh_particles),
+                )
+            };
             if has_vat_shadow_casters && let Some((vat_min, vat_max)) = self.vat_shadow_bounds {
                 min = min.min(vat_min);
                 max = max.max(vat_max);
@@ -370,24 +441,48 @@ impl SceneRenderer {
         })
     }
 
-    /// Synchronize the exact shadow-caster batch descriptor snapshot with zero heap
-    /// allocations in steady state, bumping `shadow_cache.scene_caster_revision` only
-    /// when any shadow-casting batch's geometry, static buffer, range, LOD chain,
-    /// skin pose revision, alpha-cutout state, or custom program changed.
-    /// Returns `(scene_caster_revision, has_program_caster, uses_view_texture)`.
-    fn sync_scene_caster_revision(
+    /// Synchronize the exact static shadow-caster batch descriptor snapshot with zero heap
+    /// allocations in steady state, bumping `shadow_cache.static_caster_revision` ONLY
+    /// when a static shadow-casting batch's geometry, static buffer, range, LOD chain,
+    /// alpha-cutout state, or custom program changed.
+    /// Returns `(static_caster_revision, has_program_caster, uses_view_texture)`.
+    fn sync_static_caster_revision(
         &mut self,
         batches: &[Batch],
         camera_eye_bits: [u32; 3],
         presentation_time_bits: u32,
     ) -> (u64, bool, bool) {
-        self.shadow_cache.scratch_scene_batches.clear();
-        self.shadow_cache.scratch_scene_programs.clear();
+        self.shadow_cache.scratch_static_batches.clear();
+        self.shadow_cache.scratch_static_programs.clear();
         let mut has_program_caster = false;
         let mut uses_view_texture = false;
         let mask_bits = 1.0f32.to_bits();
         for batch in batches {
             if batch.blended || !batch.casts_shadow {
+                continue;
+            }
+            let alpha_mode_bits = batch.material.parameters[4];
+            let alpha_cutoff_bits = batch.material.parameters[5];
+            let is_masked = alpha_mode_bits == mask_bits;
+            let has_program = batch.material.program.is_some();
+            let (base_color_texture, base_uv_transform) = if is_masked || has_program {
+                let tex = batch.material.textures[0];
+                uses_view_texture |= matches!(tex, TextureKey::View(_));
+                let mut uv = [0u32; 8];
+                uv.copy_from_slice(&batch.material.parameters[12..20]);
+                (tex, uv)
+            } else {
+                (TextureKey::White, [0; 8])
+            };
+            if has_program {
+                has_program_caster = true;
+                for tex in batch.material.program_textures {
+                    uses_view_texture |= matches!(tex, TextureKey::View(_));
+                }
+            }
+            // Dynamic batches are hashed per-tile against each shadow frustum instead of
+            // invalidating the global static caster revision!
+            if batch.is_dynamic {
                 continue;
             }
             let (lod_count, lod_geometries, lod_thresholds_bits, eye_bits) =
@@ -410,22 +505,9 @@ impl SceneRenderer {
                 Some(slot_id) => (slot_id as u32, self.skin_pool.slot_pose_revision(slot_id)),
                 None => (u32::MAX, 0),
             };
-            let alpha_mode_bits = batch.material.parameters[4];
-            let alpha_cutoff_bits = batch.material.parameters[5];
-            let is_masked = alpha_mode_bits == mask_bits;
-            let has_program = batch.material.program.is_some();
-            let (base_color_texture, base_uv_transform) = if is_masked || has_program {
-                let tex = batch.material.textures[0];
-                uses_view_texture |= matches!(tex, TextureKey::View(_));
-                let mut uv = [0u32; 8];
-                uv.copy_from_slice(&batch.material.parameters[12..20]);
-                (tex, uv)
-            } else {
-                (TextureKey::White, [0; 8])
-            };
-            let batch_ordinal = self.shadow_cache.scratch_scene_batches.len() as u32;
+            let batch_ordinal = self.shadow_cache.scratch_static_batches.len() as u32;
             self.shadow_cache
-                .scratch_scene_batches
+                .scratch_static_batches
                 .push(ShadowCasterBatchDesc {
                     geometry: batch.geometry,
                     static_buffer_id: batch.static_buffer_id,
@@ -445,17 +527,13 @@ impl SceneRenderer {
                     has_program,
                 });
             if let Some(program) = batch.material.program {
-                has_program_caster = true;
-                for tex in batch.material.program_textures {
-                    uses_view_texture |= matches!(tex, TextureKey::View(_));
-                }
                 let emissive = [
                     batch.material.parameters[0],
                     batch.material.parameters[1],
                     batch.material.parameters[2],
                 ];
                 self.shadow_cache
-                    .scratch_scene_programs
+                    .scratch_static_programs
                     .push(ShadowProgramCasterDesc {
                         batch_ordinal,
                         program,
@@ -467,24 +545,202 @@ impl SceneRenderer {
                     });
             }
         }
-        if self.shadow_cache.scratch_scene_batches != self.shadow_cache.cached_scene_batches
-            || self.shadow_cache.scratch_scene_programs != self.shadow_cache.cached_scene_programs
+        if self.shadow_cache.scratch_static_batches != self.shadow_cache.cached_static_batches
+            || self.shadow_cache.scratch_static_programs != self.shadow_cache.cached_static_programs
         {
             std::mem::swap(
-                &mut self.shadow_cache.scratch_scene_batches,
-                &mut self.shadow_cache.cached_scene_batches,
+                &mut self.shadow_cache.scratch_static_batches,
+                &mut self.shadow_cache.cached_static_batches,
             );
             std::mem::swap(
-                &mut self.shadow_cache.scratch_scene_programs,
-                &mut self.shadow_cache.cached_scene_programs,
+                &mut self.shadow_cache.scratch_static_programs,
+                &mut self.shadow_cache.cached_static_programs,
             );
-            self.shadow_cache.scene_caster_revision =
-                self.shadow_cache.scene_caster_revision.wrapping_add(1);
+            self.shadow_cache.static_caster_revision =
+                self.shadow_cache.static_caster_revision.wrapping_add(1);
         }
         (
-            self.shadow_cache.scene_caster_revision,
+            self.shadow_cache.static_caster_revision,
             has_program_caster,
             uses_view_texture,
+        )
+    }
+
+    /// Compute the exact per-tile dynamic shadow-caster signature over ONLY dynamic
+    /// shadow casters whose world AABB intersects `frustum` (plus unbounded dynamic casters).
+    /// Also populates `self.shadow_cache.scratch_dynamic_visible` with visible dynamic batches
+    /// and returns `(signature, dyn_bvh_culled_draws, dyn_bvh_culled_instances)`.
+    fn compute_dynamic_tile_signature(
+        &mut self,
+        frustum: &gpu_bounds::FrustumPlanes,
+        input: &DynamicTileSignatureInput<'_>,
+    ) -> (ShadowDynamicTileSignature, u32, u32) {
+        let DynamicTileSignatureInput {
+            batches,
+            instances,
+            retained_instances,
+            instance_world_bounds,
+            camera_eye_bits,
+            presentation_time_bits,
+        } = *input;
+        let (dyn_cd, dyn_ci) = self.scene_bvh.query_dynamic_shadow_batches(
+            frustum,
+            batches,
+            &mut self.shadow_cache.scratch_dynamic_visible,
+        );
+        if self.shadow_cache.scratch_dynamic_visible.is_empty() {
+            return (ShadowDynamicTileSignature::EMPTY, dyn_cd, dyn_ci);
+        }
+        if self.shadow_cache.scratch_dynamic_visible.len() > 1 {
+            self.shadow_cache
+                .scratch_dynamic_visible
+                .sort_unstable_by_key(|&(idx, _)| idx);
+        }
+        let mask_bits = 1.0f32.to_bits();
+        let mut h = [0xcbf2_9ce4_8422_2325u64, 0x9e37_79b9_7f4a_7c15u64];
+        let mut overlapping_instances = 0u32;
+        let mut any_skin = false;
+        let mut any_morph = false;
+
+        for &(batch_idx, is_inside) in &self.shadow_cache.scratch_dynamic_visible {
+            let batch = &batches[batch_idx];
+            let whole_batch =
+                is_inside || batch.world_bounds.is_none() || batch.static_instances.is_some();
+            let mut batch_header_mixed = false;
+            let mix_batch_header = |h: &mut [u64; 2], any_skin: &mut bool, any_morph: &mut bool| {
+                mix_shadow_hash(h, batch.static_buffer_id);
+                let geom_tag: (u64, u64, u64) = match batch.geometry {
+                    Geometry::Cube => (0, 0, 0),
+                    Geometry::Sphere => (1, 0, 0),
+                    Geometry::Curved(k) => (2, k as u64, 0),
+                    Geometry::Asset(id, part) => (3, u64::from(id.0), part as u64),
+                    Geometry::Morphed(id, part, slot) => {
+                        *any_morph = true;
+                        (4, u64::from(id.0), ((part as u64) << 32) | u64::from(slot))
+                    }
+                    Geometry::Terrain(id, tier) => (5, u64::from(id.0), tier as u64),
+                    Geometry::Procedural(id) => (6, u64::from(id.0), 0),
+                };
+                mix_shadow_hash(h, geom_tag.0);
+                mix_shadow_hash(h, geom_tag.1);
+                mix_shadow_hash(h, geom_tag.2);
+                if let Some(chain) = batch.lod_chain {
+                    mix_shadow_hash(h, u64::from(chain.count));
+                    for t in chain.thresholds {
+                        mix_shadow_hash(h, u64::from(t.to_bits()));
+                    }
+                    for c in camera_eye_bits {
+                        mix_shadow_hash(h, u64::from(c));
+                    }
+                }
+                if let Some(slot_id) = batch.skin {
+                    *any_skin = true;
+                    mix_shadow_hash(h, slot_id as u64);
+                    mix_shadow_hash(h, self.skin_pool.slot_pose_revision(slot_id));
+                }
+                if let Some(m) = batch.morph {
+                    *any_morph = true;
+                    mix_shadow_hash(h, m.table_id);
+                    mix_shadow_hash(h, u64::from(m.slot));
+                }
+                let alpha_mode = batch.material.parameters[4];
+                let alpha_cutoff = batch.material.parameters[5];
+                mix_shadow_hash(h, u64::from(alpha_mode));
+                mix_shadow_hash(h, u64::from(alpha_cutoff));
+                if alpha_mode == mask_bits || batch.material.program.is_some() {
+                    let tex_tag: (u64, u64) = match batch.material.textures[0] {
+                        TextureKey::White => (0, 0),
+                        TextureKey::External(id) => (1, u64::from(id.0)),
+                        TextureKey::Embedded(m, i) => (2, (u64::from(m.0) << 32) | u64::from(i)),
+                        TextureKey::View(v) => (3, u64::from(v.0)),
+                    };
+                    mix_shadow_hash(h, tex_tag.0);
+                    mix_shadow_hash(h, tex_tag.1);
+                    for &uv in &batch.material.parameters[12..20] {
+                        mix_shadow_hash(h, u64::from(uv));
+                    }
+                }
+                if let Some(prog) = batch.material.program {
+                    mix_shadow_hash(h, u64::from(prog.0));
+                    mix_shadow_hash(h, u64::from(presentation_time_bits));
+                    for &p in &batch.material.parameters[0..3] {
+                        mix_shadow_hash(h, u64::from(p));
+                    }
+                    for &p in &batch.material.program_parameters {
+                        mix_shadow_hash(h, u64::from(p));
+                    }
+                    for &d in &batch.material.program_data {
+                        mix_shadow_hash(h, u64::from(d));
+                    }
+                }
+            };
+
+            if whole_batch {
+                let count = batch.end.saturating_sub(batch.start);
+                if count == 0 {
+                    continue;
+                }
+                mix_batch_header(&mut h, &mut any_skin, &mut any_morph);
+                overlapping_instances = overlapping_instances.saturating_add(count);
+                if batch.static_instances.is_none() {
+                    for inst_idx in batch.start..batch.end {
+                        if let Some(inst) =
+                            lookup_shadow_instance(instances, retained_instances, inst_idx as usize)
+                        {
+                            mix_shadow_bytes(&mut h, bytemuck::bytes_of(inst));
+                        }
+                    }
+                } else {
+                    mix_shadow_hash(&mut h, u64::from(batch.start));
+                    mix_shadow_hash(&mut h, u64::from(batch.end));
+                }
+            } else {
+                for inst_idx in batch.start..batch.end {
+                    let overlaps = instance_world_bounds
+                        .get(inst_idx as usize)
+                        .is_none_or(|&(lo, hi)| frustum.intersects_aabb(lo, hi));
+                    if !overlaps {
+                        continue;
+                    }
+                    if !batch_header_mixed {
+                        mix_batch_header(&mut h, &mut any_skin, &mut any_morph);
+                        batch_header_mixed = true;
+                    }
+                    overlapping_instances = overlapping_instances.saturating_add(1);
+                    if let Some(inst) =
+                        lookup_shadow_instance(instances, retained_instances, inst_idx as usize)
+                    {
+                        mix_shadow_bytes(&mut h, bytemuck::bytes_of(inst));
+                    }
+                }
+            }
+        }
+
+        if overlapping_instances == 0 {
+            return (ShadowDynamicTileSignature::EMPTY, dyn_cd, dyn_ci);
+        }
+        (
+            ShadowDynamicTileSignature {
+                overlapping_instances,
+                content_hash: h,
+                skin_pool_generation: if any_skin {
+                    self.skin_pool_generation
+                } else {
+                    0
+                },
+                morph_pool_generation: if any_morph {
+                    self.morph_pool_generation
+                } else {
+                    0
+                },
+                morph_data_revision: if any_morph {
+                    self.morph_data_revision
+                } else {
+                    0
+                },
+            },
+            dyn_cd,
+            dyn_ci,
         )
     }
 
@@ -499,8 +755,11 @@ impl SceneRenderer {
         let ShadowSceneData {
             batches,
             instances,
+            retained_instances,
             instance_world_bounds,
             precomputed_frustums,
+            promoted_old_aabbs,
+            static_promotion_only,
         } = scene;
         let ShadowPassScratch {
             visible_shadow,
@@ -540,7 +799,7 @@ impl SceneRenderer {
         let camera_eye_bits = camera_eye.to_array().map(f32::to_bits);
         let presentation_time_bits = plan.uniforms.lights_info[2].to_bits();
         let cache_enabled = self.shadow_cache.enabled;
-        let (scene_caster_revision, has_program_caster, uses_view_texture) = if plan.casters {
+        let (static_caster_revision, has_program_caster, uses_view_texture) = if plan.casters {
             if cache_enabled {
                 if self.frame_prep.opaque_batches_final
                     && !self.frame_prep.has_lod_chain
@@ -548,7 +807,7 @@ impl SceneRenderer {
                 {
                     cached
                 } else {
-                    let res = self.sync_scene_caster_revision(
+                    let res = self.sync_static_caster_revision(
                         batches,
                         camera_eye_bits,
                         presentation_time_bits,
@@ -570,21 +829,23 @@ impl SceneRenderer {
         let cache_active = cache_enabled && !uses_view_texture;
         let gpu_cull_active = self.gpu_cull.as_ref().is_some_and(|c| c.enabled);
         let programs_epoch = self.programs.borrow().epoch;
+        let current_dynamic_rev = self.dynamic_opaque_instance_data_revision;
+        let base_static_sig = ShadowStaticSignature {
+            static_caster_revision,
+            static_opaque_instance_revision: self.static_opaque_instance_data_revision,
+            instance_buffer_generation: self.instance_buffer_generation,
+            geometry_generation: self.geometry_generation,
+            material_alpha_test_generation: self.material_alpha_test_generation,
+            instance_set_generation: self.instance_set_generation,
+            programs_epoch,
+        };
         let base_dir_key = ShadowTileKey {
             projection_bits: [[0; 4]; 4],
-            scene_caster_revision,
-            opaque_instance_data_revision: self.opaque_instance_data_revision,
-            instance_buffer_generation: self.instance_buffer_generation,
+            static_signature: base_static_sig,
+            dynamic_signature: ShadowDynamicTileSignature::EMPTY,
             target_generation: self.shadow_cache.directional_target_generation,
             target_dims: [plan.directional_w, plan.directional_h],
             cascade_count: plan.cascade_count,
-            geometry_generation: self.geometry_generation,
-            material_alpha_test_generation: self.material_alpha_test_generation,
-            skin_pool_generation: self.skin_pool_generation,
-            morph_pool_generation: self.morph_pool_generation,
-            morph_data_revision: self.morph_data_revision,
-            instance_set_generation: self.instance_set_generation,
-            programs_epoch,
             gpu_cull_active,
         };
         let base_local_key = ShadowTileKey {
@@ -594,18 +855,65 @@ impl SceneRenderer {
             ..base_dir_key
         };
 
-        // Resolve per-cascade and per-face cache hits BEFORE querying BVH, uploading
-        // uniforms, or dispatching shadow GPU compute culling. Clean tiles do zero work.
+        let tile_matches = |cached: &mut CachedShadowTile,
+                            candidate: &ShadowTileKey,
+                            frustum: &gpu_bounds::FrustumPlanes|
+         -> bool {
+            if cached.key == *candidate {
+                return true;
+            }
+            if static_promotion_only
+                && !promoted_old_aabbs.is_empty()
+                && cached.key.projection_bits == candidate.projection_bits
+                && cached.key.dynamic_signature == candidate.dynamic_signature
+                && cached.key.target_generation == candidate.target_generation
+                && cached.key.target_dims == candidate.target_dims
+                && cached.key.cascade_count == candidate.cascade_count
+                && cached.key.gpu_cull_active == candidate.gpu_cull_active
+                && cached.key.static_signature.static_opaque_instance_revision
+                    == candidate.static_signature.static_opaque_instance_revision
+                && cached.key.static_signature.instance_buffer_generation
+                    == candidate.static_signature.instance_buffer_generation
+                && cached.key.static_signature.geometry_generation
+                    == candidate.static_signature.geometry_generation
+                && cached.key.static_signature.material_alpha_test_generation
+                    == candidate.static_signature.material_alpha_test_generation
+                && cached.key.static_signature.instance_set_generation
+                    == candidate.static_signature.instance_set_generation
+                && cached.key.static_signature.programs_epoch
+                    == candidate.static_signature.programs_epoch
+                && promoted_old_aabbs
+                    .iter()
+                    .all(|&(lo, hi)| !frustum.intersects_aabb(lo, hi))
+            {
+                cached.key.static_signature.static_caster_revision =
+                    candidate.static_signature.static_caster_revision;
+                return true;
+            }
+            false
+        };
+
+        // Resolve per-cascade and per-face cache hits BEFORE querying static BVH, uploading
+        // uniforms, or dispatching shadow GPU compute culling. Clean tiles do zero static work!
         shadow_frustum_visible.clear();
         shadow_frustums.clear();
         shadow_cull_frustums.clear();
 
         let mut dir_hit: [Option<(u32, u32)>; 2] = [None; 2];
-        let mut dir_miss: [Option<(usize, ShadowTileKey)>; 2] = [None; 2];
+        let mut dir_miss: [Option<DirtyShadowTilePlan>; 2] = [None; 2];
         let mut local_hit: [Option<(u32, u32)>; local_shadows::MAX_FACES] =
             [None; local_shadows::MAX_FACES];
-        let mut local_miss: [Option<(usize, ShadowTileKey)>; local_shadows::MAX_FACES] =
+        let mut local_miss: [Option<DirtyShadowTilePlan>; local_shadows::MAX_FACES] =
             [None; local_shadows::MAX_FACES];
+
+        let dyn_sig_input = DynamicTileSignatureInput {
+            batches,
+            instances,
+            retained_instances,
+            instance_world_bounds,
+            camera_eye_bits,
+            presentation_time_bits,
+        };
 
         if plan.casters {
             let dir_projections = [plan.light_projection, plan.light_projection_far];
@@ -615,93 +923,243 @@ impl SceneRenderer {
             ];
             for c in 0..plan.cascade_count as usize {
                 let projection = dir_projections[c];
-                let mut candidate = base_dir_key;
-                candidate.projection_bits = mat4_to_bits(&projection.to_cols_array_2d());
-                if cache_active
-                    && self.shadow_cache.directional_initialized
-                    && let Some(cached) = self.shadow_cache.directional_cascades[c]
-                    && cached.key == candidate
-                {
-                    dir_hit[c] = Some((cached.culled_draws, cached.culled_instances));
-                    continue;
-                }
                 let frustum = precomputed_frustums
                     .get(c)
                     .copied()
                     .unwrap_or_else(|| gpu_bounds::FrustumPlanes::new(projection));
-                let (bvh_culled_draws, bvh_culled_instances) =
+                let (dyn_sig, dyn_bvh_cd, dyn_bvh_ci) =
+                    self.compute_dynamic_tile_signature(&frustum, &dyn_sig_input);
+                let mut candidate = base_dir_key;
+                candidate.projection_bits = mat4_to_bits(&projection.to_cols_array_2d());
+                candidate.dynamic_signature = dyn_sig;
+                if cache_active
+                    && self.shadow_cache.directional_initialized
+                    && let Some(cached) = self.shadow_cache.directional_cascades[c].as_mut()
+                    && tile_matches(cached, &candidate, &frustum)
+                {
+                    if cached.last_dynamic_revision != current_dynamic_rev {
+                        cached.last_dynamic_revision = current_dynamic_rev;
+                        self.shadow_cache.static_shadow_faces_preserved = self
+                            .shadow_cache
+                            .static_shadow_faces_preserved
+                            .saturating_add(1);
+                    }
+                    dir_hit[c] = Some((cached.culled_draws, cached.culled_instances));
+                    continue;
+                }
+                let (stat_bvh_cd, stat_bvh_ci) =
                     self.scene_bvh
-                        .query_shadow_batches(&frustum, batches, visible_shadow);
+                        .query_static_shadow_batches(&frustum, batches, visible_shadow);
                 if visible_shadow.len() > 1 {
                     visible_shadow.sort_unstable_by_key(|&(idx, _)| {
                         (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
                     });
                 }
-                let visible_start = shadow_frustum_visible.len();
-                shadow_frustum_visible.extend_from_slice(visible_shadow);
-                let visible_end = shadow_frustum_visible.len();
-                let frustum_idx = shadow_frustums.len();
-                shadow_frustums.push(ShadowFrustumWork {
-                    slot: dir_slots[c],
-                    projection,
-                    frustum,
-                    visible_start,
-                    visible_end,
-                    bvh_culled_draws,
-                    bvh_culled_instances,
+                let static_work_idx = if !visible_shadow.is_empty() {
+                    let visible_start = shadow_frustum_visible.len();
+                    shadow_frustum_visible.extend_from_slice(visible_shadow);
+                    let visible_end = shadow_frustum_visible.len();
+                    let frustum_idx = shadow_frustums.len();
+                    shadow_frustums.push(ShadowFrustumWork {
+                        slot: dir_slots[c],
+                        projection,
+                        frustum,
+                        visible_start,
+                        visible_end,
+                        bvh_culled_draws: stat_bvh_cd,
+                        bvh_culled_instances: stat_bvh_ci,
+                    });
+                    shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
+                        frustum,
+                        visible_start,
+                        visible_end,
+                    });
+                    Some(frustum_idx)
+                } else {
+                    None
+                };
+
+                let dynamic_work_idx = if !self.shadow_cache.scratch_dynamic_visible.is_empty() {
+                    if self.shadow_cache.scratch_dynamic_visible.len() > 1 {
+                        self.shadow_cache
+                            .scratch_dynamic_visible
+                            .sort_unstable_by_key(|&(idx, _)| {
+                                (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
+                            });
+                    }
+                    let visible_start = shadow_frustum_visible.len();
+                    shadow_frustum_visible
+                        .extend_from_slice(&self.shadow_cache.scratch_dynamic_visible);
+                    let visible_end = shadow_frustum_visible.len();
+                    let frustum_idx = shadow_frustums.len();
+                    shadow_frustums.push(ShadowFrustumWork {
+                        slot: dir_slots[c],
+                        projection,
+                        frustum,
+                        visible_start,
+                        visible_end,
+                        bvh_culled_draws: dyn_bvh_cd,
+                        bvh_culled_instances: dyn_bvh_ci,
+                    });
+                    shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
+                        frustum,
+                        visible_start,
+                        visible_end,
+                    });
+                    Some(frustum_idx)
+                } else {
+                    None
+                };
+
+                let empty_cd = if static_work_idx.is_none() {
+                    stat_bvh_cd
+                } else {
+                    0
+                }
+                .saturating_add(if dynamic_work_idx.is_none() {
+                    dyn_bvh_cd
+                } else {
+                    0
                 });
-                shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
-                    frustum,
-                    visible_start,
-                    visible_end,
+                let empty_ci = if static_work_idx.is_none() {
+                    stat_bvh_ci
+                } else {
+                    0
+                }
+                .saturating_add(if dynamic_work_idx.is_none() {
+                    dyn_bvh_ci
+                } else {
+                    0
                 });
-                dir_miss[c] = Some((frustum_idx, candidate));
+
+                dir_miss[c] = Some(DirtyShadowTilePlan {
+                    static_work_idx,
+                    dynamic_work_idx,
+                    key: candidate,
+                    empty_bvh_culled_draws: empty_cd,
+                    empty_bvh_culled_instances: empty_ci,
+                });
             }
 
             for index in 0..self.local_shadow_faces {
                 let raw_proj = plan.local_plan.projections[index];
-                let mut candidate = base_local_key;
-                candidate.projection_bits = mat4_to_bits(&raw_proj);
-                if cache_active
-                    && self.shadow_cache.local_initialized
-                    && let Some(cached) = self.shadow_cache.local_faces[index]
-                    && cached.key == candidate
-                {
-                    local_hit[index] = Some((cached.culled_draws, cached.culled_instances));
-                    continue;
-                }
                 let projection = Mat4::from_cols_array_2d(&raw_proj);
                 let frustum = precomputed_frustums
                     .get(plan.cascade_count as usize + index)
                     .copied()
                     .unwrap_or_else(|| gpu_bounds::FrustumPlanes::new(projection));
-                let (bvh_culled_draws, bvh_culled_instances) =
+                let (dyn_sig, dyn_bvh_cd, dyn_bvh_ci) =
+                    self.compute_dynamic_tile_signature(&frustum, &dyn_sig_input);
+                let mut candidate = base_local_key;
+                candidate.projection_bits = mat4_to_bits(&raw_proj);
+                candidate.dynamic_signature = dyn_sig;
+                if cache_active
+                    && self.shadow_cache.local_initialized
+                    && let Some(cached) = self.shadow_cache.local_faces[index].as_mut()
+                    && tile_matches(cached, &candidate, &frustum)
+                {
+                    if cached.last_dynamic_revision != current_dynamic_rev {
+                        cached.last_dynamic_revision = current_dynamic_rev;
+                        self.shadow_cache.static_shadow_faces_preserved = self
+                            .shadow_cache
+                            .static_shadow_faces_preserved
+                            .saturating_add(1);
+                    }
+                    local_hit[index] = Some((cached.culled_draws, cached.culled_instances));
+                    continue;
+                }
+                let (stat_bvh_cd, stat_bvh_ci) =
                     self.scene_bvh
-                        .query_shadow_batches(&frustum, batches, visible_shadow);
+                        .query_static_shadow_batches(&frustum, batches, visible_shadow);
                 if visible_shadow.len() > 1 {
                     visible_shadow.sort_unstable_by_key(|&(idx, _)| {
                         (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
                     });
                 }
-                let visible_start = shadow_frustum_visible.len();
-                shadow_frustum_visible.extend_from_slice(visible_shadow);
-                let visible_end = shadow_frustum_visible.len();
-                let frustum_idx = shadow_frustums.len();
-                shadow_frustums.push(ShadowFrustumWork {
-                    slot: render_bundle::ShadowBundleSlot::LocalFace(index as u8),
-                    projection,
-                    frustum,
-                    visible_start,
-                    visible_end,
-                    bvh_culled_draws,
-                    bvh_culled_instances,
+                let static_work_idx = if !visible_shadow.is_empty() {
+                    let visible_start = shadow_frustum_visible.len();
+                    shadow_frustum_visible.extend_from_slice(visible_shadow);
+                    let visible_end = shadow_frustum_visible.len();
+                    let frustum_idx = shadow_frustums.len();
+                    shadow_frustums.push(ShadowFrustumWork {
+                        slot: render_bundle::ShadowBundleSlot::LocalFace(index as u8),
+                        projection,
+                        frustum,
+                        visible_start,
+                        visible_end,
+                        bvh_culled_draws: stat_bvh_cd,
+                        bvh_culled_instances: stat_bvh_ci,
+                    });
+                    shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
+                        frustum,
+                        visible_start,
+                        visible_end,
+                    });
+                    Some(frustum_idx)
+                } else {
+                    None
+                };
+
+                let dynamic_work_idx = if !self.shadow_cache.scratch_dynamic_visible.is_empty() {
+                    if self.shadow_cache.scratch_dynamic_visible.len() > 1 {
+                        self.shadow_cache
+                            .scratch_dynamic_visible
+                            .sort_unstable_by_key(|&(idx, _)| {
+                                (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
+                            });
+                    }
+                    let visible_start = shadow_frustum_visible.len();
+                    shadow_frustum_visible
+                        .extend_from_slice(&self.shadow_cache.scratch_dynamic_visible);
+                    let visible_end = shadow_frustum_visible.len();
+                    let frustum_idx = shadow_frustums.len();
+                    shadow_frustums.push(ShadowFrustumWork {
+                        slot: render_bundle::ShadowBundleSlot::LocalFace(index as u8),
+                        projection,
+                        frustum,
+                        visible_start,
+                        visible_end,
+                        bvh_culled_draws: dyn_bvh_cd,
+                        bvh_culled_instances: dyn_bvh_ci,
+                    });
+                    shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
+                        frustum,
+                        visible_start,
+                        visible_end,
+                    });
+                    Some(frustum_idx)
+                } else {
+                    None
+                };
+
+                let empty_cd = if static_work_idx.is_none() {
+                    stat_bvh_cd
+                } else {
+                    0
+                }
+                .saturating_add(if dynamic_work_idx.is_none() {
+                    dyn_bvh_cd
+                } else {
+                    0
                 });
-                shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
-                    frustum,
-                    visible_start,
-                    visible_end,
+                let empty_ci = if static_work_idx.is_none() {
+                    stat_bvh_ci
+                } else {
+                    0
+                }
+                .saturating_add(if dynamic_work_idx.is_none() {
+                    dyn_bvh_ci
+                } else {
+                    0
                 });
-                local_miss[index] = Some((frustum_idx, candidate));
+
+                local_miss[index] = Some(DirtyShadowTilePlan {
+                    static_work_idx,
+                    dynamic_work_idx,
+                    key: candidate,
+                    empty_bvh_culled_draws: empty_cd,
+                    empty_bvh_culled_instances: empty_ci,
+                });
             }
         }
 
@@ -982,7 +1440,7 @@ impl SceneRenderer {
                             .saturating_add(1);
                         continue;
                     }
-                    if let Some((frustum_idx, tile_key)) = dir_miss[c] {
+                    if let Some(dirty_plan) = dir_miss[c] {
                         if plan.cascade_count == 2 {
                             let x_u = (c as u32) * plan.directional_size;
                             pass.set_viewport(x_u as f32, 0., tile, tile, 0., 1.);
@@ -997,22 +1455,31 @@ impl SceneRenderer {
                             pass.set_pipeline(&self.shadow_clear_pipeline);
                             pass.draw(0..3, 0..1);
                         }
-                        let (cd, ci) = self.draw_shadow_frustum_with_bundle(
-                            &mut pass,
-                            super::batches::ShadowFrustumBundleData {
-                                frustum_idx,
-                                work: &shadow_frustums[frustum_idx],
-                                visible_shadow: shadow_frustum_visible,
-                                batches,
-                                instances,
-                                instance_world_bounds,
-                            },
-                            super::batches::ShadowBundleScratch {
-                                visible_instances,
-                                bundle_ops,
-                                bundle_op_batches,
-                            },
-                        );
+                        let mut cd = dirty_plan.empty_bvh_culled_draws;
+                        let mut ci = dirty_plan.empty_bvh_culled_instances;
+                        for frustum_idx in [dirty_plan.static_work_idx, dirty_plan.dynamic_work_idx]
+                            .into_iter()
+                            .flatten()
+                        {
+                            let (sub_cd, sub_ci) = self.draw_shadow_frustum_with_bundle(
+                                &mut pass,
+                                super::batches::ShadowFrustumBundleData {
+                                    frustum_idx,
+                                    work: &shadow_frustums[frustum_idx],
+                                    visible_shadow: shadow_frustum_visible,
+                                    batches,
+                                    instances,
+                                    instance_world_bounds,
+                                },
+                                super::batches::ShadowBundleScratch {
+                                    visible_instances,
+                                    bundle_ops,
+                                    bundle_op_batches,
+                                },
+                            );
+                            cd = cd.saturating_add(sub_cd);
+                            ci = ci.saturating_add(sub_ci);
+                        }
                         culled_draws = culled_draws.saturating_add(cd);
                         culled_instances = culled_instances.saturating_add(ci);
                         if has_vat_shadow_casters
@@ -1040,9 +1507,10 @@ impl SceneRenderer {
                         }
                         if cache_active {
                             self.shadow_cache.directional_cascades[c] = Some(CachedShadowTile {
-                                key: tile_key,
+                                key: dirty_plan.key,
                                 culled_draws: cd,
                                 culled_instances: ci,
+                                last_dynamic_revision: current_dynamic_rev,
                             });
                         }
                         self.shadow_cache.directional_cascades_rendered = self
@@ -1155,7 +1623,7 @@ impl SceneRenderer {
                                 .saturating_add(1);
                             continue;
                         }
-                        if let Some((frustum_idx, tile_key)) = local_miss[index] {
+                        if let Some(dirty_plan) = local_miss[index] {
                             let tile_x = (index as u32 % local_shadows::ATLAS_COLUMNS) * tile_u;
                             let tile_y = (index as u32 / local_shadows::ATLAS_COLUMNS) * tile_u;
                             pass.set_viewport(tile_x as f32, tile_y as f32, size, size, 0., 1.);
@@ -1164,29 +1632,40 @@ impl SceneRenderer {
                                 pass.set_pipeline(&self.shadow_clear_pipeline);
                                 pass.draw(0..3, 0..1);
                             }
-                            let (cd, ci) = self.draw_shadow_frustum_with_bundle(
-                                &mut pass,
-                                super::batches::ShadowFrustumBundleData {
-                                    frustum_idx,
-                                    work: &shadow_frustums[frustum_idx],
-                                    visible_shadow: shadow_frustum_visible,
-                                    batches,
-                                    instances,
-                                    instance_world_bounds,
-                                },
-                                super::batches::ShadowBundleScratch {
-                                    visible_instances,
-                                    bundle_ops,
-                                    bundle_op_batches,
-                                },
-                            );
+                            let mut cd = dirty_plan.empty_bvh_culled_draws;
+                            let mut ci = dirty_plan.empty_bvh_culled_instances;
+                            for frustum_idx in
+                                [dirty_plan.static_work_idx, dirty_plan.dynamic_work_idx]
+                                    .into_iter()
+                                    .flatten()
+                            {
+                                let (sub_cd, sub_ci) = self.draw_shadow_frustum_with_bundle(
+                                    &mut pass,
+                                    super::batches::ShadowFrustumBundleData {
+                                        frustum_idx,
+                                        work: &shadow_frustums[frustum_idx],
+                                        visible_shadow: shadow_frustum_visible,
+                                        batches,
+                                        instances,
+                                        instance_world_bounds,
+                                    },
+                                    super::batches::ShadowBundleScratch {
+                                        visible_instances,
+                                        bundle_ops,
+                                        bundle_op_batches,
+                                    },
+                                );
+                                cd = cd.saturating_add(sub_cd);
+                                ci = ci.saturating_add(sub_ci);
+                            }
                             local_culled_draws = local_culled_draws.saturating_add(cd);
                             local_culled_instances = local_culled_instances.saturating_add(ci);
                             if cache_active {
                                 self.shadow_cache.local_faces[index] = Some(CachedShadowTile {
-                                    key: tile_key,
+                                    key: dirty_plan.key,
                                     culled_draws: cd,
                                     culled_instances: ci,
+                                    last_dynamic_revision: current_dynamic_rev,
                                 });
                             }
                             self.shadow_cache.local_shadow_faces_rendered = self

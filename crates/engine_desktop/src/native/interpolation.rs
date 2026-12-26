@@ -567,6 +567,9 @@ pub struct DesktopVisualInterpolator {
     curr: Option<TickVisualSnapshot>,
     config: InterpolationConfig,
     reusable_entities: Vec<RenderEntity>,
+    last_dirty_indices: Vec<usize>,
+    last_dirty_exact: bool,
+    last_sample_interpolated: bool,
     telemetry: InterpolationTelemetry,
 }
 
@@ -584,6 +587,19 @@ impl DesktopVisualInterpolator {
 
     pub fn telemetry(&self) -> InterpolationTelemetry {
         self.telemetry
+    }
+
+    /// `true` when the most recent `sample_entities*` call returned an interpolated
+    /// sub-tick slice rather than borrowing `engine.presentation_ref()` directly.
+    pub fn last_sample_interpolated(&self) -> bool {
+        self.last_sample_interpolated
+    }
+
+    /// Exact entity indices whose transforms changed during the most recent interpolated
+    /// sample (`None` when topology changed or the last sample was non-interpolated).
+    pub fn last_dirty_indices(&self) -> Option<&[usize]> {
+        self.last_dirty_exact
+            .then_some(self.last_dirty_indices.as_slice())
     }
 
     pub fn prev_transforms(&self) -> Option<&BTreeMap<String, VisualTransform>> {
@@ -703,6 +719,36 @@ impl DesktopVisualInterpolator {
         Ok(entities)
     }
 
+    /// Produce interpolated `RenderEntity` slice, optional composed world matrices,
+    /// and exact dirty-entity-index hints in one borrow so callers can forward both
+    /// `entities` and `dirty_indices` directly to `SceneRenderer::draw_entities_with_trails_hint`.
+    #[allow(clippy::type_complexity)]
+    pub fn sample_entities_with_matrices_and_dirty<'a>(
+        &'a mut self,
+        engine: &'a Engine,
+        alpha: f32,
+        include_matrices: bool,
+    ) -> Result<
+        (
+            &'a [RenderEntity],
+            Option<PresentationMatrices>,
+            bool,
+            Option<&'a [usize]>,
+        ),
+        String,
+    > {
+        let (_, matrices) = self.sample_entities_with_matrices(engine, alpha, include_matrices)?;
+        let entities: &'a [RenderEntity] = if self.last_sample_interpolated {
+            self.reusable_entities.as_slice()
+        } else {
+            engine.presentation_ref()
+        };
+        let dirty = self
+            .last_dirty_exact
+            .then_some(self.last_dirty_indices.as_slice());
+        Ok((entities, matrices, self.last_sample_interpolated, dirty))
+    }
+
     /// Produce interpolated `RenderEntity` slice and optional composed world matrices
     /// (for `UiWorldAnchor` projection) in a single pass without a duplicate observer.
     pub fn sample_entities_with_matrices<'a>(
@@ -721,6 +767,9 @@ impl DesktopVisualInterpolator {
             engine,
             alpha,
         ) else {
+            self.last_sample_interpolated = false;
+            self.last_dirty_exact = false;
+            self.last_dirty_indices.clear();
             self.telemetry.exact_frames = self.telemetry.exact_frames.saturating_add(1);
             let matrices = if include_matrices {
                 let world = engine.world();
@@ -858,34 +907,64 @@ impl DesktopVisualInterpolator {
 
         // Populate reusable entity buffer in place (preserving inner String/Vec capacities).
         let src = engine.presentation_ref();
+        let same_len_before = self.reusable_entities.len() == src.len()
+            && self
+                .reusable_entities
+                .iter()
+                .zip(src.iter())
+                .all(|(a, b)| a.id == b.id);
+        self.last_dirty_indices.clear();
         let overlap = self.reusable_entities.len().min(src.len());
-        for (slot, item) in self
+        for (idx, (slot, item)) in self
             .reusable_entities
             .iter_mut()
             .zip(src.iter())
             .take(overlap)
+            .enumerate()
         {
+            let prev_world = slot.world_matrix;
+            let prev_trs = (slot.translation, slot.rotation, slot.scale);
+            let prev_active = slot.active;
             slot.clone_from(item);
+            if same_len_before
+                && (slot.active != prev_active
+                    || slot.world_matrix != prev_world
+                    || (slot.translation, slot.rotation, slot.scale) != prev_trs)
+            {
+                self.last_dirty_indices.push(idx);
+            }
         }
         if src.len() < self.reusable_entities.len() {
             self.reusable_entities.truncate(src.len());
         } else if src.len() > self.reusable_entities.len() {
             self.reusable_entities.extend_from_slice(&src[overlap..]);
         }
-        for entity in &mut self.reusable_entities {
+        for (idx, entity) in self.reusable_entities.iter_mut().enumerate() {
             if let Some(&matrix) = world_mats.get(entity.id.as_str()) {
+                let changed = entity.world_matrix != Some(matrix);
                 entity.world_matrix = Some(matrix);
-                if let Some((local_pose, _)) = local_poses.get(entity.id.as_str())
-                    && local_pose.parent.is_none()
-                {
-                    entity.translation = local_pose.translation;
-                    entity.rotation = local_pose.rotation;
-                    entity.scale = local_pose.scale;
+                if let Some((local_pose, did_interp)) = local_poses.get(entity.id.as_str()) {
+                    if local_pose.parent.is_none() {
+                        entity.translation = local_pose.translation;
+                        entity.rotation = local_pose.rotation;
+                        entity.scale = local_pose.scale;
+                    } else {
+                        let (t, r, s) = mat4_to_trs(matrix);
+                        entity.translation = t;
+                        entity.rotation = r;
+                        entity.scale = s;
+                    }
+                    if same_len_before && (*did_interp || changed) {
+                        self.last_dirty_indices.push(idx);
+                    }
                 } else {
                     let (t, r, s) = mat4_to_trs(matrix);
                     entity.translation = t;
                     entity.rotation = r;
                     entity.scale = s;
+                    if same_len_before && changed {
+                        self.last_dirty_indices.push(idx);
+                    }
                 }
             }
             if let Some(skin) = &mut entity.sprite_skin {
@@ -921,6 +1000,12 @@ impl DesktopVisualInterpolator {
                     .collect::<Result<_, _>>()?;
             }
         }
+        if same_len_before && self.last_dirty_indices.len() > 1 {
+            self.last_dirty_indices.sort_unstable();
+            self.last_dirty_indices.dedup();
+        }
+        self.last_sample_interpolated = true;
+        self.last_dirty_exact = same_len_before;
 
         self.telemetry.interpolated_frames = self.telemetry.interpolated_frames.saturating_add(1);
         self.telemetry.snapped_entities = self

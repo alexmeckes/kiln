@@ -225,7 +225,7 @@ impl FlatBatchBvh {
         self.items_scratch.clear();
     }
 
-    fn build(&mut self, batches: &[Batch], shadow_only: bool) {
+    fn build(&mut self, batches: &[Batch], shadow_only: bool, is_dynamic_tier: bool) {
         self.clear();
         self.items_scratch.resize(
             batches.len(),
@@ -237,7 +237,10 @@ impl FlatBatchBvh {
             },
         );
         for (idx, batch) in batches.iter().enumerate() {
-            if batch.blended || (shadow_only && !batch.casts_shadow) {
+            if batch.blended
+                || batch.is_dynamic != is_dynamic_tier
+                || (shadow_only && !batch.casts_shadow)
+            {
                 continue;
             }
             if let Some((min, max)) = batch.world_bounds
@@ -269,14 +272,13 @@ impl FlatBatchBvh {
     }
 
     /// Query visible batches intersecting `frustum`, appending `(batch_idx, is_fully_inside)`
-    /// into `out_visible` and returning `(culled_draws, culled_instances)` for strictly-outside batches.
-    fn query(
+    /// into `out_visible` (without clearing it) and returning `(culled_draws, culled_instances)`.
+    fn query_append(
         &self,
         frustum: &gpu_bounds::FrustumPlanes,
         batches: &[Batch],
         out_visible: &mut Vec<(usize, bool)>,
     ) -> (u32, u32) {
-        out_visible.clear();
         for &idx in &self.unbounded {
             out_visible.push((idx as usize, false));
         }
@@ -356,11 +358,10 @@ impl FlatBatchBvh {
     }
 }
 
-/// Persistent hierarchical BVH cache owned by `SceneRenderer` across views and frames.
-/// Maintains both a batch-level BVH (for camera & shadow passes) and a flat per-batch
-/// instance BVH forest (for large dynamic multi-instance batches).
+/// Independent BVH tier (either static or dynamic) holding both batch-level BVHs
+/// and per-batch instance BVH forests so moving dynamic actors never rebuild static BVHs.
 #[derive(Default)]
-pub(super) struct SceneBvh {
+struct TierBvh {
     cached_batch_keys: Vec<BatchKey>,
     camera_batches: FlatBatchBvh,
     shadow_batches: FlatBatchBvh,
@@ -375,24 +376,17 @@ pub(super) struct SceneBvh {
     inst_items_scratch: Vec<BuildItem>,
 
     #[cfg(test)]
-    pub(super) batch_rebuilds: u64,
+    batch_rebuilds: u64,
     #[cfg(test)]
-    pub(super) instance_rebuilds: u64,
+    instance_rebuilds: u64,
 }
 
-impl SceneBvh {
-    /// Synchronize both batch-level and per-batch instance BVHs with the current view's
-    /// batches and precomputed world AABBs. Zero rebuild work when bounds are unchanged.
-    pub(super) fn sync(&mut self, batches: &[Batch], instance_world_bounds: &[(Vec3, Vec3)]) {
-        self.sync_batches(batches);
-        self.sync_instances(batches, instance_world_bounds);
-    }
-
-    fn sync_batches(&mut self, batches: &[Batch]) {
+impl TierBvh {
+    fn sync_batches(&mut self, batches: &[Batch], is_dynamic_tier: bool) {
         let mut pos = 0usize;
         let mut unchanged = true;
         for (idx, batch) in batches.iter().enumerate() {
-            if batch.blended {
+            if batch.blended || batch.is_dynamic != is_dynamic_tier {
                 continue;
             }
             let key = BatchKey::from_batch(idx as u32, batch);
@@ -409,7 +403,7 @@ impl SceneBvh {
         self.cached_batch_keys.clear();
         let mut all_cast_shadows = true;
         for (idx, batch) in batches.iter().enumerate() {
-            if batch.blended {
+            if batch.blended || batch.is_dynamic != is_dynamic_tier {
                 continue;
             }
             all_cast_shadows &= batch.casts_shadow;
@@ -417,11 +411,11 @@ impl SceneBvh {
                 .push(BatchKey::from_batch(idx as u32, batch));
         }
         self.all_opaque_cast_shadows = all_cast_shadows;
-        self.camera_batches.build(batches, false);
+        self.camera_batches.build(batches, false, is_dynamic_tier);
         if all_cast_shadows {
             self.shadow_batches.clear();
         } else {
-            self.shadow_batches.build(batches, true);
+            self.shadow_batches.build(batches, true, is_dynamic_tier);
         }
         #[cfg(test)]
         {
@@ -429,13 +423,18 @@ impl SceneBvh {
         }
     }
 
-    fn sync_instances(&mut self, batches: &[Batch], instance_world_bounds: &[(Vec3, Vec3)]) {
-        // Check if eligible multi-instance dynamic batches and their world bounds match cache.
+    fn sync_instances(
+        &mut self,
+        batches: &[Batch],
+        instance_world_bounds: &[(Vec3, Vec3)],
+        is_dynamic_tier: bool,
+    ) {
         let mut spec_pos = 0usize;
         let mut specs_match = true;
-        let mut max_needed_bounds = 0usize;
+        let mut total_spec_instances = 0usize;
         for (idx, batch) in batches.iter().enumerate() {
             if batch.blended
+                || batch.is_dynamic != is_dynamic_tier
                 || batch.static_instances.is_some()
                 || batch.world_bounds.is_none()
                 || (batch.end.saturating_sub(batch.start) as usize) < MIN_BVH_ITEMS
@@ -452,7 +451,7 @@ impl SceneBvh {
                 specs_match = false;
                 break;
             }
-            max_needed_bounds = max_needed_bounds.max(batch.end as usize);
+            total_spec_instances += (batch.end - batch.start) as usize;
             spec_pos += 1;
         }
         if specs_match && spec_pos == self.cached_inst_specs.len() {
@@ -462,19 +461,29 @@ impl SceneBvh {
                 }
                 return;
             }
-            let bounds_slice = &instance_world_bounds[..max_needed_bounds];
-            if self.cached_inst_bounds.len() == bounds_slice.len()
-                && self.cached_inst_bounds.iter().zip(bounds_slice.iter()).all(
-                    |(cached, &(min, max))| {
-                        cached[0] == min.to_array().map(f32::to_bits)
-                            && cached[1] == max.to_array().map(f32::to_bits)
-                    },
-                )
-            {
-                if self.batch_inst_roots.len() < batches.len() {
-                    self.batch_inst_roots.resize(batches.len(), None);
+            if self.cached_inst_bounds.len() == total_spec_instances {
+                let mut cursor = 0usize;
+                let mut bounds_match = true;
+                'check: for spec in &self.cached_inst_specs {
+                    for &(min, max) in
+                        &instance_world_bounds[spec.start as usize..spec.end as usize]
+                    {
+                        let cached = self.cached_inst_bounds[cursor];
+                        if cached[0] != min.to_array().map(f32::to_bits)
+                            || cached[1] != max.to_array().map(f32::to_bits)
+                        {
+                            bounds_match = false;
+                            break 'check;
+                        }
+                        cursor += 1;
+                    }
                 }
-                return;
+                if bounds_match {
+                    if self.batch_inst_roots.len() < batches.len() {
+                        self.batch_inst_roots.resize(batches.len(), None);
+                    }
+                    return;
+                }
             }
         }
 
@@ -485,9 +494,10 @@ impl SceneBvh {
         self.batch_inst_roots.clear();
         self.batch_inst_roots.resize(batches.len(), None);
 
-        let mut max_end = 0usize;
+        let mut total_insts = 0usize;
         for (idx, batch) in batches.iter().enumerate() {
             if batch.blended
+                || batch.is_dynamic != is_dynamic_tier
                 || batch.static_instances.is_some()
                 || batch.world_bounds.is_none()
                 || (batch.end.saturating_sub(batch.start) as usize) < MIN_BVH_ITEMS
@@ -500,21 +510,25 @@ impl SceneBvh {
                 start: batch.start,
                 end: batch.end,
             });
-            max_end = max_end.max(batch.end as usize);
+            total_insts += (batch.end - batch.start) as usize;
         }
 
-        // Cache exact world bounds bits up to PER_BUFFER_LIMIT; oversized scenes still build
-        // and use the BVH for all passes of this view without pinning unbounded RAM.
-        let cache_bytes = max_end * std::mem::size_of::<[[u32; 3]; 2]>();
+        let cache_bytes = total_insts * std::mem::size_of::<[[u32; 3]; 2]>();
         self.cached_inst_bounds.clear();
-        if max_end > 0 && cache_bytes <= staging::PER_BUFFER_LIMIT {
-            self.cached_inst_bounds
-                .extend(instance_world_bounds[..max_end].iter().map(|&(min, max)| {
-                    [
-                        min.to_array().map(f32::to_bits),
-                        max.to_array().map(f32::to_bits),
-                    ]
-                }));
+        if total_insts > 0 && cache_bytes <= staging::PER_BUFFER_LIMIT {
+            self.cached_inst_bounds.reserve(total_insts);
+            for spec in &self.cached_inst_specs {
+                self.cached_inst_bounds.extend(
+                    instance_world_bounds[spec.start as usize..spec.end as usize]
+                        .iter()
+                        .map(|&(min, max)| {
+                            [
+                                min.to_array().map(f32::to_bits),
+                                max.to_array().map(f32::to_bits),
+                            ]
+                        }),
+                );
+            }
         } else if self.cached_inst_bounds.capacity() * std::mem::size_of::<[[u32; 3]; 2]>()
             > staging::PER_BUFFER_LIMIT
         {
@@ -555,7 +569,6 @@ impl SceneBvh {
                     finite_count,
                 )
             } else {
-                // Keep leaf range or fall back when nearly all instances were non-finite.
                 self.inst_indices.truncate(first_idx as usize);
                 self.inst_unbounded.truncate(unbounded_start as usize);
                 continue;
@@ -572,18 +585,17 @@ impl SceneBvh {
         }
     }
 
-    /// Query visible opaque batches for the camera pass.
-    pub(super) fn query_camera_batches(
+    fn query_camera_append(
         &self,
         frustum: &gpu_bounds::FrustumPlanes,
         batches: &[Batch],
         out_visible: &mut Vec<(usize, bool)>,
     ) -> (u32, u32) {
-        self.camera_batches.query(frustum, batches, out_visible)
+        self.camera_batches
+            .query_append(frustum, batches, out_visible)
     }
 
-    /// Query visible shadow-casting opaque batches for a directional cascade or local light face.
-    pub(super) fn query_shadow_batches(
+    fn query_shadow_append(
         &self,
         frustum: &gpu_bounds::FrustumPlanes,
         batches: &[Batch],
@@ -594,13 +606,10 @@ impl SceneBvh {
         } else {
             &self.shadow_batches
         };
-        bvh.query(frustum, batches, out_visible)
+        bvh.query_append(frustum, batches, out_visible)
     }
 
-    /// Query visible instance indices inside `batch_idx` when it has an instance BVH.
-    /// Returns `true` and fills `out_visible` sorted ascending in canonical instance order;
-    /// returns `false` if `batch_idx` has no instance BVH (small batch -> caller scans linearly).
-    pub(super) fn query_batch_instances(
+    fn query_batch_instances(
         &self,
         batch_idx: usize,
         frustum: &gpu_bounds::FrustumPlanes,
@@ -655,6 +664,155 @@ impl SceneBvh {
     }
 }
 
+/// Persistent two-tier (static + dynamic) hierarchical BVH cache owned by `SceneRenderer`
+/// across views and frames. Moving dynamic actors only updates the small `dynamic_tier`
+/// and never rebuilds `static_tier` batch or instance BVHs.
+#[derive(Default)]
+pub(super) struct SceneBvh {
+    static_tier: TierBvh,
+    dynamic_tier: TierBvh,
+    /// Cached `(static_revision, static_batch_count)` for O(1) skip of `static_tier`
+    /// when `RetainedScene` confirms static data is unchanged.
+    cached_static_sync: Option<(u64, u64, usize)>,
+
+    #[cfg(test)]
+    pub(super) batch_rebuilds: u64,
+    #[cfg(test)]
+    pub(super) instance_rebuilds: u64,
+}
+
+impl SceneBvh {
+    /// Synchronize both static and dynamic batch-level and per-batch instance BVHs.
+    #[cfg(test)]
+    pub(super) fn sync(&mut self, batches: &[Batch], instance_world_bounds: &[(Vec3, Vec3)]) {
+        self.sync_partitioned(batches, instance_world_bounds, None);
+    }
+
+    /// Synchronize with an optional `(static_structural_rev, static_promotion_rev, static_batch_count)`
+    /// token from `RetainedScene` to skip even scanning static instance bounds in O(1)!
+    pub(super) fn sync_partitioned(
+        &mut self,
+        batches: &[Batch],
+        instance_world_bounds: &[(Vec3, Vec3)],
+        static_token: Option<(u64, u64, usize)>,
+    ) {
+        let skip_static = static_token.is_some()
+            && self.cached_static_sync == static_token
+            && self.static_tier.batch_inst_roots.len() >= batches.len();
+        if !skip_static {
+            self.static_tier.sync_batches(batches, false);
+            self.static_tier
+                .sync_instances(batches, instance_world_bounds, false);
+            self.cached_static_sync = static_token;
+        }
+        self.dynamic_tier.sync_batches(batches, true);
+        self.dynamic_tier
+            .sync_instances(batches, instance_world_bounds, true);
+        #[cfg(test)]
+        {
+            self.batch_rebuilds =
+                self.static_tier.batch_rebuilds + self.dynamic_tier.batch_rebuilds;
+            self.instance_rebuilds =
+                self.static_tier.instance_rebuilds + self.dynamic_tier.instance_rebuilds;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn static_batch_rebuilds(&self) -> u64 {
+        self.static_tier.batch_rebuilds
+    }
+
+    #[cfg(test)]
+    pub(super) fn static_instance_rebuilds(&self) -> u64 {
+        self.static_tier.instance_rebuilds
+    }
+
+    /// Query visible opaque batches (static + dynamic) for the camera pass.
+    pub(super) fn query_camera_batches(
+        &self,
+        frustum: &gpu_bounds::FrustumPlanes,
+        batches: &[Batch],
+        out_visible: &mut Vec<(usize, bool)>,
+    ) -> (u32, u32) {
+        out_visible.clear();
+        let (scd, sci) = self
+            .static_tier
+            .query_camera_append(frustum, batches, out_visible);
+        let (dcd, dci) = self
+            .dynamic_tier
+            .query_camera_append(frustum, batches, out_visible);
+        (scd.saturating_add(dcd), sci.saturating_add(dci))
+    }
+
+    /// Query visible shadow-casting opaque batches (static + dynamic) for a shadow frustum.
+    #[cfg(test)]
+    pub(super) fn query_shadow_batches(
+        &self,
+        frustum: &gpu_bounds::FrustumPlanes,
+        batches: &[Batch],
+        out_visible: &mut Vec<(usize, bool)>,
+    ) -> (u32, u32) {
+        out_visible.clear();
+        let (scd, sci) = self
+            .static_tier
+            .query_shadow_append(frustum, batches, out_visible);
+        let (dcd, dci) = self
+            .dynamic_tier
+            .query_shadow_append(frustum, batches, out_visible);
+        (scd.saturating_add(dcd), sci.saturating_add(dci))
+    }
+
+    /// Query ONLY static shadow-casting batches intersecting `frustum`.
+    pub(super) fn query_static_shadow_batches(
+        &self,
+        frustum: &gpu_bounds::FrustumPlanes,
+        batches: &[Batch],
+        out_visible: &mut Vec<(usize, bool)>,
+    ) -> (u32, u32) {
+        out_visible.clear();
+        self.static_tier
+            .query_shadow_append(frustum, batches, out_visible)
+    }
+
+    /// Query ONLY dynamic shadow-casting batches intersecting `frustum`.
+    pub(super) fn query_dynamic_shadow_batches(
+        &self,
+        frustum: &gpu_bounds::FrustumPlanes,
+        batches: &[Batch],
+        out_visible: &mut Vec<(usize, bool)>,
+    ) -> (u32, u32) {
+        out_visible.clear();
+        self.dynamic_tier
+            .query_shadow_append(frustum, batches, out_visible)
+    }
+
+    /// Query visible instance indices inside `batch_idx` when it has an instance BVH.
+    /// Returns `true` and fills `out_visible` sorted ascending in canonical instance order;
+    /// returns `false` if `batch_idx` has no instance BVH (small batch -> caller scans linearly).
+    pub(super) fn query_batch_instances(
+        &self,
+        batch_idx: usize,
+        frustum: &gpu_bounds::FrustumPlanes,
+        instance_world_bounds: &[(Vec3, Vec3)],
+        out_visible: &mut Vec<u32>,
+    ) -> bool {
+        if self.static_tier.query_batch_instances(
+            batch_idx,
+            frustum,
+            instance_world_bounds,
+            out_visible,
+        ) {
+            return true;
+        }
+        self.dynamic_tier.query_batch_instances(
+            batch_idx,
+            frustum,
+            instance_world_bounds,
+            out_visible,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -668,6 +826,7 @@ mod tests {
             static_bounds: None,
             lod_chain: None,
             casts_shadow,
+            is_dynamic: false,
             world_bounds: bounds,
             skin: None,
             morph: None,
@@ -841,5 +1000,88 @@ mod tests {
         instance_bounds[10] = (Vec3::new(500.0, 0.0, 500.0), Vec3::new(501.0, 1.0, 501.0));
         bvh.sync(&batches, &instance_bounds);
         assert_eq!(bvh.instance_rebuilds, 2);
+    }
+
+    #[test]
+    fn two_tier_bvh_preserves_static_tier_while_dynamic_batches_move() {
+        let mut instance_bounds = Vec::new();
+        let mut batches = Vec::new();
+        // 24 static batches (each with 16 instances -> builds both static batch BVH and static instance BVHs).
+        for b in 0..24u32 {
+            let start = instance_bounds.len() as u32;
+            let mut bmin = Vec3::splat(f32::INFINITY);
+            let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+            for i in 0..16u32 {
+                let x = b as f32 * 4.0 - 48.0;
+                let z = i as f32 * 2.0 - 16.0;
+                let lo = Vec3::new(x - 0.5, -0.5, z - 0.5);
+                let hi = Vec3::new(x + 0.5, 0.5, z + 0.5);
+                bmin = bmin.min(lo);
+                bmax = bmax.max(hi);
+                instance_bounds.push((lo, hi));
+            }
+            let end = instance_bounds.len() as u32;
+            batches.push(make_batch(start, end, Some((bmin, bmax)), true));
+        }
+        // 1 dynamic batch with 5 moving actors.
+        let dyn_start = instance_bounds.len() as u32;
+        for a in 0..5u32 {
+            let x = -20.0 + a as f32;
+            instance_bounds.push((Vec3::new(x - 0.5, 0.0, -0.5), Vec3::new(x + 0.5, 1.0, 0.5)));
+        }
+        let dyn_end = instance_bounds.len() as u32;
+        let mut dyn_batch = make_batch(
+            dyn_start,
+            dyn_end,
+            Some((Vec3::new(-20.5, 0.0, -0.5), Vec3::new(-15.5, 1.0, 0.5))),
+            true,
+        );
+        dyn_batch.is_dynamic = true;
+        batches.push(dyn_batch);
+
+        let mut bvh = SceneBvh::default();
+        bvh.sync_partitioned(&batches, &instance_bounds, Some((1, 0, 24)));
+        assert_eq!(bvh.static_batch_rebuilds(), 1);
+        assert_eq!(bvh.static_instance_rebuilds(), 1);
+
+        // Move the dynamic actors across 10 frames: static BVHs must NEVER rebuild!
+        for step in 1..=10u32 {
+            let mut dmin = Vec3::splat(f32::INFINITY);
+            let mut dmax = Vec3::splat(f32::NEG_INFINITY);
+            for a in 0..5u32 {
+                let x = -20.0 + a as f32 + step as f32 * 0.5;
+                let lo = Vec3::new(x - 0.5, 0.0, -0.5);
+                let hi = Vec3::new(x + 0.5, 1.0, 0.5);
+                instance_bounds[(dyn_start + a) as usize] = (lo, hi);
+                dmin = dmin.min(lo);
+                dmax = dmax.max(hi);
+            }
+            batches.last_mut().unwrap().world_bounds = Some((dmin, dmax));
+            bvh.sync_partitioned(&batches, &instance_bounds, Some((1, 0, 24)));
+        }
+        assert_eq!(
+            bvh.static_batch_rebuilds(),
+            1,
+            "moving dynamic batches must never rebuild static batch BVH"
+        );
+        assert_eq!(
+            bvh.static_instance_rebuilds(),
+            1,
+            "moving dynamic batches must never rebuild static instance BVH forest"
+        );
+
+        // Verify partitioned static + dynamic shadow queries cover all visible batches.
+        let proj = Mat4::orthographic_rh(-30.0, 30.0, -30.0, 30.0, 0.1, 80.0)
+            * Mat4::look_at_rh(Vec3::new(0.0, 25.0, 0.0), Vec3::ZERO, Vec3::Z);
+        let frustum = gpu_bounds::FrustumPlanes::new(proj);
+        let mut static_vis = Vec::new();
+        let mut dyn_vis = Vec::new();
+        let mut all_vis = Vec::new();
+        bvh.query_static_shadow_batches(&frustum, &batches, &mut static_vis);
+        bvh.query_dynamic_shadow_batches(&frustum, &batches, &mut dyn_vis);
+        bvh.query_shadow_batches(&frustum, &batches, &mut all_vis);
+        assert!(!static_vis.is_empty());
+        assert_eq!(dyn_vis.len(), 1);
+        assert_eq!(static_vis.len() + dyn_vis.len(), all_vis.len());
     }
 }

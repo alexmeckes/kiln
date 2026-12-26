@@ -239,6 +239,8 @@ impl SceneRenderer {
                 self.shadow_cache.local_shadow_faces_rendered.into();
             receipt["local_shadow_faces_skipped_cached"] =
                 self.shadow_cache.local_shadow_faces_skipped_cached.into();
+            receipt["static_shadow_faces_preserved"] =
+                self.shadow_cache.static_shadow_faces_preserved.into();
             receipt["shadow_uniform_uploads"] = self.shadow_cache.shadow_uniform_uploads.into();
             receipt["shadow_uniform_uploads_skipped"] =
                 self.shadow_cache.shadow_uniform_uploads_skipped.into();
@@ -260,6 +262,10 @@ impl SceneRenderer {
             self.shadow_cache.local_shadow_faces_rendered.into();
         value["local_shadows"]["local_shadow_faces_skipped_cached"] =
             self.shadow_cache.local_shadow_faces_skipped_cached.into();
+        value["local_shadows"]["static_shadow_faces_preserved"] =
+            self.shadow_cache.static_shadow_faces_preserved.into();
+        value["retained_scene"] =
+            serde_json::to_value(self.retained_scene.stats()).expect("retained scene stats");
         value["environment_lighting"]["draws"] =
             serde_json::to_value(&self.environment_receipts).expect("environment receipts");
         value["effects_expansion"]["decal_input_triangles"] = self.effects_receipts[0].into();

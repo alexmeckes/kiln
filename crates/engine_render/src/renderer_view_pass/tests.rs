@@ -8,6 +8,7 @@ fn test_batch(bounds: Option<(Vec3, Vec3)>, blended: bool) -> Batch {
         static_bounds: None,
         lod_chain: None,
         casts_shadow: true,
+        is_dynamic: false,
         world_bounds: bounds,
         skin: None,
         morph: None,
@@ -1901,44 +1902,72 @@ fn shadow_clear_shader_translates_to_wgsl_and_webgl2_glsl_es_300() {
 fn shadow_tile_key_detects_all_invalidation_axes() {
     let base = ShadowTileKey {
         projection_bits: [[1; 4]; 4],
-        scene_caster_revision: 2,
-        opaque_instance_data_revision: 3,
-        instance_buffer_generation: 4,
+        static_signature: ShadowStaticSignature {
+            static_caster_revision: 2,
+            static_opaque_instance_revision: 3,
+            instance_buffer_generation: 4,
+            geometry_generation: 10,
+            material_alpha_test_generation: 20,
+            instance_set_generation: 60,
+            programs_epoch: 70,
+        },
+        dynamic_signature: ShadowDynamicTileSignature {
+            overlapping_instances: 2,
+            content_hash: [0x1111, 0x2222],
+            skin_pool_generation: 30,
+            morph_pool_generation: 40,
+            morph_data_revision: 50,
+        },
         target_generation: 1,
         target_dims: [1024, 512],
         cascade_count: 2,
-        geometry_generation: 10,
-        material_alpha_test_generation: 20,
-        skin_pool_generation: 30,
-        morph_pool_generation: 40,
-        morph_data_revision: 50,
-        instance_set_generation: 60,
-        programs_epoch: 70,
         gpu_cull_active: true,
     };
     assert_eq!(base, base);
 
     type KeyMutation = (&'static str, fn(&mut ShadowTileKey));
-    let mutations: [KeyMutation; 15] = [
+    let mutations: [KeyMutation; 17] = [
         ("projection", |k| k.projection_bits[0][0] ^= 1),
-        ("scene_caster_rev", |k| k.scene_caster_revision += 1),
-        ("opaque_instance_rev", |k| {
-            k.opaque_instance_data_revision += 1
+        ("static_caster_rev", |k| {
+            k.static_signature.static_caster_revision += 1
         }),
-        ("instance_buf_gen", |k| k.instance_buffer_generation += 1),
+        ("static_opaque_instance_rev", |k| {
+            k.static_signature.static_opaque_instance_revision += 1
+        }),
+        ("instance_buf_gen", |k| {
+            k.static_signature.instance_buffer_generation += 1
+        }),
+        ("geometry_gen", |k| {
+            k.static_signature.geometry_generation += 1
+        }),
+        ("material_alpha_gen", |k| {
+            k.static_signature.material_alpha_test_generation += 1
+        }),
+        ("instance_set_gen", |k| {
+            k.static_signature.instance_set_generation += 1
+        }),
+        ("programs_epoch", |k| k.static_signature.programs_epoch += 1),
+        ("dyn_overlapping_count", |k| {
+            k.dynamic_signature.overlapping_instances += 1
+        }),
+        ("dyn_content_hash_lo", |k| {
+            k.dynamic_signature.content_hash[0] ^= 1
+        }),
+        ("dyn_content_hash_hi", |k| {
+            k.dynamic_signature.content_hash[1] ^= 1
+        }),
+        ("skin_gen", |k| {
+            k.dynamic_signature.skin_pool_generation += 1
+        }),
+        ("morph_pool_gen", |k| {
+            k.dynamic_signature.morph_pool_generation += 1
+        }),
+        ("morph_data_rev", |k| {
+            k.dynamic_signature.morph_data_revision += 1
+        }),
         ("target_gen", |k| k.target_generation += 1),
         ("target_dims", |k| k.target_dims[0] = 2048),
         ("cascade_count", |k| k.cascade_count = 1),
-        ("geometry_gen", |k| k.geometry_generation += 1),
-        ("material_alpha_gen", |k| {
-            k.material_alpha_test_generation += 1
-        }),
-        ("skin_gen", |k| k.skin_pool_generation += 1),
-        ("morph_pool_gen", |k| k.morph_pool_generation += 1),
-        ("morph_data_rev", |k| k.morph_data_revision += 1),
-        ("instance_set_gen", |k| k.instance_set_generation += 1),
-        ("programs_epoch", |k| k.programs_epoch += 1),
-        ("gpu_cull_active", |k| k.gpu_cull_active = false),
     ];
     for (name, mutate) in mutations {
         let mut modified = base;
@@ -1948,6 +1977,12 @@ fn shadow_tile_key_detects_all_invalidation_axes() {
             "ShadowTileKey equality must reject {name} change"
         );
     }
+    let mut cull_off = base;
+    cull_off.gpu_cull_active = false;
+    assert_ne!(
+        base, cull_off,
+        "ShadowTileKey equality must reject gpu_cull_active change"
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3089,6 +3124,7 @@ fn wave16_packed_opaque_front_to_back_sort_matches_reference_and_reuses_scratch(
         static_bounds: None,
         lod_chain: None,
         casts_shadow: true,
+        is_dynamic: false,
         world_bounds: bounds,
         skin,
         morph: None,
@@ -4995,4 +5031,477 @@ fn depth_only_shadow_pipeline_coalesces_cross_material_mega_buffer_mdi_draws() {
     let (bundle_diff, _) = max_channel_diff(&full_frame.rgba, &bundle_frame.rgba);
     assert!(bundle_diff <= 1);
     assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn retained_scene_200_static_5_dynamic_renders_bit_identical_with_o_k_uploads_and_100pct_local_shadow_hits()
+ {
+    let Ok(mut retained) = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+    else {
+        return;
+    };
+    let Ok(mut reference) = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+    else {
+        return;
+    };
+    for r in [&mut retained, &mut reference] {
+        r.set_grid(false);
+        r.set_gizmos(false);
+    }
+    assert!(retained.retained_scene_enabled());
+    reference.set_retained_scene_enabled(false);
+    reference.set_shadow_cache_enabled(false);
+
+    let cam_json = serde_json::json!({
+        "projection": "perspective",
+        "target": [0.0, 0.5, 0.0],
+        "yaw": 0.35,
+        "pitch": 0.52,
+        "distance": 30.0,
+        "ortho_height": 20.0,
+        "fov_y": 0.85,
+        "near": 0.1,
+        "far": 140.0
+    })
+    .to_string();
+    retained.set_camera(&cam_json).unwrap();
+    reference.set_camera(&cam_json).unwrap();
+
+    let make_entity = |idx: usize,
+                       kind: &str,
+                       role: &str,
+                       pos: [f32; 3],
+                       scale: [f32; 3],
+                       color: [f32; 3]|
+     -> RenderEntity {
+        RenderEntity {
+            id: format!("e7900000-0000-4000-8000-{idx:012}"),
+            label: format!("RetScene {idx}"),
+            kind: kind.into(),
+            role: role.into(),
+            active: true,
+            color,
+            roughness: 0.55,
+            metallic: 0.08,
+            material_override: false,
+            translation: pos,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale,
+            world_matrix: Some(
+                Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(scale),
+                    glam::Quat::IDENTITY,
+                    Vec3::from_array(pos),
+                )
+                .to_cols_array_2d(),
+            ),
+            color_texture: None,
+            material_features: Some(Box::new(engine_model::MaterialFeatures::default())),
+            surface: None,
+            light: None,
+            light2d: None,
+            light2d_environment: None,
+            light2d_occluder: None,
+            light2d_receiver: None,
+            environment_lighting: None,
+            reflection_probe: None,
+            lightmap: None,
+            decal: None,
+            debug_draw: None,
+            gpu_particle_emitter: None,
+            gpu_particle_state: None,
+            instance_set: None,
+            instance_burst: None,
+            vat_crowd: None,
+            procedural_mesh: None,
+            terrain: None,
+            mesh_id: None,
+            mesh_node: None,
+            mesh_lod: None,
+            lod: None,
+            camera2d: None,
+            skin: None,
+            morph_weights: None,
+            sprite: None,
+            tilemap: None,
+            sprite_skin: None,
+            render_pipeline: None,
+            view_texture: None,
+            pixel_snap: None,
+            dither_fade: None,
+        }
+    };
+
+    let mut entities: Vec<RenderEntity> = Vec::with_capacity(220);
+
+    // 1. Ground plane with authored 2-cascade directional shadow box.
+    let mut ground = make_entity(
+        1,
+        "box",
+        "decoration",
+        [0.0, -0.5, 0.0],
+        [70.0, 0.5, 50.0],
+        [0.48, 0.5, 0.53],
+    );
+    ground.render_pipeline = Some(Box::new(
+        engine_model::RenderPipeline::parse_value(serde_json::json!({
+            "hdr": "off",
+            "environment": {
+                "light_direction": [0.45, 0.85, 0.25],
+                "light_color": [2.8, 2.7, 2.5],
+                "ambient": [0.15, 0.17, 0.2],
+                "fog_density": 0.0,
+                "shadows": true,
+                "shadow": {
+                    "bounds": { "center": [0.0, 0.0, 0.0], "radius": 32.0 },
+                    "map_size": 512,
+                    "snap": true,
+                    "cascades": 2,
+                    "cascade_split": 0.35,
+                    "cascade_blend": 0.1
+                }
+            },
+            "views": []
+        }))
+        .unwrap(),
+    ));
+    entities.push(ground);
+
+    // 2. 204 static props distributed across West and East courtyards (boxes + spheres).
+    for i in 0..204usize {
+        let col = i % 17;
+        let row = i / 17;
+        let x = (col as f32 - 8.0) * 3.0;
+        let z = (row as f32 - 5.5) * 2.8;
+        let kind = if i % 3 == 0 { "sphere" } else { "box" };
+        let color = [
+            0.35 + ((i * 7) % 10) as f32 * 0.05,
+            0.4 + ((i * 3) % 10) as f32 * 0.04,
+            0.45 + ((i * 5) % 10) as f32 * 0.04,
+        ];
+        entities.push(make_entity(
+            10 + i,
+            kind,
+            "decoration",
+            [x, 0.6, z],
+            [0.75, 1.2, 0.75],
+            color,
+        ));
+    }
+
+    // 3. Three shadow-casting local lights (8 total local shadow-atlas faces):
+    //    - East Spot Light A at x = +16 (range 10): 1 face, OUTSIDE West actors' range!
+    //    - Far-East Point Light B at x = +22 (range 8): 6 faces, OUTSIDE West actors' range!
+    //    - West Spot Light C at x = -10 (range 14): 1 face, OVERLAPPING West dynamic actors!
+    let mut east_spot = make_entity(
+        500,
+        "empty",
+        "decoration",
+        [16.0, 6.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+    );
+    east_spot.rotation = [
+        -std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    east_spot.world_matrix = None;
+    east_spot.light = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "kind": "spot",
+            "color": [1.0, 0.9, 0.75],
+            "intensity": 120.0,
+            "range": 10.0,
+            "inner_cone": 0.25,
+            "outer_cone": 0.55,
+            "cast_shadows": true
+        }))
+        .unwrap(),
+    ));
+    entities.push(east_spot);
+
+    let mut east_point = make_entity(
+        501,
+        "empty",
+        "decoration",
+        [28.0, 4.0, 2.0],
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+    );
+    east_point.light = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "kind": "point",
+            "color": [0.8, 0.9, 1.0],
+            "intensity": 80.0,
+            "range": 8.0,
+            "cast_shadows": true
+        }))
+        .unwrap(),
+    ));
+    entities.push(east_point);
+
+    let mut west_spot = make_entity(
+        502,
+        "empty",
+        "decoration",
+        [-10.0, 7.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+    );
+    west_spot.rotation = [
+        -std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    west_spot.world_matrix = None;
+    west_spot.light = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "kind": "spot",
+            "color": [1.0, 0.85, 0.7],
+            "intensity": 140.0,
+            "range": 14.0,
+            "inner_cone": 0.3,
+            "outer_cone": 0.65,
+            "cast_shadows": true
+        }))
+        .unwrap(),
+    ));
+    entities.push(west_spot);
+
+    // 4. 5 moving dynamic actors in the West courtyard (x in [-12..-8], z in [-2..+2]).
+    let dyn_start_idx = entities.len();
+    for a in 0..5usize {
+        entities.push(make_entity(
+            1000 + a,
+            "box",
+            "actor",
+            [-11.5 + a as f32 * 0.7, 1.1, -1.5 + a as f32 * 0.7],
+            [0.85, 2.0, 0.85],
+            [0.92, 0.25, 0.2],
+        ));
+    }
+    let dyn_indices: [usize; 5] = std::array::from_fn(|i| dyn_start_idx + i);
+
+    pollster::block_on(retained.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    pollster::block_on(reference.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+    // Frame 0: initial build (1 full rebuild).
+    let world_epoch = 42u64;
+    let topo_epoch = 7u64;
+    retained
+        .draw_entities_with_trails_hint(world_epoch, topo_epoch, &entities, None, &[], &[])
+        .unwrap();
+    reference.draw_entities(&entities, &[]).unwrap();
+
+    let frame0_ret = retained.capture_rgba().unwrap();
+    let frame0_ref = reference.capture_rgba().unwrap();
+    let (diff0, _) = max_channel_diff(&frame0_ret.rgba, &frame0_ref.rgba);
+    assert_eq!(
+        diff0, 0,
+        "Frame 0 RetainedScene must be bit-identical (0 LSB diff) to immediate-mode draw_entities"
+    );
+    let stats0 = retained.retained_scene_stats();
+    assert_eq!(stats0.full_rebuilds, 1);
+    assert_eq!(stats0.static_entities, 205); // ground + 204 props
+    assert_eq!(stats0.dynamic_entities, 5);
+    assert_eq!(retained.local_shadow_faces_rendered(), 8);
+    let static_rev_0 = retained.static_opaque_instance_data_revision;
+    let stride = std::mem::size_of::<Instance>() as u64;
+
+    // Frames 1..=6: move ONLY the 5 dynamic actors inside the West courtyard.
+    // East Spot A (1 face) + East Point B (6 faces) = 7 local faces must achieve 100% cache hits!
+    for step in 1..=6u64 {
+        for (a, &idx) in dyn_indices.iter().enumerate() {
+            let pos = [
+                -11.5 + a as f32 * 0.7 + (step as f32) * 0.22,
+                1.1,
+                -1.5 + a as f32 * 0.7 + ((step as f32) * 0.15),
+            ];
+            entities[idx].translation = pos;
+            entities[idx].world_matrix = Some(
+                Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(entities[idx].scale),
+                    glam::Quat::IDENTITY,
+                    Vec3::from_array(pos),
+                )
+                .to_cols_array_2d(),
+            );
+        }
+        let local_rendered_before = retained.local_shadow_faces_rendered();
+        let local_skipped_before = retained.local_shadow_faces_skipped_cached();
+        let preserved_before = retained.static_shadow_faces_preserved();
+        let shadow_bundle_hits_before = retained.shadow_render_bundle_hits();
+
+        retained
+            .draw_entities_with_trails_hint(
+                world_epoch,
+                topo_epoch,
+                &entities,
+                Some(&dyn_indices),
+                &[],
+                &[],
+            )
+            .unwrap();
+        reference.draw_entities(&entities, &[]).unwrap();
+
+        let f_ret = retained.capture_rgba().unwrap();
+        let f_ref = reference.capture_rgba().unwrap();
+        let (max_diff, _) = max_channel_diff(&f_ret.rgba, &f_ref.rgba);
+        assert_eq!(
+            max_diff, 0,
+            "Frame {step} RetainedScene must match immediate-mode draw_entities with 0 LSB diff"
+        );
+
+        let st = retained.retained_scene_stats();
+        assert_eq!(
+            st.full_rebuilds, 1,
+            "Frame {step} must never rebuild static scene"
+        );
+        assert_eq!(
+            retained.static_opaque_instance_data_revision, static_rev_0,
+            "Frame {step} must never rewrite static GPU instance buffer"
+        );
+        assert_eq!(
+            st.dirty_transform_uploads,
+            5 * step,
+            "Frame {step} dirty_transform_uploads must equal 5 * step"
+        );
+        assert_eq!(
+            st.dirty_upload_bytes,
+            5 * step * stride,
+            "Frame {step} dirty_upload_bytes must equal 5 * step * sizeof(Instance)"
+        );
+        assert_eq!(
+            st.skipped_static_scans,
+            205 * step,
+            "Frame {step} must skip scanning all 205 static entities"
+        );
+
+        // 7 out of 8 local shadow faces lie strictly outside the 5 West actors' range -> 100% hits!
+        assert_eq!(
+            retained.local_shadow_faces_skipped_cached() - local_skipped_before,
+            7,
+            "Frame {step}: all 7 out-of-range local shadow faces must hit cache (100%)"
+        );
+        assert_eq!(
+            retained.local_shadow_faces_rendered() - local_rendered_before,
+            1,
+            "Frame {step}: only the 1 West spotlight overlapping dynamic actors should re-rasterize"
+        );
+        assert!(
+            retained.static_shadow_faces_preserved() - preserved_before >= 7,
+            "Frame {step}: static_shadow_faces_preserved must count all 7 preserved faces"
+        );
+        assert!(
+            retained.shadow_render_bundle_hits() > shadow_bundle_hits_before,
+            "Frame {step}: static shadow RenderBundle must be reused across dynamic actor motion"
+        );
+    }
+
+    // Frame 7: move actor #0 INTO East Spot Light A's frustum (x=+16, z=0) -> East Spot A must
+    // invalidate cleanly and match reference with 0 LSB diff!
+    let east_pos = [16.0, 1.1, 0.0];
+    entities[dyn_indices[0]].translation = east_pos;
+    entities[dyn_indices[0]].world_matrix = Some(
+        Mat4::from_scale_rotation_translation(
+            Vec3::from_array(entities[dyn_indices[0]].scale),
+            glam::Quat::IDENTITY,
+            Vec3::from_array(east_pos),
+        )
+        .to_cols_array_2d(),
+    );
+    let local_rendered_before_enter = retained.local_shadow_faces_rendered();
+    retained
+        .draw_entities_with_trails_hint(
+            world_epoch,
+            topo_epoch,
+            &entities,
+            Some(&dyn_indices[..1]),
+            &[],
+            &[],
+        )
+        .unwrap();
+    reference.draw_entities(&entities, &[]).unwrap();
+    let (diff_enter, _) = max_channel_diff(
+        &retained.capture_rgba().unwrap().rgba,
+        &reference.capture_rgba().unwrap().rgba,
+    );
+    assert_eq!(
+        diff_enter, 0,
+        "entering East Spot Light A must invalidate its shadow face cleanly with 0 LSB diff"
+    );
+    // West Spot C (actor exited it) + East Spot A (actor entered it) re-rendered; Far-East Point B (6 faces) still cached!
+    assert_eq!(
+        retained.local_shadow_faces_rendered() - local_rendered_before_enter,
+        2,
+        "entering East Spot A should re-rasterize only East Spot A and West Spot C, preserving all 6 Far-East Point B faces"
+    );
+
+    // Frame 8: move actor #0 BACK to West courtyard -> East Spot A must clear old shadow (0 ghosting!)
+    let back_pos = [-10.0, 1.1, 0.0];
+    entities[dyn_indices[0]].translation = back_pos;
+    entities[dyn_indices[0]].world_matrix = Some(
+        Mat4::from_scale_rotation_translation(
+            Vec3::from_array(entities[dyn_indices[0]].scale),
+            glam::Quat::IDENTITY,
+            Vec3::from_array(back_pos),
+        )
+        .to_cols_array_2d(),
+    );
+    retained
+        .draw_entities_with_trails_hint(
+            world_epoch,
+            topo_epoch,
+            &entities,
+            Some(&dyn_indices[..1]),
+            &[],
+            &[],
+        )
+        .unwrap();
+    reference.draw_entities(&entities, &[]).unwrap();
+    let (diff_exit, _) = max_channel_diff(
+        &retained.capture_rgba().unwrap().rgba,
+        &reference.capture_rgba().unwrap().rgba,
+    );
+    assert_eq!(
+        diff_exit, 0,
+        "exiting East Spot Light A must clear old shadow with zero ghosting (0 LSB diff)"
+    );
+
+    // Verify capabilities_json telemetry exposes retained_scene and static_shadow_faces_preserved.
+    let caps: serde_json::Value = serde_json::from_str(&retained.capabilities_json()).unwrap();
+    assert_eq!(caps["retained_scene"]["enabled"], true);
+    assert_eq!(caps["retained_scene"]["active"], true);
+    assert_eq!(caps["retained_scene"]["full_rebuilds"], 1);
+    assert_eq!(caps["retained_scene"]["static_entities"], 205);
+    assert_eq!(caps["retained_scene"]["dynamic_entities"], 5);
+    assert!(
+        caps["retained_scene"]["dirty_transform_uploads"]
+            .as_u64()
+            .unwrap()
+            >= 30
+    );
+    assert!(
+        caps["retained_scene"]["skipped_static_scans"]
+            .as_u64()
+            .unwrap()
+            >= 205 * 6
+    );
+    assert!(
+        caps["shadows"]["static_shadow_faces_preserved"]
+            .as_u64()
+            .unwrap()
+            >= 42
+    );
+    assert!(
+        caps["local_shadows"]["static_shadow_faces_preserved"]
+            .as_u64()
+            .unwrap()
+            >= 42
+    );
+    assert!(retained.fault.lock().unwrap().is_none());
 }
