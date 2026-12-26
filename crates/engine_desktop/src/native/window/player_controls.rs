@@ -331,6 +331,146 @@ impl Player {
         self.begin_hot_reload(scene_result)
     }
 
+    pub(super) fn toggle_inspector(&mut self) -> Result<()> {
+        if !self.inspector.enabled && self.is_async_sim_active() {
+            self.deactivate_async_sim()?;
+        }
+        let opened = self.inspector.toggle(self.runtime.engine());
+        if opened {
+            self.reset_pointer_device();
+        } else {
+            self.inspector_quads.clear();
+            if self.desktop_perf.async_sim && !self.paused() && self.pending.is_none() {
+                self.activate_async_sim_if_eligible(self.strict_trace)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn pointer_to_inspector_px(&self) -> [f32; 2] {
+        let sx = (self.size[0].max(1)) as f32;
+        let sy = (self.size[1].max(1)) as f32;
+        let ov_w = (self.inspector_overlay_size[0].max(1)) as f32;
+        let ov_h = (self.inspector_overlay_size[1].max(1)) as f32;
+        [self.pointer[0] * (ov_w / sx), self.pointer[1] * (ov_h / sy)]
+    }
+
+    fn pointer_normalized(&self) -> Option<[f32; 2]> {
+        let w = self.size[0] as f32;
+        let h = self.size[1] as f32;
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let nx = self.pointer[0] / w;
+        let ny = self.pointer[1] / h;
+        (nx.is_finite() && ny.is_finite() && (0.0..1.0).contains(&nx) && (0.0..1.0).contains(&ny))
+            .then_some([nx, ny])
+    }
+
+    fn pointer_ray_tuple(&self) -> Option<([f32; 3], [f32; 3])> {
+        let [nx, ny] = self.pointer_normalized()?;
+        let ray = self.renderer.pointer_ray(nx, ny).ok().flatten()?;
+        Some((ray.origin, ray.direction))
+    }
+
+    fn apply_inspector_edit(
+        &mut self,
+        entity_id: &str,
+        edit: &inspector::InspectorEdit,
+    ) -> Result<()> {
+        if self.pending.is_some() {
+            self.inspector.set_status("PENDING ADMISSION");
+            return Ok(());
+        }
+        if self.is_async_sim_active() {
+            self.deactivate_async_sim()?;
+        }
+        let PlayerRuntime::Scene(scene) = &mut *self.runtime else {
+            let reason = if self.is_coop() {
+                "READ-ONLY (CO-OP)"
+            } else {
+                "READ-ONLY (WORLD)"
+            };
+            self.inspector.set_status(reason);
+            return Ok(());
+        };
+        match inspector::apply_inspector_edit_to_engine(scene.engine(), entity_id, edit) {
+            Ok((updated, status)) => {
+                *scene.engine_mut() = updated;
+                self.interpolator.snap(scene.engine());
+                self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
+                self.last_retained_sync_key = None;
+                self.last_scene_camera_key = None;
+                self.inspector.observe_world(scene.engine());
+                self.inspector.set_status(status);
+            }
+            Err(error) => {
+                self.inspector.set_status(format!("ERR: {error}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_inspector_action(&mut self, action: inspector::InspectorAction) -> Result<()> {
+        match action {
+            inspector::InspectorAction::Consumed => Ok(()),
+            inspector::InspectorAction::Close => self.toggle_inspector(),
+            inspector::InspectorAction::TogglePause => {
+                if self.is_coop() {
+                    self.inspector.set_status("PAUSE N/A (CO-OP)");
+                    return Ok(());
+                }
+                let next = !self.paused();
+                self.control(&Operation::Pause { paused: next }, false)?;
+                self.inspector
+                    .set_status(if next { "PAUSED" } else { "PLAYING" });
+                Ok(())
+            }
+            inspector::InspectorAction::SingleStep => {
+                if self.is_coop() {
+                    self.inspector.set_status("STEP N/A (CO-OP)");
+                    return Ok(());
+                }
+                if self.pending.is_some() {
+                    self.inspector.set_status("PENDING ADMISSION");
+                    return Ok(());
+                }
+                if self.is_async_sim_active() {
+                    self.deactivate_async_sim()?;
+                }
+                let has_controls = self.runtime.engine().player_controls().is_some();
+                self.host_paused = false;
+                if has_controls {
+                    self.runtime.pause(false)?;
+                }
+                let step_result = self.step(false, None, Vec::new());
+                if has_controls {
+                    let _ = self.runtime.pause(true);
+                } else {
+                    self.host_paused = true;
+                }
+                self.sync_audio()?;
+                step_result?;
+                self.inspector.observe_world(self.runtime.engine());
+                self.inspector
+                    .set_status(format!("STEP TICK {}", self.runtime.engine().tick()));
+                Ok(())
+            }
+            inspector::InspectorAction::ApplyEdit { entity_id, edit } => {
+                self.apply_inspector_edit(&entity_id, &edit)
+            }
+            inspector::InspectorAction::ReloadScript { entity_id } => {
+                if self.hot_reloader.is_some() {
+                    self.trigger_hot_reload()?;
+                    self.inspector.set_status("HOT-RELOAD TRIGGERED");
+                    Ok(())
+                } else {
+                    self.apply_inspector_edit(&entity_id, &inspector::InspectorEdit::ReloadScript)
+                }
+            }
+        }
+    }
+
     pub(super) fn key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
         if code == "AltLeft" {
             self.alt[0] = down;
@@ -338,7 +478,14 @@ impl Player {
         if code == "AltRight" {
             self.alt[1] = down;
         }
+        if code == "ShiftLeft" {
+            self.shift[0] = down;
+        }
+        if code == "ShiftRight" {
+            self.shift[1] = down;
+        }
         let alt = self.alt.iter().any(|held| *held);
+        let shift = self.shift.iter().any(|held| *held);
         if down && !repeat && alt && code == "Enter" && !self.strict_trace {
             self.toggle_fullscreen();
             return Ok(());
@@ -347,12 +494,24 @@ impl Player {
             self.perf_overlay.toggle();
             return Ok(());
         }
-        if down && !repeat && code == "F4" && !self.strict_trace && self.is_coop() {
-            self.coop_camera.cycle_mode();
+        if down && !repeat && code == "F4" && !self.strict_trace {
+            if self.is_coop() && !shift {
+                self.coop_camera.cycle_mode();
+            } else {
+                self.toggle_inspector()?;
+            }
             return Ok(());
         }
         if down && !repeat && code == "F6" && !self.strict_trace && self.hot_reloader.is_some() {
             return self.trigger_hot_reload();
+        }
+        if self.inspector.enabled
+            && !self.strict_trace
+            && let Some(action) =
+                self.inspector
+                    .handle_key(code, down, repeat, shift, alt, self.runtime.engine())
+        {
+            return self.execute_inspector_action(action);
         }
         let game_owns_escape = self.game_owns_escape();
         if code == "Escape" {
@@ -367,13 +526,6 @@ impl Player {
                 EscapePriority::Ui => {}
             }
         }
-        if code == "ShiftLeft" {
-            self.shift[0] = down;
-        }
-        if code == "ShiftRight" {
-            self.shift[1] = down;
-        }
-        let shift = self.shift.iter().any(|held| *held);
         if code == "Escape" && !game_owns_escape {
             let captured = self.ui.key(code, down, repeat, shift);
             self.input.set_keyboard_captured(self.ui.input_captured());
@@ -446,19 +598,76 @@ impl Player {
         if position.iter().any(|value| !value.is_finite()) {
             return Err("Native pointer coordinates must be finite".into());
         }
+        self.pointer = position;
+        self.pointer_seen = true;
+        if self.inspector.enabled && !self.strict_trace {
+            let pos_px = self.pointer_to_inspector_px();
+            if self.inspector.active_drag.is_some() {
+                let ray = self.pointer_ray_tuple();
+                if let Some((entity_id, edit)) = self.inspector.update_gizmo_drag(pos_px, ray) {
+                    self.apply_inspector_edit(&entity_id, &edit)?;
+                }
+                return Ok(());
+            }
+            self.inspector.update_hover(pos_px);
+            if self.inspector.contains_point(pos_px) || self.inspector.hovered_axis.is_some() {
+                return Ok(());
+            }
+        }
         let motion_available = self.focused && self.visible && !self.ui.pointer_captured();
         if let Some(previous) = self.pointer_motion_origin.filter(|_| motion_available) {
             self.input
                 .motion([position[0] - previous[0], position[1] - previous[1]])?;
         }
         self.pointer_motion_origin = motion_available.then_some(position);
-        self.pointer = position;
-        self.pointer_seen = true;
         self.ui.pointer_move(position);
         Ok(())
     }
 
     pub(super) fn button(&mut self, button: u8, down: bool) -> Result<bool> {
+        if self.inspector.enabled && !self.strict_trace && button == 0 {
+            let pos_px = self.pointer_to_inspector_px();
+            if !down {
+                if self.inspector.end_gizmo_drag() {
+                    return Ok(true);
+                }
+            } else {
+                let shift = self.shift.iter().any(|held| *held);
+                if let Some(action) =
+                    self.inspector
+                        .handle_panel_click(pos_px, self.runtime.engine(), shift)
+                {
+                    self.execute_inspector_action(action)?;
+                    return Ok(true);
+                }
+                let ray = self.pointer_ray_tuple();
+                if self
+                    .inspector
+                    .try_begin_gizmo_drag(self.runtime.engine(), pos_px, ray)
+                    .is_some()
+                {
+                    return Ok(true);
+                }
+                if let Some([nx, ny]) = self.pointer_normalized() {
+                    let pres = self.runtime.engine().presentation_ref();
+                    let renderer_hit = self.renderer.pick(pres, nx, ny);
+                    let picked = if !renderer_hit.is_empty() {
+                        Some(renderer_hit)
+                    } else {
+                        ray.and_then(|(ro, rd)| {
+                            inspector::ray_pick_entity(pres, ro, rd).map(|hit| hit.entity_id)
+                        })
+                    };
+                    if let Some(entity_id) = picked {
+                        self.inspector
+                            .select_entity(self.runtime.engine(), &entity_id);
+                    } else {
+                        self.inspector.set_status("NO ENTITY HIT");
+                    }
+                    return Ok(true);
+                }
+            }
+        }
         let captured = if button == 0 {
             self.ui.pointer_button(down)
         } else {
@@ -729,12 +938,58 @@ impl Player {
                     self.perf_hud_quads.clear();
                     false
                 };
+                let has_inspector_overlay = if self.inspector.enabled {
+                    let overlay_viewport = [draw_list.width, draw_list.height];
+                    self.inspector_overlay_size = overlay_viewport;
+                    self.inspector.observe_world(engine);
+                    let cam_eye = inspector::camera_eye_from_json(&self.renderer.camera_json());
+                    let renderer_ref = &self.renderer;
+                    self.inspector.update_gizmo_projection(
+                        entities,
+                        cam_eye,
+                        overlay_viewport,
+                        |pts| {
+                            renderer_ref
+                                .project_world_points_slice(pts)
+                                .unwrap_or_default()
+                        },
+                    );
+                    let paused = self.host_paused && engine.player_controls().is_none()
+                        || (!self.runtime.is_coop()
+                            && engine.player_controls().is_some_and(|c| c.paused));
+                    let read_only = !matches!(&*self.runtime, PlayerRuntime::Scene(_));
+                    self.inspector.emit_gpu_quads(
+                        engine,
+                        paused,
+                        read_only,
+                        overlay_viewport,
+                        1,
+                        &mut self.inspector_quads,
+                    );
+                    !self.inspector_quads.is_empty()
+                } else {
+                    self.inspector_quads.clear();
+                    false
+                };
                 if let Some(gpu_ui) = &mut self.gpu_ui {
-                    let stats = if has_perf_overlay {
-                        gpu_ui.present_with_overlay(
+                    let has_any_overlay = has_perf_overlay || has_inspector_overlay;
+                    let stats = if has_any_overlay {
+                        let layers: [&[engine_desktop_ui::GpuUiQuad]; 2] = [
+                            if has_inspector_overlay {
+                                self.inspector_quads.as_slice()
+                            } else {
+                                &[]
+                            },
+                            if has_perf_overlay {
+                                self.perf_hud_quads.as_slice()
+                            } else {
+                                &[]
+                            },
+                        ];
+                        gpu_ui.present_with_overlay_layers(
                             &mut self.renderer,
                             &draw_list,
-                            &self.perf_hud_quads,
+                            &layers,
                             std::slice::from_ref(hud::perf_hud_font_texture()),
                         )?
                     } else {
@@ -745,7 +1000,7 @@ impl Player {
                         stats.quads,
                         stats.atlas_uploads,
                         stats.bytes_uploaded,
-                        !draw_list.changed && !has_perf_overlay,
+                        !draw_list.changed && !has_any_overlay,
                     );
                     handled_by_gpu_ui = true;
                 }

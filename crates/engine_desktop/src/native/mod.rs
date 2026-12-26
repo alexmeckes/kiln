@@ -58,6 +58,14 @@ use serde_json::json;
 use std::path::PathBuf;
 #[cfg(feature = "native")]
 pub use window::gpu_ui::{GPU_UI_WGSL, GpuUiRenderer, GpuUiUploadStats};
+#[cfg(feature = "native")]
+pub use window::inspector::{
+    EntityCausalSummary, EntitySnapshot, GizmoAxis, GizmoDragState, InspectorAction, InspectorEdit,
+    InspectorField, LiveInspector, ProjectedGizmo, RayPickHit, apply_inspector_edit_to_engine,
+    apply_inspector_edit_to_world, compute_axis_drag_delta, euler_deg_to_quat,
+    format_causal_summary_lines, hit_test_gizmo, inspect_entity, project_gizmo_with,
+    quat_to_euler_deg, ray_pick_entity,
+};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WindowMode {
     #[default]
