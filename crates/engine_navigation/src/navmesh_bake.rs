@@ -15,8 +15,10 @@ use crate::{
     NavigationMesh, NavigationPortal, NavigationRegion, validate_navigation_mesh,
 };
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::sync::OnceLock;
 
 const DEGENERATE_AREA_SQ_EPS: f32 = 1e-12;
 const COPLANAR_NORMAL_EPS: f32 = 1e-4;
@@ -99,7 +101,7 @@ pub struct BakedNavPortal {
 }
 
 /// Deterministic baked 3D multi-level navigation mesh with portal graph and pathfinding.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BakedNavMesh {
     /// Baking configuration used to produce this mesh.
@@ -114,6 +116,408 @@ pub struct BakedNavMesh {
     pub rejected_clearance: usize,
     /// Candidate regions rejected after `agent_radius` inset or `min_region_area` filtering.
     pub rejected_area: usize,
+    /// Derived Region BVH and CSR portal adjacency graph; excluded from wire serde and equality.
+    #[serde(skip)]
+    accel: OnceLock<BakedNavCache>,
+}
+
+impl Clone for BakedNavMesh {
+    fn clone(&self) -> Self {
+        let accel = OnceLock::new();
+        if let Some(cached) = self.accel.get() {
+            let _ = accel.set(cached.clone());
+        }
+        Self {
+            config: self.config,
+            regions: self.regions.clone(),
+            portals: self.portals.clone(),
+            rejected_slope: self.rejected_slope,
+            rejected_clearance: self.rejected_clearance,
+            rejected_area: self.rejected_area,
+            accel,
+        }
+    }
+}
+
+impl PartialEq for BakedNavMesh {
+    fn eq(&self, other: &Self) -> bool {
+        self.config == other.config
+            && self.regions == other.regions
+            && self.portals == other.portals
+            && self.rejected_slope == other.rejected_slope
+            && self.rejected_clearance == other.rejected_clearance
+            && self.rejected_area == other.rejected_area
+    }
+}
+
+/// Generic deterministic 3D AABB BVH over indexed items (triangles, edges, or regions).
+#[derive(Clone, Debug, Default)]
+struct AabbBvhNode {
+    min: [f32; 3],
+    max: [f32; 3],
+    /// When `right == 0`, leaf covering `leaves[left..left + count]`; else child node indices.
+    left: u32,
+    right: u32,
+    count: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct AabbBvh {
+    nodes: Vec<AabbBvhNode>,
+    leaves: Vec<usize>,
+}
+
+impl AabbBvh {
+    const LEAF_CAP: usize = 4;
+
+    fn build(aabbs: &[([f32; 3], [f32; 3])]) -> Self {
+        if aabbs.is_empty() {
+            return Self::default();
+        }
+        let centroids: Vec<[f32; 3]> = aabbs
+            .iter()
+            .map(|(lo, hi)| {
+                [
+                    (lo[0] + hi[0]) * 0.5,
+                    (lo[1] + hi[1]) * 0.5,
+                    (lo[2] + hi[2]) * 0.5,
+                ]
+            })
+            .collect();
+        let mut indices: Vec<usize> = (0..aabbs.len()).collect();
+        let mut bvh = Self {
+            nodes: Vec::with_capacity(aabbs.len() * 2),
+            leaves: Vec::with_capacity(aabbs.len()),
+        };
+        bvh.build_node(&mut indices, aabbs, &centroids);
+        bvh
+    }
+
+    fn build_node(
+        &mut self,
+        slice: &mut [usize],
+        aabbs: &[([f32; 3], [f32; 3])],
+        centroids: &[[f32; 3]],
+    ) -> u32 {
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        let mut c_min = [f32::INFINITY; 3];
+        let mut c_max = [f32::NEG_INFINITY; 3];
+        for &idx in slice.iter() {
+            let (lo, hi) = aabbs[idx];
+            let c = centroids[idx];
+            for axis in 0..3 {
+                min[axis] = min[axis].min(lo[axis]);
+                max[axis] = max[axis].max(hi[axis]);
+                c_min[axis] = c_min[axis].min(c[axis]);
+                c_max[axis] = c_max[axis].max(c[axis]);
+            }
+        }
+        let node_idx = self.nodes.len() as u32;
+        if slice.len() <= Self::LEAF_CAP {
+            let start = self.leaves.len() as u32;
+            slice.sort_unstable();
+            self.leaves.extend_from_slice(slice);
+            self.nodes.push(AabbBvhNode {
+                min,
+                max,
+                left: start,
+                right: 0,
+                count: slice.len() as u32,
+            });
+            return node_idx;
+        }
+        let ext = [
+            c_max[0] - c_min[0],
+            c_max[1] - c_min[1],
+            c_max[2] - c_min[2],
+        ];
+        let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
+            0
+        } else if ext[1] >= ext[2] {
+            1
+        } else {
+            2
+        };
+        slice.sort_by(|&a, &b| {
+            centroids[a][axis]
+                .total_cmp(&centroids[b][axis])
+                .then_with(|| a.cmp(&b))
+        });
+        let mid = slice.len() / 2;
+        let (l_slice, r_slice) = slice.split_at_mut(mid);
+        self.nodes.push(AabbBvhNode {
+            min,
+            max,
+            left: 0,
+            right: 0,
+            count: (l_slice.len() + r_slice.len()) as u32,
+        });
+        let left = self.build_node(l_slice, aabbs, centroids);
+        let right = self.build_node(r_slice, aabbs, centroids);
+        self.nodes[node_idx as usize].left = left;
+        self.nodes[node_idx as usize].right = right;
+        node_idx
+    }
+
+    #[inline]
+    fn query_aabb(&self, q_min: [f32; 3], q_max: [f32; 3], mut on_leaf: impl FnMut(usize) -> bool) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = [0u32; 64];
+        let mut top = 1usize;
+        stack[0] = 0;
+        while top > 0 {
+            top -= 1;
+            let node = &self.nodes[stack[top] as usize];
+            if node.max[0] < q_min[0]
+                || node.min[0] > q_max[0]
+                || node.max[1] < q_min[1]
+                || node.min[1] > q_max[1]
+                || node.max[2] < q_min[2]
+                || node.min[2] > q_max[2]
+            {
+                continue;
+            }
+            if node.right == 0 {
+                let start = node.left as usize;
+                let end = start + node.count as usize;
+                for &idx in &self.leaves[start..end] {
+                    if !on_leaf(idx) {
+                        return;
+                    }
+                }
+            } else {
+                stack[top] = node.right;
+                top += 1;
+                stack[top] = node.left;
+                top += 1;
+            }
+        }
+    }
+}
+
+#[inline]
+fn baked_aabb_dist_sq_f64(p: V3, min: [f32; 3], max: [f32; 3]) -> f64 {
+    let dx = if p.x < min[0] {
+        f64::from(min[0]) - f64::from(p.x)
+    } else if p.x > max[0] {
+        f64::from(p.x) - f64::from(max[0])
+    } else {
+        0.0
+    };
+    let dy = if p.y < min[1] {
+        f64::from(min[1]) - f64::from(p.y)
+    } else if p.y > max[1] {
+        f64::from(p.y) - f64::from(max[1])
+    } else {
+        0.0
+    };
+    let dz = if p.z < min[2] {
+        f64::from(min[2]) - f64::from(p.z)
+    } else if p.z > max[2] {
+        f64::from(p.z) - f64::from(max[2])
+    } else {
+        0.0
+    };
+    dx * dx + dy * dy + dz * dz
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CsrPortalEdge {
+    next_state: u32,
+    mid: V3,
+    step_delta: f32,
+}
+
+/// Cached Region BVH + CSR portal adjacency graph + precomputed portal states for `BakedNavMesh`.
+#[derive(Clone, Debug)]
+struct BakedNavCache {
+    region_bvh: AabbBvh,
+    /// CSR offsets of length `regions.len() + 1`.
+    adj_offsets: Vec<u32>,
+    /// Flat CSR portal edges in canonical ascending portal index order per region.
+    adj_edges: Vec<CsrPortalEdge>,
+    /// Precomputed arrival region for state `s` (`1..=2*portals.len()`).
+    state_region: Vec<u32>,
+    /// Precomputed arrival midpoint for state `s` (`1..=2*portals.len()`).
+    state_point: Vec<V3>,
+    /// Precomputed portal index for state `s` (`1..=2*portals.len()`).
+    state_portal: Vec<u32>,
+}
+
+impl BakedNavCache {
+    fn build(regions: &[BakedNavRegion], portals: &[BakedNavPortal]) -> Self {
+        let aabbs: Vec<([f32; 3], [f32; 3])> = regions
+            .iter()
+            .map(|r| (r.bounds_min, r.bounds_max))
+            .collect();
+        let region_bvh = AabbBvh::build(&aabbs);
+
+        let num_regions = regions.len();
+        let mut counts = vec![0u32; num_regions];
+        for portal in portals {
+            counts[portal.region_a] += 1;
+            counts[portal.region_b] += 1;
+        }
+        let mut adj_offsets = Vec::with_capacity(num_regions + 1);
+        let mut acc = 0u32;
+        adj_offsets.push(0);
+        for c in &counts {
+            acc += *c;
+            adj_offsets.push(acc);
+        }
+
+        let mut cursors = adj_offsets[..num_regions].to_vec();
+        let mut adj_edges = vec![
+            CsrPortalEdge {
+                next_state: 0,
+                mid: V3::new(0.0, 0.0, 0.0),
+                step_delta: 0.0,
+            };
+            acc as usize
+        ];
+
+        let num_states = 1 + portals.len() * 2;
+        let mut state_region = vec![0u32; num_states];
+        let mut state_point = vec![V3::new(0.0, 0.0, 0.0); num_states];
+        let mut state_portal = vec![0u32; num_states];
+
+        for (p_idx, portal) in portals.iter().enumerate() {
+            let mid_a = V3::from_arr(portal.edge_a[0])
+                .add(V3::from_arr(portal.edge_a[1]))
+                .scale(0.5);
+            let mid_b = V3::from_arr(portal.edge_b[0])
+                .add(V3::from_arr(portal.edge_b[1]))
+                .scale(0.5);
+            let mid = mid_a.add(mid_b).scale(0.5);
+
+            let sa = (1 + 2 * p_idx) as u32;
+            let sb = (1 + 2 * p_idx + 1) as u32;
+
+            state_region[sa as usize] = portal.region_a as u32;
+            state_point[sa as usize] = mid;
+            state_portal[sa as usize] = p_idx as u32;
+
+            state_region[sb as usize] = portal.region_b as u32;
+            state_point[sb as usize] = mid;
+            state_portal[sb as usize] = p_idx as u32;
+
+            // Edge leaving region_a arrives in region_b (state sb).
+            let slot_a = cursors[portal.region_a] as usize;
+            adj_edges[slot_a] = CsrPortalEdge {
+                next_state: sb,
+                mid,
+                step_delta: portal.step_delta,
+            };
+            cursors[portal.region_a] += 1;
+
+            // Edge leaving region_b arrives in region_a (state sa).
+            let slot_b = cursors[portal.region_b] as usize;
+            adj_edges[slot_b] = CsrPortalEdge {
+                next_state: sa,
+                mid,
+                step_delta: portal.step_delta,
+            };
+            cursors[portal.region_b] += 1;
+        }
+
+        Self {
+            region_bvh,
+            adj_offsets,
+            adj_edges,
+            state_region,
+            state_point,
+            state_portal,
+        }
+    }
+}
+
+const MAX_BAKED_ASTAR_STATES_CAP: usize = 8_192;
+const MAX_BAKED_ASTAR_OPEN_CAP: usize = 16_384;
+
+#[derive(Default)]
+struct BakedAStarScratch {
+    g_score: Vec<f32>,
+    parent: Vec<u32>,
+    seen_stamp: Vec<u32>,
+    closed_stamp: Vec<u32>,
+    stamp: u32,
+    open: BinaryHeap<AStarNode>,
+    chain: Vec<usize>,
+    corridor_portals: Vec<DirectedPortal>,
+}
+
+impl BakedAStarScratch {
+    fn prepare(&mut self, num_states: usize) -> u32 {
+        if self.stamp == u32::MAX {
+            self.seen_stamp.fill(0);
+            self.closed_stamp.fill(0);
+            self.stamp = 1;
+        } else {
+            self.stamp += 1;
+        }
+        if self.g_score.len() < num_states {
+            self.g_score.resize(num_states, f32::INFINITY);
+            self.parent.resize(num_states, u32::MAX);
+            self.seen_stamp.resize(num_states, 0);
+            self.closed_stamp.resize(num_states, 0);
+        }
+        self.open.clear();
+        self.chain.clear();
+        self.corridor_portals.clear();
+        self.stamp
+    }
+
+    fn reset_and_cap(&mut self) {
+        self.open.clear();
+        if self.open.capacity() > MAX_BAKED_ASTAR_OPEN_CAP {
+            self.open.shrink_to_fit();
+        }
+        self.chain.clear();
+        if self.chain.capacity() > MAX_BAKED_ASTAR_STATES_CAP {
+            self.chain.shrink_to_fit();
+        }
+        self.corridor_portals.clear();
+        if self.corridor_portals.capacity() > MAX_BAKED_ASTAR_STATES_CAP {
+            self.corridor_portals.shrink_to_fit();
+        }
+        if self.g_score.capacity() > MAX_BAKED_ASTAR_STATES_CAP {
+            self.g_score.clear();
+            self.g_score.shrink_to_fit();
+            self.parent.clear();
+            self.parent.shrink_to_fit();
+            self.seen_stamp.clear();
+            self.seen_stamp.shrink_to_fit();
+            self.closed_stamp.clear();
+            self.closed_stamp.shrink_to_fit();
+            self.stamp = 0;
+        }
+    }
+}
+
+thread_local! {
+    static BAKED_ASTAR_SCRATCH: RefCell<BakedAStarScratch> =
+        RefCell::new(BakedAStarScratch::default());
+}
+
+fn with_baked_astar_scratch<R>(f: impl FnOnce(&mut BakedAStarScratch) -> R) -> R {
+    let mut scratch = BAKED_ASTAR_SCRATCH
+        .try_with(|cell| {
+            cell.try_borrow_mut()
+                .map(|mut slot| std::mem::take(&mut *slot))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let result = f(&mut scratch);
+    scratch.reset_and_cap();
+    let _ = BAKED_ASTAR_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -423,8 +827,14 @@ impl SoupTriangle {
 }
 
 /// Check whether a walkable triangle has sufficient vertical headroom (`>= agent_height`)
-/// against all other non-vertical triangles in the soup.
-fn has_vertical_clearance(tri_idx: usize, soup: &[SoupTriangle], agent_height: f32) -> bool {
+/// against all other non-vertical triangles in the soup, accelerated by a 3D AABB BVH.
+fn has_vertical_clearance_bvh(
+    tri_idx: usize,
+    soup: &[SoupTriangle],
+    ceiling_bvh: &AabbBvh,
+    non_vertical_indices: &[usize],
+    agent_height: f32,
+) -> bool {
     let tri = &soup[tri_idx];
     let a = tri.verts[0];
     let b = tri.verts[1];
@@ -443,29 +853,37 @@ fn has_vertical_clearance(tri_idx: usize, soup: &[SoupTriangle], agent_height: f
 
     for (s_idx, sample) in samples.iter().enumerate() {
         let mut obstructed = false;
-        for (other_idx, other) in soup.iter().enumerate() {
+        let q_min = [
+            sample.x - BARY_EPS * 2.0,
+            sample.y + CLEARANCE_FLOOR_EPS,
+            sample.z - BARY_EPS * 2.0,
+        ];
+        let q_max = [
+            sample.x + BARY_EPS * 2.0,
+            sample.y + agent_height - CLEARANCE_CEILING_EPS,
+            sample.z + BARY_EPS * 2.0,
+        ];
+        ceiling_bvh.query_aabb(q_min, q_max, |nv_idx| {
+            let other_idx = non_vertical_indices[nv_idx];
             if other_idx == tri_idx {
-                continue;
+                return true;
             }
-            // Ignore vertical walls (zero XZ footprint).
-            if other.normal.y.abs() <= 1e-5 {
-                continue;
-            }
-            // Quick Y-range rejection: triangle must have some part within the headroom band.
+            let other = &soup[other_idx];
             if other.max_y <= sample.y + CLEARANCE_FLOOR_EPS
                 || other.min_y >= sample.y + agent_height - CLEARANCE_CEILING_EPS
             {
-                continue;
+                return true;
             }
             if let Some(hit_y) = other.eval_y_at_xz(sample.x, sample.z) {
                 let headroom = hit_y - sample.y;
                 if headroom > CLEARANCE_FLOOR_EPS && headroom < agent_height - CLEARANCE_CEILING_EPS
                 {
                     obstructed = true;
-                    break;
+                    return false;
                 }
             }
-        }
+            true
+        });
         if obstructed {
             if s_idx == 0 {
                 centroid_blocked = true;
@@ -826,7 +1244,20 @@ pub fn bake_navmesh_from_triangles(
         soup.push(SoupTriangle::new(*tri, normal));
     }
 
-    // 2. Classify walkable triangles by upward normal and overhead vertical clearance.
+    // 2. Classify walkable triangles by upward normal and overhead vertical clearance (O(T log T)).
+    let mut non_vertical_indices = Vec::with_capacity(soup.len());
+    let mut non_vertical_aabbs = Vec::with_capacity(soup.len());
+    for (idx, tri) in soup.iter().enumerate() {
+        if tri.normal.y.abs() > 1e-5 {
+            non_vertical_indices.push(idx);
+            non_vertical_aabbs.push((
+                [tri.min_x, tri.min_y, tri.min_z],
+                [tri.max_x, tri.max_y, tri.max_z],
+            ));
+        }
+    }
+    let ceiling_bvh = AabbBvh::build(&non_vertical_aabbs);
+
     let min_normal_y = libm::cosf(config.max_slope_deg * DEG_TO_RAD);
     let mut rejected_slope = 0usize;
     let mut rejected_clearance = 0usize;
@@ -837,63 +1268,178 @@ pub fn bake_navmesh_from_triangles(
             rejected_slope += 1;
             continue;
         }
-        if !has_vertical_clearance(idx, &soup, config.agent_height) {
+        if !has_vertical_clearance_bvh(
+            idx,
+            &soup,
+            &ceiling_bvh,
+            &non_vertical_indices,
+            config.agent_height,
+        ) {
             rejected_clearance += 1;
             continue;
         }
         walkable_polys.push(WorkingPoly::from_verts(tri.verts.to_vec(), tri.normal));
     }
 
-    // 3. Deterministically merge coplanar adjacent walkable triangles into convex polygons.
-    let mut merged = true;
-    while merged {
-        merged = false;
-        'pair_search: for i in 0..walkable_polys.len() {
-            for j in (i + 1)..walkable_polys.len() {
-                if let Some(combined) = try_merge_coplanar(&walkable_polys[i], &walkable_polys[j]) {
-                    walkable_polys[i] = combined;
-                    walkable_polys.remove(j);
-                    merged = true;
-                    break 'pair_search;
-                }
+    // 3. Deterministically merge coplanar adjacent walkable triangles into convex polygons
+    // using a quantized edge-midpoint spatial hash (O(T log T) instead of O(T^3)).
+    const MERGE_CELL_SIZE: f32 = 0.01;
+    const MERGE_INV_CELL: f32 = 1.0 / MERGE_CELL_SIZE;
+    const MERGE_BOUNDARY_EPS: f32 = COPLANAR_PLANE_EPS * 2.0;
+
+    #[inline]
+    fn edge_midpoint_cell(a: V3, b: V3) -> (i64, i64, i64) {
+        let mx = (a.x + b.x) * 0.5;
+        let my = (a.y + b.y) * 0.5;
+        let mz = (a.z + b.z) * 0.5;
+        (
+            libm::floorf(mx * MERGE_INV_CELL) as i64,
+            libm::floorf(my * MERGE_INV_CELL) as i64,
+            libm::floorf(mz * MERGE_INV_CELL) as i64,
+        )
+    }
+
+    #[inline]
+    fn axis_cell_range(coord: f32) -> (i64, i64) {
+        let scaled = coord * MERGE_INV_CELL;
+        let base = libm::floorf(scaled) as i64;
+        let frac = (coord - (base as f32) * MERGE_CELL_SIZE).max(0.0);
+        let lo = if frac <= MERGE_BOUNDARY_EPS {
+            base - 1
+        } else {
+            base
+        };
+        let hi = if MERGE_CELL_SIZE - frac <= MERGE_BOUNDARY_EPS {
+            base + 1
+        } else {
+            base
+        };
+        (lo, hi)
+    }
+
+    fn index_poly_edges(
+        poly_idx: usize,
+        poly: &WorkingPoly,
+        edge_hash: &mut HashMap<(i64, i64, i64), Vec<usize>>,
+    ) {
+        let n = poly.verts.len();
+        for e in 0..n {
+            let key = edge_midpoint_cell(poly.verts[e], poly.verts[(e + 1) % n]);
+            let bucket = edge_hash.entry(key).or_default();
+            if bucket.last().copied() != Some(poly_idx) {
+                bucket.push(poly_idx);
             }
         }
     }
 
-    // 4. Identify pre-inset portal edges so only non-portal boundary edges receive agent_radius inset.
+    let poly_count = walkable_polys.len();
+    let mut alive = vec![true; poly_count];
+    let mut edge_hash: HashMap<(i64, i64, i64), Vec<usize>> =
+        HashMap::with_capacity(poly_count * 3);
+    for (idx, poly) in walkable_polys.iter().enumerate() {
+        index_poly_edges(idx, poly, &mut edge_hash);
+    }
+
+    let mut worklist: BTreeSet<usize> = (0..poly_count).collect();
+    let mut candidates: Vec<usize> = Vec::new();
+    while let Some(i) = worklist.pop_first() {
+        if !alive[i] {
+            continue;
+        }
+        candidates.clear();
+        let n = walkable_polys[i].verts.len();
+        for e in 0..n {
+            let a = walkable_polys[i].verts[e];
+            let b = walkable_polys[i].verts[(e + 1) % n];
+            let mx = (a.x + b.x) * 0.5;
+            let my = (a.y + b.y) * 0.5;
+            let mz = (a.z + b.z) * 0.5;
+            let (x0, x1) = axis_cell_range(mx);
+            let (y0, y1) = axis_cell_range(my);
+            let (z0, z1) = axis_cell_range(mz);
+            for cx in x0..=x1 {
+                for cy in y0..=y1 {
+                    for cz in z0..=z1 {
+                        if let Some(bucket) = edge_hash.get(&(cx, cy, cz)) {
+                            for &other in bucket {
+                                if other != i && alive[other] {
+                                    candidates.push(other);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+
+        for &j in &candidates {
+            let (lo, hi) = if i < j { (i, j) } else { (j, i) };
+            if let Some(combined) = try_merge_coplanar(&walkable_polys[lo], &walkable_polys[hi]) {
+                walkable_polys[lo] = combined;
+                alive[hi] = false;
+                index_poly_edges(lo, &walkable_polys[lo], &mut edge_hash);
+                worklist.insert(lo);
+                break;
+            }
+        }
+    }
+
+    let walkable_polys: Vec<WorkingPoly> = walkable_polys
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, poly)| alive[idx].then_some(poly))
+        .collect();
+
+    // 4. Identify pre-inset portal edges using a 3D Edge AABB BVH (O(R log R) instead of O(R^2 * E^2))
+    // so only non-portal boundary edges receive agent_radius inset.
     let poly_centroids: Vec<V3> = walkable_polys.iter().map(WorkingPoly::centroid).collect();
     let mut is_portal_edge: Vec<Vec<bool>> = walkable_polys
         .iter()
         .map(|p| vec![false; p.verts.len()])
         .collect();
 
-    for i in 0..walkable_polys.len() {
-        let na = walkable_polys[i].verts.len();
-        for j in (i + 1)..walkable_polys.len() {
-            let nb = walkable_polys[j].verts.len();
-            for ea in 0..na {
-                let a0 = walkable_polys[i].verts[ea];
-                let a1 = walkable_polys[i].verts[(ea + 1) % na];
-                for eb in 0..nb {
-                    let b0 = walkable_polys[j].verts[eb];
-                    let b1 = walkable_polys[j].verts[(eb + 1) % nb];
-                    if find_portal_edge_overlap(
-                        a0,
-                        a1,
-                        poly_centroids[i],
-                        b0,
-                        b1,
-                        poly_centroids[j],
-                        config.step_height,
-                    )
-                    .is_some()
-                    {
-                        is_portal_edge[i][ea] = true;
-                        is_portal_edge[j][eb] = true;
-                    }
-                }
-            }
+    let mut pre_edges: Vec<(usize, usize, V3, V3)> = Vec::new();
+    let mut pre_edge_aabbs: Vec<([f32; 3], [f32; 3])> = Vec::new();
+    for (p_idx, poly) in walkable_polys.iter().enumerate() {
+        let n = poly.verts.len();
+        for e in 0..n {
+            let v0 = poly.verts[e];
+            let v1 = poly.verts[(e + 1) % n];
+            pre_edges.push((p_idx, e, v0, v1));
+            pre_edge_aabbs.push((
+                [v0.x.min(v1.x), v0.y.min(v1.y), v0.z.min(v1.z)],
+                [v0.x.max(v1.x), v0.y.max(v1.y), v0.z.max(v1.z)],
+            ));
         }
+    }
+    let pre_edge_bvh = AabbBvh::build(&pre_edge_aabbs);
+    let xz_pad = EDGE_MATCH_EPS + 1e-4;
+    let y_pad = config.step_height + 2e-4;
+    for (edge_idx, &(i, ea, a0, a1)) in pre_edges.iter().enumerate() {
+        let (lo, hi) = pre_edge_aabbs[edge_idx];
+        let q_min = [lo[0] - xz_pad, lo[1] - y_pad, lo[2] - xz_pad];
+        let q_max = [hi[0] + xz_pad, hi[1] + y_pad, hi[2] + xz_pad];
+        pre_edge_bvh.query_aabb(q_min, q_max, |other_edge_idx| {
+            let (j, eb, b0, b1) = pre_edges[other_edge_idx];
+            if j > i
+                && find_portal_edge_overlap(
+                    a0,
+                    a1,
+                    poly_centroids[i],
+                    b0,
+                    b1,
+                    poly_centroids[j],
+                    config.step_height,
+                )
+                .is_some()
+            {
+                is_portal_edge[i][ea] = true;
+                is_portal_edge[j][eb] = true;
+            }
+            true
+        });
     }
 
     // 5. Apply conservative agent_radius inset along non-portal boundary edges and filter by area.
@@ -973,30 +1519,66 @@ pub fn bake_navmesh_from_triangles(
         r.id = idx as u32;
     }
 
-    // 6. Compute final inter-region portals on post-inset convex polygons.
+    // 6. Compute final inter-region portals on post-inset convex polygons using a 3D Edge AABB BVH
+    // (O(R log R)), preserving exact canonical `(i, j, ea, eb)` evaluation order.
+    let mut post_edges: Vec<(usize, usize, V3, V3)> = Vec::new();
+    let mut post_edge_aabbs: Vec<([f32; 3], [f32; 3])> = Vec::new();
+    let mut region_edge_range: Vec<(usize, usize)> = Vec::with_capacity(final_regions.len());
+    for (r_idx, r) in final_regions.iter().enumerate() {
+        let start = post_edges.len();
+        let n = r.vertices.len();
+        for e in 0..n {
+            let v0 = V3::from_arr(r.vertices[e]);
+            let v1 = V3::from_arr(r.vertices[(e + 1) % n]);
+            post_edges.push((r_idx, e, v0, v1));
+            post_edge_aabbs.push((
+                [v0.x.min(v1.x), v0.y.min(v1.y), v0.z.min(v1.z)],
+                [v0.x.max(v1.x), v0.y.max(v1.y), v0.z.max(v1.z)],
+            ));
+        }
+        region_edge_range.push((start, post_edges.len()));
+    }
+    let post_edge_bvh = AabbBvh::build(&post_edge_aabbs);
+
     let mut portals: Vec<BakedNavPortal> = Vec::new();
+    let mut pair_hits: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
     for (i, ra) in final_regions.iter().enumerate() {
         let ca = V3::from_arr(ra.centroid);
-        let na = ra.vertices.len();
-        for (j, rb) in final_regions.iter().enumerate().skip(i + 1) {
-            let cb = V3::from_arr(rb.centroid);
-            let nb = rb.vertices.len();
+        pair_hits.clear();
+        let (e_start, e_end) = region_edge_range[i];
+        for edge_a_idx in e_start..e_end {
+            let (_, ea, _, _) = post_edges[edge_a_idx];
+            let (lo, hi) = post_edge_aabbs[edge_a_idx];
+            let q_min = [lo[0] - xz_pad, lo[1] - y_pad, lo[2] - xz_pad];
+            let q_max = [hi[0] + xz_pad, hi[1] + y_pad, hi[2] + xz_pad];
+            post_edge_bvh.query_aabb(q_min, q_max, |edge_b_idx| {
+                let (j, eb, _, _) = post_edges[edge_b_idx];
+                if j > i {
+                    pair_hits.push((j, ea, eb, edge_a_idx, edge_b_idx));
+                }
+                true
+            });
+        }
+        pair_hits.sort_unstable_by_key(|&(j, ea, eb, _, _)| (j, ea, eb));
+
+        let mut cursor = 0usize;
+        while cursor < pair_hits.len() {
+            let j = pair_hits[cursor].0;
+            let cb = V3::from_arr(final_regions[j].centroid);
             let mut best_overlap: Option<EdgeOverlap> = None;
             let mut best_width = 0.0_f32;
-            for ea in 0..na {
-                let a0 = V3::from_arr(ra.vertices[ea]);
-                let a1 = V3::from_arr(ra.vertices[(ea + 1) % na]);
-                for eb in 0..nb {
-                    let b0 = V3::from_arr(rb.vertices[eb]);
-                    let b1 = V3::from_arr(rb.vertices[(eb + 1) % nb]);
-                    if let Some(ov) =
-                        find_portal_edge_overlap(a0, a1, ca, b0, b1, cb, config.step_height)
-                    {
-                        let w = ov.edge_a[0].xz().sub(ov.edge_a[1].xz()).len();
-                        if w > best_width {
-                            best_width = w;
-                            best_overlap = Some(ov);
-                        }
+            while cursor < pair_hits.len() && pair_hits[cursor].0 == j {
+                let (_, _, _, edge_a_idx, edge_b_idx) = pair_hits[cursor];
+                cursor += 1;
+                let (_, _, a0, a1) = post_edges[edge_a_idx];
+                let (_, _, b0, b1) = post_edges[edge_b_idx];
+                if let Some(ov) =
+                    find_portal_edge_overlap(a0, a1, ca, b0, b1, cb, config.step_height)
+                {
+                    let w = ov.edge_a[0].xz().sub(ov.edge_a[1].xz()).len();
+                    if w > best_width {
+                        best_width = w;
+                        best_overlap = Some(ov);
                     }
                 }
             }
@@ -1013,6 +1595,9 @@ pub fn bake_navmesh_from_triangles(
         }
     }
 
+    let accel = OnceLock::new();
+    let _ = accel.set(BakedNavCache::build(&final_regions, &portals));
+
     Ok(BakedNavMesh {
         config: *config,
         regions: final_regions,
@@ -1020,6 +1605,7 @@ pub fn bake_navmesh_from_triangles(
         rejected_slope,
         rejected_clearance,
         rejected_area,
+        accel,
     })
 }
 
@@ -1373,6 +1959,12 @@ fn deterministic_nav_uuid(namespace_tag: u16, index: usize) -> String {
 }
 
 impl BakedNavMesh {
+    #[inline]
+    fn cache(&self) -> &BakedNavCache {
+        self.accel
+            .get_or_init(|| BakedNavCache::build(&self.regions, &self.portals))
+    }
+
     /// Find the closest baked region directly containing `point` in XZ (within `max_vertical_delta`
     /// vertically), returning `(region_index, projected_3d_point)`.
     pub fn find_region_at(
@@ -1380,28 +1972,43 @@ impl BakedNavMesh {
         point: [f32; 3],
         max_vertical_delta: f32,
     ) -> Option<(usize, [f32; 3])> {
-        if !point.iter().all(|v| v.is_finite()) || !max_vertical_delta.is_finite() {
+        if !point.iter().all(|v| v.is_finite())
+            || !max_vertical_delta.is_finite()
+            || max_vertical_delta < 0.0
+            || self.regions.is_empty()
+        {
             return None;
         }
         let p = V3::from_arr(point);
+        let cache = self.cache();
+        // Expand XZ query slightly by tolerance so boundary points inside `point_inside_region`
+        // (which uses `NAVIGATION_GEOMETRY_EPSILON`) are never missed.
+        let xz_eps = NAVIGATION_GEOMETRY_EPSILON * 2.0 + 1e-4;
+        let y_eps = max_vertical_delta + 1e-3;
+        let q_min = [p.x - xz_eps, p.y - y_eps, p.z - xz_eps];
+        let q_max = [p.x + xz_eps, p.y + y_eps, p.z + xz_eps];
+
         let mut best: Option<(usize, V3, f32)> = None;
-        for (idx, region) in self.regions.iter().enumerate() {
+        cache.region_bvh.query_aabb(q_min, q_max, |idx| {
+            let region = &self.regions[idx];
             let normal = V3::from_arr(region.normal);
             let v0 = V3::from_arr(region.vertices[0]);
-            // Project vertically onto region plane at (p.x, p.z).
             let plane_y = v0.y - (normal.x * (p.x - v0.x) + normal.z * (p.z - v0.z)) / normal.y;
             let dy = (plane_y - p.y).abs();
             if dy > max_vertical_delta {
-                continue;
+                return true;
             }
             let cand = V3::new(p.x, plane_y, p.z);
             if !point_inside_region(region, cand) {
-                continue;
+                return true;
             }
-            if best.is_none_or(|(_, _, best_dy)| dy < best_dy) {
+            if best.is_none_or(|(best_idx, _, best_dy)| {
+                dy < best_dy || (dy == best_dy && idx < best_idx)
+            }) {
                 best = Some((idx, cand, dy));
             }
-        }
+            true
+        });
         best.map(|(idx, pt, _)| (idx, pt.to_arr()))
     }
 
@@ -1412,23 +2019,105 @@ impl BakedNavMesh {
         let p = V3::from_arr(point);
         let max_horiz = self.config.agent_radius + 0.25;
         let max_vert = self.config.step_height + 0.25;
+        let cache = self.cache();
+        let bvh = &cache.region_bvh;
+        if bvh.nodes.is_empty() {
+            return None;
+        }
 
+        let max_horiz_pad = max_horiz + 1e-4;
+        let max_vert_pad = max_vert + 1e-4;
         let mut best: Option<(usize, V3, f32)> = None;
-        for (idx, region) in self.regions.iter().enumerate() {
-            let closest = closest_point_on_region(region, p);
-            let horiz = closest.xz().sub(p.xz()).len();
-            let vert = (closest.y - p.y).abs();
-            if horiz > max_horiz || vert > max_vert {
+        let mut best_limit_sq = f64::INFINITY;
+        let mut stack = [(0u32, 0.0_f64); 64];
+        let root = &bvh.nodes[0];
+        if p.x < root.min[0] - max_horiz_pad
+            || p.x > root.max[0] + max_horiz_pad
+            || p.z < root.min[2] - max_horiz_pad
+            || p.z > root.max[2] + max_horiz_pad
+            || p.y < root.min[1] - max_vert_pad
+            || p.y > root.max[1] + max_vert_pad
+        {
+            return None;
+        }
+        let mut top = 1usize;
+        stack[0] = (0, baked_aabb_dist_sq_f64(p, root.min, root.max));
+
+        while top > 0 {
+            top -= 1;
+            let (node_idx, node_dist_sq) = stack[top];
+            if node_dist_sq > best_limit_sq {
                 continue;
             }
-            let dist_sq = closest.dist_sq(p);
-            if best.is_none_or(|(best_idx, _, best_sq)| {
-                dist_sq
-                    .total_cmp(&best_sq)
-                    .then_with(|| idx.cmp(&best_idx))
-                    .is_lt()
-            }) {
-                best = Some((idx, closest, dist_sq));
+            let node = &bvh.nodes[node_idx as usize];
+            if node.right == 0 {
+                let start = node.left as usize;
+                let end = start + node.count as usize;
+                for &idx in &bvh.leaves[start..end] {
+                    let region = &self.regions[idx];
+                    let closest = closest_point_on_region(region, p);
+                    let horiz = closest.xz().sub(p.xz()).len();
+                    let vert = (closest.y - p.y).abs();
+                    if horiz > max_horiz || vert > max_vert {
+                        continue;
+                    }
+                    let dist_sq = closest.dist_sq(p);
+                    if best.is_none_or(|(best_idx, _, best_sq)| {
+                        dist_sq
+                            .total_cmp(&best_sq)
+                            .then_with(|| idx.cmp(&best_idx))
+                            .is_lt()
+                    }) {
+                        best = Some((idx, closest, dist_sq));
+                        best_limit_sq = f64::from(dist_sq) * (1.0 + 1e-5) + 1e-6;
+                    }
+                }
+            } else {
+                let l_idx = node.left;
+                let r_idx = node.right;
+                let l_node = &bvh.nodes[l_idx as usize];
+                let r_node = &bvh.nodes[r_idx as usize];
+                let l_in_box = p.x >= l_node.min[0] - max_horiz_pad
+                    && p.x <= l_node.max[0] + max_horiz_pad
+                    && p.z >= l_node.min[2] - max_horiz_pad
+                    && p.z <= l_node.max[2] + max_horiz_pad
+                    && p.y >= l_node.min[1] - max_vert_pad
+                    && p.y <= l_node.max[1] + max_vert_pad;
+                let r_in_box = p.x >= r_node.min[0] - max_horiz_pad
+                    && p.x <= r_node.max[0] + max_horiz_pad
+                    && p.z >= r_node.min[2] - max_horiz_pad
+                    && p.z <= r_node.max[2] + max_horiz_pad
+                    && p.y >= r_node.min[1] - max_vert_pad
+                    && p.y <= r_node.max[1] + max_vert_pad;
+                let l_d = if l_in_box {
+                    baked_aabb_dist_sq_f64(p, l_node.min, l_node.max)
+                } else {
+                    f64::INFINITY
+                };
+                let r_d = if r_in_box {
+                    baked_aabb_dist_sq_f64(p, r_node.min, r_node.max)
+                } else {
+                    f64::INFINITY
+                };
+                if l_d <= r_d {
+                    if r_d <= best_limit_sq {
+                        stack[top] = (r_idx, r_d);
+                        top += 1;
+                    }
+                    if l_d <= best_limit_sq {
+                        stack[top] = (l_idx, l_d);
+                        top += 1;
+                    }
+                } else {
+                    if l_d <= best_limit_sq {
+                        stack[top] = (l_idx, l_d);
+                        top += 1;
+                    }
+                    if r_d <= best_limit_sq {
+                        stack[top] = (r_idx, r_d);
+                        top += 1;
+                    }
+                }
             }
         }
         best.map(|(idx, pt, _)| (idx, pt))
@@ -1436,8 +2125,9 @@ impl BakedNavMesh {
 
     /// Find a shortest 3D smoothed path from `start` to `goal` over the multi-level portal graph.
     ///
-    /// Uses A* over portal arrival states followed by 3D funnel / string-pulling smoothing
-    /// that preserves exact floor, ramp, bridge, and stair elevations.
+    /// Uses cached CSR adjacency + thread-local A* scratch buffers over portal arrival states
+    /// followed by 3D funnel / string-pulling smoothing that preserves exact floor, ramp,
+    /// bridge, and stair elevations.
     pub fn find_path(&self, start: [f32; 3], goal: [f32; 3]) -> Option<Vec<[f32; 3]>> {
         let (start_region, start_pt) = self.snap_point_to_region(start)?;
         let (goal_region, goal_pt) = self.snap_point_to_region(goal)?;
@@ -1448,135 +2138,107 @@ impl BakedNavMesh {
             return Some(out);
         }
 
-        // Build adjacency list per region: (portal_idx, neighbor_region, portal_midpoint_3d).
-        let mut adj: Vec<Vec<(usize, usize, V3)>> = vec![Vec::new(); self.regions.len()];
-        for (p_idx, portal) in self.portals.iter().enumerate() {
-            let mid_a = V3::from_arr(portal.edge_a[0])
-                .add(V3::from_arr(portal.edge_a[1]))
-                .scale(0.5);
-            let mid_b = V3::from_arr(portal.edge_b[0])
-                .add(V3::from_arr(portal.edge_b[1]))
-                .scale(0.5);
-            let mid = mid_a.add(mid_b).scale(0.5);
-            adj[portal.region_a].push((p_idx, portal.region_b, mid));
-            adj[portal.region_b].push((p_idx, portal.region_a, mid));
-        }
-
-        // State 0 is start in `start_region`; states `1 + 2*p` and `1 + 2*p + 1` correspond to
-        // entering `region_a` or `region_b` through portal `p`.
+        let cache = self.cache();
         let num_states = 1 + self.portals.len() * 2;
-        let mut state_region = vec![0usize; num_states];
-        let mut state_point = vec![start_pt; num_states];
-        let mut state_portal: Vec<Option<usize>> = vec![None; num_states];
-        state_region[0] = start_region;
-        state_point[0] = start_pt;
 
-        for (p_idx, portal) in self.portals.iter().enumerate() {
-            let mid_a = V3::from_arr(portal.edge_a[0])
-                .add(V3::from_arr(portal.edge_a[1]))
-                .scale(0.5);
-            let mid_b = V3::from_arr(portal.edge_b[0])
-                .add(V3::from_arr(portal.edge_b[1]))
-                .scale(0.5);
-            let mid = mid_a.add(mid_b).scale(0.5);
+        with_baked_astar_scratch(|scratch| {
+            let stamp = scratch.prepare(num_states);
+            scratch.g_score[0] = 0.0;
+            scratch.parent[0] = u32::MAX;
+            scratch.seen_stamp[0] = stamp;
+            scratch.open.push(AStarNode {
+                f_score: OrderedF32(start_pt.dist(goal_pt)),
+                g_score: OrderedF32(0.0),
+                state: 0,
+            });
 
-            let sa = 1 + 2 * p_idx;
-            state_region[sa] = portal.region_a;
-            state_point[sa] = mid;
-            state_portal[sa] = Some(p_idx);
+            let mut best_goal_state: Option<(f32, usize)> = None;
 
-            let sb = 1 + 2 * p_idx + 1;
-            state_region[sb] = portal.region_b;
-            state_point[sb] = mid;
-            state_portal[sb] = Some(p_idx);
-        }
-
-        let mut g_score = vec![f32::INFINITY; num_states];
-        let mut parent: Vec<Option<usize>> = vec![None; num_states];
-        let mut closed = vec![false; num_states];
-        let mut open = BinaryHeap::new();
-
-        g_score[0] = 0.0;
-        open.push(AStarNode {
-            f_score: OrderedF32(start_pt.dist(goal_pt)),
-            g_score: OrderedF32(0.0),
-            state: 0,
-        });
-
-        let mut best_goal_state: Option<(f32, usize)> = None;
-
-        while let Some(current) = open.pop() {
-            let s = current.state;
-            if closed[s] {
-                continue;
-            }
-            if let Some((best_cost, _)) = best_goal_state
-                && current.f_score.0 >= best_cost
-            {
-                break;
-            }
-            closed[s] = true;
-
-            let cur_region = state_region[s];
-            let cur_point = state_point[s];
-            let cur_g = g_score[s];
-
-            if cur_region == goal_region {
-                let total = cur_g + cur_point.dist(goal_pt);
-                if best_goal_state.is_none_or(|(best_cost, _)| total < best_cost) {
-                    best_goal_state = Some((total, s));
-                }
-            }
-
-            for &(p_idx, next_region, portal_mid) in &adj[cur_region] {
-                let portal = &self.portals[p_idx];
-                let next_state = if next_region == portal.region_a {
-                    1 + 2 * p_idx
-                } else {
-                    1 + 2 * p_idx + 1
-                };
-                if closed[next_state] {
+            while let Some(current) = scratch.open.pop() {
+                let s = current.state;
+                if scratch.closed_stamp[s] == stamp {
                     continue;
                 }
-                let step_cost = cur_point.dist(portal_mid) + portal.step_delta;
-                let tentative_g = cur_g + step_cost;
-                if tentative_g < g_score[next_state] {
-                    g_score[next_state] = tentative_g;
-                    parent[next_state] = Some(s);
-                    let f = tentative_g + portal_mid.dist(goal_pt);
-                    open.push(AStarNode {
-                        f_score: OrderedF32(f),
-                        g_score: OrderedF32(tentative_g),
-                        state: next_state,
-                    });
+                if let Some((best_cost, _)) = best_goal_state
+                    && current.f_score.0 >= best_cost
+                {
+                    break;
+                }
+                scratch.closed_stamp[s] = stamp;
+
+                let (cur_region, cur_point) = if s == 0 {
+                    (start_region, start_pt)
+                } else {
+                    (cache.state_region[s] as usize, cache.state_point[s])
+                };
+                let cur_g = scratch.g_score[s];
+
+                if cur_region == goal_region {
+                    let total = cur_g + cur_point.dist(goal_pt);
+                    if best_goal_state.is_none_or(|(best_cost, _)| total < best_cost) {
+                        best_goal_state = Some((total, s));
+                    }
+                }
+
+                let edge_start = cache.adj_offsets[cur_region] as usize;
+                let edge_end = cache.adj_offsets[cur_region + 1] as usize;
+                for edge in &cache.adj_edges[edge_start..edge_end] {
+                    let next_state = edge.next_state as usize;
+                    if scratch.closed_stamp[next_state] == stamp {
+                        continue;
+                    }
+                    let step_cost = cur_point.dist(edge.mid) + edge.step_delta;
+                    let tentative_g = cur_g + step_cost;
+                    let old_g = if scratch.seen_stamp[next_state] == stamp {
+                        scratch.g_score[next_state]
+                    } else {
+                        f32::INFINITY
+                    };
+                    if tentative_g < old_g {
+                        scratch.seen_stamp[next_state] = stamp;
+                        scratch.g_score[next_state] = tentative_g;
+                        scratch.parent[next_state] = s as u32;
+                        let f = tentative_g + edge.mid.dist(goal_pt);
+                        scratch.open.push(AStarNode {
+                            f_score: OrderedF32(f),
+                            g_score: OrderedF32(tentative_g),
+                            state: next_state,
+                        });
+                    }
                 }
             }
-        }
 
-        let (_, end_state) = best_goal_state?;
+            let (_, end_state) = best_goal_state?;
 
-        // Reconstruct state sequence and build oriented corridor portals.
-        let mut chain = Vec::new();
-        let mut cur = end_state;
-        chain.push(cur);
-        while let Some(prev) = parent[cur] {
-            chain.push(prev);
-            cur = prev;
-        }
-        chain.reverse();
+            let mut cur = end_state;
+            scratch.chain.push(cur);
+            while scratch.parent[cur] != u32::MAX {
+                let prev = scratch.parent[cur] as usize;
+                scratch.chain.push(prev);
+                cur = prev;
+            }
+            scratch.chain.reverse();
 
-        let mut corridor_portals = Vec::with_capacity(chain.len().saturating_sub(1));
-        for pair in chain.windows(2) {
-            let from_region = state_region[pair[0]];
-            let p_idx = state_portal[pair[1]]?;
-            corridor_portals.push(orient_portal(
-                &self.portals[p_idx],
-                from_region,
-                &self.regions,
-            ));
-        }
+            for pair in scratch.chain.windows(2) {
+                let from_region = if pair[0] == 0 {
+                    start_region
+                } else {
+                    cache.state_region[pair[0]] as usize
+                };
+                let p_idx = cache.state_portal[pair[1]] as usize;
+                scratch.corridor_portals.push(orient_portal(
+                    &self.portals[p_idx],
+                    from_region,
+                    &self.regions,
+                ));
+            }
 
-        Some(funnel_smooth_3d(start_pt, goal_pt, &corridor_portals))
+            Some(funnel_smooth_3d(
+                start_pt,
+                goal_pt,
+                &scratch.corridor_portals,
+            ))
+        })
     }
 
     /// Convert this baked navigation mesh into Kiln's [`NavigationMesh`] representation
@@ -2028,5 +2690,150 @@ mod tests {
 
         let deg_tri = [[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]];
         assert!(bake_navmesh_from_triangles(&deg_tri, &config).is_err());
+    }
+
+    #[test]
+    fn baked_bvh_csr_and_spatial_hash_bake_match_linear_reference_bit_exact() {
+        // Multi-level terraced grid (12 x 12 = 144 quads = 288 triangles) with step terraces
+        // so we produce many distinct convex regions, portals, and elevation transitions.
+        let mut tris = Vec::new();
+        let grid = 12usize;
+        for gz in 0..grid {
+            for gx in 0..grid {
+                let x0 = gx as f32 * 2.0;
+                let x1 = x0 + 2.0;
+                let z0 = gz as f32 * 2.0;
+                let z1 = z0 + 2.0;
+                // Alternate 0.25 m step terraces every 2 columns so regions stay split and
+                // generate dense step portals + flat coplanar merges within each 2x12 strip.
+                let y = ((gx / 2) as f32) * 0.25 + ((gz / 4) as f32) * 0.2;
+                push_quad(
+                    &mut tris,
+                    [x0, y, z0],
+                    [x0, y, z1],
+                    [x1, y, z1],
+                    [x1, y, z0],
+                );
+            }
+        }
+        // Add an overpass bridge above the terraced grid at y = 4.0 to test vertical BVH queries.
+        push_quad(
+            &mut tris,
+            [4.0, 4.0, 4.0],
+            [4.0, 4.0, 12.0],
+            [16.0, 4.0, 12.0],
+            [16.0, 4.0, 4.0],
+        );
+
+        let config = NavMeshBakeConfig::default();
+        let baked = bake_navmesh_from_triangles(&tris, &config).expect("large bake succeeds");
+        assert!(baked.regions.len() >= 18);
+        assert!(!baked.portals.is_empty());
+
+        // Permutation invariance check on the large O(T log T) bake.
+        let mut reversed: Vec<_> = tris.iter().copied().rev().collect();
+        let mut seed: u64 = 0x1234_5678_9ABC_DEF0;
+        for i in (1..reversed.len()).rev() {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let j = (seed as usize) % (i + 1);
+            reversed.swap(i, j);
+        }
+        let baked_shuffled = bake_navmesh_from_triangles(&reversed, &config).unwrap();
+        assert_eq!(
+            serde_json::to_string(&baked).unwrap(),
+            serde_json::to_string(&baked_shuffled).unwrap()
+        );
+
+        // Verify BVH `find_region_at` and `snap_point_to_region` match brute-force linear scan
+        // bit-exact across interior, boundary-seam, overpass, and out-of-bounds queries.
+        let linear_find_region_at = |mesh: &BakedNavMesh, point: [f32; 3], max_v: f32| {
+            let p = V3::from_arr(point);
+            let mut best: Option<(usize, V3, f32)> = None;
+            for (idx, region) in mesh.regions.iter().enumerate() {
+                let normal = V3::from_arr(region.normal);
+                let v0 = V3::from_arr(region.vertices[0]);
+                let plane_y = v0.y - (normal.x * (p.x - v0.x) + normal.z * (p.z - v0.z)) / normal.y;
+                let dy = (plane_y - p.y).abs();
+                if dy > max_v {
+                    continue;
+                }
+                let cand = V3::new(p.x, plane_y, p.z);
+                if !point_inside_region(region, cand) {
+                    continue;
+                }
+                if best.is_none_or(|(_, _, best_dy)| dy < best_dy) {
+                    best = Some((idx, cand, dy));
+                }
+            }
+            best.map(|(idx, pt, _)| (idx, pt.to_arr()))
+        };
+        let linear_snap = |mesh: &BakedNavMesh, point: [f32; 3]| {
+            let p = V3::from_arr(point);
+            let max_h = mesh.config.agent_radius + 0.25;
+            let max_v = mesh.config.step_height + 0.25;
+            let mut best: Option<(usize, [f32; 3], f32)> = None;
+            for (idx, region) in mesh.regions.iter().enumerate() {
+                let c = closest_point_on_region(region, p);
+                let h = c.xz().sub(p.xz()).len();
+                let v = (c.y - p.y).abs();
+                if h > max_h || v > max_v {
+                    continue;
+                }
+                let d_sq = c.dist_sq(p);
+                if best.is_none_or(|(b_idx, _, b_sq)| {
+                    d_sq.total_cmp(&b_sq).then_with(|| idx.cmp(&b_idx)).is_lt()
+                }) {
+                    best = Some((idx, c.to_arr(), d_sq));
+                }
+            }
+            best.map(|(idx, pt, _)| (idx, pt))
+        };
+
+        let sample_points = [
+            [1.0, 0.0, 1.0],
+            [4.0, 0.25, 8.0],
+            [10.0, 4.0, 8.0],
+            [10.0, 0.7, 8.0],
+            [22.5, 1.65, 22.5],
+            [-5.0, 0.0, 5.0],
+            [12.0, 2.0, 12.0],
+        ];
+        for &pt in &sample_points {
+            assert_eq!(
+                baked.find_region_at(pt, 0.5),
+                linear_find_region_at(&baked, pt, 0.5),
+                "find_region_at mismatch at {pt:?}"
+            );
+            assert_eq!(
+                baked.snap_point_to_region(pt).map(|(i, p)| (i, p.to_arr())),
+                linear_snap(&baked, pt),
+                "snap_point_to_region mismatch at {pt:?}"
+            );
+        }
+
+        // Verify cached CSR `find_path()` works identically across repeated queries (scratch reuse)
+        // AND after serde JSON round-trip (lazy cache rebuild).
+        let path_first = baked
+            .find_path([1.0, 0.0, 1.0], [22.5, 1.65, 22.5])
+            .expect("path across terraced grid must succeed");
+        for _ in 0..10 {
+            assert_eq!(
+                baked
+                    .find_path([1.0, 0.0, 1.0], [22.5, 1.65, 22.5])
+                    .unwrap(),
+                path_first
+            );
+        }
+        let wire = serde_json::to_string(&baked).unwrap();
+        let deserialized: BakedNavMesh = serde_json::from_str(&wire).unwrap();
+        assert_eq!(deserialized, baked);
+        assert_eq!(
+            deserialized
+                .find_path([1.0, 0.0, 1.0], [22.5, 1.65, 22.5])
+                .unwrap(),
+            path_first
+        );
     }
 }

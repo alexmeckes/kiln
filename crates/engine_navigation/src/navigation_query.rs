@@ -142,6 +142,388 @@ pub fn project_navigation(
     project_prepared(bake, profile, position, max_distance, excluded)
 }
 
+#[inline]
+fn region_aabb(region: &NavigationBakedRegion) -> ([f32; 3], [f32; 3]) {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for v in &region.vertices {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(v[axis]);
+            max[axis] = max[axis].max(v[axis]);
+        }
+    }
+    (min, max)
+}
+
+#[inline]
+fn aabb_dist_sq_f64(p: Vec3, min: [f32; 3], max: [f32; 3]) -> f64 {
+    let dx = if p.x < min[0] {
+        f64::from(min[0]) - f64::from(p.x)
+    } else if p.x > max[0] {
+        f64::from(p.x) - f64::from(max[0])
+    } else {
+        0.0
+    };
+    let dy = if p.y < min[1] {
+        f64::from(min[1]) - f64::from(p.y)
+    } else if p.y > max[1] {
+        f64::from(p.y) - f64::from(max[1])
+    } else {
+        0.0
+    };
+    let dz = if p.z < min[2] {
+        f64::from(min[2]) - f64::from(p.z)
+    } else if p.z > max[2] {
+        f64::from(p.z) - f64::from(max[2])
+    } else {
+        0.0
+    };
+    dx * dx + dy * dy + dz * dz
+}
+
+#[derive(Clone, Debug)]
+struct RegionBvhNode {
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    min_radius: f32,
+    max_radius: f32,
+    min_height: f32,
+    max_height: f32,
+    min_slope: f32,
+    max_slope: f32,
+    count: u32,
+    /// When `right == 0`, this is a leaf covering `leaf_indices[left..left + count]`.
+    /// Otherwise `left` and `right` are child node indices (`right > 0`).
+    left: u32,
+    right: u32,
+}
+
+impl RegionBvhNode {
+    #[inline]
+    fn may_contain_eligible(&self, profile: &NavigationQueryProfile) -> bool {
+        profile.radius <= self.max_radius
+            && profile.height <= self.max_height
+            && self.min_slope <= profile.max_slope_degrees
+    }
+
+    #[inline]
+    fn all_satisfy_profile(&self, profile: &NavigationQueryProfile) -> bool {
+        profile.radius <= self.min_radius
+            && profile.height <= self.min_height
+            && self.max_slope <= profile.max_slope_degrees
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct RegionBvh {
+    nodes: Vec<RegionBvhNode>,
+    leaf_indices: Vec<usize>,
+}
+
+impl RegionBvh {
+    const LEAF_CAPACITY: usize = 4;
+
+    fn build(regions: &[NavigationBakedRegion]) -> Self {
+        if regions.is_empty() {
+            return Self::default();
+        }
+        let aabbs: Vec<([f32; 3], [f32; 3])> = regions.iter().map(region_aabb).collect();
+        let centroids: Vec<[f32; 3]> = aabbs
+            .iter()
+            .map(|(lo, hi)| {
+                [
+                    (lo[0] + hi[0]) * 0.5,
+                    (lo[1] + hi[1]) * 0.5,
+                    (lo[2] + hi[2]) * 0.5,
+                ]
+            })
+            .collect();
+        let mut indices: Vec<usize> = (0..regions.len()).collect();
+        let mut bvh = Self {
+            nodes: Vec::with_capacity(regions.len() * 2),
+            leaf_indices: Vec::with_capacity(regions.len()),
+        };
+        bvh.build_node(&mut indices, regions, &aabbs, &centroids);
+        bvh
+    }
+
+    fn build_node(
+        &mut self,
+        slice: &mut [usize],
+        regions: &[NavigationBakedRegion],
+        aabbs: &[([f32; 3], [f32; 3])],
+        centroids: &[[f32; 3]],
+    ) -> u32 {
+        let mut bounds_min = [f32::INFINITY; 3];
+        let mut bounds_max = [f32::NEG_INFINITY; 3];
+        let mut c_min = [f32::INFINITY; 3];
+        let mut c_max = [f32::NEG_INFINITY; 3];
+        let mut min_radius = f32::INFINITY;
+        let mut max_radius = f32::NEG_INFINITY;
+        let mut min_height = f32::INFINITY;
+        let mut max_height = f32::NEG_INFINITY;
+        let mut min_slope = f32::INFINITY;
+        let mut max_slope = f32::NEG_INFINITY;
+
+        for &idx in slice.iter() {
+            let (lo, hi) = aabbs[idx];
+            let c = centroids[idx];
+            for axis in 0..3 {
+                bounds_min[axis] = bounds_min[axis].min(lo[axis]);
+                bounds_max[axis] = bounds_max[axis].max(hi[axis]);
+                c_min[axis] = c_min[axis].min(c[axis]);
+                c_max[axis] = c_max[axis].max(c[axis]);
+            }
+            let r = &regions[idx];
+            min_radius = min_radius.min(r.clearance.radius);
+            max_radius = max_radius.max(r.clearance.radius);
+            min_height = min_height.min(r.clearance.height);
+            max_height = max_height.max(r.clearance.height);
+            min_slope = min_slope.min(r.slope_degrees);
+            max_slope = max_slope.max(r.slope_degrees);
+        }
+
+        let node_idx = self.nodes.len() as u32;
+        if slice.len() <= Self::LEAF_CAPACITY {
+            let start = self.leaf_indices.len() as u32;
+            slice.sort_unstable();
+            self.leaf_indices.extend_from_slice(slice);
+            self.nodes.push(RegionBvhNode {
+                bounds_min,
+                bounds_max,
+                min_radius,
+                max_radius,
+                min_height,
+                max_height,
+                min_slope,
+                max_slope,
+                count: slice.len() as u32,
+                left: start,
+                right: 0,
+            });
+            return node_idx;
+        }
+
+        // Deterministic split axis: longest centroid span, tie-broken X < Y < Z.
+        let ext = [
+            c_max[0] - c_min[0],
+            c_max[1] - c_min[1],
+            c_max[2] - c_min[2],
+        ];
+        let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
+            0
+        } else if ext[1] >= ext[2] {
+            1
+        } else {
+            2
+        };
+        slice.sort_by(|&a, &b| {
+            centroids[a][axis]
+                .total_cmp(&centroids[b][axis])
+                .then_with(|| a.cmp(&b))
+        });
+        let mid = slice.len() / 2;
+        let (left_slice, right_slice) = slice.split_at_mut(mid);
+
+        self.nodes.push(RegionBvhNode {
+            bounds_min,
+            bounds_max,
+            min_radius,
+            max_radius,
+            min_height,
+            max_height,
+            min_slope,
+            max_slope,
+            count: (left_slice.len() + right_slice.len()) as u32,
+            left: 0,
+            right: 0,
+        });
+        let left = self.build_node(left_slice, regions, aabbs, centroids);
+        let right = self.build_node(right_slice, regions, aabbs, centroids);
+        self.nodes[node_idx as usize].left = left;
+        self.nodes[node_idx as usize].right = right;
+        node_idx
+    }
+
+    fn count_profile_eligible(
+        &self,
+        regions: &[NavigationBakedRegion],
+        profile: &NavigationQueryProfile,
+    ) -> u32 {
+        if self.nodes.is_empty() {
+            return 0;
+        }
+        let mut stack = [0u32; 64];
+        let mut top = 1usize;
+        stack[0] = 0;
+        let mut total = 0u32;
+        while top > 0 {
+            top -= 1;
+            let node = &self.nodes[stack[top] as usize];
+            if !node.may_contain_eligible(profile) {
+                continue;
+            }
+            if node.all_satisfy_profile(profile) {
+                total += node.count;
+                continue;
+            }
+            if node.right == 0 {
+                let start = node.left as usize;
+                let end = start + node.count as usize;
+                for &idx in &self.leaf_indices[start..end] {
+                    let r = &regions[idx];
+                    if profile.radius <= r.clearance.radius
+                        && profile.height <= r.clearance.height
+                        && r.slope_degrees <= profile.max_slope_degrees
+                    {
+                        total += 1;
+                    }
+                }
+            } else {
+                stack[top] = node.right;
+                top += 1;
+                stack[top] = node.left;
+                top += 1;
+            }
+        }
+        total
+    }
+
+    #[inline]
+    fn root_all_satisfy_profile(&self, profile: &NavigationQueryProfile) -> bool {
+        self.nodes
+            .first()
+            .is_some_and(|root| root.all_satisfy_profile(profile))
+    }
+
+    /// Nearest eligible region with bit-exact canonical tie-breaking (smallest `idx` / UUID).
+    fn nearest_eligible<'a>(
+        &self,
+        region_ids: &'a [String],
+        regions: &[NavigationBakedRegion],
+        profile: &NavigationQueryProfile,
+        excluded: &BTreeSet<String>,
+        p: Vec3,
+    ) -> Option<(&'a str, [f32; 3], f32)> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let has_excluded = !excluded.is_empty();
+        let mut best: Option<(usize, [f32; 3], f32)> = None;
+        let mut best_limit_sq = f64::INFINITY;
+        let mut stack = [(0u32, 0.0_f64); 64];
+        let root = &self.nodes[0];
+        if !root.may_contain_eligible(profile) {
+            return None;
+        }
+        let mut top = 1usize;
+        stack[0] = (0, aabb_dist_sq_f64(p, root.bounds_min, root.bounds_max));
+
+        while top > 0 {
+            top -= 1;
+            let (node_idx, node_dist_sq) = stack[top];
+            if node_dist_sq > best_limit_sq {
+                continue;
+            }
+            let node = &self.nodes[node_idx as usize];
+            if node.right == 0 {
+                let start = node.left as usize;
+                let end = start + node.count as usize;
+                for &idx in &self.leaf_indices[start..end] {
+                    let region = &regions[idx];
+                    if profile.radius > region.clearance.radius
+                        || profile.height > region.clearance.height
+                        || region.slope_degrees > profile.max_slope_degrees
+                    {
+                        continue;
+                    }
+                    if has_excluded && excluded.contains(&region_ids[idx]) {
+                        continue;
+                    }
+                    let projected = closest(region, p);
+                    let dist = projected.distance(p);
+                    let better = match best {
+                        None => true,
+                        Some((best_idx, _, best_dist)) => dist
+                            .total_cmp(&best_dist)
+                            .then_with(|| idx.cmp(&best_idx))
+                            .is_lt(),
+                    };
+                    if better {
+                        best = Some((idx, projected.to_array(), dist));
+                        // Conservative f64 upper bound preserves exact ties despite f32 rounding.
+                        let limit = f64::from(dist) * (1.0 + 1e-5) + 1e-5;
+                        best_limit_sq = limit * limit;
+                    }
+                }
+            } else {
+                let l_idx = node.left;
+                let r_idx = node.right;
+                let l_node = &self.nodes[l_idx as usize];
+                let r_node = &self.nodes[r_idx as usize];
+                let l_ok = l_node.may_contain_eligible(profile);
+                let r_ok = r_node.may_contain_eligible(profile);
+                let l_d = if l_ok {
+                    aabb_dist_sq_f64(p, l_node.bounds_min, l_node.bounds_max)
+                } else {
+                    f64::INFINITY
+                };
+                let r_d = if r_ok {
+                    aabb_dist_sq_f64(p, r_node.bounds_min, r_node.bounds_max)
+                } else {
+                    f64::INFINITY
+                };
+                // Push farther child first so the closer child is explored first.
+                if l_d <= r_d {
+                    if r_d <= best_limit_sq {
+                        stack[top] = (r_idx, r_d);
+                        top += 1;
+                    }
+                    if l_d <= best_limit_sq {
+                        stack[top] = (l_idx, l_d);
+                        top += 1;
+                    }
+                } else {
+                    if l_d <= best_limit_sq {
+                        stack[top] = (l_idx, l_d);
+                        top += 1;
+                    }
+                    if r_d <= best_limit_sq {
+                        stack[top] = (r_idx, r_d);
+                        top += 1;
+                    }
+                }
+            }
+        }
+        best.map(|(idx, pt, dist)| (region_ids[idx].as_str(), pt, dist))
+    }
+}
+
+pub(super) fn project_prepared_indexed(
+    bake: &NavigationBake,
+    graph: &RouteGraph,
+    profile: &NavigationQueryProfile,
+    position: [f32; 3],
+    max_distance: f32,
+    excluded: &BTreeSet<String>,
+) -> Result<NavigationProjectionReport, NavigationError> {
+    validate_query(bake, profile, max_distance, excluded)?;
+    let p = point(position)?;
+    let eligible_regions = graph.count_eligible(profile, excluded);
+    let nearest = if eligible_regions == 0 {
+        None
+    } else {
+        graph.region_bvh.nearest_eligible(
+            &graph.region_ids,
+            &graph.region_data,
+            profile,
+            excluded,
+            p,
+        )
+    };
+    Ok(projection_report(nearest, eligible_regions, max_distance))
+}
+
 pub(super) fn project_prepared(
     bake: &NavigationBake,
     profile: &NavigationQueryProfile,
@@ -201,6 +583,9 @@ pub(super) struct RouteGraph {
     starts: BTreeMap<String, usize>,
     exits: BTreeMap<String, RegionExits>,
     region_indices: BTreeMap<String, usize>,
+    region_ids: Vec<String>,
+    region_data: Vec<NavigationBakedRegion>,
+    region_bvh: RegionBvh,
     state_region: Vec<usize>,
     state_entry_point: Vec<Option<Vec3>>,
     region_exits: Vec<IndexedRegionExits>,
@@ -222,6 +607,9 @@ impl RouteGraph {
             .enumerate()
             .map(|(i, region)| (region.clone(), i))
             .collect();
+        let region_ids: Vec<String> = bake.regions.keys().cloned().collect();
+        let region_data: Vec<NavigationBakedRegion> = bake.regions.values().cloned().collect();
+        let region_bvh = RegionBvh::build(&region_data);
         let mut exits: BTreeMap<String, RegionExits> = bake
             .regions
             .keys()
@@ -317,10 +705,47 @@ impl RouteGraph {
             starts,
             exits,
             region_indices,
+            region_ids,
+            region_data,
+            region_bvh,
             state_region,
             state_entry_point,
             region_exits,
         }
+    }
+
+    fn count_eligible(&self, profile: &NavigationQueryProfile, excluded: &BTreeSet<String>) -> u32 {
+        let mut total = self
+            .region_bvh
+            .count_profile_eligible(&self.region_data, profile);
+        if total > 0 && !excluded.is_empty() {
+            for ex_id in excluded {
+                if let Some(&idx) = self.region_indices.get(ex_id) {
+                    let r = &self.region_data[idx];
+                    if profile.radius <= r.clearance.radius
+                        && profile.height <= r.clearance.height
+                        && r.slope_degrees <= profile.max_slope_degrees
+                    {
+                        total = total.saturating_sub(1);
+                    }
+                }
+            }
+        }
+        total
+    }
+
+    #[inline]
+    fn is_region_idx_eligible(
+        &self,
+        idx: usize,
+        profile: &NavigationQueryProfile,
+        excluded: &BTreeSet<String>,
+    ) -> bool {
+        let r = &self.region_data[idx];
+        profile.radius <= r.clearance.radius
+            && profile.height <= r.clearance.height
+            && r.slope_degrees <= profile.max_slope_degrees
+            && (excluded.is_empty() || !excluded.contains(&self.region_ids[idx]))
     }
 }
 
@@ -402,7 +827,8 @@ fn cap_nav_vec<T>(vec: &mut Vec<T>, max_cap: usize) {
 
 #[derive(Default)]
 struct NavQueryScratch {
-    allowed_mask: Vec<bool>,
+    /// Per-region lazy eligibility cache: 0 = unknown, 1 = disallowed, 2 = allowed.
+    allowed_mask: Vec<u8>,
     costs: Vec<Option<f32>>,
     settled: Vec<bool>,
     predecessors: Vec<Option<usize>>,
@@ -618,41 +1044,32 @@ pub(super) fn route_prepared(
     let (raw_start, raw_goal) = validate_route_request(bake, request)?;
     with_nav_query_scratch(|scratch| {
         let region_count = graph.region_exits.len();
-        scratch.allowed_mask.clear();
-        scratch.allowed_mask.resize(region_count, false);
-
-        let mut eligible_regions = 0u32;
-        let mut start_nearest: Option<(&str, [f32; 3], f32)> = None;
-        let mut goal_nearest: Option<(&str, [f32; 3], f32)> = None;
-        for (idx, (id, region)) in bake.regions.iter().enumerate() {
-            if !is_eligible(id, region, &request.profile, &request.excluded_regions) {
-                continue;
-            }
-            scratch.allowed_mask[idx] = true;
-            eligible_regions += 1;
-            let sp = closest(region, raw_start);
-            let start_cand = (id.as_str(), sp.to_array(), sp.distance(raw_start));
-            if start_nearest.as_ref().is_none_or(|best| {
-                start_cand
-                    .2
-                    .total_cmp(&best.2)
-                    .then_with(|| start_cand.0.cmp(best.0))
-                    .is_lt()
-            }) {
-                start_nearest = Some(start_cand);
-            }
-            let gp = closest(region, raw_goal);
-            let goal_cand = (id.as_str(), gp.to_array(), gp.distance(raw_goal));
-            if goal_nearest.as_ref().is_none_or(|best| {
-                goal_cand
-                    .2
-                    .total_cmp(&best.2)
-                    .then_with(|| goal_cand.0.cmp(best.0))
-                    .is_lt()
-            }) {
-                goal_nearest = Some(goal_cand);
-            }
-        }
+        let all_eligible = request.excluded_regions.is_empty()
+            && graph.region_bvh.root_all_satisfy_profile(&request.profile);
+        let eligible_regions = if all_eligible {
+            region_count as u32
+        } else {
+            graph.count_eligible(&request.profile, &request.excluded_regions)
+        };
+        let (start_nearest, goal_nearest) = if eligible_regions == 0 {
+            (None, None)
+        } else {
+            let start_n = graph.region_bvh.nearest_eligible(
+                &graph.region_ids,
+                &graph.region_data,
+                &request.profile,
+                &request.excluded_regions,
+                raw_start,
+            );
+            let goal_n = graph.region_bvh.nearest_eligible(
+                &graph.region_ids,
+                &graph.region_data,
+                &request.profile,
+                &request.excluded_regions,
+                raw_goal,
+            );
+            (start_n, goal_n)
+        };
 
         let mut result = NavigationRoute {
             traversals: BTreeMap::new(),
@@ -688,6 +1105,11 @@ pub(super) fn route_prepared(
             result.reason = format!("Goal projection rejected: {:?}", result.goal.status);
             return Ok(result);
         }
+
+        scratch.allowed_mask.clear();
+        scratch
+            .allowed_mask
+            .resize(region_count, if all_eligible { 2 } else { 0 });
 
         let start = result.start.projection.as_ref().expect("Accepted start");
         let goal = result.goal.projection.as_ref().expect("Accepted goal");
@@ -741,7 +1163,23 @@ pub(super) fn route_prepared(
             }
             let exits = &graph.region_exits[current_region];
             for &(target, target_region, portal_mid) in &exits.portals {
-                if !scratch.allowed_mask[target_region] || scratch.settled[target] {
+                if scratch.settled[target] {
+                    continue;
+                }
+                let allowed = match scratch.allowed_mask[target_region] {
+                    2 => true,
+                    1 => false,
+                    _ => {
+                        let ok = graph.is_region_idx_eligible(
+                            target_region,
+                            &request.profile,
+                            &request.excluded_regions,
+                        );
+                        scratch.allowed_mask[target_region] = if ok { 2 } else { 1 };
+                        ok
+                    }
+                };
+                if !allowed {
                     continue;
                 }
                 let candidate = cost + current_point.distance(portal_mid);
@@ -749,7 +1187,23 @@ pub(super) fn route_prepared(
             }
             if let Some(capabilities) = &request.traversal {
                 for (id, target, target_region) in &exits.links {
-                    if !scratch.allowed_mask[*target_region] || scratch.settled[*target] {
+                    if scratch.settled[*target] {
+                        continue;
+                    }
+                    let allowed = match scratch.allowed_mask[*target_region] {
+                        2 => true,
+                        1 => false,
+                        _ => {
+                            let ok = graph.is_region_idx_eligible(
+                                *target_region,
+                                &request.profile,
+                                &request.excluded_regions,
+                            );
+                            scratch.allowed_mask[*target_region] = if ok { 2 } else { 1 };
+                            ok
+                        }
+                    };
+                    if !allowed {
                         continue;
                     }
                     let link = &bake.links[id];
@@ -1056,5 +1510,127 @@ mod search_tests {
         assert!(spike.predecessors.capacity() <= MAX_NAV_STATE_SCRATCH_CAP);
         assert!(spike.open.capacity() <= MAX_NAV_OPEN_SCRATCH_CAP);
         assert!(spike.path_indices.capacity() <= MAX_NAV_STATE_SCRATCH_CAP);
+    }
+
+    #[test]
+    fn region_bvh_projection_and_routing_match_linear_scan_bit_exact() {
+        let id = |n: usize| format!("b7100000-0000-4000-8000-{n:012x}");
+        let mut mesh = NavigationMesh {
+            regions: BTreeMap::new(),
+            portals: BTreeMap::new(),
+            links: BTreeMap::new(),
+        };
+        // 16 x 16 multi-height grid with varied clearances (256 regions).
+        let grid = 16usize;
+        for gz in 0..grid {
+            for gx in 0..grid {
+                let idx = gz * grid + gx;
+                let x = gx as f32 * 2.0;
+                let z = gz as f32 * 2.0;
+                let y = 0.0_f32;
+                let radius = if idx.is_multiple_of(5) { 0.3 } else { 0.6 };
+                let height = if idx.is_multiple_of(7) { 1.5 } else { 2.2 };
+                mesh.regions.insert(
+                    id(idx),
+                    NavigationRegion {
+                        vertices: vec![
+                            [x, y, z],
+                            [x, y, z + 2.0],
+                            [x + 2.0, y, z + 2.0],
+                            [x + 2.0, y, z],
+                        ],
+                        clearance: NavigationClearance { radius, height },
+                    },
+                );
+                if gx > 0 {
+                    mesh.portals.insert(
+                        id(10_000 + idx),
+                        NavigationPortal {
+                            from: id(idx - 1),
+                            to: id(idx),
+                            endpoints: [[x, y, z], [x, y, z + 2.0]],
+                            bidirectional: true,
+                        },
+                    );
+                }
+                if gz > 0 {
+                    mesh.portals.insert(
+                        id(20_000 + idx),
+                        NavigationPortal {
+                            from: id(idx - grid),
+                            to: id(idx),
+                            endpoints: [[x, y, z], [x + 2.0, y, z]],
+                            bidirectional: true,
+                        },
+                    );
+                }
+            }
+        }
+        let bake = bake_navigation(&mesh).unwrap();
+        let prepared = PreparedNavigation::from_bake(bake.clone()).unwrap();
+
+        let profiles = [
+            NavigationQueryProfile {
+                radius: 0.25,
+                height: 1.4,
+                max_slope_degrees: 30.0,
+            },
+            NavigationQueryProfile {
+                radius: 0.5,
+                height: 2.0,
+                max_slope_degrees: 30.0,
+            },
+            NavigationQueryProfile {
+                radius: 0.9,
+                height: 2.5,
+                max_slope_degrees: 30.0,
+            },
+        ];
+        let excluded_sets = [
+            BTreeSet::new(),
+            BTreeSet::from([id(0), id(17), id(85), id(255)]),
+        ];
+        // Include exact boundary seam ties (e.g. [4.0, 0.0, 4.0] shared by 4 regions)
+        // and out-of-range points to verify closest_distance and tie-breaking parity.
+        let points = [
+            [0.5, 0.0, 0.5],
+            [4.0, 0.0, 4.0],
+            [16.0, 0.0, 16.0],
+            [31.9, 0.25, 31.9],
+            [-5.0, 3.0, 10.0],
+            [40.0, -2.0, 40.0],
+        ];
+        for profile in &profiles {
+            for excluded in &excluded_sets {
+                for &pt in &points {
+                    let linear = project_prepared(&bake, profile, pt, 3.0, excluded).unwrap();
+                    let bvh = prepared.project(profile, pt, 3.0, excluded).unwrap();
+                    assert_eq!(bvh, linear, "BVH mismatch for {pt:?} / {profile:?}");
+                }
+            }
+        }
+
+        // Route parity with exclusions and varied clearances against NavigationRouteJob oracle.
+        let req = NavigationRouteRequest {
+            start: [1.0, 0.0, 1.0],
+            goal: [29.0, 0.0, 29.0],
+            profile: profiles[1],
+            max_projection_distance: 4.0,
+            excluded_regions: excluded_sets[1].clone(),
+            traversal: None,
+            excluded_links: BTreeSet::new(),
+            max_visited: 1024,
+        };
+        let bvh_route = prepared.route(&req).unwrap();
+        let (job_input, mut progress) = prepared.capture_route_job(&req).unwrap();
+        let output = loop {
+            match <NavigationRouteJob as engine_core::jobs::RuntimeJob>::step(&job_input, &progress)
+                .unwrap()
+            {
+                engine_core::jobs::JobStep::Continue(next) => progress = next,
+                engine_core::jobs::JobStep::Complete { output, .. } => break output,
+            }
+        };
+        assert_eq!(bvh_route, job_input.report(&output).unwrap());
     }
 }

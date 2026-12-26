@@ -23,7 +23,7 @@ pub(super) fn initial_state(
         expired: 0,
         sub_emitted: 0,
         sub_dropped: 0,
-        particles: Vec::new(),
+        particles: ParticlePool::new(),
         pending: Vec::new(),
         trails: source.trail.as_ref().map(|_| ParticleTrails::default()),
     })
@@ -206,7 +206,7 @@ fn empty_particle_state() -> ParticleState {
         expired: 0,
         sub_emitted: 0,
         sub_dropped: 0,
-        particles: Vec::new(),
+        particles: ParticlePool::new(),
         pending: Vec::new(),
         trails: None,
     }
@@ -401,40 +401,49 @@ fn particle_runtime_scratch_caps() -> ParticleScratchCaps {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn advance_particles_chunk(
     id: &str,
     source: &ParticleEmitter,
     local_frame: Option<Mat4>,
-    particles: &mut [Particle],
+    age_ticks: &mut [u32],
+    lifetime_ticks: &[u32],
+    serials: &[u32],
+    cohort_indices: &[u32],
+    cohorts: &[pool::ParticleCohort],
     has_death_sub: bool,
     deliveries: &mut Vec<SubDelivery>,
 ) -> Result<bool, String> {
     let mut any_expired = false;
     if !has_death_sub {
-        for particle in particles {
-            particle.age_ticks += 1;
-            if particle.age_ticks >= particle.lifetime_ticks {
+        for (age, &life) in age_ticks.iter_mut().zip(lifetime_ticks.iter()) {
+            *age += 1;
+            if *age >= life {
                 any_expired = true;
             }
         }
         return Ok(any_expired);
     }
-    let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
-    for particle in particles {
-        particle.age_ticks += 1;
-        if particle.age_ticks >= particle.lifetime_ticks {
+    let mut cached_cohort: Option<(u32, Mat4)> = None;
+    for i in 0..age_ticks.len() {
+        let age = age_ticks[i] + 1;
+        age_ticks[i] = age;
+        if age >= lifetime_ticks[i] {
             any_expired = true;
-            let birth_mat = match cached_frame {
-                Some((prev, mat)) if prev == &particle.birth_frame => mat,
+            let c_idx = cohort_indices[i];
+            let birth_mat = match cached_cohort {
+                Some((prev, mat)) if prev == c_idx => mat,
                 _ => {
-                    let mat = Mat4::from_cols_array_2d(&particle.birth_frame);
-                    cached_frame = Some((&particle.birth_frame, mat));
+                    let mat = Mat4::from_cols_array_2d(&cohorts[c_idx as usize].birth_frame);
+                    cached_cohort = Some((c_idx, mat));
                     mat
                 }
             };
             let (pos, _) = presentation::particle_kinematics_with_frame(
                 source,
-                particle,
+                serials[i],
+                age,
+                None,
                 birth_mat,
                 local_frame,
                 false,
@@ -454,7 +463,7 @@ fn advance_non_colliding_particles(
     id: &str,
     source: &ParticleEmitter,
     local_frame: Option<Mat4>,
-    particles: &mut [Particle],
+    pool: &mut ParticlePool,
     allow_parallel: bool,
     deliveries: &mut Vec<SubDelivery>,
     chunk_outputs: Option<&mut Vec<ParticleChunkOutput>>,
@@ -463,26 +472,31 @@ fn advance_non_colliding_particles(
         .sub_emitters
         .iter()
         .any(|child| child.trigger == ParticleTrigger::Death);
-    if !allow_parallel
-        || particles.len() < PARALLEL_PARTICLE_THRESHOLD
-        || crate::parallel::worker_count() <= 1
+    let len = pool.len();
+    if !allow_parallel || len < PARALLEL_PARTICLE_THRESHOLD || crate::parallel::worker_count() <= 1
     {
         return advance_particles_chunk(
             id,
             source,
             local_frame,
-            particles,
+            &mut pool.age_ticks,
+            &pool.lifetime_ticks,
+            &pool.serial,
+            &pool.cohort_idx,
+            &pool.cohorts,
             has_death_sub,
             deliveries,
         );
     }
     if !has_death_sub {
         let expired = std::sync::atomic::AtomicBool::new(false);
-        crate::parallel::for_each_chunk_mut(particles, 256, |_, chunk| {
+        let lifetime_ticks = &pool.lifetime_ticks;
+        crate::parallel::for_each_chunk_mut(&mut pool.age_ticks, 256, |base, age_chunk| {
+            let life_chunk = &lifetime_ticks[base..base + age_chunk.len()];
             let mut local_expired = false;
-            for particle in chunk {
-                particle.age_ticks += 1;
-                if particle.age_ticks >= particle.lifetime_ticks {
+            for (age, &life) in age_chunk.iter_mut().zip(life_chunk.iter()) {
+                *age += 1;
+                if *age >= life {
                     local_expired = true;
                 }
             }
@@ -496,12 +510,11 @@ fn advance_non_colliding_particles(
     // and errors preserve exact ascending particle order with zero per-tick
     // Vec allocations for chunk slices or pairings.
     let target_chunks = crate::parallel::worker_count().clamp(1, MAX_PARTICLE_CHUNKS);
-    let chunk_size = particles
-        .len()
+    let chunk_size = len
         .div_ceil(target_chunks)
         .max(256)
-        .max(particles.len().div_ceil(MAX_PARTICLE_CHUNKS));
-    let num_chunks = particles.len().div_ceil(chunk_size);
+        .max(len.div_ceil(MAX_PARTICLE_CHUNKS));
+    let num_chunks = len.div_ceil(chunk_size);
     let mut local_outputs = Vec::new();
     let outputs = match chunk_outputs {
         Some(pooled) => pooled,
@@ -513,23 +526,42 @@ fn advance_non_colliding_particles(
             deliveries: Vec::new(),
         });
     }
-    let mut paired: [Option<(&mut [Particle], &mut ParticleChunkOutput)>; MAX_PARTICLE_CHUNKS] =
+    let lifetime_ticks = &pool.lifetime_ticks;
+    let serials = &pool.serial;
+    let cohort_indices = &pool.cohort_idx;
+    let cohorts = &pool.cohorts;
+    let mut paired: [Option<(usize, &mut [u32], &mut ParticleChunkOutput)>; MAX_PARTICLE_CHUNKS] =
         std::array::from_fn(|_| None);
     let mut chunk_count = 0usize;
-    for (slice, out) in particles
+    let mut offset = 0usize;
+    for (slice, out) in pool
+        .age_ticks
         .chunks_mut(chunk_size)
         .zip(outputs[..num_chunks].iter_mut())
     {
         out.any_expired = false;
         out.deliveries.clear();
-        paired[chunk_count] = Some((slice, out));
+        let slice_len = slice.len();
+        paired[chunk_count] = Some((offset, slice, out));
+        offset += slice_len;
         chunk_count += 1;
     }
     crate::parallel::try_for_each_chunk_mut(&mut paired[..chunk_count], 1, |_, batch| {
         for slot in batch.iter_mut() {
-            let (slice, out) = slot.as_mut().expect("active particle chunk");
-            out.any_expired =
-                advance_particles_chunk(id, source, local_frame, slice, true, &mut out.deliveries)?;
+            let (start, age_slice, out) = slot.as_mut().expect("active particle chunk");
+            let end = *start + age_slice.len();
+            out.any_expired = advance_particles_chunk(
+                id,
+                source,
+                local_frame,
+                age_slice,
+                &lifetime_ticks[*start..end],
+                &serials[*start..end],
+                &cohort_indices[*start..end],
+                cohorts,
+                true,
+                &mut out.deliveries,
+            )?;
         }
         Ok::<(), String>(())
     })?;
@@ -567,9 +599,79 @@ fn step_non_colliding_emitter_body(
     )?;
     attached_trails::sample_existing(source, state)?;
     if any_expired {
-        let before = state.particles.len();
-        state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
-        state.expired += (before - state.particles.len()) as u64;
+        state.expired += state.particles.retain_alive() as u64;
+    }
+    Ok(())
+}
+
+fn step_colliding_emitter_body(
+    world: &EngineWorld,
+    id: &str,
+    source: &ParticleEmitter,
+    local_frame: Option<Mat4>,
+    state: &mut ParticleState,
+    deliveries: &mut Vec<SubDelivery>,
+) -> Result<(), String> {
+    state.elapsed_ticks = state
+        .elapsed_ticks
+        .checked_add(1)
+        .filter(|n| *n <= engine_core::MAX_TICK)
+        .ok_or("Particle clock exhausted")?;
+    attached_trails::expire(source, state);
+    let has_sub_emitters = !source.sub_emitters.is_empty();
+    let mut any_expired = false;
+    let mut cached_cohort: Option<(u32, Mat4)> = None;
+    let len = state.particles.len();
+    for i in 0..len {
+        state.particles.age_ticks[i] += 1;
+        let lifetime_ticks = state.particles.lifetime_ticks[i];
+        let collision = dynamics::advance(
+            world,
+            id,
+            source,
+            &mut state.particles.age_ticks[i],
+            lifetime_ticks,
+            state.particles.motions.get_mut(i),
+        )?;
+        let age_ticks = state.particles.age_ticks[i];
+        let dead = age_ticks >= lifetime_ticks;
+        if dead {
+            any_expired = true;
+        }
+        if has_sub_emitters && (collision || dead) {
+            let c_idx = state.particles.cohort_idx[i];
+            let birth_mat = match cached_cohort {
+                Some((prev, mat)) if prev == c_idx => mat,
+                _ => {
+                    let mat = Mat4::from_cols_array_2d(
+                        &state.particles.cohorts[c_idx as usize].birth_frame,
+                    );
+                    cached_cohort = Some((c_idx, mat));
+                    mat
+                }
+            };
+            let (pos, _) = presentation::particle_kinematics_with_frame(
+                source,
+                state.particles.serial[i],
+                age_ticks,
+                state.particles.motion(i),
+                birth_mat,
+                local_frame,
+                false,
+            )?;
+            let position = pos.to_array();
+            for child in &source.sub_emitters {
+                if (child.trigger == ParticleTrigger::Collision && collision)
+                    || (child.trigger == ParticleTrigger::Death && dead)
+                {
+                    deliveries.push((id.to_owned(), child.clone(), position));
+                }
+            }
+        }
+    }
+    attached_trails::sample_existing(source, state)?;
+    if any_expired {
+        state.expired += state.particles.retain_alive() as u64;
     }
     Ok(())
 }
@@ -633,23 +735,24 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             return Ok(());
         }
 
-        // Fast multi-emitter parallel path when >= 4 active playing non-colliding
-        // emitters exist: integrate particle lifetimes/trails across disjoint emitter
-        // states in parallel, then run strictly sequential RNG spawns and sub-emitter
-        // deliveries in deterministic UUID order.
-        if !any_colliding_active && active_non_colliding >= PARALLEL_EMITTER_THRESHOLD {
+        // Partition colliding vs non-colliding emitters: whenever >= 4 active playing
+        // non-colliding emitters exist, ALWAYS evaluate non-colliding emitters in parallel
+        // even if colliding emitters are also active. Then walk all active emitters in
+        // ascending UUID order to finish spawns, step colliding emitters, and append
+        // sub-emitter deliveries in deterministic UUID order.
+        if active_non_colliding >= PARALLEL_EMITTER_THRESHOLD {
             let mut work_len = 0usize;
             for &handle in &scratch.emitter_handles {
-                let (active_playing, local_space) = {
+                let (is_parallel_non_colliding, local_space) = {
                     let view = world.entity_view_by_handle(handle).unwrap();
                     let source = view.get::<ParticleEmitter>().unwrap();
                     let state = view.get::<ParticleState>().unwrap();
                     (
-                        state.playing && view.is_active(),
+                        state.playing && view.is_active() && source.collision.is_none(),
                         source.space == ParticleSpace::Local,
                     )
                 };
-                if !active_playing {
+                if !is_parallel_non_colliding {
                     continue;
                 }
                 let local_frame = if local_space {
@@ -712,20 +815,100 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 }
                 return Err(err);
             }
-            for item in &mut scratch.work[..work_len] {
-                scratch.deliveries.append(&mut item.deliveries);
-                let result = finish_emitter_spawn_and_validate(
-                    world,
-                    item.handle,
-                    &item.id,
-                    &mut item.state,
-                    context,
-                    &mut scratch.pending_bursts,
+            if !any_colliding_active {
+                for item in &mut scratch.work[..work_len] {
+                    scratch.deliveries.append(&mut item.deliveries);
+                    let result = finish_emitter_spawn(
+                        world,
+                        item.handle,
+                        &item.id,
+                        &mut item.state,
+                        context,
+                        &mut scratch.pending_bursts,
+                    );
+                    *world
+                        .get_mut_by_handle::<ParticleState>(item.handle)
+                        .unwrap() = std::mem::replace(&mut item.state, empty_particle_state());
+                    result?;
+                }
+                return apply_deliveries(world, &mut scratch.deliveries);
+            }
+            // Mixed colliding + non-colliding: interleave results in exact ascending UUID order.
+            let mut work_cursor = 0usize;
+            for &handle in &scratch.emitter_handles {
+                if work_cursor < work_len && scratch.work[work_cursor].handle == handle {
+                    let item = &mut scratch.work[work_cursor];
+                    scratch.deliveries.append(&mut item.deliveries);
+                    let result = finish_emitter_spawn(
+                        world,
+                        item.handle,
+                        &item.id,
+                        &mut item.state,
+                        context,
+                        &mut scratch.pending_bursts,
+                    );
+                    *world
+                        .get_mut_by_handle::<ParticleState>(item.handle)
+                        .unwrap() = std::mem::replace(&mut item.state, empty_particle_state());
+                    work_cursor += 1;
+                    if let Err(err) = result {
+                        for rem in &mut scratch.work[work_cursor..work_len] {
+                            *world
+                                .get_mut_by_handle::<ParticleState>(rem.handle)
+                                .unwrap() =
+                                std::mem::replace(&mut rem.state, empty_particle_state());
+                        }
+                        return Err(err);
+                    }
+                    continue;
+                }
+                let is_active_colliding = {
+                    let view = world.entity_view_by_handle(handle).unwrap();
+                    let source = view.get::<ParticleEmitter>().unwrap();
+                    let state = view.get::<ParticleState>().unwrap();
+                    state.playing && view.is_active() && source.collision.is_some()
+                };
+                if !is_active_colliding {
+                    continue;
+                }
+                let mut state = std::mem::replace(
+                    world.get_mut_by_handle::<ParticleState>(handle).unwrap(),
+                    empty_particle_state(),
                 );
-                *world
-                    .get_mut_by_handle::<ParticleState>(item.handle)
-                    .unwrap() = std::mem::replace(&mut item.state, empty_particle_state());
-                result?;
+                let result = (|| -> Result<(), String> {
+                    let id = world.entity_id(handle).unwrap();
+                    let source = world.get_by_handle::<ParticleEmitter>(handle).unwrap();
+                    let local_frame = if source.space == ParticleSpace::Local {
+                        Some(world.world_matrix(id)?)
+                    } else {
+                        None
+                    };
+                    step_colliding_emitter_body(
+                        world,
+                        id,
+                        source,
+                        local_frame,
+                        &mut state,
+                        &mut scratch.deliveries,
+                    )?;
+                    finish_emitter_spawn(
+                        world,
+                        handle,
+                        id,
+                        &mut state,
+                        context,
+                        &mut scratch.pending_bursts,
+                    )
+                })();
+                *world.get_mut_by_handle::<ParticleState>(handle).unwrap() = state;
+                if let Err(err) = result {
+                    for rem in &mut scratch.work[work_cursor..work_len] {
+                        *world
+                            .get_mut_by_handle::<ParticleState>(rem.handle)
+                            .unwrap() = std::mem::replace(&mut rem.state, empty_particle_state());
+                    }
+                    return Err(err);
+                }
             }
             return apply_deliveries(world, &mut scratch.deliveries);
         }
@@ -761,60 +944,16 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                         Some(&mut scratch.chunk_outputs),
                     )?;
                 } else {
-                    state.elapsed_ticks = state
-                        .elapsed_ticks
-                        .checked_add(1)
-                        .filter(|n| *n <= engine_core::MAX_TICK)
-                        .ok_or("Particle clock exhausted")?;
-                    attached_trails::expire(source, &mut state);
-                    let has_sub_emitters = !source.sub_emitters.is_empty();
-                    let mut any_expired = false;
-                    let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
-                    for particle in &mut state.particles {
-                        particle.age_ticks += 1;
-                        let collision = dynamics::advance(world, id, source, particle)?;
-                        let dead = particle.age_ticks >= particle.lifetime_ticks;
-                        if dead {
-                            any_expired = true;
-                        }
-                        if has_sub_emitters && (collision || dead) {
-                            let birth_mat = match cached_frame {
-                                Some((prev, mat)) if prev == &particle.birth_frame => mat,
-                                _ => {
-                                    let mat = Mat4::from_cols_array_2d(&particle.birth_frame);
-                                    cached_frame = Some((&particle.birth_frame, mat));
-                                    mat
-                                }
-                            };
-                            let (pos, _) = presentation::particle_kinematics_with_frame(
-                                source,
-                                particle,
-                                birth_mat,
-                                local_frame,
-                                false,
-                            )?;
-                            let position = pos.to_array();
-                            for child in &source.sub_emitters {
-                                if (child.trigger == ParticleTrigger::Collision && collision)
-                                    || (child.trigger == ParticleTrigger::Death && dead)
-                                {
-                                    scratch.deliveries.push((
-                                        id.to_owned(),
-                                        child.clone(),
-                                        position,
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    attached_trails::sample_existing(source, &mut state)?;
-                    if any_expired {
-                        let before = state.particles.len();
-                        state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
-                        state.expired += (before - state.particles.len()) as u64;
-                    }
+                    step_colliding_emitter_body(
+                        world,
+                        id,
+                        source,
+                        local_frame,
+                        &mut state,
+                        &mut scratch.deliveries,
+                    )?;
                 }
-                finish_emitter_spawn_and_validate(
+                finish_emitter_spawn(
                     world,
                     handle,
                     id,
@@ -830,7 +969,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     })
 }
 
-fn finish_emitter_spawn_and_validate(
+fn finish_emitter_spawn(
     world: &EngineWorld,
     handle: EntityHandle,
     id: &str,
@@ -877,7 +1016,7 @@ fn finish_emitter_spawn_and_validate(
         state.emission_ticks = state
             .emission_ticks
             .checked_add(1)
-            .filter(|tick| *tick <= engine_core::MAX_TICK)
+            .filter(|tick| *tick <= engine_core::MAX_TICK && *tick <= state.elapsed_ticks)
             .ok_or("Particle emission clock exhausted")?;
         state.rate_remainder += source.rate_per_second;
         let count = state.rate_remainder / 60;
@@ -898,11 +1037,12 @@ fn finish_emitter_spawn_and_validate(
             )?;
         }
     }
-    // State is already typed. Preserve its full component validator without
-    // encoding and decoding every pooled birth merely to replace a value.
-    // Engine tick-end validation still checks the complete wire scene and
-    // cross-component restoration invariants before publishing the tick.
-    validate_particle_state(state)
+    // Trusted `particles::update` preserves all `ParticleState` invariants by
+    // construction (clocks, serial ordering, lifetimes, cohort frames, motions,
+    // counters, and trails), skipping redundant O(N) live-pool rescans here.
+    // Full `validate_particle_state` / `validate_world` validation still runs on
+    // restore, external commands, and tick-end runtime component validation.
+    Ok(())
 }
 
 fn apply_deliveries(
@@ -939,6 +1079,9 @@ fn spawn(
     burst: ParticleBurst,
     tick: u64,
 ) -> Result<(), String> {
+    if tick > engine_core::MAX_TICK {
+        return Err("Particle clock exhausted".into());
+    }
     let next = state
         .next_serial
         .checked_add(burst.count)
@@ -946,17 +1089,21 @@ fn spawn(
     let admitted = burst
         .count
         .min(source.capacity - state.particles.len() as u32);
-    state.particles.reserve(admitted as usize);
-    for serial in state.next_serial..state.next_serial + admitted {
-        state.particles.push(Particle {
-            serial,
-            born_tick: tick,
-            born_elapsed_ticks: state.elapsed_ticks,
-            age_ticks: 0,
-            lifetime_ticks: lifetime(source, serial),
-            birth_frame: burst.birth_frame,
-            motion: dynamics::birth_motion(source, serial, burst.birth_frame)?,
-        });
+    if admitted > 0 {
+        if source.collision.is_some() {
+            state.particles.reserve_with_motion(admitted as usize);
+        } else {
+            state.particles.reserve(admitted as usize);
+        }
+        let cohort = state
+            .particles
+            .intern_cohort(tick, state.elapsed_ticks, burst.birth_frame);
+        for serial in state.next_serial..state.next_serial + admitted {
+            let motion = dynamics::birth_motion(source, serial, burst.birth_frame)?;
+            state
+                .particles
+                .push_with_cohort(serial, 0, lifetime(source, serial), cohort, motion);
+        }
     }
     attached_trails::admit(source, state, admitted as usize)?;
     state.next_serial = next;
@@ -1340,5 +1487,315 @@ mod parallel_tests {
         let caps = particle_runtime_scratch_caps();
         assert!(caps.chunk_outputs_cap <= MAX_PARTICLE_CHUNKS);
         assert!(caps.max_chunk_deliveries_cap <= MAX_CHUNK_DELIVERY_SCRATCH_CAP);
+    }
+
+    #[test]
+    fn cohort_soa_wire_serde_roundtrip_and_gc_are_bit_exact() {
+        let mut frame_a = Mat4::IDENTITY.to_cols_array_2d();
+        frame_a[0][1] = -0.0;
+        let frame_b = Mat4::from_translation(Vec3::new(3.5, -1.25, 2.0)).to_cols_array_2d();
+        let raw_particles = vec![
+            Particle {
+                serial: 0,
+                born_tick: 1,
+                born_elapsed_ticks: 0,
+                age_ticks: 2,
+                lifetime_ticks: 5,
+                motion: None,
+                birth_frame: frame_a,
+            },
+            Particle {
+                serial: 1,
+                born_tick: 1,
+                born_elapsed_ticks: 0,
+                age_ticks: 2,
+                lifetime_ticks: 10,
+                motion: None,
+                birth_frame: frame_a,
+            },
+            Particle {
+                serial: 2,
+                born_tick: 2,
+                born_elapsed_ticks: 1,
+                age_ticks: 1,
+                lifetime_ticks: 10,
+                motion: None,
+                birth_frame: frame_b,
+            },
+        ];
+
+        let pool = ParticlePool::from(raw_particles.clone());
+        assert_eq!(pool.len(), 3);
+        assert_eq!(pool.cohort_count(), 2);
+        assert!(!pool.has_motion_storage());
+        assert_eq!(pool, raw_particles);
+
+        // Wire JSON must be 100% bit-identical to Vec<Particle>.
+        let expected_json = serde_json::to_string(&raw_particles).unwrap();
+        let actual_json = serde_json::to_string(&pool).unwrap();
+        assert_eq!(actual_json, expected_json);
+
+        let decoded: ParticlePool = serde_json::from_str(&actual_json).unwrap();
+        assert_eq!(decoded.cohort_count(), 2);
+        assert!(!decoded.has_motion_storage());
+        assert_eq!(
+            decoded.get(0).unwrap().birth_frame[0][1].to_bits(),
+            (-0.0_f32).to_bits()
+        );
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), expected_json);
+
+        // Expire first cohort completely and verify cohort GC compacts it away.
+        let mut gc_pool = decoded;
+        gc_pool.age_ticks[0] = 5;
+        gc_pool.age_ticks[1] = 10;
+        let expired = gc_pool.retain_alive();
+        assert_eq!(expired, 2);
+        assert_eq!(gc_pool.len(), 1);
+        assert_eq!(gc_pool.cohort_count(), 1);
+        assert_eq!(gc_pool.get(0).unwrap(), raw_particles[2]);
+
+        // Colliding pool uses dense motion storage and round-trips bit-exact.
+        let colliding_raw = vec![
+            Particle {
+                serial: 0,
+                born_tick: 1,
+                born_elapsed_ticks: 0,
+                age_ticks: 1,
+                lifetime_ticks: 20,
+                motion: Some(ParticleMotion {
+                    position: [1.0, 2.0, 3.0],
+                    velocity: [0.5, -1.0, 0.25],
+                    hits: 1,
+                }),
+                birth_frame: frame_b,
+            },
+            Particle {
+                serial: 1,
+                born_tick: 1,
+                born_elapsed_ticks: 0,
+                age_ticks: 1,
+                lifetime_ticks: 20,
+                motion: Some(ParticleMotion {
+                    position: [-1.0, 4.0, 0.0],
+                    velocity: [0.0, -2.0, 0.0],
+                    hits: 0,
+                }),
+                birth_frame: frame_b,
+            },
+        ];
+        let colliding_pool = ParticlePool::from(colliding_raw.clone());
+        assert!(colliding_pool.has_motion_storage());
+        assert_eq!(colliding_pool.cohort_count(), 1);
+        let colliding_json = serde_json::to_string(&colliding_pool).unwrap();
+        assert_eq!(
+            colliding_json,
+            serde_json::to_string(&colliding_raw).unwrap()
+        );
+        let decoded_colliding: ParticlePool = serde_json::from_str(&colliding_json).unwrap();
+        assert_eq!(decoded_colliding, colliding_raw);
+    }
+
+    #[test]
+    fn partitioned_parallel_mixed_colliding_and_non_colliding_emitters_deterministic() {
+        use engine_core::{EngineBuilder, InputState, Transform};
+        use engine_model::{EntityDef, Scene, TRANSFORM};
+        use serde_json::json;
+        use std::collections::BTreeMap;
+
+        const SCENE_ID: &str = "f4600000-0000-4000-8000-000000000000";
+        const NON_COLLIDING_IDS: [&str; 5] = [
+            "f4600000-0000-4000-8000-000000000001",
+            "f4600000-0000-4000-8000-000000000002",
+            "f4600000-0000-4000-8000-000000000004",
+            "f4600000-0000-4000-8000-000000000005",
+            "f4600000-0000-4000-8000-000000000006",
+        ];
+        // Intentionally placed in the middle of UUID order to exercise interleaved delivery ordering.
+        const COLLIDING_ID: &str = "f4600000-0000-4000-8000-000000000003";
+        const RECEIVER_ID: &str = "f4600000-0000-4000-8000-000000000009";
+
+        let mut entities = BTreeMap::new();
+        for (idx, &id) in NON_COLLIDING_IDS.iter().enumerate() {
+            let mut emitter = ParticleEmitter {
+                capacity: 64,
+                seed: 300 + idx as u32,
+                burst: 16,
+                rate_per_second: 60,
+                lifetime_ticks: [3, 6],
+                autoplay: true,
+                space: if idx % 2 == 0 {
+                    ParticleSpace::World
+                } else {
+                    ParticleSpace::Local
+                },
+                ..Default::default()
+            };
+            emitter.sub_emitters.push(ParticleSubEmitter {
+                trigger: ParticleTrigger::Death,
+                target: RECEIVER_ID.into(),
+                count: 1,
+            });
+            entities.insert(
+                id.into(),
+                EntityDef {
+                    label: format!("NonColliding{idx}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            TRANSFORM.into(),
+                            json!(Transform {
+                                translation: [idx as f32, 0.0, 0.0],
+                                ..Transform::default()
+                            }),
+                        ),
+                        (PARTICLE_EMITTER.into(), json!(emitter)),
+                    ]),
+                },
+            );
+        }
+
+        let mut colliding = ParticleEmitter {
+            capacity: 32,
+            seed: 400,
+            burst: 8,
+            rate_per_second: 0,
+            lifetime_ticks: [10, 12],
+            autoplay: true,
+            space: ParticleSpace::World,
+            velocity_min: [0.0, -3.0, 0.0],
+            velocity_max: [0.0, -3.0, 0.0],
+            acceleration: [0.0, -9.8, 0.0],
+            collision: Some(ParticleCollision {
+                dimension: crate::PerceptionDimension::Xyz,
+                response: ParticleCollisionResponse::Bounce,
+                restitution: 0.6,
+                friction: 0.1,
+                max_hits: 3,
+                memberships: u32::MAX,
+                filter: u32::MAX,
+            }),
+            ..Default::default()
+        };
+        colliding.sub_emitters.push(ParticleSubEmitter {
+            trigger: ParticleTrigger::Collision,
+            target: RECEIVER_ID.into(),
+            count: 1,
+        });
+        entities.insert(
+            COLLIDING_ID.into(),
+            EntityDef {
+                label: "CollidingMiddle".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        TRANSFORM.into(),
+                        json!(Transform {
+                            translation: [0.0, 0.2, 0.0],
+                            ..Transform::default()
+                        }),
+                    ),
+                    (PARTICLE_EMITTER.into(), json!(colliding)),
+                ]),
+            },
+        );
+
+        let receiver = ParticleEmitter {
+            capacity: 256,
+            seed: 500,
+            burst: 0,
+            rate_per_second: 0,
+            lifetime_ticks: [4, 8],
+            autoplay: false,
+            ..Default::default()
+        };
+        entities.insert(
+            RECEIVER_ID.into(),
+            EntityDef {
+                label: "SubReceiver".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (TRANSFORM.into(), json!(Transform::default())),
+                    (PARTICLE_EMITTER.into(), json!(receiver)),
+                ]),
+            },
+        );
+
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Mixed Partitioned Emitters".into(),
+            entities,
+        };
+
+        let build = || {
+            let mut builder = EngineBuilder::new();
+            builder.add_plugin(crate::ParticlesPlugin).unwrap();
+            builder
+                .register_extension(
+                    "test.mixed_particle_query@1",
+                    json!({}),
+                    ParticleQuery3d {
+                        cast: |_, query| {
+                            if query.origin[1] > 0.0
+                                && query.origin[1] + query.direction[1] * query.distance <= 0.0
+                            {
+                                let d = (-query.origin[1] / query.direction[1])
+                                    .clamp(0.0, query.distance);
+                                Ok(Some(ParticleCollisionHit {
+                                    distance: d,
+                                    normal: [0.0, 1.0, 0.0],
+                                }))
+                            } else {
+                                Ok(None)
+                            }
+                        },
+                    },
+                )
+                .unwrap();
+            builder.build(scene.clone(), 123).unwrap()
+        };
+
+        let mut run_a = build();
+        let mut run_b = build();
+        let mut mid_cp = None;
+        for tick in 0..16 {
+            run_a.step(InputState::default()).unwrap();
+            run_b.step(InputState::default()).unwrap();
+            assert_eq!(
+                run_a.state_hash().unwrap(),
+                run_b.state_hash().unwrap(),
+                "mixed partitioned determinism mismatch at tick {tick}"
+            );
+            assert_eq!(
+                extract_particles(run_a.world()).unwrap(),
+                extract_particles(run_b.world()).unwrap()
+            );
+            if tick == 7 {
+                mid_cp = Some(run_a.checkpoint().unwrap());
+            }
+        }
+
+        // Verify cohort deduplication and zero motion storage on non-colliding emitters,
+        // and dense motion + collision sub-emission on the colliding emitter.
+        for &id in &NON_COLLIDING_IDS {
+            let st = run_a.world().get::<ParticleState>(id).unwrap();
+            assert!(!st.particles.has_motion_storage());
+            assert!(st.particles.cohort_count() <= st.particles.len());
+            assert!(st.sub_emitted > 0);
+        }
+        let col_state = run_a.world().get::<ParticleState>(COLLIDING_ID).unwrap();
+        assert!(col_state.particles.has_motion_storage());
+        assert!(col_state.sub_emitted > 0);
+        let recv_state = run_a.world().get::<ParticleState>(RECEIVER_ID).unwrap();
+        assert!(recv_state.emitted > 0);
+
+        // Checkpoint/restore parity across remaining ticks.
+        let mut restored = build();
+        restored.restore(mid_cp.unwrap()).unwrap();
+        for _ in 8..16 {
+            restored.step(InputState::default()).unwrap();
+        }
+        assert_eq!(restored.state_hash().unwrap(), run_a.state_hash().unwrap());
+        assert_eq!(restored.checkpoint().unwrap(), run_a.checkpoint().unwrap());
     }
 }

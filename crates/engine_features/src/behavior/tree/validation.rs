@@ -1,6 +1,35 @@
 use super::*;
 use engine_core::MAX_TICK;
 use std::collections::BTreeSet;
+
+static BEHAVIOR_TREE_SOURCE_HASH_CACHE: crate::SourceHashCache<BehaviorTree> =
+    crate::SourceHashCache::new();
+
+fn compute_tree_source_hash(source: &BehaviorTree) -> Result<String, String> {
+    engine_core::canonical_hash(source)
+}
+
+pub(super) fn tree_source_hash(source: &BehaviorTree) -> Result<String, String> {
+    BEHAVIOR_TREE_SOURCE_HASH_CACHE.get_or_compute(
+        source,
+        |cached, s| cached == s,
+        Clone::clone,
+        compute_tree_source_hash,
+    )
+}
+
+pub(super) fn tree_source_hash_matches(
+    source: &BehaviorTree,
+    expected: &str,
+) -> Result<bool, String> {
+    BEHAVIOR_TREE_SOURCE_HASH_CACHE.matches_hash(
+        source,
+        expected,
+        |cached, s| cached == s,
+        Clone::clone,
+        compute_tree_source_hash,
+    )
+}
 pub(super) fn children(n: &BehaviorTreeNode) -> Vec<&str> {
     match n {
         BehaviorTreeNode::Sequence { children }
@@ -109,6 +138,22 @@ pub(super) fn source(
     s: &BehaviorTree,
     params: &BTreeMap<String, BehaviorValue>,
 ) -> Result<(), String> {
+    source_view(
+        r,
+        &super::super::registry::BehaviorSceneView::Scene(scene),
+        id,
+        s,
+        params,
+    )
+}
+pub(super) fn source_view(
+    r: &BehaviorRegistry,
+    view: &super::super::registry::BehaviorSceneView<'_, '_>,
+    id: &str,
+    s: &BehaviorTree,
+    params: &BTreeMap<String, BehaviorValue>,
+) -> Result<(), String> {
+    let scene = view.scene();
     validate_behavior_tree(s)?;
     if scene
         .entities
@@ -118,23 +163,23 @@ pub(super) fn source(
         return Err("Behavior tree and FSM cannot own one entity".into());
     }
     let fake = adapter(s);
-    r.validate_source(scene, id, &fake, params)?;
+    r.validate_source_view(view, id, &fake, params)?;
     for n in s.nodes.values() {
         match n {
             BehaviorTreeNode::ReactiveSelector { branches } => {
                 for branch in branches {
                     for condition in &branch.conditions {
-                        r.validate_call(scene, id, &fake, params, condition, true)?;
+                        r.validate_call_view(view, id, &fake, params, condition, true)?;
                     }
                 }
             }
             BehaviorTreeNode::ReactiveSequence { conditions, .. } => {
                 for condition in conditions {
-                    r.validate_call(scene, id, &fake, params, condition, true)?;
+                    r.validate_call_view(view, id, &fake, params, condition, true)?;
                 }
             }
             BehaviorTreeNode::Condition { call } => {
-                r.validate_call(scene, id, &fake, params, call, true)?
+                r.validate_call_view(view, id, &fake, params, call, true)?
             }
             BehaviorTreeNode::Task {
                 start,
@@ -145,10 +190,10 @@ pub(super) fn source(
                 ..
             } => {
                 for call in start.iter().chain(tick).chain(cancel) {
-                    r.validate_call(scene, id, &fake, params, call, false)?;
+                    r.validate_call_view(view, id, &fake, params, call, false)?;
                 }
                 for call in success.iter().chain(failure) {
-                    r.validate_call(scene, id, &fake, params, call, true)?;
+                    r.validate_call_view(view, id, &fake, params, call, true)?;
                 }
             }
             BehaviorTreeNode::Wait { trigger } => {
@@ -210,7 +255,7 @@ pub(super) fn state_valid(s: &BehaviorTreeState) -> Result<(), String> {
 }
 pub(super) fn pair(source: &BehaviorTree, s: &BehaviorTreeState) -> Result<(), String> {
     state_valid(s)?;
-    if s.source_hash != engine_core::canonical_hash(source)?
+    if !tree_source_hash_matches(source, &s.source_hash)?
         || s.memory.keys().ne(source.nodes.keys())
         || s.parameters.len() != source.parameters.len()
         || source.parameters.iter().any(|(n, v)| {

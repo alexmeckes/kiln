@@ -144,7 +144,14 @@ impl PreparedNavigation {
         max_distance: f32,
         excluded: &BTreeSet<String>,
     ) -> Result<NavigationProjectionReport, NavigationError> {
-        query::project_prepared(&self.bake, profile, position, max_distance, excluded)
+        query::project_prepared_indexed(
+            &self.bake,
+            &self.routes,
+            profile,
+            position,
+            max_distance,
+            excluded,
+        )
     }
 }
 

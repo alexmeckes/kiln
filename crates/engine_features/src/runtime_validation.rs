@@ -217,24 +217,16 @@ const UI_TRIGGERS: &[&str] = &[
     crate::UI_BITMAP_FONT,
 ];
 
-const BLOCKED_PRESENT: &[&str] = &[
-    // Capability and target admission can transitively call arbitrary
-    // user code with &Scene. Include orphan states as well as owners.
-    crate::behavior::BEHAVIOR,
-    crate::behavior::BEHAVIOR_STATE,
+const BEHAVIOR_TRIGGERS: &[&str] = &[crate::behavior::BEHAVIOR, crate::behavior::BEHAVIOR_STATE];
+const BEHAVIOR_TREE_TRIGGERS: &[&str] = &[
     crate::behavior::tree::BEHAVIOR_TREE,
     crate::behavior::tree::BEHAVIOR_TREE_STATE,
-    crate::sequence::SEQUENCE,
-    crate::sequence::SEQUENCE_STATE,
-    // Generated-content validators compare complete projections. A
-    // withheld payload must never change their ownership diagnostics.
-    crate::chunked_tiles::CHUNKED_LEVEL_MAP,
-    crate::chunked_tiles::CHUNK_STREAM_STATE,
-    crate::chunked_tiles::LEVEL_CHUNK,
-    crate::terrain::stream::TERRAIN_STREAM,
-    crate::terrain::stream::TERRAIN_STREAM_STATE,
-    crate::terrain::stream::TERRAIN_CHUNK,
 ];
+const BEHAVIOR_REGIONS_TRIGGERS: &[&str] = &[
+    crate::behavior::BEHAVIOR_REGIONS,
+    crate::behavior::BEHAVIOR_REGIONS_STATE,
+];
+const SEQUENCE_TRIGGERS: &[&str] = &[crate::sequence::SEQUENCE, crate::sequence::SEQUENCE_STATE];
 
 /// Declare fine-grained per-validator payload reads and presence triggers for
 /// UI scene validators so a HUD element never forces full-scene JSON projection.
@@ -410,6 +402,8 @@ pub(crate) fn declare_ui_scene_validator_reads(
 /// blockers for every scene validator installed by `FeaturesTypesPlugin`.
 pub(crate) fn declare_feature_scene_validator_reads(
     registry: &mut ComponentRegistry,
+    has_custom_behavior: bool,
+    has_custom_sequence_targets: bool,
 ) -> Result<(), String> {
     let all_reads_owned: Vec<String> = scene_reads().into_iter().collect();
     let all_reads: Vec<&str> = all_reads_owned.iter().map(String::as_str).collect();
@@ -539,8 +533,29 @@ pub(crate) fn declare_feature_scene_validator_reads(
     )?;
 
     // Domain-gated validators: skipped completely when none of their domain
-    // trigger components are present; conservatively preserve the full feature
-    // read set whenever active so no transitive inspection can ever be missed.
+    // trigger components are present, and paired with exact audited payload
+    // reads (preferring `ValidationContext::runtime_component` over JSON
+    // projection so untouched hot components stay withheld).
+    let custom_behavior_blockers: &[&str] = if has_custom_behavior {
+        BEHAVIOR_TRIGGERS
+    } else {
+        &[]
+    };
+    let custom_behavior_tree_blockers: &[&str] = if has_custom_behavior {
+        BEHAVIOR_TREE_TRIGGERS
+    } else {
+        &[]
+    };
+    let custom_behavior_regions_blockers: &[&str] = if has_custom_behavior {
+        BEHAVIOR_REGIONS_TRIGGERS
+    } else {
+        &[]
+    };
+    let custom_sequence_blockers: &[&str] = if has_custom_sequence_targets {
+        SEQUENCE_TRIGGERS
+    } else {
+        &[]
+    };
     let gated: &[(&str, &[&str], &[&str])] = &[
         (
             "engine.two_bone_ik.scene@1",
@@ -633,7 +648,7 @@ pub(crate) fn declare_feature_scene_validator_reads(
                 crate::chunked_tiles::CHUNK_STREAM_STATE,
                 crate::chunked_tiles::LEVEL_CHUNK,
             ],
-            BLOCKED_PRESENT,
+            &[],
         ),
         (
             "engine.terrain_stream.ownership@1",
@@ -642,7 +657,7 @@ pub(crate) fn declare_feature_scene_validator_reads(
                 crate::terrain::stream::TERRAIN_STREAM_STATE,
                 crate::terrain::stream::TERRAIN_CHUNK,
             ],
-            BLOCKED_PRESENT,
+            &[],
         ),
         (
             "engine.tile_animation.scene@1",
@@ -716,8 +731,8 @@ pub(crate) fn declare_feature_scene_validator_reads(
         ),
         (
             "engine.sequence.scene@1",
-            &[crate::sequence::SEQUENCE, crate::sequence::SEQUENCE_STATE],
-            BLOCKED_PRESENT,
+            SEQUENCE_TRIGGERS,
+            custom_sequence_blockers,
         ),
         (
             "engine.paths.scene@1",
@@ -746,47 +761,54 @@ pub(crate) fn declare_feature_scene_validator_reads(
         ),
         (
             "engine.behavior.scene@1",
-            &[crate::behavior::BEHAVIOR, crate::behavior::BEHAVIOR_STATE],
-            BLOCKED_PRESENT,
+            BEHAVIOR_TRIGGERS,
+            custom_behavior_blockers,
         ),
         (
             "engine.behavior_tree.scene@1",
-            &[
-                crate::behavior::tree::BEHAVIOR_TREE,
-                crate::behavior::tree::BEHAVIOR_TREE_STATE,
-            ],
-            BLOCKED_PRESENT,
+            BEHAVIOR_TREE_TRIGGERS,
+            custom_behavior_tree_blockers,
         ),
         (
             "engine.behavior_regions.scene@1",
-            &[
-                crate::behavior::BEHAVIOR_REGIONS,
-                crate::behavior::BEHAVIOR_REGIONS_STATE,
-            ],
-            &[],
+            BEHAVIOR_REGIONS_TRIGGERS,
+            custom_behavior_regions_blockers,
         ),
     ];
 
-    // The animation, IK, camera and audio callbacks never inspect HUD,
-    // navigation mesh, particle state, rig JSON (they borrow Rig or only check
-    // presence) or sprite payloads.
-    let animation_camera_audio_reads: Vec<_> = all_reads
-        .iter()
-        .copied()
-        .filter(|&key| {
-            !matches!(
-                key,
-                crate::RIG
-                    | crate::navigation::NAVIGATION_MESH
-                    | crate::UI
-                    | crate::UI_STATE
-                    | crate::ui_layout::UI_LAYOUT
-                    | crate::ui_text::UI_TEXT
-                    | crate::particles::PARTICLE_STATE
-                    | "engine.sprite@1"
-            )
-        })
-        .collect();
+    // Exact per-validator payload reads: context validators that borrow live
+    // components via `ValidationContext::runtime_component` declare `&[]` for
+    // those live types so untouched entities in large scenes never project to JSON.
+    let two_bone_ik_reads: &[&str] = &[
+        crate::ik::TWO_BONE_IK,
+        crate::rig::JOINT,
+        engine_model::TRANSFORM,
+    ];
+    let full_body_ik_reads: &[&str] = &[
+        crate::full_body_ik::FULL_BODY_IK,
+        crate::ik::TWO_BONE_IK,
+        crate::rig::JOINT,
+        engine_model::TRANSFORM,
+    ];
+    let foot_surface_reads: &[&str] = &[
+        crate::foot_plant::FOOT_PLANT_SURFACE,
+        crate::ik::TWO_BONE_IK,
+        engine_model::TRANSFORM,
+    ];
+    let joint_constraint_reads: &[&str] = &[
+        crate::pose_constraints::JOINT_CONSTRAINT,
+        crate::full_body_ik::FULL_BODY_IK,
+        crate::ik::TWO_BONE_IK,
+        crate::rig::JOINT,
+        engine_model::TRANSFORM,
+    ];
+    let root_motion_reads: &[&str] = &[crate::root_motion::ROOT_MOTION, crate::rig::JOINT];
+    let motion_warp_reads: &[&str] = &[
+        crate::motion_warp::MOTION_WARP,
+        crate::root_motion::ROOT_MOTION,
+        engine_model::TRANSFORM,
+    ];
+    let follow_camera_reads: &[&str] = &[crate::camera::FOLLOW_CAMERA];
     let gpu_particles_reads: &[&str] = &[
         crate::gpu_particles::GPU_PARTICLE_EMITTER,
         crate::gpu_particles::GPU_PARTICLE_STATE,
@@ -797,6 +819,46 @@ pub(crate) fn declare_feature_scene_validator_reads(
         "engine.tile_collider2d@1",
         "engine.rigid_body2d@1",
         "engine.collider2d@1",
+    ];
+    let chunked_level_map_reads: &[&str] = &[
+        crate::chunked_tiles::CHUNKED_LEVEL_MAP,
+        crate::chunked_tiles::CHUNK_STREAM_STATE,
+        crate::chunked_tiles::LEVEL_CHUNK,
+        engine_model::TRANSFORM,
+        "engine.tilemap@1",
+        "engine.tile_collider2d@1",
+        "engine.rigid_body2d@1",
+        "engine.collider2d@1",
+    ];
+    let terrain_stream_reads: &[&str] = &[
+        crate::terrain::stream::TERRAIN_STREAM,
+        crate::terrain::stream::TERRAIN_STREAM_STATE,
+        crate::terrain::stream::TERRAIN_CHUNK,
+        engine_model::TRANSFORM,
+        engine_model::TERRAIN,
+        "engine.rigid_body@1",
+        "engine.collider@1",
+    ];
+    let builtin_sequence_reads: &[&str] = &[
+        crate::sequence::SEQUENCE,
+        crate::sequence::SEQUENCE_STATE,
+        crate::transform_constraints::TRANSFORM_CONSTRAINT,
+        crate::particles::PARTICLE_EMITTER,
+        crate::gpu_particles::GPU_PARTICLE_EMITTER,
+        crate::trails::TRAIL_EMITTER,
+        crate::camera::FOLLOW_CAMERA,
+        "engine.camera2d@1",
+        "engine.light@1",
+    ];
+    let builtin_behavior_reads: &[&str] = &[
+        crate::behavior::BEHAVIOR,
+        crate::behavior::tree::BEHAVIOR_TREE,
+        crate::behavior::BEHAVIOR_REGIONS,
+        crate::sequence::SEQUENCE,
+        crate::gpu_particles::GPU_PARTICLE_EMITTER,
+        crate::ui_widgets::UI_WIDGET,
+        crate::ui_locale::UI_LOCALE,
+        crate::tiles::LEVEL_MAP,
     ];
     let tile_animation_reads: &[&str] = &[
         crate::tiles::LEVEL_MAP,
@@ -833,25 +895,34 @@ pub(crate) fn declare_feature_scene_validator_reads(
     ];
     for &(name, triggers, blockers) in gated {
         let reads: &[&str] = match name {
-            "engine.rig.scene@1"
-            | "engine.two_bone_ik.scene@1"
-            | "engine.full_body_ik.scene@1"
-            | "engine.foot_surface.scene@1"
-            | "engine.joint_constraint.scene@1"
-            | "engine.animation_machine.scene@1"
-            | "engine.animation_blend.scene@1"
+            "engine.animation_machine.scene@1"
             | "engine.animation_controller.scene@1"
-            | "engine.root_motion.scene@1"
-            | "engine.motion_warp.scene@1"
-            | "engine.follow_camera.scene@1"
             | "engine.audio_mixer.scene@1"
             | "engine.audio_environment@1"
-            | "engine.audio_rooms@1" => &animation_camera_audio_reads,
+            | "engine.audio_rooms@1"
+            | "engine.world.singleton@1"
+            | "engine.scene_layers.structure@1" => &[],
+            "engine.two_bone_ik.scene@1" => two_bone_ik_reads,
+            "engine.full_body_ik.scene@1" => full_body_ik_reads,
+            "engine.foot_surface.scene@1" => foot_surface_reads,
+            "engine.joint_constraint.scene@1" => joint_constraint_reads,
+            "engine.root_motion.scene@1" => root_motion_reads,
+            "engine.motion_warp.scene@1" => motion_warp_reads,
+            "engine.follow_camera.scene@1" => follow_camera_reads,
             "engine.gpu_particles.scene@1" => gpu_particles_reads,
             "engine.level_map.projection@1" => level_map_reads,
+            "engine.chunked_level_map.scene@1" => chunked_level_map_reads,
+            "engine.terrain_stream.ownership@1" => terrain_stream_reads,
+            "engine.sequence.scene@1" if !has_custom_sequence_targets => builtin_sequence_reads,
+            "engine.behavior.scene@1"
+            | "engine.behavior_tree.scene@1"
+            | "engine.behavior_regions.scene@1"
+                if !has_custom_behavior =>
+            {
+                builtin_behavior_reads
+            }
             "engine.tile_animation.scene@1" => tile_animation_reads,
             "engine.perception.admission@1" => perception_reads,
-            "engine.world.singleton@1" | "engine.scene_layers.structure@1" => &[],
             crate::background::WORLD_BACKGROUND => world_background_reads,
             "engine.world_archive@1" => world_archive_reads,
             crate::world_layer_archive::WORLD_LAYER_ARCHIVE => world_layer_archive_reads,
@@ -1124,5 +1195,198 @@ mod tests {
                 engine.snapshot().unwrap().state_hash
             );
         }
+    }
+
+    #[test]
+    fn behavior_sequence_camera_and_audio_keep_untouched_components_withheld_and_catch_errors() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(crate::FeaturesTypesPlugin).unwrap();
+        let present = BTreeSet::from([
+            engine_model::TRANSFORM,
+            "engine.sprite@1",
+            crate::behavior::BEHAVIOR,
+            crate::behavior::BEHAVIOR_STATE,
+            crate::behavior::tree::BEHAVIOR_TREE,
+            crate::behavior::tree::BEHAVIOR_TREE_STATE,
+            crate::sequence::SEQUENCE,
+            crate::sequence::SEQUENCE_STATE,
+            crate::camera::FOLLOW_CAMERA,
+            crate::audio_mixer::AUDIO_MIXER,
+            crate::audio_mixer::AUDIO_MIXER_STATE,
+            crate::animation_controller::ANIMATION_CONTROLLER,
+            crate::animation_controller::ANIMATION_CONTROLLER_STATE,
+            crate::animation_machine::ANIMATION_MACHINE,
+            crate::animation_machine::ANIMATION_MACHINE_STATE,
+            crate::animation_machine::ANIMATION_PARAMETERS,
+            crate::sprite_animation::SPRITE_ANIMATION,
+            crate::sprite_animation::SPRITE_ANIMATION_STATE,
+            crate::RIG,
+            crate::UI,
+            crate::UI_STATE,
+            crate::ui_layout::UI_LAYOUT,
+            crate::ui_text::UI_TEXT,
+            crate::particles::PARTICLE_STATE,
+            crate::navigation::NAVIGATION_MESH,
+        ]);
+        let withheld = builder
+            .model_registry()
+            .runtime_validation_components(&present);
+        for key in [
+            engine_model::TRANSFORM,
+            "engine.sprite@1",
+            crate::audio_mixer::AUDIO_MIXER,
+            crate::audio_mixer::AUDIO_MIXER_STATE,
+            crate::animation_controller::ANIMATION_CONTROLLER,
+            crate::animation_controller::ANIMATION_CONTROLLER_STATE,
+            crate::animation_machine::ANIMATION_MACHINE,
+            crate::animation_machine::ANIMATION_MACHINE_STATE,
+            crate::animation_machine::ANIMATION_PARAMETERS,
+            crate::sprite_animation::SPRITE_ANIMATION,
+            crate::sprite_animation::SPRITE_ANIMATION_STATE,
+            crate::RIG,
+            crate::UI,
+            crate::UI_STATE,
+            crate::ui_layout::UI_LAYOUT,
+            crate::ui_text::UI_TEXT,
+            crate::particles::PARTICLE_STATE,
+            crate::navigation::NAVIGATION_MESH,
+        ] {
+            assert!(
+                withheld.contains(key),
+                "Expected {key} to stay withheld alongside Behavior/Sequence/Camera/Audio/Animation, got {withheld:?}"
+            );
+        }
+
+        // Verify live typed validation still catches invalid Behavior, Sequence, and Animation
+        // contracts while hot components remain withheld.
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(crate::FeaturesPlugin).unwrap();
+        let mixer_id = "e9000000-0000-4000-8000-000000000001";
+        let beh_id = "e9000000-0000-4000-8000-000000000002";
+        let seq_id = "e9000000-0000-4000-8000-000000000003";
+        let anim_id = "e9000000-0000-4000-8000-000000000004";
+        let sound_asset = "a".repeat(64);
+        let tex_asset = "b".repeat(64);
+        let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "id": "e9000000-0000-4000-8000-000000000000",
+            "label": "Typed live validation parity",
+            "entities": {
+                mixer_id: {
+                    "label": "Mixer",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                        "engine.audio_mixer@1": {
+                            "buses": {"master": {}, "sfx": {"parent": "master"}},
+                            "cues": {
+                                "ping": {
+                                    "variants": [{"asset": sound_asset, "duration_ticks": 10}],
+                                    "bus": "sfx",
+                                    "gain": [1.0, 1.0],
+                                    "cooldown_ticks": 0,
+                                    "concurrency": 2,
+                                    "priority": 1
+                                }
+                            }
+                        }
+                    }
+                },
+                beh_id: {
+                    "label": "BehaviorOwner",
+                    "parent": null,
+                    "components": {
+                        "engine.behavior@1": {
+                            "initial": "idle",
+                            "bindings": [{"name": "m", "entity_id": mixer_id}],
+                            "states": [{
+                                "name": "idle",
+                                "enter": [{
+                                    "capability": "audio.play",
+                                    "target": "m",
+                                    "arguments": {
+                                        "cue": {"kind": "literal", "value": {"type": "text", "value": "ping"}},
+                                        "gain": {"kind": "literal", "value": {"type": "number", "value": 1.0}}
+                                    }
+                                }]
+                            }]
+                        }
+                    }
+                },
+                seq_id: {
+                    "label": "SeqOwner",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                        "engine.sequence@1": {
+                            "duration_ticks": 30,
+                            "autoplay": true,
+                            "tracks": [{
+                                "target": {"entity_id": seq_id, "property": "transform.translation"},
+                                "keys": [
+                                    {"tick": 0, "value": {"type": "vec3", "value": [0, 0, 0]}},
+                                    {"tick": 30, "value": {"type": "vec3", "value": [5, 0, 0]}}
+                                ]
+                            }],
+                            "cues": [{
+                                "tick": 5,
+                                "action": {"kind": "audio", "entity_id": mixer_id, "cue": "ping", "gain": 1.0}
+                            }]
+                        }
+                    }
+                },
+                anim_id: {
+                    "label": "SpriteAnim",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                        "engine.sprite@1": {"texture": tex_asset},
+                        "engine.sprite_animation@1": {
+                            "frames": {"a": {"uv_rect": [0, 0, 1, 1]}},
+                            "clips": {"idle": {"looped": true, "frames": [{"frame": "a", "duration_ticks": 4}]}},
+                            "initial_clip": "idle",
+                            "autoplay": true
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let mut engine = builder.build(scene, 7).unwrap();
+        engine.step(engine_core::InputState::default()).unwrap();
+
+        // Removing the referenced cue from the live withheld AudioMixer must still be caught
+        // by BOTH `engine.behavior.scene@1` and `engine.sequence.scene@1` via typed runtime_component!
+        let err = engine
+            .edited_candidate(|world| {
+                world
+                    .get_mut::<crate::AudioMixer>(mixer_id)
+                    .unwrap()
+                    .cues
+                    .clear();
+                Ok(())
+            })
+            .err()
+            .expect("Missing audio cue must be rejected while AudioMixer is withheld");
+        assert!(
+            err.contains("behavior_contract") && err.contains("sequence_cue"),
+            "Expected both behavior_contract and sequence_cue diagnostics, got: {err}"
+        );
+
+        // Removing the referenced clip from live SpriteAnimationState must still be caught!
+        let anim_err = engine
+            .edited_candidate(|world| {
+                world
+                    .get_mut::<crate::SpriteAnimationState>(anim_id)
+                    .unwrap()
+                    .clip = "missing_clip".into();
+                Ok(())
+            })
+            .err()
+            .expect("Unknown SpriteAnimationState clip must be rejected while withheld");
+        assert!(
+            anim_err.contains("missing_clip") || anim_err.contains("sprite_animation"),
+            "Unexpected animation error: {anim_err}"
+        );
     }
 }

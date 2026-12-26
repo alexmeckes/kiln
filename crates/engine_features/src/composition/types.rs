@@ -86,7 +86,17 @@ impl Plugin for FeaturesTypesPlugin {
         dormancy::register(builder)?;
         // Pair only the built-in feature callbacks installed above with their
         // fine-grained payload-read, trigger, and blocker contracts.
-        runtime_validation::declare_feature_scene_validator_reads(builder.model_registry_mut())?;
+        let has_custom_behavior = builder
+            .extension::<crate::BehaviorRegistry>()
+            .is_none_or(crate::BehaviorRegistry::has_custom_capabilities);
+        let has_custom_sequence_targets = builder
+            .extension::<crate::sequence_targets::SequenceTargetRegistry>()
+            .is_none_or(|reg| !reg.all_builtin_ownership());
+        runtime_validation::declare_feature_scene_validator_reads(
+            builder.model_registry_mut(),
+            has_custom_behavior,
+            has_custom_sequence_targets,
+        )?;
         Ok(())
     }
 }

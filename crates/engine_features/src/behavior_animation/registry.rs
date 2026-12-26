@@ -6,7 +6,7 @@ use crate::{
 };
 use engine_core::EngineWorld;
 use engine_model::Scene;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,17 +88,6 @@ fn descriptor(
         writes: writes.iter().map(|name| (*name).into()).collect(),
     }
 }
-fn component<T: DeserializeOwned>(scene: &Scene, id: &str, key: &str) -> Result<T, String> {
-    serde_json::from_value(
-        scene
-            .entities
-            .get(id)
-            .and_then(|entity| entity.components.get(key))
-            .ok_or("Animation behavior target component missing")?
-            .clone(),
-    )
-    .map_err(|error| error.to_string())
-}
 fn name(value: &str) -> Result<(), String> {
     if value.is_empty() || value.len() > 96 || value.chars().any(char::is_control) {
         Err("Animation names require 1..96 printable bytes".into())
@@ -106,8 +95,13 @@ fn name(value: &str) -> Result<(), String> {
         Ok(())
     }
 }
-fn sprite_clip(scene: &Scene, id: &str, clip: &str) -> Result<(), String> {
-    if component::<SpriteAnimation>(scene, id, crate::SPRITE_ANIMATION)?
+fn sprite_clip(
+    view: &crate::behavior::BehaviorSceneView<'_, '_>,
+    id: &str,
+    clip: &str,
+) -> Result<(), String> {
+    if view
+        .component::<SpriteAnimation>(id, crate::SPRITE_ANIMATION)?
         .clips
         .contains_key(clip)
     {
@@ -116,8 +110,13 @@ fn sprite_clip(scene: &Scene, id: &str, clip: &str) -> Result<(), String> {
         Err(format!("Unknown sprite animation clip {clip}"))
     }
 }
-fn rig_clip(scene: &Scene, id: &str, clip: &str) -> Result<(), String> {
-    if component::<Rig>(scene, id, crate::RIG)?
+fn rig_clip(
+    view: &crate::behavior::BehaviorSceneView<'_, '_>,
+    id: &str,
+    clip: &str,
+) -> Result<(), String> {
+    if view
+        .component::<Rig>(id, crate::RIG)?
         .clips
         .contains_key(clip)
     {
@@ -151,8 +150,13 @@ fn plain_rig(world: &EngineWorld, id: &str) -> Result<(), String> {
         Ok(())
     }
 }
-fn rig_event_source_scene(scene: &Scene, id: &str, clip: &str) -> Result<(), String> {
-    rig_clip(scene, id, clip)?;
+fn rig_event_source_scene(
+    view: &crate::behavior::BehaviorSceneView<'_, '_>,
+    id: &str,
+    clip: &str,
+) -> Result<(), String> {
+    rig_clip(view, id, clip)?;
+    let scene = view.scene();
     if scene.entities[id]
         .components
         .contains_key(crate::ANIMATION_BLEND_GRAPH)
@@ -163,7 +167,7 @@ fn rig_event_source_scene(scene: &Scene, id: &str, clip: &str) -> Result<(), Str
         .components
         .contains_key(crate::ANIMATION_CONTROLLER)
     {
-        let controller: AnimationController = component(scene, id, crate::ANIMATION_CONTROLLER)?;
+        let controller = view.component::<AnimationController>(id, crate::ANIMATION_CONTROLLER)?;
         if !controller_event_clips(&controller).contains(clip) {
             return Err("Clip is not an explicit animation controller event source".into());
         }
@@ -218,10 +222,10 @@ pub fn register_animation_behaviors(registry: &mut BehaviorRegistry) -> Result<(
         &[("clip", Text), ("restart", Bool)],
         &[crate::SPRITE_ANIMATION_STATE, ANIMATION_OBSERVATIONS],
     );
-    registry.register_command(
+    registry.register_builtin_command_with_view(
         sprite_selection,
         |args: &SpriteClip| name(&args.clip),
-        |scene, id, args| sprite_clip(scene, id, &args.clip),
+        |view, id, args| sprite_clip(view, id, &args.clip),
         |world, id, args, _| crate::sprite_set_clip(world, id, &args.clip, args.restart),
     )?;
     for (capability, description, control) in [
@@ -267,7 +271,7 @@ pub fn register_animation_behaviors(registry: &mut BehaviorRegistry) -> Result<(
         &[("clip", Text), ("restart", Bool), ("fade_ticks", Integer)],
         rig_writes,
     );
-    registry.register_command(
+    registry.register_builtin_command_with_view(
         selection,
         |args: &RigClip| {
             name(&args.clip)?;
@@ -277,9 +281,9 @@ pub fn register_animation_behaviors(registry: &mut BehaviorRegistry) -> Result<(
                 Ok(())
             }
         },
-        |scene, id, args| {
-            plain_rig_scene(scene, id)?;
-            rig_clip(scene, id, &args.clip)
+        |view, id, args| {
+            plain_rig_scene(view.scene(), id)?;
+            rig_clip(view, id, &args.clip)
         },
         |world, id, args, _| {
             plain_rig(world, id)?;
@@ -317,7 +321,7 @@ pub fn register_animation_behaviors(registry: &mut BehaviorRegistry) -> Result<(
             },
         )?;
     }
-    registry.register_command(
+    registry.register_builtin_command_with_view(
         descriptor(
             "animation.text",
             "Set an existing typed text animation parameter for controller or machine decisions.",
@@ -335,13 +339,10 @@ pub fn register_animation_behaviors(registry: &mut BehaviorRegistry) -> Result<(
                 Err("Animation text parameter exceeds 128 printable bytes".into())
             }
         },
-        |scene, id, args| match component::<AnimationParameters>(
-            scene,
-            id,
-            crate::ANIMATION_PARAMETERS,
-        )?
-        .values
-        .get(&args.name)
+        |view, id, args| match view
+            .component::<AnimationParameters>(id, crate::ANIMATION_PARAMETERS)?
+            .values
+            .get(&args.name)
         {
             Some(AnimationParameter::Text(_)) => Ok(()),
             _ => Err("Animation text parameter is missing or has a different type".into()),
@@ -364,7 +365,7 @@ pub fn register_animation_behaviors(registry: &mut BehaviorRegistry) -> Result<(
     for sprite in [true, false] {
         register_conditions(registry, sprite)?;
     }
-    registry.register_condition(
+    registry.register_builtin_condition_with_view(
         descriptor(
             "animation.controller_state",
             "Compare the authoritative selected controller state.",
@@ -373,8 +374,9 @@ pub fn register_animation_behaviors(registry: &mut BehaviorRegistry) -> Result<(
             &[],
         ),
         |args: &ControllerState| name(&args.state),
-        |scene, id, args| {
-            if component::<AnimationController>(scene, id, crate::ANIMATION_CONTROLLER)?
+        |view, id, args| {
+            if view
+                .component::<AnimationController>(id, crate::ANIMATION_CONTROLLER)?
                 .states
                 .contains_key(&args.state)
             {
@@ -428,7 +430,7 @@ fn register_conditions(registry: &mut BehaviorRegistry, sprite: bool) -> Result<
         } else {
             "The named clip is selected, or is an explicitly admitted controller event-source leaf. Standalone graphs have no unique clip authority."
         };
-        registry.register_condition(
+        registry.register_builtin_condition_with_view(
             descriptor(
                 &capability,
                 description,
@@ -437,11 +439,11 @@ fn register_conditions(registry: &mut BehaviorRegistry, sprite: bool) -> Result<
                 &[],
             ),
             |args: &Clip| name(&args.clip),
-            move |scene, id, args| {
+            move |view, id, args| {
                 if sprite {
-                    sprite_clip(scene, id, &args.clip)
+                    sprite_clip(view, id, &args.clip)
                 } else {
-                    rig_event_source_scene(scene, id, &args.clip)
+                    rig_event_source_scene(view, id, &args.clip)
                 }
             },
             move |world, id, args, _| playback_matches(world, id, &args.clip, sprite, finished),
@@ -476,16 +478,16 @@ fn register_conditions(registry: &mut BehaviorRegistry, sprite: bool) -> Result<
         &[("clip", Text), ("marker", Text)],
         &[],
     );
-    registry.register_condition(
+    registry.register_builtin_condition_with_view(
         marker_descriptor,
         |args: &Marker| {
             name(&args.clip)?;
             name(&args.marker)
         },
-        move |scene, id, args| {
+        move |view, id, args| {
             if sprite {
-                sprite_clip(scene, id, &args.clip)?;
-                let source = component::<SpriteAnimation>(scene, id, crate::SPRITE_ANIMATION)?;
+                sprite_clip(view, id, &args.clip)?;
+                let source = view.component::<SpriteAnimation>(id, crate::SPRITE_ANIMATION)?;
                 if source.clips[&args.clip]
                     .frames
                     .iter()
@@ -496,8 +498,8 @@ fn register_conditions(registry: &mut BehaviorRegistry, sprite: bool) -> Result<
                     Err("Unknown sprite clip marker".into())
                 }
             } else {
-                rig_event_source_scene(scene, id, &args.clip)?;
-                let source = component::<Rig>(scene, id, crate::RIG)?;
+                rig_event_source_scene(view, id, &args.clip)?;
+                let source = view.component::<Rig>(id, crate::RIG)?;
                 if source.clips[&args.clip]
                     .markers
                     .iter()
@@ -532,18 +534,18 @@ fn register_conditions(registry: &mut BehaviorRegistry, sprite: bool) -> Result<
             &[("clip", Text)],
             &[],
         );
-        registry.register_condition(
+        registry.register_builtin_condition_with_view(
             event_descriptor,
             |args: &Clip| name(&args.clip),
-            move |scene, id, args| {
+            move |view, id, args| {
                 let looped = if sprite {
-                    sprite_clip(scene, id, &args.clip)?;
-                    component::<SpriteAnimation>(scene, id, crate::SPRITE_ANIMATION)?.clips
-                        [&args.clip]
+                    sprite_clip(view, id, &args.clip)?;
+                    view.component::<SpriteAnimation>(id, crate::SPRITE_ANIMATION)?
+                        .clips[&args.clip]
                         .looped
                 } else {
-                    rig_event_source_scene(scene, id, &args.clip)?;
-                    component::<Rig>(scene, id, crate::RIG)?.clips[&args.clip].looped
+                    rig_event_source_scene(view, id, &args.clip)?;
+                    view.component::<Rig>(id, crate::RIG)?.clips[&args.clip].looped
                 };
                 if looped != (kind == AnimationOccurrenceKind::Looped) {
                     Err("Animation occurrence conflicts with clip loop mode".into())

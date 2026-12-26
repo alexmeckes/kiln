@@ -5,7 +5,7 @@ mod ownership;
 
 use bevy_ecs::{component::Mutable, prelude::Component};
 use engine_core::{EngineBuilder, EngineWorld};
-use engine_model::Scene;
+use engine_model::{Scene, ValidationContext};
 use glam::Quat;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -209,6 +209,15 @@ type ReadScene = Arc<
         + Send
         + Sync,
 >;
+type ReadContextScene = Arc<
+    dyn Fn(
+            &ValidationContext<'_>,
+            &SequenceTarget,
+            Option<&SequenceValue>,
+        ) -> Result<SequenceValue, String>
+        + Send
+        + Sync,
+>;
 type Parameters = Arc<dyn Fn(&Value) -> Vec<String> + Send + Sync>;
 
 type StagedWriteFlusher = fn(
@@ -325,6 +334,7 @@ pub struct SequenceTargetAdapter {
     write_staged: WriteStaged,
     validate_staged: ValidateStaged,
     scene: ReadScene,
+    context_scene: ReadContextScene,
     parameters: Parameters,
     has_custom_ownership: bool,
 }
@@ -360,6 +370,12 @@ impl SequenceTargetAdapter {
         let staged_validate = validate.clone();
         let staged_check_write = write.clone();
         let staged_check_validate = validate.clone();
+        let ownership = Arc::new(ownership);
+        let ctx_ownership = ownership.clone();
+        let ctx_component = component.clone();
+        let ctx_read = read.clone();
+        let ctx_write = write.clone();
+        let ctx_validate = validate.clone();
         Self {
             descriptor,
             read: Arc::new(move |world, target| {
@@ -448,6 +464,30 @@ impl SequenceTargetAdapter {
                     write(&mut candidate, target.parameter.as_deref(), value)?;
                 }
                 validate(&candidate)?;
+                Ok(current)
+            }),
+            context_scene: Arc::new(move |context, target, value| {
+                let scene = context.scene();
+                ctx_ownership(scene, target)?;
+                let mut candidate: T = if let Some(live) =
+                    context.runtime_component::<T>(&target.entity_id, &ctx_component)
+                {
+                    live.clone()
+                } else {
+                    let source = scene
+                        .entities
+                        .get(&target.entity_id)
+                        .ok_or("Sequence target entity is missing")?
+                        .components
+                        .get(&ctx_component)
+                        .ok_or("Sequence target component is missing")?;
+                    serde::Deserialize::deserialize(source).map_err(|e| e.to_string())?
+                };
+                let current = ctx_read(&candidate, target.parameter.as_deref())?;
+                if let Some(value) = value {
+                    ctx_write(&mut candidate, target.parameter.as_deref(), value)?;
+                }
+                ctx_validate(&candidate)?;
                 Ok(current)
             }),
             parameters: Arc::new(|_| Vec::new()),
@@ -638,6 +678,24 @@ impl SequenceTargetRegistry {
             Self::validate_value(adapter, value)?;
         }
         let current = (adapter.scene)(scene, target, value)?;
+        Self::validate_value(adapter, &current)?;
+        if value.is_some_and(|value| value.value_type() != current.value_type()) {
+            return Err("Sequence target cannot change its current value type".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn validate_context_scene_target(
+        &self,
+        context: &ValidationContext<'_>,
+        target: &SequenceTarget,
+        value: Option<&SequenceValue>,
+    ) -> Result<(), String> {
+        let adapter = self.adapter(target)?;
+        ownership::validate(context.scene(), target, &adapter.descriptor)?;
+        if let Some(value) = value {
+            Self::validate_value(adapter, value)?;
+        }
+        let current = (adapter.context_scene)(context, target, value)?;
         Self::validate_value(adapter, &current)?;
         if value.is_some_and(|value| value.value_type() != current.value_type()) {
             return Err("Sequence target cannot change its current value type".into());

@@ -139,17 +139,18 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         .clone();
     builder.register_component::<BehaviorTree>(BEHAVIOR_TREE,json!({"description":"Bounded rooted memory behavior tree: memory sequence/selector, guarded reactive selector/sequence, cooperative parallel (all/any success), inversion, fixed repeat, condition, trigger wait and cancellable task. Tasks reuse typed registered commands and success/failure conditions; one iteration per repeat per tick. Explicit restart after completion.","entity_references":["/bindings/*/entity_id"],"limits":{"owners":128,"nodes":32,"depth":8,"visits_per_tick":32,"repeat":256,"task_timeout_ticks":216000},"fields":{"root":"node name","parameters":"typed scalar map, same as Behavior","bindings":"named UUID bindings","nodes":"map name -> tagged BehaviorTreeNode; ordered children, no shared children/cycles. Task has start/tick/cancel command lists, optional success/failure conditions and timeout_ticks1..216000"}}),validate_behavior_tree)?;
     builder.register_component::<BehaviorTreeState>(BEHAVIOR_TREE_STATE,json!({"scope":"runtime","requires":[BEHAVIOR_TREE],"description":"Source-bound node statuses, memory cursors, wait/task clocks, typed parameters, input edges and visited-node trace. Terminal trees require explicit restart; cancellation runs active task cleanup exactly once."}),validation::state_valid)?;
-    builder.model_registry_mut().register_scene_validator(
-        "engine.behavior_tree.scene@1",
-        move |scene| {
+    builder
+        .model_registry_mut()
+        .register_context_scene_validator("engine.behavior_tree.scene@1", move |context| {
+            let view = super::registry::BehaviorSceneView::Context(context);
             let mut errors = Vec::new();
             let mut count = 0;
-            for (id, e) in &scene.entities {
-                if let Some(v) = e.components.get(BEHAVIOR_TREE) {
+            for (id, e) in &context.scene().entities {
+                if e.components.contains_key(BEHAVIOR_TREE) {
                     count += 1;
-                    if let Ok(s) = <BehaviorTree as serde::Deserialize>::deserialize(v)
+                    if let Ok(s) = view.component::<BehaviorTree>(id, BEHAVIOR_TREE)
                         && let Err(message) =
-                            validation::source(&registry, scene, id, &s, &s.parameters)
+                            validation::source_view(&registry, &view, id, &s, &s.parameters)
                     {
                         errors.push(engine_model::Diagnostic::new(
                             "behavior_tree",
@@ -167,7 +168,6 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 ));
             }
             errors
-        },
-    )?;
+        })?;
     Ok(())
 }
