@@ -14,6 +14,7 @@ mod dispatch;
 mod errors;
 mod expr;
 mod ops;
+mod reg_vm;
 
 use super::bytecode::BytecodeProgram;
 use super::parser::{Program, Span};
@@ -588,6 +589,16 @@ pub trait ScriptHost {
     ) -> Result<Option<bool>, String> {
         Ok(None)
     }
+    #[doc(hidden)]
+    fn game_add_fast(
+        &mut self,
+        _lit_idx: Option<u16>,
+        _key: &str,
+        _delta: HostValueTag,
+        _result_observed: bool,
+    ) -> Result<Option<HostValueTag>, String> {
+        Ok(None)
+    }
     fn get_param(&self, key: &str) -> Option<ScriptValue>;
     fn action_pressed(&self, name: &str) -> bool;
     fn action_value(&self, name: &str) -> f64;
@@ -694,6 +705,11 @@ pub struct EvalScratch {
     /// Reusable temporary buffer for safe string concatenation when operands reside in `str_arena`.
     pub(super) tmp_str: String,
     pub(super) key_buf: String,
+    /// Unboxed typed register banks reused across entities/ticks by the register VM tier.
+    pub(super) reg_f64: Vec<f64>,
+    pub(super) reg_i64: Vec<i64>,
+    pub(super) reg_bool: Vec<bool>,
+    pub(super) reg_any: Vec<VmValue>,
 }
 
 impl EvalScratch {
@@ -710,6 +726,10 @@ impl EvalScratch {
             vec3_arena: Vec::new(),
             tmp_str: String::new(),
             key_buf: String::new(),
+            reg_f64: Vec::new(),
+            reg_i64: Vec::new(),
+            reg_bool: Vec::new(),
+            reg_any: Vec::new(),
         }
     }
 
@@ -763,6 +783,10 @@ impl EvalScratch {
         self.vec3_arena.clear();
         self.tmp_str.clear();
         self.key_buf.clear();
+        self.reg_f64.clear();
+        self.reg_i64.clear();
+        self.reg_bool.clear();
+        self.reg_any.clear();
     }
 
     /// Clear transient entries and shrink oversized transient capacities back to bounded caps.
@@ -806,6 +830,18 @@ impl EvalScratch {
         }
         if self.key_buf.capacity() > MAX_KEY_CAP {
             self.key_buf.shrink_to_fit();
+        }
+        if self.reg_f64.capacity() > MAX_VAR_CAP {
+            self.reg_f64.shrink_to_fit();
+        }
+        if self.reg_i64.capacity() > MAX_VAR_CAP {
+            self.reg_i64.shrink_to_fit();
+        }
+        if self.reg_bool.capacity() > MAX_VAR_CAP {
+            self.reg_bool.shrink_to_fit();
+        }
+        if self.reg_any.capacity() > MAX_VAR_CAP {
+            self.reg_any.shrink_to_fit();
         }
     }
 
@@ -863,6 +899,47 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
 /// `fn on_tick()` and has no top-level statements, `on_tick()` is invoked automatically.
 /// On error, returns `(EvalError, fuel_used)` so the runtime can record exact fuel receipts.
 pub fn evaluate_program_with_scratch<H: ScriptHost>(
+    program: &Program,
+    host: &mut H,
+    fuel_limit: u32,
+    scratch: &mut EvalScratch,
+) -> Result<EvalOutcome, (EvalError, u32)> {
+    scratch.clear();
+    let bytecode = &program.bytecode;
+    let mut eval = Evaluator::new(bytecode, host, scratch);
+    let mut fuel_remaining = fuel_limit;
+    let outcome = if !bytecode.has_top_statements {
+        if let Some(fn_idx) = bytecode.on_tick_fn {
+            let chunk = &bytecode.functions[fn_idx as usize];
+            if let Some(reg_chunk) = chunk.reg.as_ref() {
+                eval.run_reg_chunk(Some(fn_idx), reg_chunk, 1, &mut fuel_remaining)
+            } else {
+                eval.run_bytecode(Some(fn_idx), 1, &mut fuel_remaining)
+            }
+        } else {
+            Ok(VmValue::Null)
+        }
+    } else if let Some(reg_chunk) = bytecode.top.reg.as_ref() {
+        eval.run_reg_chunk(None, reg_chunk, 0, &mut fuel_remaining)
+    } else {
+        eval.run_bytecode(None, 0, &mut fuel_remaining)
+    };
+    let fuel_used = fuel_limit.saturating_sub(fuel_remaining);
+    let result = match outcome {
+        Ok(value) => Ok(EvalOutcome {
+            value: value.into_script(&bytecode.strings, eval.scratch),
+            fuel_used,
+        }),
+        Err(err) => Err((err, fuel_used)),
+    };
+    eval.scratch.clear();
+    result
+}
+
+/// Reference legacy bytecode evaluator (bypasses typed unboxed register tier) for
+/// exhaustive parity verification in unit tests.
+#[cfg(test)]
+pub(crate) fn evaluate_program_legacy_with_scratch<H: ScriptHost>(
     program: &Program,
     host: &mut H,
     fuel_limit: u32,

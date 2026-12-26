@@ -94,7 +94,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 res.map_err(|e| EvalError::host_error(e, Some(span)))
             }
             WorldSetKind::GameAdd => {
-                let _ = self.exec_game_add_lit(key_idx, key, val, span)?;
+                let _ = self.exec_game_add_lit(key_idx, key, val, span, false)?;
                 Ok(())
             }
         }
@@ -107,7 +107,25 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         key: &str,
         delta: VmValue,
         span: Span,
+        result_observed: bool,
     ) -> Result<VmValue, EvalError> {
+        let delta_tag = match delta {
+            VmValue::Int(d) => Some(super::HostValueTag::Int(d)),
+            VmValue::Float(d) => Some(super::HostValueTag::Float(d)),
+            _ => None,
+        };
+        if let Some(dt) = delta_tag
+            && let Some(next_tag) = self
+                .host
+                .game_add_fast(Some(key_idx), key, dt, result_observed)
+                .map_err(|e| EvalError::host_error(e, Some(span)))?
+        {
+            return Ok(match next_tag {
+                super::HostValueTag::Int(v) => VmValue::Int(v),
+                super::HostValueTag::Float(v) => VmValue::Float(v),
+                _ => VmValue::Null,
+            });
+        }
         self.scratch.tmp_str.clear();
         let current = self
             .host
@@ -280,6 +298,61 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         .set_color(rgb)
                         .map_err(|e| EvalError::host_error(e, Some(chunk.spans[op_ip])))?;
                     return Ok(());
+                }
+            }
+            (WorldBuiltin::SetSpriteTint, 4) => {
+                if let (Some(r), Some(g), Some(bl), Some(a)) = (
+                    self.scratch.arg_stack[arg_base].as_f64(),
+                    self.scratch.arg_stack[arg_base + 1].as_f64(),
+                    self.scratch.arg_stack[arg_base + 2].as_f64(),
+                    self.scratch.arg_stack[arg_base + 3].as_f64(),
+                ) && r.is_finite()
+                    && g.is_finite()
+                    && bl.is_finite()
+                    && a.is_finite()
+                {
+                    self.scratch.arg_stack.truncate(arg_base);
+                    let rgba = [
+                        canonical_f64(r.clamp(0.0, 1.0)),
+                        canonical_f64(g.clamp(0.0, 1.0)),
+                        canonical_f64(bl.clamp(0.0, 1.0)),
+                        canonical_f64(a.clamp(0.0, 1.0)),
+                    ];
+                    let _ = self
+                        .host
+                        .set_sprite_tint(rgba)
+                        .map_err(|e| EvalError::host_error(e, Some(chunk.spans[op_ip])))?;
+                    return Ok(());
+                }
+            }
+            (WorldBuiltin::GameAdd, 2) => {
+                let first = self.scratch.arg_stack[arg_base];
+                let delta = self.scratch.arg_stack[arg_base + 1];
+                let delta_tag = match delta {
+                    VmValue::Int(d) => Some(super::HostValueTag::Int(d)),
+                    VmValue::Float(d) => Some(super::HostValueTag::Float(d)),
+                    _ => None,
+                };
+                if let Some(dt) = delta_tag
+                    && let Some(key) = first.as_str(
+                        &self.program.strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
+                    )
+                {
+                    let lit_idx = match first {
+                        VmValue::LitStr(idx) => u16::try_from(idx).ok(),
+                        _ => None,
+                    };
+                    if self
+                        .host
+                        .game_add_fast(lit_idx, key, dt, false)
+                        .map_err(|e| EvalError::host_error(e, Some(chunk.spans[op_ip])))?
+                        .is_some()
+                    {
+                        self.scratch.arg_stack.truncate(arg_base);
+                        return Ok(());
+                    }
                 }
             }
             _ => {}
@@ -621,7 +694,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 self.scratch.arg_stack[top_idx] = VmValue::Null;
             }
             WorldBuiltin::GameAdd => {
-                let ret = self.exec_game_add_lit(key_idx, key, top_val, span)?;
+                let ret = self.exec_game_add_lit(key_idx, key, top_val, span, true)?;
                 self.scratch.arg_stack[top_idx] = ret;
             }
             _ => unreachable!(),

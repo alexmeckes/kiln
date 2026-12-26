@@ -13,12 +13,21 @@ const COMPILED_CACHE_CAPACITY: usize = 256;
 static CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 pub(super) static GLOBAL_TL_HITS: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static TL_SOURCE_HASH_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone)]
 pub(super) struct HandleCachedScript {
     pub(super) source: Arc<str>,
     pub(super) source_hash: u64,
     pub(super) source_len: usize,
     pub(super) source_ptr: usize,
+    pub(super) handle: EntityHandle,
+    pub(super) world_instance_id: u64,
+    pub(super) world_swap_epoch: u64,
+    pub(super) component_changed_tick: u32,
     pub(super) program: Arc<Program>,
     pub(super) interner_epoch: u64,
     pub(super) lit_var_ids: Arc<[u16]>,
@@ -56,11 +65,15 @@ impl ThreadLocalScriptCache {
             .is_some_and(|slot| slot.source.len() == source.len() && slot.source.as_ref() == source)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn insert_handle_slot(
         &mut self,
         handle: EntityHandle,
         source: Arc<str>,
         source_ptr: usize,
+        world_instance_id: u64,
+        world_swap_epoch: u64,
+        component_changed_tick: u32,
         program: Arc<Program>,
         interner_epoch: u64,
         lit_var_ids: Arc<[u16]>,
@@ -79,6 +92,10 @@ impl ThreadLocalScriptCache {
             source_hash,
             source_len,
             source_ptr,
+            handle,
+            world_instance_id,
+            world_swap_epoch,
+            component_changed_tick,
             program,
             interner_epoch,
             lit_var_ids,

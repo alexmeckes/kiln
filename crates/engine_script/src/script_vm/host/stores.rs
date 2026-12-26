@@ -334,7 +334,7 @@ pub(super) struct DenseGlobalsStore {
     /// Pooled string backing buffers parallel to `slots` (never dropped across ticks).
     str_bufs: Vec<String>,
     loaded_ids: Vec<u16>,
-    dirty_ids: Vec<u16>,
+    pub(super) dirty_ids: Vec<u16>,
     dirty_flags: Vec<bool>,
     /// Live-entity cooldowns indexed by `EntityHandle::index()` -> `Vec<(cd_var_id, last_tick)>`.
     pub(super) cooldowns_by_handle: Vec<Vec<(u16, i64)>>,
@@ -958,9 +958,9 @@ impl EntityVarsShadow {
             bucket.vals.clear();
             bucket.dirty.clear();
             self.used_handles.push(h_idx);
-            if let Some(map) = state.entity_vars.get(entity_id) {
+            if let Some(row) = state.entity_vars.get_row(handle, entity_id) {
                 bucket.existed_in_state = true;
-                for (k, v) in map {
+                for (k, v) in row.iter() {
                     let id = interner.intern(k);
                     if id != INVALID_VAR_ID {
                         let pos = bucket.var_ids.len();
@@ -997,7 +997,7 @@ impl EntityVarsShadow {
             ));
         }
         let next = DenseVal::from_validated_tag(tag)?;
-        let entities_with_vars_len = state.entity_vars.len();
+        let entities_with_vars_len = state.entity_vars.row_count();
         let Some(bucket) = self.ensure_loaded(handle, entity_id, state, interner) else {
             return Err("Entity handle exceeded shadow var capacity".into());
         };
@@ -1055,7 +1055,7 @@ impl EntityVarsShadow {
                 "Script string must be at most {MAX_SCRIPT_STRING_BYTES} printable bytes"
             ));
         }
-        let entities_with_vars_len = state.entity_vars.len();
+        let entities_with_vars_len = state.entity_vars.row_count();
         let Some(bucket) = self.ensure_loaded(handle, entity_id, state, interner) else {
             return Err("Entity handle exceeded shadow var capacity".into());
         };
@@ -1096,6 +1096,64 @@ impl EntityVarsShadow {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn set_dense_val_by_id(
+        &mut self,
+        handle: EntityHandle,
+        entity_id: &str,
+        var_id: u16,
+        next: DenseVal,
+        str_val: &str,
+        state: &ScriptState,
+        interner: &mut VarInterner,
+    ) -> Result<(), String> {
+        if matches!(next, DenseVal::Str) {
+            return self.set_str_by_id(handle, entity_id, var_id, str_val, state, interner);
+        }
+        let idx = var_id as usize;
+        if !interner.valid_names[idx] {
+            return Err(format!(
+                "Invalid entity variable name '{}'",
+                interner.names[idx]
+            ));
+        }
+        let entities_with_vars_len = state.entity_vars.row_count();
+        let Some(bucket) = self.ensure_loaded(handle, entity_id, state, interner) else {
+            return Err("Entity handle exceeded shadow var capacity".into());
+        };
+        if let Some(pos) = bucket.find_pos(var_id) {
+            if bucket.vals[pos].bit_eq_scalar(next) {
+                return Ok(());
+            }
+            bucket.vals[pos] = next;
+            bucket.dirty[pos] = true;
+            bucket.any_dirty = true;
+            return Ok(());
+        }
+        if !bucket.existed_in_state
+            && bucket.var_ids.is_empty()
+            && entities_with_vars_len >= MAX_SCRIPT_ENTITIES_WITH_VARS
+        {
+            return Err(format!(
+                "ScriptState entity_vars entity limit ({MAX_SCRIPT_ENTITIES_WITH_VARS}) exceeded"
+            ));
+        }
+        if bucket.var_ids.len() >= MAX_SCRIPT_ENTITY_VARS {
+            return Err(format!(
+                "Entity variable limit ({MAX_SCRIPT_ENTITY_VARS}) exceeded for {entity_id}"
+            ));
+        }
+        let pos = bucket.var_ids.len();
+        if bucket.strs.len() <= pos {
+            bucket.strs.resize_with(pos + 1, String::new);
+        }
+        bucket.var_ids.push(var_id);
+        bucket.vals.push(next);
+        bucket.dirty.push(true);
+        bucket.any_dirty = true;
+        Ok(())
+    }
+
     pub(super) fn set_by_id(
         &mut self,
         handle: EntityHandle,
@@ -1114,7 +1172,7 @@ impl EntityVarsShadow {
         }
         let value = value.canonicalize();
         validate_script_value(&value)?;
-        let entities_with_vars_len = state.entity_vars.len();
+        let entities_with_vars_len = state.entity_vars.row_count();
         let Some(bucket) = self.ensure_loaded(handle, entity_id, state, interner) else {
             return Err("Entity handle exceeded shadow var capacity".into());
         };
@@ -1170,8 +1228,8 @@ impl EntityVarsShadow {
         Ok(())
     }
 
-    /// Flush ONLY dirty variable slots for `handle` back into canonical `state.entity_vars`,
-    /// leaving the bucket warm for subsequent ticks.
+    /// Flush ONLY dirty variable slots for `handle` back into dense `state.entity_vars`,
+    /// leaving the bucket warm for subsequent ticks without materializing any `BTreeMap`.
     #[inline]
     pub(super) fn flush_entity_dirty(
         &mut self,
@@ -1186,36 +1244,20 @@ impl EntityVarsShadow {
         if !bucket.loaded || !bucket.any_dirty {
             return;
         }
-        if let Some(vars) = state.entity_vars.get_mut(entity_id) {
-            for pos in 0..bucket.var_ids.len() {
-                if !bucket.dirty[pos] {
-                    continue;
-                }
-                bucket.dirty[pos] = false;
-                let var_id = bucket.var_ids[pos];
-                let name = interner.names[var_id as usize].as_ref();
-                let val = bucket.vals[pos];
-                let str_buf = bucket.strs[pos].as_str();
-                if let Some(slot) = vars.get_mut(name) {
-                    val.write_to_script_slot(str_buf, slot);
-                } else {
-                    vars.insert(name.to_owned(), val.to_script(str_buf));
-                }
+        let row = state.entity_vars.get_or_insert_row_mut(handle, entity_id);
+        for pos in 0..bucket.var_ids.len() {
+            if !bucket.dirty[pos] {
+                continue;
             }
-        } else {
-            let mut vars = BTreeMap::new();
-            for pos in 0..bucket.var_ids.len() {
-                if !bucket.dirty[pos] {
-                    continue;
-                }
-                bucket.dirty[pos] = false;
-                let var_id = bucket.var_ids[pos];
-                let name = interner.names[var_id as usize].as_ref();
-                let val = bucket.vals[pos];
-                let str_buf = bucket.strs[pos].as_str();
-                vars.insert(name.to_owned(), val.to_script(str_buf));
+            bucket.dirty[pos] = false;
+            let var_id = bucket.var_ids[pos];
+            let name_arc = &interner.names[var_id as usize];
+            let val = bucket.vals[pos];
+            if matches!(val, DenseVal::Str) {
+                row.set_str_arc_name(name_arc, bucket.strs[pos].as_str());
+            } else {
+                row.set_arc_name(name_arc, val.to_script(""));
             }
-            state.entity_vars.insert(entity_id.to_owned(), vars);
         }
         bucket.existed_in_state = true;
         bucket.any_dirty = false;

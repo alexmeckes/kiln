@@ -670,18 +670,20 @@ pub(crate) struct BytecodeChunk {
     pub(crate) spans: Vec<Span>,
     /// Cold sorted side-table mapping `op_ip` -> exact per-step fuel spans for fused ops.
     pub(crate) fused_spans: Vec<FusedFuelSpans>,
+    /// Optional compiled typed unboxed register tier with hoisted basic-block fuel checks.
+    pub(crate) reg: Option<super::reg_tier::RegChunk>,
     pub(crate) slot_count: u16,
     pub(crate) param_count: u16,
     pub(crate) name_str: u32,
 }
 
-/// Compile-time purity and hazard classification for deterministic parallel `SelfOnly`
+/// Compile-time purity and hazard classification for deterministic parallel
 /// script batch execution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ScriptPurity {
-    /// True iff the script performs no world-mutating host ops (`spawn`/`despawn`,
-    /// `set_global`/`game_set`/`game_add`, `set_entity_pos`, `emit_event`, `emit_signal`,
-    /// `play_cue`, shared `state.rng`, visual/UI/activation/camera writes).
+    /// True iff the script can execute against a read-only `ParallelSnapshot` and buffer
+    /// its outputs (`Transform`, `entity_vars`, cooldowns, visual writes, ordered
+    /// events/cues/signals, and `game_add` deltas) for deterministic canonical commit.
     pub(crate) self_only: bool,
     /// True iff the script may mutate its own `Transform` (`set_pos`, `translate`, etc.).
     pub(crate) writes_own_transform: bool,
@@ -697,6 +699,12 @@ pub(crate) struct ScriptPurity {
     pub(crate) uses_label_index: bool,
     /// True iff the script may read from `DenseGlobalsStore` (globals or cooldowns).
     pub(crate) reads_globals: bool,
+    /// True iff the script writes its own visual components (`set_emissive`, `set_color`, `set_sprite_tint`).
+    pub(crate) writes_visual: bool,
+    /// True iff the script emits ordered events, audio cues, or next-tick signals.
+    pub(crate) emits_ordered_outputs: bool,
+    /// True iff the script accumulates numeric deltas via `game_add`.
+    pub(crate) writes_game_add: bool,
 }
 
 /// Complete compiled bytecode module attached to [`crate::script_vm::parser::Program`].

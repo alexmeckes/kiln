@@ -164,8 +164,9 @@ fn script_state_live_eligible(state: &ScriptState) -> bool {
         && state.spawn_seq <= SAFE_U64
         && state
             .entity_vars
-            .values()
-            .all(|vars| vars.values().all(script_value_live_eligible))
+            .iter_rows_dense()
+            .iter()
+            .all(|row| row.var_vals.iter().all(script_value_live_eligible))
         && state.globals.values().all(script_value_live_eligible)
         && state
             .last_events
@@ -178,23 +179,24 @@ fn script_state_live_eligible(state: &ScriptState) -> bool {
 /// Validate the checkpointed [`ScriptState`] world resource against bounded capacities
 /// and deterministic wire value invariants.
 pub fn validate_script_state(state: &ScriptState) -> Result<(), String> {
-    if state.entity_vars.len() > MAX_SCRIPT_ENTITIES_WITH_VARS {
+    if state.entity_vars.row_count() > MAX_SCRIPT_ENTITIES_WITH_VARS {
         return Err(format!(
             "ScriptState entity_vars exceeds maximum of {MAX_SCRIPT_ENTITIES_WITH_VARS} entities"
         ));
     }
-    for (entity_id, vars) in &state.entity_vars {
+    for row in state.entity_vars.iter_rows_dense() {
+        let entity_id = row.entity_id.as_str();
         if !engine_model::is_canonical_uuid(entity_id) {
             return Err(format!(
                 "ScriptState entity_vars key '{entity_id}' is not a canonical UUID"
             ));
         }
-        if vars.len() > MAX_SCRIPT_ENTITY_VARS {
+        if row.len() > MAX_SCRIPT_ENTITY_VARS {
             return Err(format!(
                 "ScriptState entity_vars for '{entity_id}' exceeds maximum of {MAX_SCRIPT_ENTITY_VARS} variables"
             ));
         }
-        for (name, value) in vars {
+        for (name, value) in row.iter() {
             if !is_valid_script_name(name) {
                 return Err(format!(
                     "ScriptState entity var '{name}' on '{entity_id}' has invalid name"

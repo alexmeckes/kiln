@@ -426,6 +426,28 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                             Some(span),
                         )
                     })?;
+                let delta_tag = match args[1] {
+                    VmValue::Int(d) => Some(super::HostValueTag::Int(d)),
+                    VmValue::Float(d) => Some(super::HostValueTag::Float(d)),
+                    _ => None,
+                };
+                if let Some(dt) = delta_tag {
+                    let lit_idx = match args[0] {
+                        VmValue::LitStr(idx) => u16::try_from(idx).ok(),
+                        _ => None,
+                    };
+                    if let Some(next_tag) = self
+                        .host
+                        .game_add_fast(lit_idx, key, dt, true)
+                        .map_err(|e| EvalError::host_error(e, Some(span)))?
+                    {
+                        return Ok(match next_tag {
+                            super::HostValueTag::Int(v) => VmValue::Int(v),
+                            super::HostValueTag::Float(v) => VmValue::Float(v),
+                            _ => VmValue::Null,
+                        });
+                    }
+                }
                 let current = self.host.get_global(key).unwrap_or(ScriptValue::Int(0));
                 let next = match (&current, &args[1]) {
                     (ScriptValue::Null, VmValue::Int(d)) => {
