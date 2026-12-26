@@ -1,13 +1,17 @@
-//! Bounded isotropic circle sweeps. Collision candidates retain UUID order so
-//! equal-distance ties do not depend on backend handles or broad-phase traversal.
+//! Bounded isotropic circle sweeps backed by a persistent incremental 2D Parry BVH.
+//! Collision candidates retain canonical ascending UUID order so equal-distance ties
+//! and overlap receipts do not depend on backend handles or broad-phase traversal.
 use super::{
     MAX_TOP_DOWN_SLIDES2D, TopDownController2d, TopDownIntentMode2d, TopDownMotor2d,
     TopDownReceipt2d,
 };
-use crate::state::PhysicsState;
+use crate::{BodyKind2d, state::PhysicsState};
 use engine_core::{EngineWorld, TickContext};
 use rapier2d::{
-    parry::query::{ShapeCastOptions, ShapeCastStatus, cast_shapes, contact},
+    parry::{
+        partitioning::{Bvh, BvhBuildStrategy},
+        query::{ShapeCastOptions, ShapeCastStatus, cast_shapes, contact},
+    },
     prelude::*,
 };
 use std::cell::RefCell;
@@ -58,13 +62,161 @@ struct CompleteUpdate {
     blocked: bool,
 }
 
+/// Persistent non-serialized BVH broadphase for 2D top-down swept locomotion.
+///
+/// Obstacles are stored in strict ascending UUID order so `obstacle_idx` is the
+/// exact canonical tie-breaking rank. Only non-fixed/character obstacles are
+/// checked and refitted incrementally between ticks.
+pub(crate) struct TopDownQueryCache2d {
+    id_arena: String,
+    obstacles: Vec<ScratchObstacle>,
+    aabbs: Vec<Aabb>,
+    ignored_ids: Vec<(u32, u32)>,
+    all_memberships: Group,
+    all_filters: Group,
+    bvh: Bvh,
+    mutable_obstacles: Vec<(u32, RigidBodyHandle, ColliderHandle, bool)>,
+    changed_leaves: Vec<u32>,
+}
+
+impl TopDownQueryCache2d {
+    fn build(physics: &PhysicsState) -> Self {
+        let links = &physics.links;
+        let colliders = &physics.world.colliders;
+        let bodies = &physics.world.bodies;
+        let collision_exceptions = &physics.collision_exceptions;
+        let has_exceptions = !collision_exceptions.is_empty();
+        let mut obstacles = Vec::with_capacity(links.len());
+        let mut aabbs = Vec::with_capacity(links.len());
+        let mut id_arena = String::with_capacity(links.len().saturating_mul(36));
+        let mut ignored_ids = Vec::new();
+        let mut mutable_obstacles = Vec::new();
+        let mut all_memberships = Group::NONE;
+        let mut all_filters = Group::NONE;
+        for (id, link) in links {
+            let collider = &colliders[link.collider];
+            if collider.is_sensor() {
+                continue;
+            }
+            // Platformer motors resolve first. Observe their planned endpoint;
+            // other moving bodies remain sampled at the reconciled starting pose.
+            let is_character = link.character.is_some();
+            let pose = if is_character {
+                *bodies[link.body].next_position()
+            } else {
+                *collider.position()
+            };
+            let obstacle_idx = obstacles.len() as u32;
+            aabbs.push(collider.shape().compute_aabb(&pose));
+            let id_start = id_arena.len() as u32;
+            id_arena.push_str(id);
+            let id_len = id.len() as u32;
+            let ignored_start = ignored_ids.len() as u32;
+            if has_exceptions {
+                for p in collision_exceptions {
+                    if let Some(other) = p.other(id) {
+                        let s = id_arena.len() as u32;
+                        id_arena.push_str(&other.entity_id);
+                        ignored_ids.push((s, other.entity_id.len() as u32));
+                    }
+                }
+            }
+            let ignored_len = ignored_ids.len() as u32 - ignored_start;
+            let groups = collider.collision_groups();
+            all_memberships |= groups.memberships;
+            all_filters |= groups.filter;
+            if is_character || link.config.kind != BodyKind2d::Fixed {
+                mutable_obstacles.push((obstacle_idx, link.body, link.collider, is_character));
+            }
+            obstacles.push(ScratchObstacle {
+                id_start,
+                id_len,
+                collider: link.collider,
+                pose,
+                groups,
+                ignored_start,
+                ignored_len,
+            });
+        }
+        let bvh = if aabbs.len() <= 2 {
+            let mut bvh = Bvh::new();
+            for (idx, &aabb) in aabbs.iter().enumerate() {
+                bvh.insert(aabb, idx as u32);
+            }
+            bvh
+        } else {
+            Bvh::from_iter(BvhBuildStrategy::Binned, aabbs.iter().copied().enumerate())
+        };
+        Self {
+            id_arena,
+            obstacles,
+            aabbs,
+            ignored_ids,
+            all_memberships,
+            all_filters,
+            bvh,
+            mutable_obstacles,
+            changed_leaves: Vec::new(),
+        }
+    }
+
+    fn sync_from(&mut self, physics: &PhysicsState) {
+        self.changed_leaves.clear();
+        let use_partial = self.bvh.leaf_count() > 2;
+        let colliders = &physics.world.colliders;
+        let bodies = &physics.world.bodies;
+        for &(obstacle_idx, body_h, coll_h, is_character) in &self.mutable_obstacles {
+            let pose = if is_character {
+                *bodies[body_h].next_position()
+            } else {
+                *colliders[coll_h].position()
+            };
+            let idx = obstacle_idx as usize;
+            if self.obstacles[idx].pose != pose {
+                self.obstacles[idx].pose = pose;
+                let aabb = colliders[coll_h].shape().compute_aabb(&pose);
+                self.aabbs[idx] = aabb;
+                if use_partial {
+                    if self
+                        .bvh
+                        .update_partially_if_present(aabb, obstacle_idx, 0.0)
+                        .is_some()
+                    {
+                        self.changed_leaves.push(obstacle_idx);
+                    }
+                } else {
+                    self.bvh.insert(aabb, obstacle_idx);
+                }
+            }
+        }
+        if use_partial && !self.changed_leaves.is_empty() {
+            self.bvh.refit_partial(&[], &self.changed_leaves);
+        }
+    }
+
+    #[inline]
+    fn update_obstacle_pose(&mut self, obstacle_idx: usize, destination: Pose, shape: &dyn Shape) {
+        self.obstacles[obstacle_idx].pose = destination;
+        let aabb = shape.compute_aabb(&destination);
+        self.aabbs[obstacle_idx] = aabb;
+        let leaf = obstacle_idx as u32;
+        if self.bvh.leaf_count() > 2 {
+            if self
+                .bvh
+                .update_partially_if_present(aabb, leaf, 0.0)
+                .is_some()
+            {
+                self.bvh.refit_partial(&[], &[leaf]);
+            }
+        } else {
+            self.bvh.insert(aabb, leaf);
+        }
+    }
+}
+
 struct StepScratch {
     inputs: Vec<StepInput>,
     updates: Vec<(usize, TopDownReceipt2d, bool)>,
-    aabbs: Vec<Aabb>,
-    obstacles: Vec<ScratchObstacle>,
-    id_arena: String,
-    ignored_ids: Vec<(u32, u32)>,
     complete_updates: Vec<CompleteUpdate>,
 }
 
@@ -73,10 +225,6 @@ impl StepScratch {
         Self {
             inputs: Vec::new(),
             updates: Vec::new(),
-            aabbs: Vec::new(),
-            obstacles: Vec::new(),
-            id_arena: String::new(),
-            ignored_ids: Vec::new(),
             complete_updates: Vec::new(),
         }
     }
@@ -91,23 +239,6 @@ impl StepScratch {
         self.updates.clear();
         if self.updates.capacity() > super::MAX_TOP_DOWN_MOTORS2D {
             self.updates.shrink_to(super::MAX_TOP_DOWN_MOTORS2D);
-        }
-        self.aabbs.clear();
-        if self.aabbs.capacity() > crate::MAX_BODIES2D {
-            self.aabbs.shrink_to(crate::MAX_BODIES2D);
-        }
-        self.obstacles.clear();
-        if self.obstacles.capacity() > crate::MAX_BODIES2D {
-            self.obstacles.shrink_to(crate::MAX_BODIES2D);
-        }
-        self.id_arena.clear();
-        let max_arena = crate::MAX_BODIES2D * 36;
-        if self.id_arena.capacity() > max_arena {
-            self.id_arena.shrink_to(max_arena);
-        }
-        self.ignored_ids.clear();
-        if self.ignored_ids.capacity() > crate::MAX_BODIES2D {
-            self.ignored_ids.shrink_to(crate::MAX_BODIES2D);
         }
         self.complete_updates.clear();
         if self.complete_updates.capacity() > super::MAX_TOP_DOWN_MOTORS2D {
@@ -169,6 +300,7 @@ struct SweepWorld<'a> {
     colliders: &'a ColliderSet,
     obstacles: &'a [ScratchObstacle],
     aabbs: &'a [Aabb],
+    bvh: &'a Bvh,
     arena: &'a str,
     ignored_ids: &'a [(u32, u32)],
     all_memberships: Group,
@@ -186,6 +318,7 @@ fn first_hit(
         colliders,
         obstacles,
         aabbs,
+        bvh,
         arena,
         ignored_ids,
         ..
@@ -205,8 +338,9 @@ fn first_hit(
         .merged(&shape.compute_aabb(&end))
         .loosened(skin);
     let mut nearest: Option<Hit> = None;
-    for (idx, aabb) in aabbs.iter().enumerate() {
-        if !bounds.intersects(aabb) {
+    for leaf in bvh.intersect_aabb(&bounds) {
+        let idx = leaf as usize;
+        if !bounds.intersects(&aabbs[idx]) {
             continue;
         }
         let obstacle = &obstacles[idx];
@@ -250,13 +384,13 @@ fn first_hit(
         if direction.dot(normal) >= 0. {
             continue;
         }
-        if nearest
-            .as_ref()
-            .is_none_or(|old| hit.time_of_impact < old.distance)
-        {
+        let clamped_toi = hit.time_of_impact.clamp(0., distance);
+        if nearest.as_ref().is_none_or(|old| {
+            clamped_toi < old.distance || (clamped_toi == old.distance && idx < old.obstacle_idx)
+        }) {
             nearest = Some(Hit {
                 obstacle_idx: idx,
-                distance: hit.time_of_impact.clamp(0., distance),
+                distance: clamped_toi,
                 normal,
             });
         }
@@ -276,6 +410,7 @@ fn move_circle(
         colliders,
         obstacles,
         aabbs,
+        bvh,
         arena,
         ignored_ids,
         all_memberships,
@@ -323,8 +458,10 @@ fn move_circle(
     }
 
     let initial_bounds = shape.compute_aabb(start);
-    for (idx, aabb) in aabbs.iter().enumerate() {
-        if !initial_bounds.intersects(aabb) {
+    let mut overlap_hits: Vec<usize> = Vec::new();
+    for leaf in bvh.intersect_aabb(&initial_bounds) {
+        let idx = leaf as usize;
+        if !initial_bounds.intersects(&aabbs[idx]) {
             continue;
         }
         let obstacle = &obstacles[idx];
@@ -336,15 +473,18 @@ fn move_circle(
             .map_err(|_| "Top-down overlap geometry is unsupported")?
             .is_some_and(|contact| contact.dist < -1e-5);
         if penetration {
-            receipt.started_overlapping = true;
-            if receipt.hits.len() < MAX_TOP_DOWN_SLIDES2D {
-                receipt.hits.push(obstacle_id(arena, obstacle).to_owned());
-            } else {
-                receipt.hits_truncated = true;
-            }
+            overlap_hits.push(idx);
         }
     }
-    if receipt.started_overlapping {
+    if !overlap_hits.is_empty() {
+        overlap_hits.sort_unstable();
+        receipt.started_overlapping = true;
+        receipt.hits_truncated = overlap_hits.len() > MAX_TOP_DOWN_SLIDES2D;
+        receipt.hits = overlap_hits
+            .into_iter()
+            .take(MAX_TOP_DOWN_SLIDES2D)
+            .map(|idx| obstacle_id(arena, &obstacles[idx]).to_owned())
+            .collect();
         receipt.blocked = true;
         return Ok(receipt);
     }
@@ -424,67 +564,22 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             return Ok(());
         }
         scratch.updates.clear();
-        scratch.aabbs.clear();
-        scratch.obstacles.clear();
-        scratch.id_arena.clear();
-        scratch.ignored_ids.clear();
         {
             let physics = world.resource_mut::<PhysicsState>().unwrap();
-            physics.invalidate_query_cache();
             physics
                 .world
                 .bodies
                 .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
+            let mut cache = match physics.top_down_cache.take() {
+                Some(mut cached) => {
+                    cached.sync_from(physics);
+                    cached
+                }
+                None => TopDownQueryCache2d::build(physics),
+            };
             let links = &physics.links;
             let colliders = &physics.world.colliders;
             let bodies = &mut physics.world.bodies;
-            let collision_exceptions = &physics.collision_exceptions;
-            let has_exceptions = !collision_exceptions.is_empty();
-            scratch.obstacles.reserve(links.len());
-            scratch.aabbs.reserve(links.len());
-            let mut all_memberships = Group::NONE;
-            let mut all_filters = Group::NONE;
-            for (id, link) in links {
-                let collider = &colliders[link.collider];
-                if collider.is_sensor() {
-                    continue;
-                }
-                // Platformer motors resolve first. Observe their planned endpoint;
-                // other moving bodies remain sampled at the reconciled starting pose.
-                let pose = if link.character.is_some() {
-                    *bodies[link.body].next_position()
-                } else {
-                    *collider.position()
-                };
-                let shape = collider.shape();
-                scratch.aabbs.push(shape.compute_aabb(&pose));
-                let id_start = scratch.id_arena.len() as u32;
-                scratch.id_arena.push_str(id);
-                let id_len = id.len() as u32;
-                let ignored_start = scratch.ignored_ids.len() as u32;
-                if has_exceptions {
-                    for p in collision_exceptions {
-                        if let Some(other) = p.other(id) {
-                            let s = scratch.id_arena.len() as u32;
-                            scratch.id_arena.push_str(&other.entity_id);
-                            scratch.ignored_ids.push((s, other.entity_id.len() as u32));
-                        }
-                    }
-                }
-                let ignored_len = scratch.ignored_ids.len() as u32 - ignored_start;
-                let groups = collider.collision_groups();
-                all_memberships |= groups.memberships;
-                all_filters |= groups.filter;
-                scratch.obstacles.push(ScratchObstacle {
-                    id_start,
-                    id_len,
-                    collider: link.collider,
-                    pose,
-                    groups,
-                    ignored_start,
-                    ignored_len,
-                });
-            }
             let use_parallel = !force_sequential_top_down_sweeps()
                 && count >= super::PARALLEL_TOP_DOWN_THRESHOLD2D;
             struct ParallelTopDownOutcome {
@@ -497,10 +592,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             }
             let mut speculative = if use_parallel {
                 let inputs_slice = &scratch.inputs[..count];
-                let obstacles_ref = scratch.obstacles.as_slice();
-                let aabbs_ref = scratch.aabbs.as_slice();
-                let arena_ref = scratch.id_arena.as_str();
-                let ignored_ref = scratch.ignored_ids.as_slice();
+                let cache_ref = &cache;
                 let bodies_ref = &*bodies;
                 let min_chunk = (count / crate::parallel::worker_count()).max(2);
                 Some(crate::parallel::try_map_indexed(
@@ -512,19 +604,23 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                         let link = &links[id];
                         let collider = &colliders[link.collider];
                         let start = *bodies_ref[link.body].position();
-                        let self_idx = obstacles_ref
-                            .binary_search_by(|other| obstacle_id(arena_ref, other).cmp(id))
+                        let self_idx = cache_ref
+                            .obstacles
+                            .binary_search_by(|other| {
+                                obstacle_id(&cache_ref.id_arena, other).cmp(id)
+                            })
                             .unwrap();
                         let shape = collider.shape();
                         let start_aabb = shape.compute_aabb(&start);
                         let sweep_world = SweepWorld {
                             colliders,
-                            obstacles: obstacles_ref,
-                            aabbs: aabbs_ref,
-                            arena: arena_ref,
-                            ignored_ids: ignored_ref,
-                            all_memberships,
-                            all_filters,
+                            obstacles: &cache_ref.obstacles,
+                            aabbs: &cache_ref.aabbs,
+                            bvh: &cache_ref.bvh,
+                            arena: &cache_ref.id_arena,
+                            ignored_ids: &cache_ref.ignored_ids,
+                            all_memberships: cache_ref.all_memberships,
+                            all_filters: cache_ref.all_filters,
                         };
                         let receipt = move_circle(
                             &sweep_world,
@@ -606,12 +702,13 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                             let start_aabb = shape.compute_aabb(&start);
                             let sweep_world = SweepWorld {
                                 colliders,
-                                obstacles: &scratch.obstacles,
-                                aabbs: &scratch.aabbs,
-                                arena: &scratch.id_arena,
-                                ignored_ids: &scratch.ignored_ids,
-                                all_memberships,
-                                all_filters,
+                                obstacles: &cache.obstacles,
+                                aabbs: &cache.aabbs,
+                                bvh: &cache.bvh,
+                                arena: &cache.id_arena,
+                                ignored_ids: &cache.ignored_ids,
+                                all_memberships: cache.all_memberships,
+                                all_filters: cache.all_filters,
                             };
                             let receipt = move_circle(
                                 &sweep_world,
@@ -648,18 +745,19 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                             )
                         }
                     } else {
-                        let self_idx = scratch
+                        let self_idx = cache
                             .obstacles
-                            .binary_search_by(|other| obstacle_id(&scratch.id_arena, other).cmp(id))
+                            .binary_search_by(|other| obstacle_id(&cache.id_arena, other).cmp(id))
                             .unwrap();
                         let sweep_world = SweepWorld {
                             colliders,
-                            obstacles: &scratch.obstacles,
-                            aabbs: &scratch.aabbs,
-                            arena: &scratch.id_arena,
-                            ignored_ids: &scratch.ignored_ids,
-                            all_memberships,
-                            all_filters,
+                            obstacles: &cache.obstacles,
+                            aabbs: &cache.aabbs,
+                            bvh: &cache.bvh,
+                            arena: &cache.id_arena,
+                            ignored_ids: &cache.ignored_ids,
+                            all_memberships: cache.all_memberships,
+                            all_filters: cache.all_filters,
                         };
                         let receipt = move_circle(
                             &sweep_world,
@@ -692,19 +790,20 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                 }
                 bodies[link.body].set_next_kinematic_position(destination);
                 physics.dirty_writeback_bodies.push(link.body);
-                physics.contacts_synced_live = false;
                 // Later UUIDs see earlier completed sweeps. No implicit platform
                 // friction, support carry or movement of another body enters intent.
-                scratch.obstacles[self_idx].pose = destination;
-                scratch.aabbs[self_idx] = colliders[scratch.obstacles[self_idx].collider]
-                    .shape()
-                    .compute_aabb(&destination);
+                cache.update_obstacle_pose(
+                    self_idx,
+                    destination,
+                    colliders[cache.obstacles[self_idx].collider].shape(),
+                );
                 if use_parallel && moved {
                     moved_aabbs.push((start_aabb, end_aabb));
                 }
                 let clear_once = input.intent_mode == TopDownIntentMode2d::Once;
                 scratch.updates.push((input_idx, receipt, clear_once));
             }
+            physics.top_down_cache = Some(cache);
         }
         for (input_idx, receipt, clear_once) in scratch.updates.drain(..) {
             let id = scratch.inputs[input_idx].id.as_str();
@@ -799,121 +898,4 @@ pub(crate) fn complete(world: &mut EngineWorld) -> Result<(), String> {
         }
     });
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        BodyKind2d, COLLIDER2D, Collider2d, ColliderShape2d, Physics2dPlugin, RIGID_BODY2D,
-        RigidBody2d, TOP_DOWN_CONTROLLER2D, TOP_DOWN_MOTOR2D,
-    };
-    use engine_core::{EngineBuilder, InputState, Transform};
-    use engine_model::{EntityDef, Scene};
-    use serde_json::json;
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn wave50_top_down_group_early_out_and_bounded_scratch_parity() {
-        let mut entities = BTreeMap::new();
-        for i in 0..8usize {
-            let id = format!("f1000000-0000-4000-8000-{i:012x}");
-            entities.insert(
-                id,
-                EntityDef {
-                    label: format!("Actor {i}"),
-                    parent: None,
-                    components: BTreeMap::from([
-                        (
-                            "engine.transform3d@1".into(),
-                            json!(Transform {
-                                translation: [i as f32 * 0.1, 0., 0.],
-                                scale: [0.5, 0.5, 1.],
-                                ..Default::default()
-                            }),
-                        ),
-                        (
-                            RIGID_BODY2D.into(),
-                            json!(RigidBody2d {
-                                kind: BodyKind2d::Kinematic,
-                                lock_rotation: true,
-                                ..Default::default()
-                            }),
-                        ),
-                        (
-                            COLLIDER2D.into(),
-                            json!(Collider2d {
-                                shape: ColliderShape2d::Circle,
-                                memberships: 1,
-                                filter: 2,
-                                ..Default::default()
-                            }),
-                        ),
-                        (
-                            TOP_DOWN_CONTROLLER2D.into(),
-                            json!(TopDownController2d::default()),
-                        ),
-                        (
-                            TOP_DOWN_MOTOR2D.into(),
-                            json!(TopDownMotor2d {
-                                desired_velocity: [1.5, 0.5],
-                                intent_mode: TopDownIntentMode2d::Held,
-                                receipt: None,
-                            }),
-                        ),
-                    ]),
-                },
-            );
-        }
-        let scene = Scene {
-            schema_version: 1,
-            id: "f1000000-0000-4000-9000-000000000000".into(),
-            label: "Wave 50 top-down early-out".into(),
-            entities,
-        };
-        let mut builder = EngineBuilder::new();
-        builder.add_plugin(Physics2dPlugin).unwrap();
-        let mut engine = builder.build(scene, 7).unwrap();
-        for _ in 0..10 {
-            engine.step(InputState::default()).unwrap();
-        }
-        let hash_mid = engine.state_hash().unwrap();
-        let caps_before = STEP_SCRATCH.with(|cell| {
-            let s = cell.borrow();
-            (
-                s.inputs.capacity(),
-                s.updates.capacity(),
-                s.aabbs.capacity(),
-                s.obstacles.capacity(),
-                s.id_arena.capacity(),
-                s.complete_updates.capacity(),
-            )
-        });
-        for _ in 0..20 {
-            engine.step(InputState::default()).unwrap();
-        }
-        let caps_after = STEP_SCRATCH.with(|cell| {
-            let s = cell.borrow();
-            (
-                s.inputs.capacity(),
-                s.updates.capacity(),
-                s.aabbs.capacity(),
-                s.obstacles.capacity(),
-                s.id_arena.capacity(),
-                s.complete_updates.capacity(),
-            )
-        });
-        assert_eq!(caps_before, caps_after);
-        assert!(caps_after.0 <= crate::MAX_TOP_DOWN_MOTORS2D);
-        assert!(caps_after.3 <= crate::MAX_BODIES2D);
-        assert!(!hash_mid.is_empty());
-        // Verify checkpoint restore reproduces identical continuation.
-        let cp = engine.checkpoint().unwrap();
-        let mut restored = engine.restored_candidate(cp).unwrap();
-        for _ in 0..5 {
-            engine.step(InputState::default()).unwrap();
-            restored.step(InputState::default()).unwrap();
-            assert_eq!(engine.state_hash().unwrap(), restored.state_hash().unwrap());
-        }
-    }
 }

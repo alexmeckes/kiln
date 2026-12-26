@@ -8,7 +8,6 @@ use crate::{
 };
 use engine_core::{EngineWorld, EntityHandle, TickContext, Transform};
 use rapier3d::prelude::*;
-use std::collections::BTreeSet;
 
 pub(crate) const MAX_SCRATCH_CAP_3D: usize = MAX_BODIES * 2;
 
@@ -33,12 +32,14 @@ pub(crate) struct SimulationScratch3d {
     pub(crate) reconcile_removed: Vec<String>,
     pub(crate) step_events: Vec<(&'static str, (String, String))>,
     pub(crate) step_updates: Vec<StepUpdate3d>,
-    pub(crate) current_pair_indices: Vec<(usize, usize)>,
-    pub(crate) diff_to_add: Vec<(String, String)>,
-    pub(crate) diff_to_remove: Vec<(String, String)>,
+    pub(crate) current_pair_indices: Vec<(u32, u32)>,
+    pub(crate) diff_to_add: Vec<(u32, u32)>,
+    pub(crate) diff_to_remove: Vec<(u32, u32)>,
     pub(crate) activation_changes: Vec<(usize, bool)>,
     pub(crate) awake_candidates: Vec<RigidBodyHandle>,
     pub(crate) writeback_indices: Vec<u32>,
+    pub(crate) delta_contact_handles: Vec<(ColliderHandle, ColliderHandle)>,
+    pub(crate) delta_sensor_handles: Vec<(ColliderHandle, ColliderHandle)>,
 }
 
 std::thread_local! {
@@ -112,28 +113,38 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         .resource::<PhysicsSettings>()
         .ok_or("Missing physics settings")?
         .gravity;
-    let (mut events, mut updates, mut current_pairs, mut awake_candidates, mut writeback_indices) =
-        SIMULATION_SCRATCH_3D.with(|cell| {
-            cell.try_borrow_mut()
-                .map(|mut s| {
-                    (
-                        std::mem::take(&mut s.step_events),
-                        std::mem::take(&mut s.step_updates),
-                        std::mem::take(&mut s.current_pair_indices),
-                        std::mem::take(&mut s.awake_candidates),
-                        std::mem::take(&mut s.writeback_indices),
-                    )
-                })
-                .unwrap_or_default()
-        });
+    let (
+        mut events,
+        mut updates,
+        mut current_pairs,
+        mut awake_candidates,
+        mut writeback_indices,
+        mut delta_contacts,
+        mut delta_sensors,
+    ) = SIMULATION_SCRATCH_3D.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| {
+                (
+                    std::mem::take(&mut s.step_events),
+                    std::mem::take(&mut s.step_updates),
+                    std::mem::take(&mut s.current_pair_indices),
+                    std::mem::take(&mut s.awake_candidates),
+                    std::mem::take(&mut s.writeback_indices),
+                    std::mem::take(&mut s.delta_contact_handles),
+                    std::mem::take(&mut s.delta_sensor_handles),
+                )
+            })
+            .unwrap_or_default()
+    });
     events.clear();
     let mut update_count = 0usize;
     current_pairs.clear();
     awake_candidates.clear();
     writeback_indices.clear();
+    delta_contacts.clear();
+    delta_sensors.clear();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
-        physics.invalidate_query_cache();
         physics.ensure_collider_index();
         physics.ensure_body_index();
         physics.world.gravity = Vector::from_array(gravity);
@@ -143,7 +154,10 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         awake_candidates.extend(physics.world.islands.active_bodies());
         awake_candidates.append(&mut physics.dirty_writeback_bodies);
         joints_backend::begin_step(physics);
-        kinematic_commands::step_solver(physics, &kinematics, context.dt);
+        let collector =
+            kinematic_commands::StepEventCollector3d::new(delta_contacts, delta_sensors);
+        kinematic_commands::step_solver(physics, &kinematics, context.dt, &collector);
+        (delta_contacts, delta_sensors) = collector.into_inner();
         body_controls::clear_transient(physics, &forced);
         kinematic_commands::finish(physics, &mut kinematics);
         // Capture post-step awake bodies (including any sleeping bodies woken by
@@ -161,25 +175,61 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             writeback_indices.sort_unstable();
             writeback_indices.dedup();
         }
-        let need_contact_diff =
-            full_writeback || !writeback_indices.is_empty() || !physics.contacts_synced_live;
-        if need_contact_diff {
-            let collider_index = &physics.collider_to_entity;
+        let need_full_contact_diff = !physics.contacts_synced_live
+            || !physics.pending_removed_contacts.is_empty()
+            || !physics.pending_removed_sensors.is_empty();
+        if !need_full_contact_diff {
+            if !delta_contacts.is_empty() {
+                apply_delta_pairs_3d(
+                    &mut physics.contacts,
+                    &delta_contacts,
+                    &mut current_pairs,
+                    &physics.collider_to_link,
+                    physics.links.entries(),
+                    |c1, c2| {
+                        physics
+                            .world
+                            .contact_pair(c1, c2)
+                            .is_some_and(|p| p.has_any_active_contact())
+                    },
+                    "collision.started",
+                    "collision.ended",
+                    &mut events,
+                );
+            }
+            if !delta_sensors.is_empty() {
+                apply_delta_pairs_3d(
+                    &mut physics.sensors,
+                    &delta_sensors,
+                    &mut current_pairs,
+                    &physics.collider_to_link,
+                    physics.links.entries(),
+                    |c1, c2| physics.world.intersection_pair(c1, c2) == Some(true),
+                    "sensor.entered",
+                    "sensor.exited",
+                    &mut events,
+                );
+            }
+            physics.contacts_dirty = !events.is_empty();
+        } else {
+            let collider_index = &physics.collider_to_link;
             for p in physics.world.contact_pairs() {
                 if !p.has_any_active_contact() {
                     continue;
                 }
-                if let (Some((ia, a)), Some((ib, b))) = (
-                    collider_slot_from_index(collider_index, p.collider1),
-                    collider_slot_from_index(collider_index, p.collider2),
+                if let (Some(ia), Some(ib)) = (
+                    link_idx_from_collider_index(collider_index, p.collider1),
+                    link_idx_from_collider_index(collider_index, p.collider2),
                 ) {
-                    current_pairs.push(if a < b { (ia, ib) } else { (ib, ia) });
+                    current_pairs.push(if ia < ib { (ia, ib) } else { (ib, ia) });
                 }
             }
-            diff_pair_set(
+            let pending_contacts = std::mem::take(&mut physics.pending_removed_contacts);
+            diff_pair_set_full_3d(
                 &mut physics.contacts,
                 &mut current_pairs,
-                collider_index,
+                physics.links.entries(),
+                pending_contacts,
                 "collision.started",
                 "collision.ended",
                 &mut events,
@@ -189,25 +239,25 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                 if !intersects {
                     continue;
                 }
-                if let (Some((ia, sa)), Some((ib, sb))) = (
-                    collider_slot_from_index(collider_index, a),
-                    collider_slot_from_index(collider_index, b),
+                if let (Some(ia), Some(ib)) = (
+                    link_idx_from_collider_index(collider_index, a),
+                    link_idx_from_collider_index(collider_index, b),
                 ) {
-                    current_pairs.push(if sa < sb { (ia, ib) } else { (ib, ia) });
+                    current_pairs.push(if ia < ib { (ia, ib) } else { (ib, ia) });
                 }
             }
-            diff_pair_set(
+            let pending_sensors = std::mem::take(&mut physics.pending_removed_sensors);
+            diff_pair_set_full_3d(
                 &mut physics.sensors,
                 &mut current_pairs,
-                collider_index,
+                physics.links.entries(),
+                pending_sensors,
                 "sensor.entered",
                 "sensor.exited",
                 &mut events,
             );
             physics.contacts_synced_live = true;
             physics.contacts_dirty = !events.is_empty();
-        } else {
-            physics.contacts_dirty = false;
         }
         let mut sync_entry = |entry: &mut link_map::LinkEntry<BodyLink>, bodies: &RigidBodySet| {
             let link = &mut entry.value;
@@ -267,6 +317,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             }
             physics.writeback_synced = true;
             physics.invalidate_live_validation();
+            physics.update_query_cache_dynamic(None);
         } else {
             let bodies = &physics.world.bodies;
             for &link_idx in &writeback_indices {
@@ -284,11 +335,16 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                     .live_validate_armed
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
+            if !writeback_indices.is_empty() {
+                physics.update_query_cache_dynamic(Some(&writeback_indices));
+            }
         }
     }
     cap_vec_3d(&mut current_pairs, MAX_SCRATCH_CAP_3D);
     cap_vec_3d(&mut awake_candidates, MAX_SCRATCH_CAP_3D);
     cap_vec_3d(&mut writeback_indices, MAX_SCRATCH_CAP_3D);
+    cap_vec_3d(&mut delta_contacts, MAX_SCRATCH_CAP_3D);
+    cap_vec_3d(&mut delta_sensors, MAX_SCRATCH_CAP_3D);
     if let Some(plan) = kinematics {
         *world
             .resource_mut::<engine_core::kinematic_batches::KinematicBatches<3>>()
@@ -370,6 +426,8 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             s.step_events = events;
             s.awake_candidates = awake_candidates;
             s.writeback_indices = writeback_indices;
+            s.delta_contact_handles = delta_contacts;
+            s.delta_sensor_handles = delta_sensors;
         }
     });
     if finalize_res.is_ok() {
@@ -392,16 +450,15 @@ fn pose_bits_3d(translation: [f32; 3], rotation: [f32; 4]) -> [u32; 7] {
 }
 
 #[inline]
-fn collider_slot_from_index(
-    index: &[Option<(u32, String)>],
+fn link_idx_from_collider_index(
+    index: &[Option<(u32, u32)>],
     handle: ColliderHandle,
-) -> Option<(usize, &str)> {
+) -> Option<u32> {
     let (idx, generation) = handle.into_raw_parts();
-    let idx = idx as usize;
     index
-        .get(idx)
-        .and_then(|slot| slot.as_ref())
-        .and_then(|(g, id)| (*g == generation).then_some((idx, id.as_str())))
+        .get(idx as usize)
+        .and_then(|slot| *slot)
+        .and_then(|(g, link_idx)| (g == generation).then_some(link_idx))
 }
 
 #[inline]
@@ -426,22 +483,163 @@ pub(crate) fn same_rigid_body_bits(a: &RigidBody, b: &RigidBody) -> bool {
         )
 }
 
-fn diff_pair_set(
-    existing: &mut BTreeSet<(String, String)>,
-    current: &mut Vec<(usize, usize)>,
-    collider_index: &[Option<(u32, String)>],
+fn merge_pair_delta(
+    existing: &mut Vec<(u32, u32)>,
+    to_add: &[(u32, u32)],
+    to_remove: &[(u32, u32)],
+) {
+    if to_add.is_empty() && to_remove.is_empty() {
+        return;
+    }
+    if to_remove.is_empty() && to_add.len() <= 4 {
+        for &pair in to_add {
+            if let Err(pos) = existing.binary_search(&pair) {
+                existing.insert(pos, pair);
+            }
+        }
+        return;
+    }
+    if to_add.is_empty() && to_remove.len() <= 4 {
+        for &pair in to_remove {
+            if let Ok(pos) = existing.binary_search(&pair) {
+                existing.remove(pos);
+            }
+        }
+        return;
+    }
+    let mut merged = Vec::with_capacity(
+        existing
+            .len()
+            .saturating_add(to_add.len())
+            .saturating_sub(to_remove.len()),
+    );
+    let mut ei = 0usize;
+    let mut ai = 0usize;
+    let mut ri = 0usize;
+    while ei < existing.len() || ai < to_add.len() {
+        let next_existing = existing.get(ei).copied();
+        let next_add = to_add.get(ai).copied();
+        match (next_existing, next_add) {
+            (Some(e), Some(a)) if a < e => {
+                merged.push(a);
+                ai += 1;
+            }
+            (Some(e), _) => {
+                while ri < to_remove.len() && to_remove[ri] < e {
+                    ri += 1;
+                }
+                if ri < to_remove.len() && to_remove[ri] == e {
+                    ri += 1;
+                } else {
+                    merged.push(e);
+                }
+                ei += 1;
+            }
+            (None, Some(a)) => {
+                merged.push(a);
+                ai += 1;
+            }
+            (None, None) => break,
+        }
+    }
+    *existing = merged;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_delta_pairs_3d(
+    existing: &mut Vec<(u32, u32)>,
+    delta_handles: &[(ColliderHandle, ColliderHandle)],
+    candidates: &mut Vec<(u32, u32)>,
+    collider_index: &[Option<(u32, u32)>],
+    entries: &[link_map::LinkEntry<BodyLink>],
+    is_active_pair: impl Fn(ColliderHandle, ColliderHandle) -> bool,
     started_kind: &'static str,
     ended_kind: &'static str,
     events: &mut Vec<(&'static str, (String, String))>,
 ) {
-    if current.is_empty() && existing.is_empty() {
+    candidates.clear();
+    for &(h1, h2) in delta_handles {
+        if let (Some(ia), Some(ib)) = (
+            link_idx_from_collider_index(collider_index, h1),
+            link_idx_from_collider_index(collider_index, h2),
+        ) && ia != ib
+        {
+            candidates.push(if ia < ib { (ia, ib) } else { (ib, ia) });
+        }
+    }
+    if candidates.is_empty() {
         return;
     }
-    let id_of = |idx: usize| collider_index[idx].as_ref().unwrap().1.as_str();
-    current.sort_unstable_by(|&(a1, b1), &(a2, b2)| {
-        (id_of(a1), id_of(b1)).cmp(&(id_of(a2), id_of(b2)))
+    candidates.sort_unstable();
+    candidates.dedup();
+    let (mut to_add, mut to_remove) = SIMULATION_SCRATCH_3D.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| {
+                (
+                    std::mem::take(&mut s.diff_to_add),
+                    std::mem::take(&mut s.diff_to_remove),
+                )
+            })
+            .unwrap_or_default()
     });
-    current.dedup_by(|(a1, b1), (a2, b2)| id_of(*a1) == id_of(*a2) && id_of(*b1) == id_of(*b2));
+    to_add.clear();
+    to_remove.clear();
+    for &(ia, ib) in candidates.iter() {
+        let c1 = entries[ia as usize].value.collider;
+        let c2 = entries[ib as usize].value.collider;
+        let now_active = is_active_pair(c1, c2);
+        let was_active = existing.binary_search(&(ia, ib)).is_ok();
+        if now_active && !was_active {
+            to_add.push((ia, ib));
+        } else if !now_active && was_active {
+            to_remove.push((ia, ib));
+        }
+    }
+    if !to_add.is_empty() || !to_remove.is_empty() {
+        merge_pair_delta(existing, &to_add, &to_remove);
+        for &(ia, ib) in &to_add {
+            events.push((
+                started_kind,
+                (
+                    entries[ia as usize].id.clone(),
+                    entries[ib as usize].id.clone(),
+                ),
+            ));
+        }
+        for &(ia, ib) in &to_remove {
+            events.push((
+                ended_kind,
+                (
+                    entries[ia as usize].id.clone(),
+                    entries[ib as usize].id.clone(),
+                ),
+            ));
+        }
+    }
+    cap_vec_3d(&mut to_add, MAX_SCRATCH_CAP_3D);
+    cap_vec_3d(&mut to_remove, MAX_SCRATCH_CAP_3D);
+    SIMULATION_SCRATCH_3D.with(|cell| {
+        if let Ok(mut s) = cell.try_borrow_mut() {
+            s.diff_to_add = to_add;
+            s.diff_to_remove = to_remove;
+        }
+    });
+}
+
+fn diff_pair_set_full_3d(
+    existing: &mut Vec<(u32, u32)>,
+    current: &mut Vec<(u32, u32)>,
+    entries: &[link_map::LinkEntry<BodyLink>],
+    mut pending_removed: Vec<(String, String)>,
+    started_kind: &'static str,
+    ended_kind: &'static str,
+    events: &mut Vec<(&'static str, (String, String))>,
+) {
+    if current.is_empty() && existing.is_empty() && pending_removed.is_empty() {
+        return;
+    }
+    current.sort_unstable();
+    current.dedup();
     let (mut to_add, mut to_remove) = SIMULATION_SCRATCH_3D.with(|cell| {
         cell.try_borrow_mut()
             .map(|mut s| {
@@ -455,39 +653,64 @@ fn diff_pair_set(
     to_add.clear();
     to_remove.clear();
     {
-        let mut old_iter = existing.iter().peekable();
-        let mut new_iter = current.iter().peekable();
-        while let (Some(&old), Some(&&(ia, ib))) = (old_iter.peek(), new_iter.peek()) {
-            let new_pair = (id_of(ia), id_of(ib));
-            match (old.0.as_str(), old.1.as_str()).cmp(&new_pair) {
+        let mut old_i = 0usize;
+        let mut new_i = 0usize;
+        while old_i < existing.len() && new_i < current.len() {
+            let old = existing[old_i];
+            let new_pair = current[new_i];
+            match old.cmp(&new_pair) {
                 std::cmp::Ordering::Equal => {
-                    old_iter.next();
-                    new_iter.next();
+                    old_i += 1;
+                    new_i += 1;
                 }
                 std::cmp::Ordering::Less => {
-                    to_remove.push(old.clone());
-                    old_iter.next();
+                    to_remove.push(old);
+                    old_i += 1;
                 }
                 std::cmp::Ordering::Greater => {
-                    to_add.push((new_pair.0.to_owned(), new_pair.1.to_owned()));
-                    new_iter.next();
+                    to_add.push(new_pair);
+                    new_i += 1;
                 }
             }
         }
-        for old in old_iter {
-            to_remove.push(old.clone());
-        }
-        for &(ia, ib) in new_iter {
-            to_add.push((id_of(ia).to_owned(), id_of(ib).to_owned()));
-        }
+        to_remove.extend_from_slice(&existing[old_i..]);
+        to_add.extend_from_slice(&current[new_i..]);
     }
-    for pair in to_add.drain(..) {
-        events.push((started_kind, pair.clone()));
-        existing.insert(pair);
+    if !to_add.is_empty() || !to_remove.is_empty() {
+        existing.clear();
+        existing.extend_from_slice(current);
     }
-    for pair in to_remove.drain(..) {
-        existing.remove(&pair);
-        events.push((ended_kind, pair));
+    for &(ia, ib) in &to_add {
+        events.push((
+            started_kind,
+            (
+                entries[ia as usize].id.clone(),
+                entries[ib as usize].id.clone(),
+            ),
+        ));
+    }
+    if pending_removed.is_empty() {
+        for &(ia, ib) in &to_remove {
+            events.push((
+                ended_kind,
+                (
+                    entries[ia as usize].id.clone(),
+                    entries[ib as usize].id.clone(),
+                ),
+            ));
+        }
+    } else {
+        for &(ia, ib) in &to_remove {
+            pending_removed.push((
+                entries[ia as usize].id.clone(),
+                entries[ib as usize].id.clone(),
+            ));
+        }
+        pending_removed.sort_unstable();
+        pending_removed.dedup();
+        for pair in pending_removed {
+            events.push((ended_kind, pair));
+        }
     }
     cap_vec_3d(&mut to_add, MAX_SCRATCH_CAP_3D);
     cap_vec_3d(&mut to_remove, MAX_SCRATCH_CAP_3D);

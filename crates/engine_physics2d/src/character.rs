@@ -12,6 +12,7 @@ mod queries;
 #[cfg(test)]
 pub(crate) use motion::set_force_sequential_character_sweeps;
 pub(crate) use motion::step;
+pub(crate) use queries::CharacterQueryCache2d;
 use serde::{Deserialize, Serialize};
 
 pub const CHARACTER_CONTROLLER2D: &str = "engine.character_controller2d@1";

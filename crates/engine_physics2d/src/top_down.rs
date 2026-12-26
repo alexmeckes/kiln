@@ -10,7 +10,7 @@ use serde_json::json;
 mod motion;
 #[cfg(test)]
 pub(crate) use motion::set_force_sequential_top_down_sweeps;
-pub(crate) use motion::{complete, step};
+pub(crate) use motion::{TopDownQueryCache2d, complete, step};
 
 pub const TOP_DOWN_CONTROLLER2D: &str = "engine.top_down_controller2d@1";
 pub const TOP_DOWN_MOTOR2D: &str = "engine.top_down_motor2d@1";

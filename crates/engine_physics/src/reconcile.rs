@@ -713,9 +713,24 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
             let physics = world
                 .resource_mut::<PhysicsState>()
                 .ok_or("Physics plugin resource missing")?;
-            physics.invalidate_query_cache();
-            physics.invalidate_character_cache();
             let structural_change = !removed.is_empty() || !rebuilds.is_empty();
+            let static_pose_changed = !structural_change
+                && updates.iter().any(|u| {
+                    u.transform.is_some()
+                        && physics.links.entries()[u.link_idx].value.config.kind == "fixed"
+                });
+            if structural_change || static_pose_changed {
+                physics.invalidate_query_cache();
+            }
+            physics.invalidate_character_cache();
+            let saved_pairs = if structural_change
+                && (!physics.contacts.is_empty() || !physics.sensors.is_empty())
+            {
+                Some(physics.snapshot_contact_ids())
+            } else {
+                None
+            };
+            let mut reincarnated = Vec::new();
             if structural_change {
                 physics.invalidate_body_index();
                 physics.material_links_valid = false;
@@ -723,7 +738,6 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
             for id in removed.drain(..) {
                 if let Some(link) = physics.links.remove(&id) {
                     physics.sub_geom_counts(PhysicsState::link_geom_counts(&link));
-                    physics.unindex_collider(link.collider);
                     physics.world.remove_body(link.body);
                 }
             }
@@ -754,8 +768,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                     .get(&id)
                     .is_some_and(|l| l.generation != generation)
                 {
-                    physics.contacts.retain(|(a, b)| a != &id && b != &id);
-                    physics.sensors.retain(|(a, b)| a != &id && b != &id);
+                    reincarnated.push(id.clone());
                 }
                 let angular_velocity = if let Some(old) = physics.links.remove(&id) {
                     physics.sub_geom_counts(PhysicsState::link_geom_counts(&old));
@@ -771,7 +784,6 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                     } else {
                         Vector::ZERO
                     };
-                    physics.unindex_collider(old.collider);
                     physics.world.remove_body(old.body);
                     velocity
                 } else {
@@ -816,6 +828,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                         .restitution(config.restitution)
                         .friction(config.friction)
                         .sensor(collider.sensor)
+                        .active_events(ActiveEvents::COLLISION_EVENTS)
                         .collision_groups(groups.as_ref().map_or_else(
                             || CollisionGroups::default().backend(),
                             CollisionGroups::backend,
@@ -837,7 +850,6 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                     },
                     None,
                 );
-                physics.index_collider(collider_handle, &id);
                 let new_geom_counts =
                     PhysicsState::geom_counts(mesh.as_ref(), convex.as_ref(), compound.as_ref());
                 let local_matches_world =
@@ -875,6 +887,11 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                     },
                 );
                 physics.add_geom_counts(new_geom_counts);
+            }
+            if let Some((saved_contacts, saved_sensors)) = saved_pairs {
+                physics.restore_contact_ids(saved_contacts, saved_sensors, &|id| {
+                    reincarnated.iter().any(|r| r == id)
+                });
             }
             for UpdateBody3d {
                 handle,
@@ -1058,12 +1075,8 @@ pub(crate) fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Resu
     physics.invalidate_live_validation();
     physics.contacts_synced_live = false;
     physics.writeback_synced = false;
-    physics
-        .contacts
-        .retain(|(a, b)| physics.links.contains_key(a) && physics.links.contains_key(b));
-    physics
-        .sensors
-        .retain(|(a, b)| physics.links.contains_key(a) && physics.links.contains_key(b));
+    physics.pending_removed_contacts.clear();
+    physics.pending_removed_sensors.clear();
     physics
         .world
         .bodies
@@ -1079,6 +1092,10 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     vehicle::initialize(world)?;
     character_push::initialize(world)?;
     reconcile(world, ReconcileIntent::ImmediatePose)?;
+    if let Some(physics) = world.resource_mut::<PhysicsState>() {
+        physics.pending_removed_contacts.clear();
+        physics.pending_removed_sensors.clear();
+    }
     joints_backend::publish_status(world)?;
     stamp_reconciled(world);
     Ok(())
