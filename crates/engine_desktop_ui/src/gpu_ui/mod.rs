@@ -37,9 +37,17 @@ pub const GPU_UI_FLAG_ROUNDED: u32 = 1 << 2;
 /// Render analytical border ring using `border_width` and `border_color`.
 pub const GPU_UI_FLAG_BORDER: u32 = 1 << 3;
 
-/// Clip a solid quad to the rounded rectangle in `uv_rect` (`[x, y, width, height]` raster
-/// pixels) with radius `corner_radius`.
+/// Clip a solid or textured quad to a rounded rectangle: for solid quads, `uv_rect` carries
+/// `[x, y, width, height]` in raster pixels; for textured quads (`GPU_UI_FLAG_TEXTURED`),
+/// `border_color` carries `[x, y, width, height]` while `uv_rect` carries texture UVs.
 pub const GPU_UI_FLAG_MASKED: u32 = 1 << 4;
+/// Sample RGBA8 from the external UI texture bound at 1-based `atlas_page`, multiplied by `fill_color`.
+pub const GPU_UI_FLAG_TEXTURED: u32 = 1 << 5;
+/// When combined with [`GPU_UI_FLAG_TEXTURED`], use `fill_color.rgb` with `tex.a * fill_color.a`
+/// (used for bitmap-font outlines and drop shadows).
+pub const GPU_UI_FLAG_TEXTURE_ALPHA_SOLID: u32 = 1 << 6;
+/// Select linear texture filtering instead of nearest-neighbor sampling for textured quads.
+pub const GPU_UI_FLAG_LINEAR_FILTER: u32 = 1 << 7;
 /// Most quads one GPU UI frame draws; a larger frame falls back to the CPU raster.
 pub const GPU_UI_MAX_QUADS: usize = 65_536;
 
@@ -140,6 +148,36 @@ impl GpuUiQuad {
         }
     }
 
+    #[inline]
+    pub fn textured(
+        rect: [f32; 4],
+        clip_rect: [f32; 4],
+        tint: [f32; 4],
+        uv_rect: [f32; 4],
+        texture_page: u32,
+        linear: bool,
+        solid_alpha: bool,
+    ) -> Self {
+        let mut flags = GPU_UI_FLAG_TEXTURED;
+        if solid_alpha {
+            flags |= GPU_UI_FLAG_TEXTURE_ALPHA_SOLID;
+        }
+        if linear {
+            flags |= GPU_UI_FLAG_LINEAR_FILTER;
+        }
+        Self {
+            rect,
+            clip_rect,
+            fill_color: tint,
+            border_color: [0.; 4],
+            uv_rect,
+            corner_radius: 0.,
+            border_width: 0.,
+            flags,
+            atlas_page: texture_page,
+        }
+    }
+
     /// Serialize this quad in canonical little-endian byte order without `unsafe`.
     #[inline]
     pub fn write_le_bytes(&self, out: &mut Vec<u8>) {
@@ -193,6 +231,24 @@ pub enum GpuUiFallbackReason {
     Capacity,
 }
 
+/// External RGBA8 UI texture bound by 1-based `atlas_page` (`1..=textures.len()`) in a
+/// GPU UI draw list (for HUD icons, nine-slice panels, portraits, and bitmap font atlases).
+#[derive(Clone)]
+pub struct GpuUiTextureEntry {
+    pub id: String,
+    pub image: std::sync::Arc<crate::NativeUiImage>,
+}
+
+impl std::fmt::Debug for GpuUiTextureEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuUiTextureEntry")
+            .field("id", &self.id)
+            .field("width", &self.image.width)
+            .field("height", &self.image.height)
+            .finish()
+    }
+}
+
 /// Borrowed view of the GPU-native draw list produced for a single UI frame.
 #[derive(Debug)]
 pub struct GpuUiDrawListView<'a> {
@@ -204,6 +260,8 @@ pub struct GpuUiDrawListView<'a> {
     pub eligible: bool,
     pub fallback_reason: Option<GpuUiFallbackReason>,
     pub quads: &'a [GpuUiQuad],
+    pub textures: &'a [GpuUiTextureEntry],
+    pub bitmap_text: bool,
     pub atlas_uploads: &'a [GpuAtlasUpload],
     pub atlas_reset: bool,
     pub atlas_size: [u32; 2],

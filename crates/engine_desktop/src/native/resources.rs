@@ -12,10 +12,11 @@ use serde::Deserialize;
 #[cfg(all(test, feature = "mobile"))]
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread::JoinHandle,
 };
@@ -26,18 +27,143 @@ struct Asset {
     kind: String,
     path: String,
     bytes: u64,
+    #[serde(default)]
+    decoded_bytes: Option<u64>,
+    #[serde(skip)]
+    verified_immutable: bool,
 }
 enum Payload {
     Mesh(PreparedMesh),
-    Texture(PreparedTexture),
+    Texture {
+        texture: PreparedTexture,
+        ui_image: Option<Arc<crate::native_ui::NativeUiImage>>,
+    },
     Audio(PreparedClip),
     Program(Arc<[u8]>),
     InstanceTable(Arc<[u8]>),
+    Vat(Arc<[u8]>),
+    RigV2(Arc<engine_features::rig::RigClipsAsset>),
 }
-struct Job {
+struct WorkItem {
     ticket: Ticket,
+    asset: Asset,
+    package: Arc<VerifiedPackage>,
     cancel: Arc<AtomicBool>,
-    worker: JoinHandle<Result<Payload>>,
+    needs_ui_image: bool,
+    bc_supported: bool,
+    etc2_supported: bool,
+}
+struct CompletedJob {
+    ticket: Ticket,
+    result: Result<Payload>,
+}
+
+fn decode_work_item(item: &WorkItem) -> Result<Payload> {
+    let check = || {
+        if item.cancel.load(Ordering::Relaxed) {
+            Err("Cancelled".to_string())
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
+    let bytes = item.package.read_payload(&item.asset.path)?;
+    if bytes.len() as u64 != item.asset.bytes
+        || (!item.asset.verified_immutable && crate::digest(&bytes) != item.asset.asset_id)
+    {
+        return Err("Resource content changed".into());
+    }
+    check()?;
+    let payload = match item.asset.kind.as_str() {
+        "mesh" => Payload::Mesh(PreparedMesh::decode(&bytes)?),
+        "moldpack_asset" => {
+            let loaded = engine_assets::moldpack::load_moldpack_bytes(&bytes)?;
+            let pack_asset = loaded
+                .pack
+                .assets
+                .first()
+                .ok_or_else(|| "MOLDPAK1 archive contains no assets".to_owned())?;
+            Payload::Mesh(PreparedMesh::from_moldpack_asset_with_features(
+                pack_asset,
+                0,
+                &loaded.compressed_textures,
+                item.bc_supported,
+                item.etc2_supported,
+            )?)
+        }
+        "texture" | "ktx2" => {
+            let texture = PreparedTexture::decode_base_only(&bytes)?;
+            let ui_image = if item.needs_ui_image {
+                let (width, height, rgba) = texture.rgba();
+                Some(Arc::new(crate::native_ui::NativeUiImage {
+                    width,
+                    height,
+                    rgba: rgba.to_vec(),
+                }))
+            } else {
+                None
+            };
+            Payload::Texture { texture, ui_image }
+        }
+        "audio" => Payload::Audio(PreparedClip::decode(&item.asset.asset_id, &bytes)?),
+        "instance_table" => Payload::InstanceTable(bytes),
+        "material_program" => Payload::Program(bytes),
+        "vat" => Payload::Vat(bytes),
+        "rig_v2" => Payload::RigV2(Arc::new(engine_features::rig::parse_rig_clips_asset(
+            &bytes,
+        )?)),
+        _ => return Err("Unsupported resource kind".into()),
+    };
+    check()?;
+    Ok(payload)
+}
+
+fn estimate_texture_decoded_bytes(
+    package: &VerifiedPackage,
+    asset: &Asset,
+    is_ui_texture: bool,
+) -> u64 {
+    const MAX_TEX_BYTES: u64 = 64 * 1024 * 1024;
+    if let Some(explicit) = asset.decoded_bytes.filter(|&b| b > 0) {
+        return explicit.min(MAX_TEX_BYTES);
+    }
+    if asset.kind == "ktx2" {
+        let mult = if is_ui_texture { 8 } else { 4 };
+        return asset
+            .bytes
+            .saturating_mul(mult)
+            .clamp(256 * 1024, MAX_TEX_BYTES);
+    }
+    // Lightweight 32-byte header sniff for PNG/KTX2 gives exact decoded dimensions without
+    // reading or hashing the full payload.
+    if let Ok(Some(prefix)) = package.read_payload_prefix(&asset.path, 32) {
+        if engine_assets::moldpack::is_ktx2(&prefix) {
+            let mult = if is_ui_texture { 8 } else { 4 };
+            return asset
+                .bytes
+                .saturating_mul(mult)
+                .clamp(256 * 1024, MAX_TEX_BYTES);
+        }
+        // PNG signature (8 bytes) + IHDR length/type (8 bytes) + width (4) + height (4).
+        if prefix.len() >= 24 && prefix.starts_with(b"\x89PNG\r\n\x1a\n") {
+            let w = u32::from_be_bytes([prefix[16], prefix[17], prefix[18], prefix[19]]) as u64;
+            let h = u32::from_be_bytes([prefix[20], prefix[21], prefix[22], prefix[23]]) as u64;
+            if w > 0 && h > 0 && w <= 4096 && h <= 4096 {
+                let base_rgba = w.saturating_mul(h).saturating_mul(4);
+                // Mip pyramid (~4/3x) + optional UI host copy (1x) + small headroom.
+                let total = if is_ui_texture {
+                    base_rgba.saturating_mul(3)
+                } else {
+                    base_rgba.saturating_mul(2)
+                };
+                return total.clamp(256 * 1024, MAX_TEX_BYTES);
+            }
+        }
+    }
+    asset
+        .bytes
+        .saturating_mul(16)
+        .clamp(8 * 1024 * 1024, MAX_TEX_BYTES)
 }
 
 pub(super) struct Resources {
@@ -47,9 +173,23 @@ pub(super) struct Resources {
     #[cfg_attr(not(any(feature = "native", feature = "mobile")), allow(dead_code))]
     audio_metadata: NativeAudioAssets,
     audio_reservations: BTreeMap<String, u64>,
+    decoded_reservations: BTreeMap<String, u64>,
     pub ledger: ResourceLedger,
     pub ui_images: BTreeMap<String, Arc<crate::native_ui::NativeUiImage>>,
-    jobs: Vec<Job>,
+    pub rig_clips: BTreeMap<String, Arc<engine_features::rig::RigClipsAsset>>,
+    /// Texture IDs referenced by UI (`UiImage` / `face_image` / `UiBitmapFont` / `UiCollection`).
+    /// Non-UI PBR textures skip CPU `texture.rgba()` decompression and host copies completely.
+    ui_texture_ids: BTreeSet<String>,
+    /// Persistent bounded decode worker pool (spawned lazily on first `start()`).
+    worker_count: usize,
+    pool_tx: Option<mpsc::Sender<WorkItem>>,
+    done_rx: mpsc::Receiver<CompletedJob>,
+    done_tx: mpsc::Sender<CompletedJob>,
+    pool_workers: Vec<JoinHandle<()>>,
+    /// In-flight tickets currently queued or executing on the worker pool (`serial -> cancel`).
+    in_flight_jobs: BTreeMap<u64, (Ticket, Arc<AtomicBool>)>,
+    /// Completed Mesh/Texture jobs waiting for the single active GPU transfer slot.
+    pending_uploads: VecDeque<CompletedJob>,
     upload: Option<Ticket>,
     pub upload_turns: u64,
     pub max_upload_bytes: usize,
@@ -73,6 +213,10 @@ pub(super) struct Resources {
     pub(super) own_engine_cache_hits: u64,
     #[cfg(test)]
     pub(super) own_engine_scans: u64,
+    #[cfg(test)]
+    pub(super) pool_threads_spawned: u64,
+    #[cfg(test)]
+    pub(super) settled_per_poll_max: usize,
     /// Whether any admitted package audio entry is a rolling multi-segment stream.
     has_audio_streams: bool,
     /// Cached `(world_instance_id, world_swap_epoch, audio_mutation_epoch)` for `own_audio`.
@@ -126,13 +270,23 @@ fn hot_reload_asset_kind(ext: &str, bytes: &[u8], id: &str) -> Result<&'static s
     if !ext.is_empty() {
         return match ext {
             "glb" => Ok("mesh"),
+            "moldpack" => Ok("moldpack_asset"),
             "png" | "jpg" | "jpeg" => Ok("texture"),
+            "ktx2" => Ok("ktx2"),
             "wav" | "flac" | "mp3" | "aac" | "opus" | "audio" => Ok("audio"),
             "material" => Ok("material_program"),
             "tile" => Ok("tile_chunk"),
             "terrain" => Ok("terrain_page"),
             "instances" => Ok("instance_table"),
-            "rig" => Ok("rig_clips"),
+            "vat" => Ok("vat"),
+            "krig" => Ok("rig_v2"),
+            "rig" => {
+                if bytes.starts_with(b"KRIG2") {
+                    Ok("rig_v2")
+                } else {
+                    Ok("rig_clips")
+                }
+            }
             _ => Err(format!(
                 "Unsupported hot-reload asset extension '.{ext}' for {id}"
             )),
@@ -141,8 +295,20 @@ fn hot_reload_asset_kind(ext: &str, bytes: &[u8], id: &str) -> Result<&'static s
     if bytes.starts_with(b"glTF") {
         return Ok("mesh");
     }
+    if bytes.starts_with(b"MOLDPAK1") {
+        return Ok("moldpack_asset");
+    }
+    if engine_assets::moldpack::is_ktx2(bytes) {
+        return Ok("ktx2");
+    }
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.starts_with(&[0xff, 0xd8]) {
         return Ok("texture");
+    }
+    if bytes.starts_with(b"KVAT1") {
+        return Ok("vat");
+    }
+    if bytes.starts_with(b"KRIG2") {
+        return Ok("rig_v2");
     }
     if bytes.starts_with(b"EINS") {
         return Ok("instance_table");
@@ -200,10 +366,23 @@ impl Resources {
         Self::build(package, Some(faults))
     }
     fn build(package: VerifiedPackage, degrade: Option<Faults>) -> Result<Self> {
-        let entries: Vec<Asset> = serde_json::from_slice(package.file("assets.index.json")?)
+        let mut entries: Vec<Asset> = serde_json::from_slice(package.file("assets.index.json")?)
             .map_err(|e| e.to_string())?;
         if entries.len() > 4096 {
             return Err("Native asset index exceeds 4096 entries".into());
+        }
+        // Check once against `desktop.json` payload manifests so workers can skip redundant
+        // second SHA-256 passes on already-verified immutable packages.
+        let payload_hashes: BTreeMap<&str, (&str, u64)> = package
+            .config
+            .payloads
+            .iter()
+            .map(|p| (p.path.as_str(), (p.sha256.as_str(), p.bytes)))
+            .collect();
+        for asset in &mut entries {
+            asset.verified_immutable = payload_hashes
+                .get(asset.path.as_str())
+                .is_some_and(|&(sha, bytes)| sha == asset.asset_id && bytes == asset.bytes);
         }
         let mut assets = BTreeMap::new();
         let mut dependencies = BTreeMap::new();
@@ -267,19 +446,29 @@ impl Resources {
             }
         }
         let concurrent = desktop_concurrent_budget(degrade.is_some());
+        let (done_tx, done_rx) = mpsc::channel();
         Ok(Self {
             package: Arc::new(package),
             assets,
             dependencies,
             audio_metadata,
             audio_reservations,
+            decoded_reservations: BTreeMap::new(),
             ledger: ResourceLedger::new(Budget {
                 encoded: 64 * 1024 * 1024,
                 decoded: 512 * 1024 * 1024,
                 concurrent,
             })?,
             ui_images: BTreeMap::new(),
-            jobs: Vec::new(),
+            rig_clips: BTreeMap::new(),
+            ui_texture_ids: BTreeSet::new(),
+            worker_count: concurrent,
+            pool_tx: None,
+            done_rx,
+            done_tx,
+            pool_workers: Vec::new(),
+            in_flight_jobs: BTreeMap::new(),
+            pending_uploads: VecDeque::new(),
             upload: None,
             upload_turns: 0,
             max_upload_bytes: 0,
@@ -298,6 +487,10 @@ impl Resources {
             own_engine_cache_hits: 0,
             #[cfg(test)]
             own_engine_scans: 0,
+            #[cfg(test)]
+            pool_threads_spawned: 0,
+            #[cfg(test)]
+            settled_per_poll_max: 0,
             has_audio_streams,
             owned_audio_cache: None,
             owned_audio_ready: false,
@@ -331,30 +524,102 @@ impl Resources {
         self.ledger.trim();
         Ok(())
     }
-    fn request(&self, id: &str) -> Result<Request> {
+    fn request(&mut self, id: &str) -> Result<Request> {
         let asset = self
             .assets
             .get(id)
             .ok_or_else(|| format!("Resource missing from package: {id}"))?;
-        // Decoder limits bound retained output. Reserve worst-case expansion
-        // before reading; settlement charges only retained CPU/GPU/PCM bytes.
+        let encoded = asset.bytes;
+        if let Some(&cached) = self.decoded_reservations.get(id) {
+            return Ok(Request {
+                id: id.into(),
+                encoded,
+                decoded: cached,
+            });
+        }
+        // Accurate bounded decoded byte estimate (avoiding 256 MiB / 64 MiB worst-case
+        // reservations that collapse 8-worker concurrency to 1–2 jobs in the 512 MiB budget).
+        let is_ui = self.ui_texture_ids.contains(id);
         let decoded = match asset.kind.as_str() {
-            "mesh" => 256 * 1024 * 1024,
-            "texture" => 64 * 1024 * 1024,
+            "mesh" => asset
+                .decoded_bytes
+                .filter(|&b| b > 0)
+                .unwrap_or_else(|| {
+                    asset
+                        .bytes
+                        .saturating_mul(16)
+                        .clamp(16 * 1024 * 1024, 256 * 1024 * 1024)
+                })
+                .min(256 * 1024 * 1024),
+            "moldpack_asset" => asset
+                .decoded_bytes
+                .filter(|&b| b > 0)
+                .unwrap_or_else(|| {
+                    asset
+                        .bytes
+                        .saturating_mul(4)
+                        .clamp(512 * 1024, 256 * 1024 * 1024)
+                })
+                .min(256 * 1024 * 1024),
+            "texture" | "ktx2" => estimate_texture_decoded_bytes(&self.package, asset, is_ui),
             "audio" => self.audio_reservations[id],
-            "material_program" => 1024 * 1024,
-            "instance_table" => 68 * 1024 * 1024,
+            "material_program" => asset
+                .decoded_bytes
+                .filter(|&b| b > 0)
+                .unwrap_or_else(|| asset.bytes.saturating_mul(4).clamp(64 * 1024, 1024 * 1024))
+                .min(1024 * 1024),
+            "instance_table" => asset
+                .decoded_bytes
+                .filter(|&b| b > 0)
+                .unwrap_or_else(|| {
+                    asset
+                        .bytes
+                        .saturating_mul(4)
+                        .clamp(256 * 1024, 68 * 1024 * 1024)
+                })
+                .min(68 * 1024 * 1024),
+            "vat" => asset
+                .decoded_bytes
+                .filter(|&b| b > 0)
+                .unwrap_or_else(|| {
+                    asset
+                        .bytes
+                        .saturating_mul(2)
+                        .clamp(256 * 1024, 64 * 1024 * 1024)
+                })
+                .min(64 * 1024 * 1024),
+            "rig_v2" => asset
+                .decoded_bytes
+                .filter(|&b| b > 0)
+                .unwrap_or_else(|| {
+                    asset
+                        .bytes
+                        .saturating_mul(4)
+                        .clamp(64 * 1024, 16 * 1024 * 1024)
+                })
+                .min(16 * 1024 * 1024),
             _ => return Err("Unsupported native resource kind".into()),
         };
+        self.decoded_reservations.insert(id.to_owned(), decoded);
         Ok(Request {
             id: id.into(),
-            encoded: asset.bytes,
+            encoded,
             decoded,
         })
     }
-    #[cfg(feature = "native")]
+    #[cfg(all(test, feature = "native"))]
     pub fn read_payload(&self, path: &str) -> Result<Arc<[u8]>> {
         self.package.read_payload(path)
+    }
+
+    #[cfg(feature = "native")]
+    pub fn read_rig_payload(&self, id: &str) -> Result<Arc<[u8]>> {
+        if let Some(asset) = self.assets.get(id) {
+            return self.package.read_payload(&asset.path);
+        }
+        self.package
+            .read_payload(&format!("assets/{id}.krig"))
+            .or_else(|_| self.package.read_payload(&format!("assets/{id}.rig")))
     }
 
     fn admit_hot_reload_asset(&mut self, id: &str) -> Result<()> {
@@ -368,7 +633,15 @@ impl Resources {
         let kind = hot_reload_asset_kind(&ext, &bytes, id)?;
         if !matches!(
             kind,
-            "mesh" | "texture" | "audio" | "material_program" | "instance_table"
+            "mesh"
+                | "moldpack_asset"
+                | "texture"
+                | "ktx2"
+                | "audio"
+                | "material_program"
+                | "instance_table"
+                | "vat"
+                | "rig_v2"
         ) {
             return Err(format!(
                 "Unsupported hot-reload resource kind '{kind}' for {id}"
@@ -379,6 +652,9 @@ impl Resources {
             kind: kind.to_owned(),
             path: rel_path,
             bytes: bytes.len() as u64,
+            decoded_bytes: None,
+            // Hot-reload `read_payload` re-checks digest(&bytes) == id on every read.
+            verified_immutable: true,
         };
         match prepare_asset_entry_bytes(&asset, &bytes)? {
             PreparedAssetEntry::Audio { clip, reserved } => {
@@ -501,7 +777,30 @@ impl Resources {
         let mut ids = crate::native_capture::declared_assets_for_components(engine, components)?;
         let mut textures = engine_features::particle_texture_ids(world);
         textures.extend(engine_features::trail_texture_ids(world));
-        textures.extend(engine_features::ui_texture_ids(world));
+        let ui_textures = engine_features::ui_texture_ids(world);
+        for tex_id in &ui_textures {
+            self.ui_texture_ids.insert(tex_id.clone());
+            // If this texture was previously loaded strictly as a non-UI PBR texture (without
+            // populating `ui_images`), lazily decode its RGBA8 copy now that UI references it.
+            if self.retained.contains(tex_id)
+                && !self.ui_images.contains_key(tex_id)
+                && let Some(asset) = self.assets.get(tex_id)
+                && matches!(asset.kind.as_str(), "texture" | "ktx2")
+            {
+                let bytes = self.package.read_payload(&asset.path)?;
+                let decoded = PreparedTexture::decode_base_only(&bytes)?;
+                let (width, height, rgba) = decoded.rgba();
+                self.ui_images.insert(
+                    tex_id.clone(),
+                    Arc::new(crate::native_ui::NativeUiImage {
+                        width,
+                        height,
+                        rgba: rgba.to_vec(),
+                    }),
+                );
+            }
+        }
+        textures.extend(ui_textures);
         textures.extend(super::sprite_batch_texture_ids(engine));
         let references = renderer.render_asset_refs(engine.presentation_ref(), textures);
         if self.degrade.is_some() {
@@ -521,6 +820,14 @@ impl Resources {
         ids.extend(references.textures);
         ids.extend(references.programs);
         ids.extend(references.instance_tables);
+        for entity in engine.presentation_ref() {
+            if let Some(vat) = entity.vat_crowd.as_deref() {
+                if self.degrade.is_some() {
+                    self.hints.insert(vat.atlas_asset.clone(), "vat");
+                }
+                ids.insert(vat.atlas_asset.clone());
+            }
+        }
         if world.has_component_type::<engine_features::AudioMixer>()
             && let Some(mix) = engine_features::extract_audio_mix(world)?
         {
@@ -650,10 +957,55 @@ impl Resources {
         self.ledger.release(owner);
         self.cancel_unowned();
     }
+    fn ensure_worker_pool(&mut self) {
+        if self.pool_tx.is_some() {
+            return;
+        }
+        let (work_tx, work_rx) = mpsc::channel::<WorkItem>();
+        let shared_rx = Arc::new(Mutex::new(work_rx));
+        let count = self.worker_count.max(1);
+        for idx in 0..count {
+            let rx = Arc::clone(&shared_rx);
+            let done_tx = self.done_tx.clone();
+            let builder = std::thread::Builder::new().name(format!("engine-resource-{idx}"));
+            let handle = builder
+                .spawn(move || {
+                    loop {
+                        let item = {
+                            let Ok(guard) = rx.lock() else {
+                                break;
+                            };
+                            match guard.recv() {
+                                Ok(item) => item,
+                                Err(_) => break,
+                            }
+                        };
+                        let result = decode_work_item(&item);
+                        if done_tx
+                            .send(CompletedJob {
+                                ticket: item.ticket,
+                                result,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .expect("spawn resource worker pool thread");
+            self.pool_workers.push(handle);
+            #[cfg(test)]
+            {
+                self.pool_threads_spawned = self.pool_threads_spawned.saturating_add(1);
+            }
+        }
+        self.pool_tx = Some(work_tx);
+    }
+
     fn cancel_unowned(&self) {
-        for job in &self.jobs {
-            if self.ledger.cancelled(&job.ticket) {
-                job.cancel.store(true, Ordering::Relaxed);
+        for (ticket, cancel) in self.in_flight_jobs.values() {
+            if self.ledger.cancelled(ticket) {
+                cancel.store(true, Ordering::Relaxed);
             }
         }
     }
@@ -669,17 +1021,61 @@ impl Resources {
         if self.ledger.ready(owner) {
             return Ok(true);
         }
-        if self.jobs.is_empty() && self.upload.is_none() {
+        if self.in_flight_jobs.is_empty()
+            && self.pending_uploads.is_empty()
+            && self.upload.is_none()
+        {
             return Err("Resource budget cannot admit the complete active/candidate set".into());
         }
         Ok(false)
     }
+
+    fn admit_upload_job(
+        &mut self,
+        job: CompletedJob,
+        renderer: &mut SceneRenderer,
+        audio: &mut NativeAudio,
+    ) -> Result<bool> {
+        if self.ledger.cancelled(&job.ticket) {
+            self.ledger.settle(&job.ticket, Err("Cancelled".into()))?;
+            return Ok(false);
+        }
+        let id = job.ticket.request.id.clone();
+        let admission = job.result.and_then(|payload| match payload {
+            Payload::Mesh(mesh) => {
+                renderer.begin_mesh_upload(&id, mesh)?;
+                Ok(true)
+            }
+            Payload::Texture { texture, ui_image } => {
+                renderer.begin_texture_upload(&id, texture)?;
+                if let Some(image) = ui_image {
+                    self.ui_images.insert(id.clone(), image);
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        });
+        match admission {
+            Ok(true) => {
+                self.upload = Some(job.ticket);
+                Ok(true)
+            }
+            result => {
+                self.settle_device(job.ticket, result.map(|_| ()), renderer, audio)?;
+                Ok(false)
+            }
+        }
+    }
+
     /// Transfers use at most 2 MiB / 32 steps per host turn and yield after
-    /// 2 ms between steps. An individual driver allocation/compile cannot be
-    /// preempted. A ticket stays reserved until publication or cancellation.
+    /// 2 ms between steps. Multiple completed small assets settle within one
+    /// frame budget. A ticket stays reserved until publication or cancellation.
     pub fn poll(&mut self, renderer: &mut SceneRenderer, audio: &mut NativeAudio) -> Result<()> {
         self.cancel_unowned();
         let start = std::time::Instant::now();
+        #[cfg(test)]
+        let mut settled_this_poll = 0usize;
+
         if let Some(ticket) = &self.upload
             && self.ledger.cancelled(ticket)
         {
@@ -688,67 +1084,123 @@ impl Resources {
             self.ledger.settle(&ticket, Err("Cancelled".into()))?;
             self.cancelled_uploads += 1;
         }
-        if self.upload.is_none()
-            && let Some(index) = self.jobs.iter().position(|job| job.worker.is_finished())
-        {
-            let job = self.jobs.swap_remove(index);
-            let result = job
-                .worker
-                .join()
-                .unwrap_or_else(|_| Err("Resource worker panicked".into()));
+
+        // Drop any cancelled queued uploads before draining new completions.
+        let mut kept_uploads = VecDeque::with_capacity(self.pending_uploads.len());
+        while let Some(job) = self.pending_uploads.pop_front() {
             if self.ledger.cancelled(&job.ticket) {
-                drop(result);
                 self.ledger.settle(&job.ticket, Err("Cancelled".into()))?;
             } else {
-                let id = &job.ticket.request.id;
-                let result = self.lab_injection(id, result);
-                let admission = result.and_then(|payload| match payload {
-                    Payload::Mesh(mesh) => {
-                        renderer.begin_mesh_upload(id, mesh)?;
-                        Ok(true)
+                kept_uploads.push_back(job);
+            }
+        }
+        self.pending_uploads = kept_uploads;
+
+        // Drain completed worker results within the 2 ms frame budget so multiple small
+        // assets (audio, programs, instance tables, VATs, KRIG2 rigs, small textures/meshes)
+        // settle in the same host turn.
+        while let Ok(done) = self.done_rx.try_recv() {
+            self.in_flight_jobs.remove(&done.ticket.serial);
+            if self.ledger.cancelled(&done.ticket) {
+                drop(done.result);
+                self.ledger.settle(&done.ticket, Err("Cancelled".into()))?;
+                continue;
+            }
+            let id = done.ticket.request.id.clone();
+            let result = self.lab_injection(&id, done.result);
+            match result {
+                Ok(payload @ (Payload::Mesh(_) | Payload::Texture { .. })) => {
+                    self.pending_uploads.push_back(CompletedJob {
+                        ticket: done.ticket,
+                        result: Ok(payload),
+                    });
+                }
+                Ok(Payload::Audio(clip)) => {
+                    let res = audio.insert_prepared(clip);
+                    self.settle_device(done.ticket, res, renderer, audio)?;
+                    #[cfg(test)]
+                    {
+                        settled_this_poll += 1;
                     }
-                    Payload::Texture(texture) => {
-                        // The 64 MiB decoded reservation covers both prepared mip
-                        // chains and this <=16 MiB host copy until upload settles.
-                        let (width, height, rgba) = texture.rgba();
-                        let image = Arc::new(crate::native_ui::NativeUiImage {
-                            width,
-                            height,
-                            rgba: rgba.to_vec(),
-                        });
-                        renderer.begin_texture_upload(id, texture)?;
-                        self.ui_images.insert(id.clone(), image);
-                        Ok(true)
+                }
+                Ok(Payload::InstanceTable(bytes)) => {
+                    let res = renderer
+                        .import_instance_table(&id, &bytes)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string());
+                    self.settle_device(done.ticket, res, renderer, audio)?;
+                    #[cfg(test)]
+                    {
+                        settled_this_poll += 1;
                     }
-                    Payload::Audio(clip) => {
-                        audio.insert_prepared(clip)?;
-                        Ok(false)
+                }
+                Ok(Payload::Program(bytes)) => {
+                    let res = renderer
+                        .import_material_program(&id, &bytes)
+                        .and_then(pollster::block_on)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string());
+                    self.settle_device(done.ticket, res, renderer, audio)?;
+                    #[cfg(test)]
+                    {
+                        settled_this_poll += 1;
                     }
-                    Payload::InstanceTable(bytes) => {
-                        renderer.import_instance_table(id, &bytes)?;
-                        Ok(false)
+                }
+                Ok(Payload::Vat(bytes)) => {
+                    let res = renderer.load_vat_atlas(&id, &bytes);
+                    self.settle_device(done.ticket, res, renderer, audio)?;
+                    #[cfg(test)]
+                    {
+                        settled_this_poll += 1;
                     }
-                    Payload::Program(bytes) => {
-                        pollster::block_on(renderer.import_material_program(id, &bytes)?)?;
-                        Ok(false)
+                }
+                Ok(Payload::RigV2(clips)) => {
+                    self.rig_clips.insert(id, clips);
+                    self.settle_device(done.ticket, Ok(()), renderer, audio)?;
+                    #[cfg(test)]
+                    {
+                        settled_this_poll += 1;
                     }
-                });
-                match admission {
-                    Ok(true) => self.upload = Some(job.ticket),
-                    result => {
-                        self.settle_device(job.ticket, result.map(|_| ()), renderer, audio)?
+                }
+                Err(error) => {
+                    self.settle_device(done.ticket, Err(error), renderer, audio)?;
+                    #[cfg(test)]
+                    {
+                        settled_this_poll += 1;
                     }
                 }
             }
+            if start.elapsed().as_secs_f64() >= 0.002 {
+                break;
+            }
         }
+
+        if self.upload.is_none() {
+            while let Some(job) = self.pending_uploads.pop_front() {
+                if self.admit_upload_job(job, renderer, audio)? {
+                    break;
+                }
+            }
+        }
+
         if self.upload.is_some() {
             let transfer_start = std::time::Instant::now();
-            let mut bytes = 0;
+            let mut bytes = 0usize;
             for _ in 0..32 {
                 // One compressed mip can be larger than the whole budget.
                 let remaining = (2 * 1024 * 1024usize).saturating_sub(bytes);
                 if remaining < 16 * 1024 || start.elapsed().as_secs_f64() >= 0.002 {
                     break;
+                }
+                if self.upload.is_none() {
+                    while let Some(job) = self.pending_uploads.pop_front() {
+                        if self.admit_upload_job(job, renderer, audio)? {
+                            break;
+                        }
+                    }
+                    if self.upload.is_none() {
+                        break;
+                    }
                 }
                 match renderer.advance_upload(remaining.min(256 * 1024)) {
                     Ok(progress) => {
@@ -756,14 +1208,20 @@ impl Resources {
                         if progress.metadata.is_some() {
                             let ticket = self.upload.take().unwrap();
                             self.settle_device(ticket, Ok(()), renderer, audio)?;
-                            break;
+                            #[cfg(test)]
+                            {
+                                settled_this_poll += 1;
+                            }
                         }
                     }
                     Err(error) => {
                         renderer.cancel_upload();
                         let ticket = self.upload.take().unwrap();
                         self.settle_device(ticket, Err(error), renderer, audio)?;
-                        break;
+                        #[cfg(test)]
+                        {
+                            settled_this_poll += 1;
+                        }
                     }
                 }
             }
@@ -773,6 +1231,10 @@ impl Resources {
             self.max_transfer_ms = self
                 .max_transfer_ms
                 .max(transfer_start.elapsed().as_secs_f64() * 1000.);
+        }
+        #[cfg(test)]
+        {
+            self.settled_per_poll_max = self.settled_per_poll_max.max(settled_this_poll);
         }
         self.max_upload_ms = self
             .max_upload_ms
@@ -806,6 +1268,7 @@ impl Resources {
         let kind = &self.assets[id].kind;
         if result.is_err() {
             self.ui_images.remove(id);
+            self.rig_clips.remove(id);
         }
         if self.degrade.is_some()
             && let Err(error) = &result
@@ -828,15 +1291,17 @@ impl Resources {
         }
         let (id, kind) = (&ticket.request.id, &self.assets[&ticket.request.id].kind);
         let result = result.map(|()| {
-            (
-                0,
-                if kind == "audio" {
-                    audio.resource_bytes(id)
-                } else {
-                    renderer.resource_bytes(kind, id)
+            let decoded_bytes = match kind.as_str() {
+                "audio" => audio.resource_bytes(id),
+                "mesh" | "moldpack_asset" => renderer.resource_bytes("mesh", id),
+                "texture" | "ktx2" => {
+                    renderer.resource_bytes("texture", id)
                         + self.ui_images.get(id).map_or(0, |image| image.rgba.len())
-                } as u64,
-            )
+                }
+                "vat" | "rig_v2" => self.assets[id].bytes as usize,
+                _ => renderer.resource_bytes(kind, id),
+            };
+            (0, decoded_bytes as u64)
         });
         if let Err(error) = &result
             && kind == "audio"
@@ -851,61 +1316,36 @@ impl Resources {
         // when the set of successfully retained IDs has not changed.
         self.reconcile(renderer, audio, true)
     }
-    /// Reserve/start workers without publishing a second completed payload in
-    /// the same host turn (a turn may execute several fixed simulation ticks).
+    /// Reserve and dispatch jobs onto the persistent bounded worker pool.
     pub fn start(&mut self, renderer: &mut SceneRenderer, audio: &mut NativeAudio) -> Result<()> {
         self.cancel_unowned();
+        let bc_supported = renderer.bc_textures_supported();
+        let etc2_supported = renderer.etc2_textures_supported();
         while let Some(ticket) = self.ledger.reserve_next()? {
             self.reconcile(renderer, audio, false)?;
+            self.ensure_worker_pool();
             *self.loads.entry(ticket.request.id.clone()).or_default() += 1;
             let asset = self.assets[&ticket.request.id].clone();
             let package = self.package.clone();
             let cancel = Arc::new(AtomicBool::new(false));
-            let flag = cancel.clone();
-            let worker = std::thread::Builder::new()
-                .name("engine-resource".into())
-                .spawn(move || {
-                    let check = || {
-                        if flag.load(Ordering::Relaxed) {
-                            Err("Cancelled".to_string())
-                        } else {
-                            Ok(())
-                        }
-                    };
-                    check()?;
-                    let bytes = package.read_payload(&asset.path)?;
-                    if bytes.len() as u64 != asset.bytes || crate::digest(&bytes) != asset.asset_id
-                    {
-                        return Err("Resource content changed".into());
-                    }
-                    check()?;
-                    let payload = match asset.kind.as_str() {
-                        "mesh" => Payload::Mesh(PreparedMesh::decode(&bytes)?),
-                        "texture" => Payload::Texture(PreparedTexture::decode_base_only(&bytes)?),
-                        "audio" => Payload::Audio(PreparedClip::decode(&asset.asset_id, &bytes)?),
-                        "instance_table" => {
-                            engine_model::instances::InstanceTable::decode(&bytes)?;
-                            Payload::InstanceTable(bytes)
-                        }
-                        "material_program" => {
-                            engine_assets::MaterialProgram::parse(&bytes)
-                                .map_err(|e| format!("{e:?}"))?;
-                            Payload::Program(bytes)
-                        }
-                        _ => return Err("Unsupported resource kind".into()),
-                    };
-                    check()?;
-                    Ok(payload)
-                });
-            match worker {
-                Ok(worker) => self.jobs.push(Job {
-                    ticket,
-                    cancel,
-                    worker,
-                }),
-                Err(error) => {
-                    self.ledger.settle(&ticket, Err(error.to_string()))?;
-                }
+            let needs_ui_image = self.ui_texture_ids.contains(&ticket.request.id);
+            let serial = ticket.serial;
+            let item = WorkItem {
+                ticket: ticket.clone(),
+                asset,
+                package,
+                cancel: Arc::clone(&cancel),
+                needs_ui_image,
+                bc_supported,
+                etc2_supported,
+            };
+            if let Some(tx) = &self.pool_tx
+                && tx.send(item).is_ok()
+            {
+                self.in_flight_jobs.insert(serial, (ticket, cancel));
+            } else {
+                self.ledger
+                    .settle(&ticket, Err("Resource worker pool closed".into()))?;
             }
         }
         self.reconcile(renderer, audio, false)
@@ -924,30 +1364,63 @@ impl Resources {
         // the host observed it. Retry only device-backed entries; audio and
         // simulation ownership are independent of this reconstruction.
         for entry in self.ledger.status().entries {
-            if entry.phase == "failed" && self.assets[&entry.id].kind != "audio" {
+            if entry.phase == "failed"
+                && !matches!(self.assets[&entry.id].kind.as_str(), "audio" | "rig_v2")
+            {
                 self.ledger.retry(&entry.id)?;
             }
         }
         let retained = self.ledger.retained();
-        for kind in ["mesh", "material_program", "texture", "instance_table"] {
+        let bc_supported = renderer.bc_textures_supported();
+        let etc2_supported = renderer.etc2_textures_supported();
+        for kind in [
+            "mesh",
+            "moldpack_asset",
+            "material_program",
+            "texture",
+            "ktx2",
+            "instance_table",
+            "vat",
+        ] {
             for id in &retained {
                 let asset = &self.assets[id];
                 if asset.kind != kind {
                     continue;
                 }
                 let bytes = self.package.read_payload(&asset.path)?;
-                if bytes.len() as u64 != asset.bytes || crate::digest(&bytes) != *id {
+                if bytes.len() as u64 != asset.bytes
+                    || (!asset.verified_immutable && crate::digest(&bytes) != *id)
+                {
                     return Err("Resource content changed during GPU recovery".into());
                 }
                 match kind {
                     "mesh" => {
                         renderer.import_glb(id, &bytes)?;
                     }
+                    "moldpack_asset" => {
+                        let loaded = engine_assets::moldpack::load_moldpack_bytes(&bytes)?;
+                        let pack_asset = loaded
+                            .pack
+                            .assets
+                            .first()
+                            .ok_or_else(|| "MOLDPAK1 archive contains no assets".to_owned())?;
+                        let prepared = PreparedMesh::from_moldpack_asset_with_features(
+                            pack_asset,
+                            0,
+                            &loaded.compressed_textures,
+                            bc_supported,
+                            etc2_supported,
+                        )?;
+                        renderer.import_prepared_mesh(id, prepared)?;
+                    }
                     "instance_table" => {
                         renderer.import_instance_table(id, &bytes)?;
                     }
-                    "texture" => {
+                    "texture" | "ktx2" => {
                         renderer.import_texture(id, &bytes)?;
+                    }
+                    "vat" => {
+                        renderer.load_vat_atlas(id, &bytes)?;
                     }
                     _ => {
                         pollster::block_on(renderer.import_material_program(id, &bytes)?)?;
@@ -972,10 +1445,10 @@ impl Resources {
         let mut audio_ids = BTreeSet::new();
         for id in &retained {
             match self.assets[id].kind.as_str() {
-                "mesh" => {
+                "mesh" | "moldpack_asset" => {
                     render_refs.meshes.insert(id.clone());
                 }
-                "texture" => {
+                "texture" | "ktx2" => {
                     render_refs.textures.insert(id.clone());
                 }
                 "material_program" => {
@@ -993,6 +1466,7 @@ impl Resources {
         renderer.retain_render_asset_refs(&render_refs)?;
         audio.retain_assets(&audio_ids);
         self.ui_images.retain(|id, _| retained.contains(id));
+        self.rig_clips.retain(|id, _| retained.contains(id));
         self.retained = retained;
         Ok(())
     }
@@ -1016,11 +1490,12 @@ impl Drop for Resources {
     fn drop(&mut self) {
         // Never detach decode workers when a window/proof exits. Cancellation
         // is cooperative between bounded operations, not an unsafe thread kill.
-        for job in &self.jobs {
-            job.cancel.store(true, Ordering::Relaxed);
+        for (_, cancel) in self.in_flight_jobs.values() {
+            cancel.store(true, Ordering::Relaxed);
         }
-        for job in self.jobs.drain(..) {
-            let _ = job.worker.join();
+        drop(self.pool_tx.take());
+        for worker in self.pool_workers.drain(..) {
+            let _ = worker.join();
         }
     }
 }
@@ -1775,5 +2250,271 @@ mod desktop_resource_tests {
             .unwrap();
         assert_eq!(resources.own_engine_scans, 4);
         assert_eq!(resources.ledger.ids("active"), BTreeSet::from([mesh_b]));
+    }
+
+    fn build_test_ktx2_bc1(width: u32, height: u32, mips: &[Vec<u8>]) -> Vec<u8> {
+        use engine_assets::moldpack::{KTX2_IDENTIFIER, VK_FORMAT_BC1_RGB_SRGB_BLOCK};
+        let level_count = mips.len();
+        let mut cursor = 80 + level_count * 24;
+        let mut offsets = vec![0u64; level_count];
+        for lvl in (0..level_count).rev() {
+            let rem = cursor % 16;
+            if rem != 0 {
+                cursor += 16 - rem;
+            }
+            offsets[lvl] = cursor as u64;
+            cursor += mips[lvl].len();
+        }
+        let mut out = Vec::with_capacity(cursor);
+        out.extend_from_slice(&KTX2_IDENTIFIER);
+        out.extend_from_slice(&VK_FORMAT_BC1_RGB_SRGB_BLOCK.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&width.to_le_bytes());
+        out.extend_from_slice(&height.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&(level_count as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        for lvl in 0..level_count {
+            let len = mips[lvl].len() as u64;
+            out.extend_from_slice(&offsets[lvl].to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+        }
+        for lvl in (0..level_count).rev() {
+            if out.len() < offsets[lvl] as usize {
+                out.resize(offsets[lvl] as usize, 0);
+            }
+            out.extend_from_slice(&mips[lvl]);
+        }
+        out
+    }
+
+    fn build_test_moldpack() -> Vec<u8> {
+        use engine_assets::moldpack::{MoldPack, PackAsset, PackMaterial, PackMesh, PackSubMesh};
+        let pack = MoldPack {
+            assets: vec![PackAsset {
+                name: "cooked_tri".into(),
+                materials: vec![PackMaterial::default()],
+                textures: Vec::new(),
+                lods: vec![PackMesh {
+                    name: "cooked_tri_lod0".into(),
+                    lod_level: 0,
+                    positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                    normals: vec![[0.0, 0.0, 1.0]; 3],
+                    uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                    tangents: vec![[1.0, 0.0, 0.0, 1.0]; 3],
+                    colors: Vec::new(),
+                    indices: vec![0, 1, 2],
+                    submeshes: vec![PackSubMesh {
+                        material_index: 0,
+                        material_slot: 0,
+                        index_offset: 0,
+                        index_count: 3,
+                    }],
+                    bounds: ([0.0, 0.0, 0.0], [1.0, 1.0, 0.0]),
+                    max_distance_error: 0.0,
+                    max_normal_error_deg: 0.0,
+                }],
+                colliders: Vec::new(),
+                skin: None,
+            }],
+            scenes: Vec::new(),
+        };
+        pack.to_bytes().unwrap()
+    }
+
+    fn build_test_kvat1() -> Vec<u8> {
+        let verts = vec![
+            engine_render::VatGpuVertex {
+                position: [0.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+            },
+            engine_render::VatGpuVertex {
+                position: [1.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 0.0],
+            },
+            engine_render::VatGpuVertex {
+                position: [0.0, 1.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 1.0],
+            },
+        ];
+        let indices = vec![0u32, 1, 2];
+        let atlas = engine_render::VatBakedAtlas {
+            width: 4,
+            height: 2,
+            vertex_count: 3,
+            rows_per_frame: 2,
+            total_frames: 1,
+            precision: engine_render::VatPrecision::Rgba32Float,
+            clips: vec![engine_render::VatPackedClip {
+                name: "idle".into(),
+                row_offset: 0,
+                frame_count: 1,
+                fps: 30.0,
+                looping: true,
+            }],
+            texels_f32: vec![[0.0, 0.0, 0.0, 1.0]; 8],
+        };
+        engine_render::encode_vat_atlas_v1(&verts, &indices, &atlas).unwrap()
+    }
+
+    fn build_test_krig2() -> Vec<u8> {
+        use engine_features::rig::{RigClipsAsset, RigCompressConfig, encode_rig_clips_v2};
+        let asset: RigClipsAsset = serde_json::from_value(json!({
+            "format": "engine-rig-clips",
+            "version": 1,
+            "clips": {
+                "walk": {
+                    "duration_ticks": 60,
+                    "looped": true,
+                    "tracks": [{
+                        "joint": "root",
+                        "property": "translation",
+                        "keys": [
+                            {"tick": 0, "value": [0.0, 0.0, 0.0]},
+                            {"tick": 60, "value": [1.0, 0.0, 0.0]}
+                        ]
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        encode_rig_clips_v2(&asset, RigCompressConfig::default()).unwrap()
+    }
+
+    fn cooked_package(root: &std::path::Path, assets: &[(&str, &str, &[u8])]) -> VerifiedPackage {
+        let player = root.join("player");
+        std::fs::create_dir_all(player.join("assets")).unwrap();
+        let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let mut index = Vec::new();
+        let mut files = vec![
+            ("scene.json".to_string(), b"{}".to_vec()),
+            ("export-manifest.json".to_string(), b"{}".to_vec()),
+        ];
+        for (kind, ext, bytes) in assets {
+            let id = sha(bytes);
+            let path = format!("assets/{id}.{ext}");
+            index.push(json!({"asset_id":id,"kind":kind,"path":path,"bytes":bytes.len()}));
+            files.push((path, bytes.to_vec()));
+        }
+        files.push((
+            "assets.index.json".to_string(),
+            serde_json::to_vec(&index).unwrap(),
+        ));
+        let mut payloads = Vec::new();
+        for (name, bytes) in &files {
+            std::fs::write(player.join(name), bytes).unwrap();
+            payloads.push(json!({"path":name,"bytes":bytes.len(),"sha256":sha(bytes)}));
+        }
+        std::fs::write(
+            root.join("desktop.json"),
+            serde_json::to_vec(&json!({"format":"engine-desktop","version":1,"app_id":"com.engine.cooked-perf","app_name":"Cooked Perf","app_version":"1.0.0","backend":"native","width":1280,"height":720,"payloads":payloads})).unwrap(),
+        )
+        .unwrap();
+        crate::verify_native_package(&root.join("desktop.json"), &player).unwrap()
+    }
+
+    #[test]
+    fn resources_skips_rgba_for_non_ui_ktx2_reuses_worker_pool_and_loads_cooked_assets() {
+        let mut bc1 = [0u8; 8];
+        bc1[0..2].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        let ktx2_bytes = build_test_ktx2_bc1(4, 4, &[bc1.to_vec(), bc1.to_vec(), bc1.to_vec()]);
+        let moldpack_bytes = build_test_moldpack();
+        let vat_bytes = build_test_kvat1();
+        let krig2_bytes = build_test_krig2();
+        let clips: Vec<Vec<u8>> = (1..=6i16).map(|i| synth_wav(i * 111)).collect();
+
+        let id_of = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let ktx2_id = id_of(&ktx2_bytes);
+        let moldpack_id = id_of(&moldpack_bytes);
+        let vat_id = id_of(&vat_bytes);
+        let krig2_id = id_of(&krig2_bytes);
+
+        let mut asset_entries: Vec<(&str, &str, &[u8])> = vec![
+            ("ktx2", "ktx2", &ktx2_bytes),
+            ("moldpack_asset", "moldpack", &moldpack_bytes),
+            ("vat", "vat", &vat_bytes),
+            ("rig_v2", "krig", &krig2_bytes),
+        ];
+        for c in &clips {
+            asset_entries.push(("audio", "wav", c.as_slice()));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let pkg = cooked_package(&root, &asset_entries);
+        let mut resources = Resources::new(pkg).unwrap();
+        let mut renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([64, 64])).unwrap();
+        let mut audio = NativeAudio::open().unwrap();
+
+        let mut all_ids = BTreeSet::from([
+            ktx2_id.clone(),
+            moldpack_id.clone(),
+            vat_id.clone(),
+            krig2_id.clone(),
+        ]);
+        for c in &clips {
+            all_ids.insert(id_of(c));
+        }
+
+        resources.own_ids("active", all_ids.clone(), 0).unwrap();
+        resources.start(&mut renderer, &mut audio).unwrap();
+        // Verify concurrency did not collapse to 1-2 jobs!
+        let expected_concurrent = desktop_concurrent_budget(false);
+        assert_eq!(
+            resources.ledger.in_flight(),
+            expected_concurrent,
+            "accurate decoded reservations must saturate all {} workers simultaneously",
+            expected_concurrent
+        );
+
+        // Give workers a moment so multiple small jobs are ready to settle in a single poll().
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        for _ in 0..2000 {
+            resources.poll(&mut renderer, &mut audio).unwrap();
+            if resources.ready("active").unwrap() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(resources.ready("active").unwrap());
+
+        // 1) Persistent worker pool spawned exactly `expected_concurrent` threads total (NOT 10!).
+        assert_eq!(
+            resources.pool_threads_spawned, expected_concurrent as u64,
+            "persistent worker pool must never spawn per-asset threads"
+        );
+        // 2) Multiple small completed jobs settled within a single `poll()` turn!
+        assert!(
+            resources.settled_per_poll_max >= 2,
+            "poll() must settle multiple small assets per frame turn (got max {})",
+            resources.settled_per_poll_max
+        );
+        // 3) Non-UI KTX2 texture uploaded to GPU WITHOUT populating `ui_images` (zero CPU BC7/BC1 RGBA copy)!
+        assert!(
+            renderer.has_render_asset("texture", &ktx2_id).unwrap(),
+            "KTX2 texture must be uploaded to GPU"
+        );
+        assert!(
+            !resources.ui_images.contains_key(&ktx2_id),
+            "non-UI KTX2 texture must NOT populate ui_images or run CPU RGBA decompression"
+        );
+        // 4) Cooked MOLDPAK1 mesh, KVAT1 crowd atlas, and KRIG2 rig clips loaded cleanly!
+        assert!(renderer.has_render_asset("mesh", &moldpack_id).unwrap());
+        assert!(renderer.has_render_asset("vat_atlas", &vat_id).unwrap());
+        assert!(resources.rig_clips.contains_key(&krig2_id));
+        assert!(resources.rig_clips[&krig2_id].clips.contains_key("walk"));
     }
 }

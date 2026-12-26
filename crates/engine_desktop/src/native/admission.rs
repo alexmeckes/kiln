@@ -82,6 +82,12 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
                 }
                 instance_meshes.insert(entry.asset_id.clone(), nodes);
             }
+            "moldpack_asset" => {
+                let loaded = engine_assets::moldpack::load_moldpack_bytes(&bytes)?;
+                if loaded.pack.assets.is_empty() {
+                    return Err("MOLDPAK1 archive contains no assets".into());
+                }
+            }
             "instance_table" => {
                 instance_tables.insert(
                     entry.asset_id.clone(),
@@ -91,13 +97,19 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
             "texture" => {
                 engine_assets::inspect_texture(&bytes).map_err(diagnostics)?;
             }
+            "ktx2" => {
+                engine_assets::moldpack::parse_ktx2(&bytes)?;
+            }
+            "vat" => {
+                engine_render::decode_vat_atlas_v1(&bytes)?;
+            }
             "terrain_page" => {
                 engine_features::terrain::stream::parse_terrain_page(&bytes)?;
             }
             "tile_chunk" => {
                 engine_features::parse_tile_chunk_page(&bytes)?;
             }
-            "rig_clips" => {
+            "rig_clips" | "rig_v2" => {
                 engine_features::rig::parse_rig_clips_asset(&bytes)?;
                 rig_paths.insert(entry.asset_id.clone(), entry.path.clone());
             }
@@ -135,7 +147,10 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
     }
     for program in programs {
         for texture in program.texture_dependencies() {
-            if kinds.get(&texture).map(String::as_str) != Some("texture") {
+            if !matches!(
+                kinds.get(&texture).map(String::as_str),
+                Some("texture" | "ktx2")
+            ) {
                 return Err(format!(
                     "Native material program texture is missing: {texture}"
                 ));
@@ -197,9 +212,15 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
                 .entity_asset_references(entity)
                 .map_err(diagnostics)?
             {
-                if kinds.get(&reference.asset_id).map(String::as_str)
-                    != Some(reference.kind.as_str())
-                {
+                let found = kinds.get(&reference.asset_id).map(String::as_str);
+                let kind_ok = found == Some(reference.kind.as_str())
+                    || matches!(
+                        (reference.kind.as_str(), found),
+                        ("mesh", Some("moldpack_asset"))
+                            | ("texture", Some("ktx2"))
+                            | ("rig_clips", Some("rig_v2"))
+                    );
+                if !kind_ok {
                     return Err(format!(
                         "Missing or wrongly typed native asset {} at {}{}",
                         reference.asset_id, reference.component, reference.field

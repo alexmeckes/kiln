@@ -10,6 +10,7 @@ impl NativeUi {
     pub(super) fn emit_quads_from_nodes(
         &mut self,
         world: &EngineWorld,
+        images: &NativeUiImages,
         size: [u32; 2],
         raster_size: [u32; 2],
         raster_scale: f32,
@@ -23,7 +24,10 @@ impl NativeUi {
             let generation = self.gpu_atlas.generation;
             self.gpu_atlas.rejected = false;
             self.gpu_quads.clear();
-            self.emit_quads_once(world, size, raster_size, raster_scale, options)?;
+            self.gpu_textures.clear();
+            self.gpu_texture_pages.clear();
+            self.gpu_bitmap_text = false;
+            self.emit_quads_once(world, images, size, raster_size, raster_scale, options)?;
             if self.gpu_atlas.rejected || self.gpu_quads.len() > GPU_UI_MAX_QUADS {
                 return Ok(false);
             }
@@ -37,6 +41,7 @@ impl NativeUi {
     fn emit_quads_once(
         &mut self,
         world: &EngineWorld,
+        images: &NativeUiImages,
         [width, height]: [u32; 2],
         [raster_width, raster_height]: [u32; 2],
         raster_scale: f32,
@@ -72,27 +77,31 @@ impl NativeUi {
             scale: raster_scale,
             options,
         };
+        let mut bitmap_text = false;
         let mut emitter = GpuQuadEmitter {
             viewport: [raster_width, raster_height],
             raster,
             atlas: &mut self.gpu_atlas,
             quads: &mut self.gpu_quads,
+            images,
+            textures: &mut self.gpu_textures,
+            texture_pages: &mut self.gpu_texture_pages,
             mask: None,
         };
 
-        canvas::with_text_scratch(|faces, outline| {
+        let result = canvas::with_text_scratch(|faces, outline| {
             for (id, node) in ordered {
                 if !node.resolved.visible {
                     continue;
+                }
+                if node.text.bitmap.is_some() {
+                    bitmap_text = true;
                 }
                 let inherited = stylized::inherited_offset(node, &self.nodes);
                 let base_rect = stylized::face_rect(node.resolved.rect, None, inherited);
                 let face_rect =
                     stylized::face_rect(node.resolved.rect, node.paint.as_ref(), inherited);
                 let paint_clip = node.resolved.paint_clip.unwrap_or(node.resolved.clip);
-                if face_rect[2] <= 0. || face_rect[3] <= 0. {
-                    continue;
-                }
                 let corner_radius = node
                     .resolved
                     .clip_masks
@@ -101,6 +110,18 @@ impl NativeUi {
                         engine_features::UiMask::RoundedRect { radius } => radius,
                         _ => 0.0,
                     });
+                emitter.mask = (corner_radius > 0.).then_some((node.resolved.rect, corner_radius));
+                let face_layers = node.resolved.visual.as_ref().is_some_and(|v| {
+                    v.paints().any(|p| {
+                        p.face_image.is_some() || p.face_offset.is_some() || p.face_inset.is_some()
+                    })
+                });
+                if face_layers && let Some(image) = &node.resolved.image {
+                    emitter.emit_image_layers(image, base_rect, paint_clip);
+                }
+                if face_rect[2] <= 0. || face_rect[3] <= 0. {
+                    continue;
+                }
                 let (border_width, border_color) = if let Some(paint) = &node.paint {
                     (
                         paint
@@ -113,7 +134,6 @@ impl NativeUi {
                 } else {
                     (0.0, [0.; 4])
                 };
-                emitter.mask = (corner_radius > 0.).then_some((node.resolved.rect, corner_radius));
                 emitter.push_box(
                     face_rect,
                     paint_clip,
@@ -122,6 +142,9 @@ impl NativeUi {
                     corner_radius,
                     0.,
                 );
+                if !face_layers && let Some(image) = &node.resolved.image {
+                    emitter.emit_image_layers(image, base_rect, paint_clip);
+                }
 
                 if let Some(progress) = &node.resolved.progress {
                     let [x, y, w, h] = progress.rect;
@@ -140,6 +163,13 @@ impl NativeUi {
                     corner_radius,
                     border_width,
                 );
+                if let Some(image) = node.paint.as_ref().and_then(|p| p.face_image.as_ref()) {
+                    emitter.emit_image_layers(
+                        &image.resolve([face_rect[2], face_rect[3]]),
+                        face_rect,
+                        paint_clip,
+                    );
+                }
 
                 let own_offset = node
                     .paint
@@ -149,6 +179,9 @@ impl NativeUi {
                 let origin = [base_rect[0] + own_offset[0], base_rect[1] + own_offset[1]];
 
                 for (cell, text) in &node.collection_cells {
+                    if text.bitmap.is_some() {
+                        bitmap_text = true;
+                    }
                     let r = [
                         origin[0] + cell.rect[0],
                         origin[1] + cell.rect[1],
@@ -188,9 +221,28 @@ impl NativeUi {
                             0.0,
                             b,
                         );
+                        if let Some(image) = &p.paint.face_image {
+                            let mut resolved = image.resolve([face[2], face[3]]);
+                            resolved.tint[3] *= p.opacity;
+                            for overlay in &mut resolved.overlays {
+                                overlay.tint[3] *= p.opacity;
+                            }
+                            emitter.emit_image_layers(&resolved, face, clip);
+                        }
                         let offset = p.paint.face_offset.unwrap_or([0.; 2]);
                         let content = [r[0] + offset[0], r[1] + offset[1], r[2], r[3]];
+                        if let Some(image) = &p.image {
+                            let mut tinted = image.clone();
+                            tinted.tint[3] *= p.opacity;
+                            for overlay in &mut tinted.overlays {
+                                overlay.tint[3] *= p.opacity;
+                            }
+                            emitter.emit_image_layers(&tinted, content, clip);
+                        }
                         for part in &p.texts {
+                            if part.text.bitmap.is_some() {
+                                bitmap_text = true;
+                            }
                             let mut part_text = part.text.clone();
                             for f in &mut part_text.fragments {
                                 f.color[3] *= p.opacity;
@@ -201,6 +253,11 @@ impl NativeUi {
                                 }
                                 for d in &mut s.decorations {
                                     d.color[3] *= p.opacity;
+                                }
+                            }
+                            if let Some(bitmap) = &mut part_text.bitmap {
+                                for g in &mut bitmap.glyphs {
+                                    g.color[3] *= p.opacity;
                                 }
                             }
                             emitter.emit_styled_text_with_scratch(
@@ -339,6 +396,8 @@ impl NativeUi {
             }
 
             Ok(())
-        })
+        });
+        self.gpu_bitmap_text = bitmap_text;
+        result
     }
 }

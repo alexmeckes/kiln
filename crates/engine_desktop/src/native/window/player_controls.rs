@@ -248,7 +248,7 @@ impl Player {
         let candidate = match scene_result.and_then(|mut scene| {
             engine_features::rig::hydrate_scene_rig_clips(&mut scene, |id| {
                 self.resources
-                    .read_payload(&format!("assets/{id}.rig"))
+                    .read_rig_payload(id)
                     .map(|bytes| bytes.to_vec())
             })?;
             self.runtime.hot_reload_candidate(scene)
@@ -301,6 +301,8 @@ impl Player {
         self.last_validated_input_key = None;
         self.last_ui_views_key = None;
         self.last_retained_sync_key = None;
+        self.last_pipeline_ready_key = None;
+        self.last_scene_camera_key = None;
         self.ui_upload.invalidate();
         self.audio.reset()?;
         self.resources.release("warm");
@@ -483,6 +485,8 @@ impl Player {
         self.renderer
             .set_logical_size([self.size[0] as f32, self.size[1] as f32])?;
         self.ui_upload.invalidate();
+        self.last_pipeline_ready_key = None;
+        self.last_scene_camera_key = None;
         self.pixel_fit_stale = true;
         // Window systems may repeat their initial size after input has begun.
         // Only a real logical viewport change invalidates pointer/key capture.
@@ -538,6 +542,8 @@ impl Player {
         self.gpu_ui_active = false;
         self.last_ui_views_key = None;
         self.last_retained_sync_key = None;
+        self.last_pipeline_ready_key = None;
+        self.last_scene_camera_key = None;
         self.pixel_fit_stale = true;
         self.recovery_clock_reset = true;
         if was_async {
@@ -634,7 +640,22 @@ impl Player {
                 camera.as_ref(),
             )?;
         }
-        self.renderer.set_scene_camera(entities, camera);
+        let retained_topology_epoch = world.topology_epoch();
+        let pres_rev = engine.presentation_revision();
+        let pipeline_ready_key = (
+            world.world_instance_id(),
+            world.world_swap_epoch(),
+            retained_topology_epoch,
+            pres_rev,
+            self.surface_size,
+        );
+        let can_cache_camera = coop_entities.is_none() && !(camera.is_none() && interp_used);
+        if !can_cache_camera
+            || self.last_scene_camera_key.as_ref() != Some(&(pipeline_ready_key, camera.clone()))
+        {
+            self.renderer.set_scene_camera(entities, camera.clone());
+            self.last_scene_camera_key = can_cache_camera.then_some((pipeline_ready_key, camera));
+        }
         let projections = if has_anchors {
             let matrices_ref = coop_matrices.as_ref().or(local_matrices.as_ref());
             world_ui_projections(&self.renderer, engine, matrices_ref)?
@@ -650,7 +671,7 @@ impl Player {
             }
         }
         let mut handled_by_gpu_ui = false;
-        if !self.perf_overlay.enabled && self.gpu_ui.is_some() {
+        if self.gpu_ui.is_some() {
             let draw_list = self.ui.emit_gpu_draw_list_cached(
                 engine.world(),
                 self.size[0],
@@ -666,14 +687,64 @@ impl Player {
                         .set_ui_views(draw_list.layout.view_surfaces(self.scale as f32)?)?;
                     self.last_ui_views_key = Some(ui_views_key);
                 }
+                let has_perf_overlay = if self.perf_overlay.enabled {
+                    let stats = self.renderer.frame_stats();
+                    let gpu_timings = self.renderer.gpu_pass_timings();
+                    let drs_scale = self
+                        .desktop_perf
+                        .dynamic_resolution
+                        .then(|| self.renderer.dynamic_resolution_scale());
+                    let tick_summary = self.runtime.tick_timing_summary();
+                    let hud_viewport = [draw_list.width, draw_list.height];
+                    let ready = self.perf_hud.prepare_into(
+                        hud_viewport,
+                        &self.perf_overlay,
+                        engine.presentation_ref().len(),
+                        PerfHudStats {
+                            frame: Some(stats),
+                            gpu_timings: Some(gpu_timings),
+                            drs_scale,
+                            tick_timing: (tick_summary.sample_count > 0).then_some(tick_summary),
+                            async_sim: None,
+                            coop: self.runtime.coop_stats(),
+                            udp_coop: self.runtime.udp_coop_stats(),
+                            coop_camera: self.runtime.is_coop().then(|| self.coop_camera.hud_tag()),
+                            hot_reload: self.hot_reloader.as_ref().map(SceneHotReloader::stats),
+                        },
+                    );
+                    if ready {
+                        self.perf_hud.emit_gpu_quads(
+                            hud_viewport,
+                            &self.perf_overlay,
+                            1,
+                            &mut self.perf_hud_quads,
+                        );
+                        !self.perf_hud_quads.is_empty()
+                    } else {
+                        self.perf_hud_quads.clear();
+                        false
+                    }
+                } else {
+                    self.perf_hud_quads.clear();
+                    false
+                };
                 if let Some(gpu_ui) = &mut self.gpu_ui {
-                    let stats = gpu_ui.present(&mut self.renderer, &draw_list)?;
+                    let stats = if has_perf_overlay {
+                        gpu_ui.present_with_overlay(
+                            &mut self.renderer,
+                            &draw_list,
+                            &self.perf_hud_quads,
+                            std::slice::from_ref(hud::perf_hud_font_texture()),
+                        )?
+                    } else {
+                        gpu_ui.present(&mut self.renderer, &draw_list)?
+                    };
                     self.gpu_ui_active = true;
                     self.ui_upload.record_gpu_ui_frame(
                         stats.quads,
                         stats.atlas_uploads,
                         stats.bytes_uploaded,
-                        !draw_list.changed,
+                        !draw_list.changed && !has_perf_overlay,
                     );
                     handled_by_gpu_ui = true;
                 }
@@ -811,15 +882,18 @@ impl Player {
                 self.renderer.clear_sprite_batches();
             }
         }
-        if !self
-            .renderer
-            .render_pipeline_ready(engine.presentation_ref())
-        {
-            pollster::block_on(
-                self.renderer
-                    .prepare_scene_render_pipeline(engine.presentation_ref())?,
-            )?;
-            self.pixel_fit_stale = true;
+        if self.last_pipeline_ready_key != Some(pipeline_ready_key) {
+            if !self
+                .renderer
+                .render_pipeline_ready(engine.presentation_ref())
+            {
+                pollster::block_on(
+                    self.renderer
+                        .prepare_scene_render_pipeline(engine.presentation_ref())?,
+                )?;
+                self.pixel_fit_stale = true;
+            }
+            self.last_pipeline_ready_key = Some(pipeline_ready_key);
         }
         let presented = self.renderer.frame_count();
         let retained_world_epoch = {
@@ -833,46 +907,17 @@ impl Player {
             }
             h
         };
-        let retained_topology_epoch = world.topology_epoch();
-        let pres_rev = engine.presentation_revision();
-        let was_interpolated = coop_entities.is_none() && interp_used;
         let current_sync_key = (
             world.world_instance_id(),
             world.world_swap_epoch(),
             retained_topology_epoch,
-            pres_rev,
-            was_interpolated,
         );
         let retained_dirty_indices: Option<&[usize]> = if coop_entities.is_some() {
             None
-        } else if was_interpolated {
-            match self.last_retained_sync_key {
-                Some((wid, swap, topo, _, true))
-                    if wid == current_sync_key.0
-                        && swap == current_sync_key.1
-                        && topo == current_sync_key.2 =>
-                {
-                    interp_dirty
-                }
-                _ => None,
-            }
+        } else if self.last_retained_sync_key == Some(current_sync_key) {
+            interp_dirty
         } else {
-            match self.last_retained_sync_key {
-                Some((wid, swap, topo, prev_rev, false))
-                    if wid == current_sync_key.0
-                        && swap == current_sync_key.1
-                        && topo == current_sync_key.2 =>
-                {
-                    if prev_rev == pres_rev {
-                        Some(&[][..])
-                    } else if prev_rev.wrapping_add(1) == pres_rev {
-                        engine.last_presentation_dirty_indices()
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }
+            None
         };
         let result = self.renderer.draw_entities_with_trails_hint(
             retained_world_epoch,
@@ -886,6 +931,8 @@ impl Player {
             self.last_retained_sync_key = Some(current_sync_key);
         } else {
             self.last_retained_sync_key = None;
+            self.last_pipeline_ready_key = None;
+            self.last_scene_camera_key = None;
         }
         if pixel_fit_refresh_due(
             self.pixel_fit_stale,
@@ -999,6 +1046,8 @@ impl Player {
         }
 
         let setup_result = (|| -> Result<()> {
+            self.last_pipeline_ready_key = None;
+            self.last_scene_camera_key = None;
             self.renderer
                 .set_scene_camera(&frame_snapshot.entities, frame_snapshot.camera.clone());
             self.renderer
