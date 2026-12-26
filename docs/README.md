@@ -1,6 +1,6 @@
 # Kiln Documentation Index
 
-This index organizes all **194** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
+This index organizes all **195** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
 
 - Engineering map & crate layers: [`ARCHITECTURE.md`](../ARCHITECTURE.md) · machine-readable policy: [`architecture.json`](architecture.json)
 - Project mission & non-negotiables: [`CONSTITUTION.md`](../CONSTITUTION.md) · contributor guide: [`AGENTS.md`](../AGENTS.md)
@@ -8,7 +8,7 @@ This index organizes all **194** active documentation guides under `docs/` into 
 
 ## Contents
 
-- [Guides](#guides) (39) — `guides/`: Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verification, and shipping guides.
+- [Guides](#guides) (40) — `guides/`: Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verification, and shipping guides.
 - [Architecture & Contracts](#architecture--contracts) (35) — `architecture/`: Engine layering, determinism, ECS scheduling, persistence, multiplayer, rendering architecture, mobile ABI, and platform contracts.
 - [Subsystem & Feature Reference](#subsystem--feature-reference) (120) — `reference/`: Component schemas, benchmarks, scripting, physics, navigation, animation, UI, audio, materials, lighting, and VFX references.
 
@@ -51,6 +51,7 @@ Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verif
 - [Capture an engine-only scene](guides/scene-capture.md) — `guides/scene-capture.md`
 - [Public project service lifecycle](guides/serve-lifecycle.md) — `guides/serve-lifecycle.md`
 - [Steam and Steam Deck integration](guides/steamworks.md) — `guides/steamworks.md`
+- [Testing and CI workflow](guides/testing-and-ci.md) — `guides/testing-and-ci.md`
 - [Guarded trail authoring](guides/trails-authoring.md) — `guides/trails-authoring.md`
 - [Live visual tuning](guides/visual-preview.md) — `guides/visual-preview.md`
 - [Warm gameplay edit feedback](guides/warm-edit-feedback.md) — `guides/warm-edit-feedback.md`
