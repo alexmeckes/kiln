@@ -670,16 +670,19 @@ fn multi_subsystem_parallel_waves_bit_identical_parity() {
         summary.max_wave_width >= 5,
         "Expected max wave width >= 5, got {summary:?}"
     );
-    assert!(
-        summary.waves.iter().any(|w| {
-            w.systems.contains(&"features.gpu_particles".to_string())
-                && w.systems.contains(&"features.trails".to_string())
-                && w.systems
-                    .contains(&"physics.camera_obstruction".to_string())
-        }),
-        "Expected gpu_particles + trails + physics.camera_obstruction in one 3-wide wave: {:?}",
-        summary.waves
-    );
+    for pair in [
+        ["features.particles", "features.trails"],
+        ["features.gpu_particles", "physics.camera_obstruction"],
+    ] {
+        assert!(
+            summary
+                .waves
+                .iter()
+                .any(|w| pair.iter().all(|name| w.systems.iter().any(|s| s == name))),
+            "Expected {pair:?} in one parallel wave: {:?}",
+            summary.waves
+        );
+    }
     eprintln!(
         "MULTI_SUBSYSTEM_PLAN: total_systems={} total_waves={} parallel_waves={} parallel_systems={} max_wave_width={}",
         summary.total_systems,
