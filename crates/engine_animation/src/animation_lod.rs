@@ -65,11 +65,21 @@ pub enum AnimationLodTier {
 }
 
 impl AnimationLodTier {
+    /// Alias for [`AnimationLodTier::Distant`] (far distance tier eligible for automatic VAT promotion).
+    pub const FAR: Self = Self::Distant;
+
     /// Returns `true` when secondary solvers (IK, full-body IK, foot plant, pose constraints)
     /// are enabled for this tier.
     #[inline]
     pub const fn secondary_solvers_enabled(self) -> bool {
         matches!(self, Self::Full)
+    }
+
+    /// Returns `true` when this tier is far enough for automatic GPU VAT promotion
+    /// ([`AnimationLodTier::Distant`] / `FAR` or [`AnimationLodTier::Frozen`]).
+    #[inline]
+    pub const fn is_far_or_frozen(self) -> bool {
+        matches!(self, Self::Distant | Self::Frozen)
     }
 
     /// Returns `true` when `self` has strictly higher fidelity than `other`

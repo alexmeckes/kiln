@@ -2,7 +2,7 @@
 use super::schema::descriptor;
 use crate::{
     ANIMATION, ANIMATION_LOD, ANIMATION_LOD_STATE, ANIMATION_STATE, AnimationClip, AnimationPlugin,
-    AnimationProperty, AnimationState, AnimationTypesPlugin, validate_animation,
+    AnimationProperty, AnimationState, AnimationTypesPlugin, SKELETON_POSE, validate_animation,
     validate_animation_state,
 };
 use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
@@ -21,6 +21,7 @@ impl Plugin for AnimationTypesPlugin {
         }
         register_types(builder)?;
         engine_animation::__animation_internal::animation_lod_register(builder)?;
+        engine_animation::__animation_internal::skeleton_pose_register(builder)?;
         builder
             .model_registry_mut()
             .declare_builtin_scene_validator_reads(
@@ -60,7 +61,7 @@ impl Plugin for AnimationTypesPlugin {
         builder.register_extension(
             "engine.animation.composition@1",
             json!({
-                "provides":[ANIMATION, ANIMATION_STATE, ANIMATION_LOD, ANIMATION_LOD_STATE],
+                "provides":[ANIMATION, ANIMATION_STATE, ANIMATION_LOD, ANIMATION_LOD_STATE, SKELETON_POSE],
                 "runtime_plugin":"AnimationPlugin",
             }),
             AnimationSelection,
@@ -93,6 +94,9 @@ impl Plugin for AnimationPlugin {
         );
         builder.add_restore_validator(
             engine_animation::__animation_internal::animation_lod_validate_world,
+        );
+        builder.add_restore_validator(
+            engine_animation::__animation_internal::skeleton_pose_validate_world,
         );
         Ok(())
     }

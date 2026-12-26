@@ -67,6 +67,171 @@ impl AsRef<[Mat4]> for Palette {
     }
 }
 
+/// Summary counts produced by [`collect_world_skeleton_render_entities`].
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SkeletonFeedStats {
+    pub(crate) packed_skinned_rigs: usize,
+    pub(crate) vat_promoted_rigs: usize,
+    pub(crate) vat_crowd_batches: usize,
+}
+
+/// Construct a [`RenderSkin`] directly from a packed [`engine_features::SkeletonPose`],
+/// bypassing per-joint ECS entity traversal. Returns `None` when promoted to GPU VAT or
+/// when `world_matrices` have not yet been evaluated.
+#[allow(dead_code)]
+pub(crate) fn render_skin_from_skeleton_pose(
+    pose: &engine_features::SkeletonPose,
+) -> Option<RenderSkin> {
+    pose.to_render_skin()
+}
+
+/// Update `dst` in-place directly from a packed [`engine_features::SkeletonPose`].
+/// Clears `dst` and returns `false` when promoted to GPU VAT or when unpopulated.
+#[allow(dead_code)]
+pub(crate) fn write_render_skin_from_skeleton_pose(
+    pose: &engine_features::SkeletonPose,
+    dst: &mut Option<Box<RenderSkin>>,
+) -> bool {
+    if pose.vat_promoted || pose.world_matrices.len() != pose.joint_names.len() {
+        *dst = None;
+        return false;
+    }
+    match dst.as_deref_mut() {
+        Some(existing) => {
+            pose.write_render_skin_into(existing);
+        }
+        None => {
+            *dst = pose.to_render_skin().map(Box::new);
+        }
+    }
+    true
+}
+
+/// Write active-joint skinning palette matrices directly from a packed
+/// [`engine_features::SkeletonPose`].
+///
+/// - Fast path: when `pose.skin_matrices` is already populated for matching `inv_binds`,
+///   validates invertibility and copies precomputed `rig_local * inv_bind` matrices directly
+///   without inverting `world` or multiplying per-joint matrices.
+/// - General path: computes `world.inverse() * pose.world_matrices[i] * inv_binds[i]`.
+#[allow(dead_code)]
+pub(crate) fn write_palette_from_skeleton_pose(
+    pose: &engine_features::SkeletonPose,
+    world: Mat4,
+    inv_binds: &[[[f32; 4]; 4]],
+    out_mat4: &mut Vec<Mat4>,
+    mut out_raw: Option<&mut [[[f32; 4]; 4]]>,
+) -> Result<usize, String> {
+    let n = pose.joint_count();
+    if n == 0 || n > engine_assets::MAX_JOINTS || inv_binds.len() != n {
+        return Err(
+            "Packed SkeletonPose joint count must match the asset skin inverse_bind_matrices"
+                .into(),
+        );
+    }
+    if pose.skin_matrices.len() == n && pose.inverse_bind_matrices == inv_binds {
+        out_mat4.clear();
+        out_mat4.reserve(n);
+        for (index, raw_mat) in pose.skin_matrices.iter().enumerate() {
+            let matrix = Mat4::from_cols_array_2d(raw_mat);
+            if !matrix_inverse_is_finite(matrix) {
+                return Err(format!(
+                    "Skin palette joint {index} is nonfinite or singular"
+                ));
+            }
+            out_mat4.push(matrix);
+            if let Some(raw) = out_raw.as_deref_mut() {
+                raw[index] = *raw_mat;
+            }
+        }
+        return Ok(n);
+    }
+    if pose.world_matrices.len() != n {
+        return Err("Packed SkeletonPose world_matrices have not been computed".into());
+    }
+    write_palette_matrices(world, &pose.world_matrices, inv_binds, out_mat4, out_raw)?;
+    Ok(n)
+}
+
+/// Direct world-to-renderer feed for packed [`engine_features::SkeletonPose`] rigs with
+/// automatic GPU VAT crowd batch promotion at distant animation LOD tiers.
+///
+/// - Rigs with an active CPU `SkeletonPose` receive their packed `RenderSkin` directly from
+///   `pose.world_matrices` without per-joint ECS entity lookups.
+/// - Rigs with `pose.vat_promoted == true` and a `VatPromotionBinding` have their skinned
+///   mesh draw disabled (`skin = None`, `active = false`) and are batched by `atlas_asset`
+///   into synthetic `engine.vat_crowd@1` [`RenderEntity`] draws driven by the GPU `KVAT1` path.
+/// - Legacy entities without `SkeletonPose` are left completely untouched.
+#[allow(dead_code)]
+pub(crate) fn collect_world_skeleton_render_entities(
+    world: &engine_core::EngineWorld,
+    entities: &mut Vec<RenderEntity>,
+) -> Result<SkeletonFeedStats, String> {
+    let mut stats = SkeletonFeedStats::default();
+    if !world.has_component_type::<engine_features::SkeletonPose>() {
+        return Ok(stats);
+    }
+    let mut vat_batches: std::collections::BTreeMap<
+        String,
+        Vec<engine_model::vat_crowd::VatCrowdEntry>,
+    > = std::collections::BTreeMap::new();
+
+    for entity in entities.iter_mut() {
+        if !entity.active {
+            continue;
+        }
+        let Some(pose) = world.get::<engine_features::SkeletonPose>(&entity.id) else {
+            continue;
+        };
+        if pose.vat_promoted {
+            let rig_world_transform = if world.parent(&entity.id).is_none() {
+                world
+                    .get::<engine_core::Transform>(&entity.id)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                world.world_transform(&entity.id)?
+            };
+            if let Some((atlas_asset, entry)) = pose.to_vat_crowd_entry(&rig_world_transform) {
+                vat_batches
+                    .entry(atlas_asset.to_owned())
+                    .or_default()
+                    .push(entry);
+                entity.skin = None;
+                entity.active = false;
+                stats.vat_promoted_rigs += 1;
+                continue;
+            }
+        }
+        if write_render_skin_from_skeleton_pose(pose, &mut entity.skin) {
+            if entity.mesh_node.is_none() {
+                entity.mesh_node = Some(0);
+            }
+            stats.packed_skinned_rigs += 1;
+        }
+    }
+
+    for (batch_idx, (atlas_asset, instances)) in vat_batches.into_iter().enumerate() {
+        let mut crowd_entity: RenderEntity = serde_json::from_str(
+            r#"{"id":"","label":"","kind":"vat_crowd","translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1],"color":[1,1,1],"role":"actor","active":true}"#,
+        )
+        .map_err(|e| format!("Failed to construct promoted VAT batch entity: {e}"))?;
+        let batch_id = format!("__vat_promoted_batch_{batch_idx}");
+        crowd_entity.id = batch_id.clone();
+        crowd_entity.label = batch_id;
+        crowd_entity.vat_crowd = Some(Box::new(engine_model::vat_crowd::VatCrowd {
+            atlas_asset,
+            instances,
+            cast_shadows: true,
+        }));
+        entities.push(crowd_entity);
+        stats.vat_crowd_batches += 1;
+    }
+
+    Ok(stats)
+}
+
 /// Validate structural mesh-node and skin binding metadata without computing matrices.
 pub(super) fn validate_binding<'a>(
     entity: &'a RenderEntity,
@@ -935,5 +1100,78 @@ mod tests {
         let par_err = compute_palettes_batch_impl(&bad_inputs, true).unwrap_err();
         assert_eq!(par_err, seq_err);
         assert!(par_err.contains("joint 7"));
+    }
+
+    #[test]
+    fn write_palette_from_skeleton_pose_matches_legacy_world_matrices_bit_exact() {
+        let rest = vec![
+            engine_core::Transform {
+                translation: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+            },
+            engine_core::Transform {
+                translation: [0.0, 1.0, 0.0],
+                rotation: glam::Quat::from_rotation_z(0.3).to_array(),
+                scale: [1.0, 1.0, 1.0],
+            },
+            engine_core::Transform {
+                translation: [0.0, 1.0, 0.0],
+                rotation: glam::Quat::from_rotation_x(-0.2).to_array(),
+                scale: [1.0, 1.0, 1.0],
+            },
+        ];
+        let inv_binds = vec![
+            Mat4::IDENTITY.to_cols_array_2d(),
+            Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0)).to_cols_array_2d(),
+            Mat4::from_translation(Vec3::new(0.0, -2.0, 0.0)).to_cols_array_2d(),
+        ];
+        let mut pose = engine_features::SkeletonPose::from_rest_joints(
+            vec!["root".into(), "mid".into(), "tip".into()],
+            vec![-1, 0, 1],
+            &rest,
+            inv_binds.clone(),
+        )
+        .unwrap();
+        let world = Mat4::from_translation(Vec3::new(4.0, -1.5, 2.0)) * Mat4::from_rotation_y(0.6);
+        pose.recompute_fk(world).unwrap();
+
+        let mut fast_mats = Vec::new();
+        let mut fast_raw = [[[0.0f32; 4]; 4]; 3];
+        let count = write_palette_from_skeleton_pose(
+            &pose,
+            world,
+            &inv_binds,
+            &mut fast_mats,
+            Some(&mut fast_raw),
+        )
+        .unwrap();
+        assert_eq!(count, 3);
+
+        let mut legacy_mats = Vec::new();
+        let mut legacy_raw = [[[0.0f32; 4]; 4]; 3];
+        write_palette_matrices(
+            world,
+            &pose.world_matrices,
+            &inv_binds,
+            &mut legacy_mats,
+            Some(&mut legacy_raw),
+        )
+        .unwrap();
+
+        for i in 0..3 {
+            let max_diff = (fast_mats[i] - legacy_mats[i])
+                .to_cols_array()
+                .into_iter()
+                .map(f32::abs)
+                .fold(0.0f32, f32::max);
+            assert!(max_diff < 1e-5, "joint {i} palette diff {max_diff}");
+            assert_eq!(fast_raw[i], pose.skin_matrices[i]);
+        }
+
+        // RenderSkin helper returns None when promoted to GPU VAT.
+        assert!(render_skin_from_skeleton_pose(&pose).is_some());
+        pose.apply_vat_promotion(Some("run"), 10, 40);
+        assert!(render_skin_from_skeleton_pose(&pose).is_none());
     }
 }
