@@ -530,10 +530,36 @@ pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Re
     }
     Ok(bytes)
 }
+pub(super) fn compute_post_supported(
+    device: &wgpu::Device,
+    linear_filtering: bool,
+    depth_blit_1x_supported: bool,
+) -> bool {
+    let limits = device.limits();
+    linear_filtering
+        && depth_blit_1x_supported
+        && limits.max_compute_invocations_per_workgroup >= 256
+        && limits.max_compute_workgroup_size_x >= 16
+        && limits.max_compute_workgroup_size_y >= 16
+        && limits.max_compute_workgroups_per_dimension >= 256
+        && limits.max_storage_textures_per_shader_stage >= 1
+        && limits.max_texture_dimension_3d >= 256
+}
+
 pub(super) fn texture(
     device: &wgpu::Device,
     size: [u32; 2],
     format: wgpu::TextureFormat,
+    label: &str,
+) -> wgpu::TextureView {
+    texture_with_usage(device, size, format, wgpu::TextureUsages::empty(), label)
+}
+
+fn texture_with_usage(
+    device: &wgpu::Device,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    extra_usage: wgpu::TextureUsages,
     label: &str,
 ) -> wgpu::TextureView {
     device
@@ -550,6 +576,7 @@ pub(super) fn texture(
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
+                | extra_usage
                 // Native captures read the internal display image back.
                 | if cfg!(target_arch = "wasm32") {
                     wgpu::TextureUsages::empty()
@@ -559,6 +586,51 @@ pub(super) fn texture(
             view_formats: &[],
         })
         .create_view(&Default::default())
+}
+
+/// Create a display texture (`Rgba8UnormSrgb` render/sample view) that also exposes an
+/// `Rgba8Unorm` `STORAGE_BINDING` view on native/WebGPU for fused compute Tone+LUT+FXAA.
+fn display_texture(
+    device: &wgpu::Device,
+    size: [u32; 2],
+    compute_storage: bool,
+    label: &str,
+) -> (wgpu::TextureView, Option<wgpu::TextureView>) {
+    if !compute_storage {
+        return (texture(device, size, DISPLAY_FORMAT, label), None);
+    }
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::STORAGE_BINDING
+            | if cfg!(target_arch = "wasm32") {
+                wgpu::TextureUsages::empty()
+            } else {
+                wgpu::TextureUsages::COPY_SRC
+            },
+        view_formats: &[DISPLAY_FORMAT],
+    });
+    let srgb_view = tex.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(DISPLAY_FORMAT),
+        usage: Some(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING),
+        ..Default::default()
+    });
+    let storage_view = tex.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(wgpu::TextureFormat::Rgba8Unorm),
+        usage: Some(wgpu::TextureUsages::STORAGE_BINDING),
+        ..Default::default()
+    });
+    (srgb_view, Some(storage_view))
 }
 fn msaa_texture(
     device: &wgpu::Device,
@@ -646,14 +718,28 @@ fn target(device: &wgpu::Device, passes: &Passes, spec: TargetSpec) -> Target {
     } else {
         (None, None)
     };
-    let tone = texture(device, size, DISPLAY_FORMAT, "Tone mapped view");
-    let antialiased = texture(device, size, DISPLAY_FORMAT, "Antialiased view");
-    let bloom_a = texture(device, half, format, "Bloom extraction/vertical blur");
-    let bloom_b = texture(device, half, format, "Bloom horizontal blur");
-    let ssao_a = texture(
+    let compute_post = passes.tone.compute_post_supported();
+    let storage_flag = if compute_post {
+        wgpu::TextureUsages::STORAGE_BINDING
+    } else {
+        wgpu::TextureUsages::empty()
+    };
+    let (tone, tone_storage) = display_texture(device, size, compute_post, "Tone mapped view");
+    let (antialiased, antialiased_storage) =
+        display_texture(device, size, compute_post, "Antialiased view");
+    let bloom_a = texture_with_usage(
+        device,
+        half,
+        format,
+        storage_flag,
+        "Bloom extraction/vertical blur",
+    );
+    let bloom_b = texture_with_usage(device, half, format, storage_flag, "Bloom horizontal blur");
+    let ssao_a = texture_with_usage(
         device,
         half,
         wgpu::TextureFormat::Rgba8Unorm,
+        storage_flag,
         "Half-res SSAO raw/vertical bilateral blur",
     );
     let ssao_b = texture(
@@ -685,6 +771,32 @@ fn target(device: &wgpu::Device, passes: &Passes, spec: TargetSpec) -> Target {
             Some(depth_pack.bind_1x(device, &depth))
         }
     });
+    let post = passes.tone.bind_with_compute(
+        device,
+        tone::Textures {
+            scene: effects.as_ref().map_or(&scene, |t| &t.ping[0]),
+            bloom_a: &bloom_a,
+            bloom_b: &bloom_b,
+            ssao_a: &ssao_a,
+            ssao_b: &ssao_b,
+            depth: &soft_depth,
+            tone: &tone,
+            antialiased: &antialiased,
+        },
+        compute_post.then(|| tone::ComputeTargetInputs {
+            size,
+            hdr: accumulation == Accumulation::Rgba16Float,
+            depth_hw_1x: Some(&depth),
+            depth_hw_4x: depth_msaa.as_ref().filter(|_| {
+                passes
+                    .depth_pack
+                    .as_ref()
+                    .is_some_and(DepthPack::msaa_supported)
+            }),
+            tone_storage: tone_storage.as_ref(),
+            antialiased_storage: antialiased_storage.as_ref(),
+        }),
+    );
     Target {
         size,
         oit: weighted.then(|| super::oit::Targets::new(device, &passes.oit_layout, size)),
@@ -694,19 +806,7 @@ fn target(device: &wgpu::Device, passes: &Passes, spec: TargetSpec) -> Target {
         depth_pack_bind_group,
         outline: outlines.map(|normals| passes.outline.target(device, size, &soft_depth, normals)),
         soft,
-        post: passes.tone.bind(
-            device,
-            tone::Textures {
-                scene: effects.as_ref().map_or(&scene, |t| &t.ping[0]),
-                bloom_a: &bloom_a,
-                bloom_b: &bloom_b,
-                ssao_a: &ssao_a,
-                ssao_b: &ssao_b,
-                depth: &soft_depth,
-                tone: &tone,
-                antialiased: &antialiased,
-            },
-        ),
+        post,
         soft_depth,
         effects,
         scene,
@@ -1056,11 +1156,13 @@ impl Passes {
             soft_layout,
             soft_sampler: super::soft_particles::sampler(device),
             oit_layout,
-            tone: tone::Tone::new(
+            tone: tone::Tone::new_with_compute(
                 device,
                 surface,
                 hdr_supported,
                 hdr_filterable,
+                compute_post_supported(device, hdr_filterable, depth_blit_1x_supported),
+                depth_blit_4x_supported,
                 pipeline_cache,
             ),
             compose: compose::Compose::new(device, surface, pipeline_cache),

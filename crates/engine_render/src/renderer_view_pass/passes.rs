@@ -419,6 +419,36 @@ impl SceneRenderer {
             self.z_prepass.draws = self.z_prepass.draws.saturating_add(u64::from(z_drawn));
             self.z_prepass.frames = self.z_prepass.frames.saturating_add(1);
         }
+        // Depth-bounded 2.5D Forward+: refine tile light lists using completed Z-prepass depth
+        // whenever all lit meshes in this view were depth-written by the Z-prepass.
+        if use_z_prepass && self.tiled_lighting_enabled() {
+            let all_opaque_in_z_prepass = ctx
+                .visible_opaque
+                .iter()
+                .all(|&(idx, _)| z_prepass::ZPrepassState::is_batch_eligible(&ctx.batches[idx]));
+            let has_transparent_lit_meshes =
+                merged_transparent.as_ref().is_some_and(|(tctx, _, _)| {
+                    tctx.transparent_draws
+                        .iter()
+                        .any(|draw| matches!(draw, TransparentDraw::Mesh(_)))
+                });
+            let depth_readable = pass_samples == 1
+                || self
+                    .post_passes
+                    .depth_pack
+                    .as_ref()
+                    .is_some_and(post::DepthPack::msaa_supported);
+            if all_opaque_in_z_prepass
+                && !has_transparent_lit_meshes
+                && self.vat_prepared_draws.is_empty()
+                && ctx.target.oit.is_none()
+                && ctx.target.outline.is_none()
+                && depth_readable
+                && let Some(culler) = self.tiled_culler.as_mut()
+            {
+                culler.dispatch_depth_25d(&self.device, encoder, depth_view, pass_samples == 4);
+            }
+        }
         {
             let sky_only = self.sky_settings.enabled
                 && ctx.grid_count == 0
@@ -1066,36 +1096,38 @@ impl SceneRenderer {
         let needs_depth_post = (settings.ssao.enabled && settings.ssao.intensity > 0.)
             || (settings.dof.enabled && settings.dof.max_blur > 0.)
             || (settings.contact_shadows.enabled && settings.contact_shadows.intensity > 0.);
-        let (ssao_camera, post_vp) = if needs_depth_post {
+        let (ssao_camera, uber_camera, post_vp) = if needs_depth_post {
+            let cam = self.effective_camera();
             let projection = self.soft_depth_projection(target.size);
             (
-                Some(tone::SsaoCamera::from_view(
-                    &self.effective_camera(),
-                    target.size,
-                    projection,
-                )),
+                Some(tone::SsaoCamera::from_view(&cam, target.size, projection)),
+                tone::UberPostCamera::from_view(&cam, target.size, projection),
                 Some(projection.to_cols_array_2d()),
             )
         } else {
-            (None, None)
+            (None, None, None)
         };
         let sun_dir = (-self.light_direction).normalize_or_zero().to_array();
-        self.post_pass_count += self.post_passes.tone.process_with_lighting_profiled(
-            &self.queue,
-            encoder,
-            &target.post,
-            &tone::ToneParams {
-                post: settings,
-                exposure: self.exposure,
-                hdr: self.active_hdr,
-                time_seconds: self.presentation_time,
-                grade: self.grade.as_ref(),
-                ssao_camera,
-            },
-            sun_dir,
-            post_vp,
-            Some(&mut self.gpu_profiler),
-        );
+        self.post_pass_count += self
+            .post_passes
+            .tone
+            .process_with_lighting_and_uber_profiled(
+                &self.queue,
+                encoder,
+                &target.post,
+                &tone::ToneParams {
+                    post: settings,
+                    exposure: self.exposure,
+                    hdr: self.active_hdr,
+                    time_seconds: self.presentation_time,
+                    grade: self.grade.as_ref(),
+                    ssao_camera,
+                },
+                sun_dir,
+                post_vp,
+                uber_camera,
+                Some(&mut self.gpu_profiler),
+            );
         let has_overlay_lines = line_counts.debug_depth_end > line_counts.editor_count
             || line_counts.editor_count > line_counts.grid_count
             || line_counts.total_lines > line_counts.debug_depth_end;

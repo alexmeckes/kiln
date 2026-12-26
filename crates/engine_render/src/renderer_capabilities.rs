@@ -209,6 +209,8 @@ impl SceneRenderer {
             "pyramid_mips": self.hi_z.pyramid_mips(),
             "pyramid_ready": self.hi_z.pyramid_ready(),
             "frames_built": self.hi_z.frames_built(),
+            "spd_active": self.hi_z.spd_active(),
+            "last_dispatches": self.hi_z.last_dispatches(),
         });
         value["render_bundles"] = serde_json::json!({
             "supported": true,
@@ -547,6 +549,13 @@ impl SceneRenderer {
             pipeline["composition_pass_count"] = composition_passes.into();
             pipeline["direct_swapchain_compose"] = self.direct_swapchain_composed.into();
             pipeline["post_linear_filtering"] = self.post_passes.tone.linear_filtering().into();
+            pipeline["compute_post_supported"] =
+                self.post_passes.tone.compute_post_supported().into();
+            pipeline["lut_3d_hardware"] = self.post_passes.tone.uses_3d_lut().into();
+            pipeline["uber_ssao_compute"] = self.post_passes.tone.last_uber_ssao_compute().into();
+            pipeline["bloom_compute"] = self.post_passes.tone.last_bloom_compute().into();
+            pipeline["fused_tone_fxaa_compute"] =
+                self.post_passes.tone.last_fused_tone_fxaa_compute().into();
             pipeline["scene_pass_count"] = scene_passes.into();
             pipeline["total_pass_count"] = (self.post_pass_count
                 + self.outline_pass_count
