@@ -1820,6 +1820,10 @@ impl SceneRenderer {
         });
         let meshlet_buffer = self.mega_buffer.meshlet_buffer();
         let meshlet_generation = self.mega_buffer.meshlet_generation();
+        let mut profiler = std::mem::replace(
+            &mut self.gpu_profiler,
+            crate::gpu_profiler::GpuProfiler::disabled(),
+        );
         culler.prepare_view(
             &self.device,
             &self.queue,
@@ -1843,6 +1847,7 @@ impl SceneRenderer {
                 meshlet_buffer,
                 meshlet_generation,
             },
+            Some(&mut profiler),
             |geometry, skin| self.geometry_draw_range(&geometry, skin),
             |geometry| self.geometry_buffer_source(geometry) == GeometryBufferSource::MegaBuffer,
             |geometry, skin| {
@@ -1859,6 +1864,7 @@ impl SceneRenderer {
                 self.mega_buffer.meshlet_range(alloc)
             },
         );
+        self.gpu_profiler = profiler;
         self.gpu_cull = Some(culler);
     }
 
@@ -2600,6 +2606,10 @@ impl SceneRenderer {
                     label: Some("Scene frame"),
                 })
         });
+        let mut profiler = std::mem::replace(
+            &mut self.gpu_profiler,
+            crate::gpu_profiler::GpuProfiler::disabled(),
+        );
         culler.prepare_shadow_passes(
             &self.device,
             &self.queue,
@@ -2617,6 +2627,7 @@ impl SceneRenderer {
                 },
                 camera_eye,
             },
+            Some(&mut profiler),
             |geometry, skin| self.geometry_draw_range(&geometry, skin),
             |geometry| self.geometry_buffer_source(geometry) == GeometryBufferSource::MegaBuffer,
             |geometry, skin| {
@@ -2626,6 +2637,7 @@ impl SceneRenderer {
                         .is_none()
             },
         );
+        self.gpu_profiler = profiler;
         self.gpu_cull = Some(culler);
     }
 

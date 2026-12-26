@@ -56,3 +56,7 @@ required-features = ["native"]
 [[example]]
 name = "render_hotpath_bench"
 required-features = ["native"]
+
+[[example]]
+name = "flagship_gpu_bench"
+required-features = ["native"]

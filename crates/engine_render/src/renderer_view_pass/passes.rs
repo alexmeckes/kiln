@@ -384,7 +384,7 @@ impl SceneRenderer {
             self.pipeline_prepares += compiled;
             let timestamp_writes = self
                 .gpu_profiler
-                .begin_pass(crate::gpu_profiler::PassCategory::Opaque);
+                .begin_pass(crate::gpu_profiler::PassCategory::ZPrepass);
             let mut z_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Opaque Z-prepass (depth only)"),
                 color_attachments: &[],
@@ -446,7 +446,16 @@ impl SceneRenderer {
                 && depth_readable
                 && let Some(culler) = self.tiled_culler.as_mut()
             {
-                culler.dispatch_depth_25d(&self.device, encoder, depth_view, pass_samples == 4);
+                let timestamp_writes = self
+                    .gpu_profiler
+                    .begin_compute_pass(crate::gpu_profiler::PassCategory::Lighting25d);
+                culler.dispatch_depth_25d_profiled(
+                    &self.device,
+                    encoder,
+                    depth_view,
+                    pass_samples == 4,
+                    timestamp_writes,
+                );
             }
         }
         {

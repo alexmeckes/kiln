@@ -664,11 +664,12 @@ impl Player {
         };
         self.ui.set_device(Some(device));
         let cpu_frame_ms = self.perf_overlay.observe_presented_frame(Instant::now());
-        if self.desktop_perf.dynamic_resolution {
-            let gpu_timings = self.renderer.gpu_pass_timings();
-            if let Some(frame_ms) = select_drs_frame_time_ms(&gpu_timings, cpu_frame_ms) {
-                self.renderer.record_frame_time_ms(frame_ms);
-            }
+        let gpu_stats = self.renderer.gpu_frame_stats();
+        self.perf_overlay.observe_gpu_stats(gpu_stats);
+        if self.desktop_perf.dynamic_resolution
+            && let Some(frame_ms) = select_drs_frame_time_ms(&gpu_stats.pass_timings, cpu_frame_ms)
+        {
+            self.renderer.record_frame_time_ms(frame_ms);
         }
         let mut handled_by_gpu_ui = false;
         if self.gpu_ui.is_some() {
@@ -689,7 +690,6 @@ impl Player {
                 }
                 let has_perf_overlay = if self.perf_overlay.enabled {
                     let stats = self.renderer.frame_stats();
-                    let gpu_timings = self.renderer.gpu_pass_timings();
                     let drs_scale = self
                         .desktop_perf
                         .dynamic_resolution
@@ -702,7 +702,8 @@ impl Player {
                         engine.presentation_ref().len(),
                         PerfHudStats {
                             frame: Some(stats),
-                            gpu_timings: Some(gpu_timings),
+                            gpu_stats: Some(gpu_stats),
+                            gpu_timings: None,
                             drs_scale,
                             tick_timing: (tick_summary.sample_count > 0).then_some(tick_summary),
                             async_sim: None,
@@ -779,7 +780,6 @@ impl Player {
             self.ui_upload.record_cpu_fallback_frame();
             if self.perf_overlay.enabled {
                 let stats = self.renderer.frame_stats();
-                let gpu_timings = self.renderer.gpu_pass_timings();
                 let drs_scale = self
                     .desktop_perf
                     .dynamic_resolution
@@ -791,7 +791,8 @@ impl Player {
                     engine.presentation_ref().len(),
                     PerfHudStats {
                         frame: Some(stats),
-                        gpu_timings: Some(gpu_timings),
+                        gpu_stats: Some(gpu_stats),
+                        gpu_timings: None,
                         drs_scale,
                         tick_timing: (tick_summary.sample_count > 0).then_some(tick_summary),
                         async_sim: None,
@@ -979,16 +980,16 @@ impl Player {
         };
 
         let cpu_frame_ms = self.perf_overlay.observe_presented_frame(Instant::now());
-        if self.desktop_perf.dynamic_resolution {
-            let gpu_timings = self.renderer.gpu_pass_timings();
-            if let Some(frame_ms) = select_drs_frame_time_ms(&gpu_timings, cpu_frame_ms) {
-                self.renderer.record_frame_time_ms(frame_ms);
-            }
+        let gpu_stats = self.renderer.gpu_frame_stats();
+        self.perf_overlay.observe_gpu_stats(gpu_stats);
+        if self.desktop_perf.dynamic_resolution
+            && let Some(frame_ms) = select_drs_frame_time_ms(&gpu_stats.pass_timings, cpu_frame_ms)
+        {
+            self.renderer.record_frame_time_ms(frame_ms);
         }
         let overlay_surface = self.cached_ui_device().surface;
         if self.perf_overlay.enabled {
             let stats = self.renderer.frame_stats();
-            let gpu_timings = self.renderer.gpu_pass_timings();
             let drs_scale = self
                 .desktop_perf
                 .dynamic_resolution
@@ -999,7 +1000,8 @@ impl Player {
                 frame_snapshot.entities.len(),
                 PerfHudStats {
                     frame: Some(stats),
-                    gpu_timings: Some(gpu_timings),
+                    gpu_stats: Some(gpu_stats),
+                    gpu_timings: None,
                     drs_scale,
                     tick_timing: None,
                     async_sim: Some(async_stats),

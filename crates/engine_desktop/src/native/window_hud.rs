@@ -43,6 +43,7 @@ pub(super) fn present_mode_short_tag(label: &str) -> &'static str {
 /// Structured JSON payload for `frame_time_stats` in native `--report` output.
 pub(super) fn frame_time_stats_json(perf: &PerfOverlay, present_mode: Option<&str>) -> Value {
     let stats = perf.percentiles();
+    let gpu = perf.gpu_stats;
     json!({
         "samples": stats.samples,
         "avg_ms": stats.avg_ms,
@@ -52,6 +53,8 @@ pub(super) fn frame_time_stats_json(perf: &PerfOverlay, present_mode: Option<&st
         "fps_avg": stats.fps_avg,
         "fps_1pct_low": stats.fps_1pct_low,
         "present_mode": present_mode,
+        "gpu_timings": gpu.pass_timings,
+        "gpu_frame_stats": gpu,
     })
 }
 
@@ -64,6 +67,7 @@ pub(super) struct PerfOverlay {
     pub(super) history_ms: [f32; PERF_HISTORY_LEN],
     pub(super) history_head: usize,
     pub(super) history_len: usize,
+    pub(super) gpu_stats: engine_render::gpu_profiler::GpuFrameStats,
 }
 
 impl Default for PerfOverlay {
@@ -76,6 +80,7 @@ impl Default for PerfOverlay {
             history_ms: [0.0; PERF_HISTORY_LEN],
             history_head: 0,
             history_len: 0,
+            gpu_stats: engine_render::gpu_profiler::GpuFrameStats::default(),
         }
     }
 }
@@ -111,6 +116,13 @@ impl PerfOverlay {
         }
         self.last_draw = Some(now);
         dt_ms
+    }
+
+    /// Record latest per-frame GPU pass timings & draw stats with zero heap
+    /// allocations (kept live even when the visual F3 HUD is hidden so `--report`
+    /// and instant F3 toggles always reflect current GPU timings).
+    pub(super) fn observe_gpu_stats(&mut self, stats: engine_render::gpu_profiler::GpuFrameStats) {
+        self.gpu_stats = stats;
     }
 
     #[cfg(test)]
@@ -239,6 +251,7 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
         b'/' => [0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10],
         b'(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
         b')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        b'|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
         _ => [0x00; 7],
     }
 }
@@ -268,15 +281,17 @@ pub(super) fn format_tick_timing_hud_line(summary: &engine_core::TickTimingSumma
     out
 }
 
-/// Write compact GPU pass timing and optional Dynamic Resolution Scaling (DRS)
-/// telemetry into `out` without allocating once `out` has sufficient capacity.
-/// Returns `false` (leaving `out` empty) when `!timings.supported && drs_scale` is invalid/none.
-pub(super) fn write_gpu_timing_hud_line(
+/// Write compact GPU pass timing, draw-call count, and optional Dynamic Resolution
+/// Scaling (DRS) telemetry into `out` without allocating once `out` has sufficient
+/// capacity. Returns `false` (leaving `out` empty) when `!stats.pass_timings.supported`
+/// and `drs_scale` is invalid/none.
+pub(super) fn write_gpu_frame_stats_hud_line(
     out: &mut String,
-    timings: &engine_render::GpuPassTimings,
+    stats: &engine_render::gpu_profiler::GpuFrameStats,
     drs_scale: Option<f32>,
 ) -> bool {
     out.clear();
+    let timings = &stats.pass_timings;
     let valid_drs = drs_scale.filter(|s| s.is_finite() && *s > 0.0);
     if !timings.supported && valid_drs.is_none() {
         return false;
@@ -287,32 +302,59 @@ pub(super) fn write_gpu_timing_hud_line(
         let total = clean_ms(timings.total_ms);
         let shd = clean_ms(timings.shadows_ms);
         let opq = clean_ms(timings.opaque_ms);
-        let post = clean_ms(timings.post_ms);
+        let pst = clean_ms(timings.post_ms);
+        let drw = stats.draw_calls;
         let _ = write!(
             out,
-            "GPU {total:.1}ms (shd {shd:.1} · opq {opq:.1} · post {post:.1})"
+            "GPU: {total:.1}ms | SHD {shd:.1} | OPQ {opq:.1} | PST {pst:.1} | DRW {drw}"
         );
     }
     if let Some(scale) = valid_drs {
         if !out.is_empty() {
-            out.push_str(" · ");
+            out.push_str(" | ");
         }
         let _ = write!(out, "DRS {scale:.2}x");
     }
     true
 }
 
+/// Write compact GPU pass timing and optional Dynamic Resolution Scaling (DRS)
+/// telemetry into `out` without allocating once `out` has sufficient capacity.
+/// Returns `false` (leaving `out` empty) when `!timings.supported && drs_scale` is invalid/none.
+#[cfg(test)]
+pub(super) fn write_gpu_timing_hud_line(
+    out: &mut String,
+    timings: &engine_render::GpuPassTimings,
+    drs_scale: Option<f32>,
+) -> bool {
+    let stats = engine_render::gpu_profiler::GpuFrameStats {
+        pass_timings: *timings,
+        ..Default::default()
+    };
+    write_gpu_frame_stats_hud_line(out, &stats, drs_scale)
+}
+
 /// Format compact GPU pass timing and optional Dynamic Resolution Scaling (DRS)
 /// telemetry for the host F3 diagnostics HUD, e.g.
-/// `GPU 4.2ms (shd 1.1 · opq 2.0 · post 0.9) · DRS 0.90x`.
+/// `GPU: 1.4ms | SHD 0.3 | OPQ 0.5 | PST 0.4 | DRW 12 | DRS 0.90x`.
 /// Returns `None` when `!timings.supported && drs_scale.is_none()`.
 #[cfg(test)]
 pub(crate) fn format_gpu_timing_hud_line(
     timings: &engine_render::GpuPassTimings,
     drs_scale: Option<f32>,
 ) -> Option<String> {
-    let mut out = String::with_capacity(72);
+    let mut out = String::with_capacity(96);
     write_gpu_timing_hud_line(&mut out, timings, drs_scale).then_some(out)
+}
+
+/// Format compact GPU frame stats (per-pass timings + draw count) and optional DRS scale.
+#[cfg(test)]
+pub(crate) fn format_gpu_frame_stats_hud_line(
+    stats: &engine_render::gpu_profiler::GpuFrameStats,
+    drs_scale: Option<f32>,
+) -> Option<String> {
+    let mut out = String::with_capacity(96);
+    write_gpu_frame_stats_hud_line(&mut out, stats, drs_scale).then_some(out)
 }
 
 /// Write compact background async simulation telemetry for the host F3 diagnostics HUD
@@ -457,6 +499,7 @@ pub(super) struct PreparedPerfHud {
 #[derive(Clone, Copy, Default)]
 pub(super) struct PerfHudStats<'a> {
     pub(super) frame: Option<engine_render::RenderFrameStats>,
+    pub(super) gpu_stats: Option<engine_render::gpu_profiler::GpuFrameStats>,
     pub(super) gpu_timings: Option<engine_render::GpuPassTimings>,
     pub(super) drs_scale: Option<f32>,
     pub(super) tick_timing: Option<engine_core::TickTimingSummary>,
@@ -472,7 +515,7 @@ impl PreparedPerfHud {
         let idx = self.line_count;
         self.line_count += 1;
         if idx == self.lines.len() {
-            self.lines.push(String::with_capacity(72));
+            self.lines.push(String::with_capacity(96));
         }
         let slot = &mut self.lines[idx];
         slot.clear();
@@ -483,7 +526,7 @@ impl PreparedPerfHud {
         let idx_a = self.line_count;
         self.line_count += 2;
         while self.lines.len() < self.line_count {
-            self.lines.push(String::with_capacity(72));
+            self.lines.push(String::with_capacity(96));
         }
         let (head, tail) = self.lines.split_at_mut(idx_a + 1);
         let a = &mut head[idx_a];
@@ -513,6 +556,7 @@ impl PreparedPerfHud {
 
         let PerfHudStats {
             frame: frame_stats,
+            gpu_stats,
             gpu_timings,
             drs_scale,
             tick_timing,
@@ -588,10 +632,23 @@ impl PreparedPerfHud {
                 let _ = write!(line, " SC:{}", stats.culled_sprites);
             }
         }
-        let gpu_line_timings = gpu_timings.unwrap_or_default();
-        if gpu_line_timings.supported || drs_scale.is_some_and(|s| s.is_finite() && s > 0.0) {
+        let gpu_line_stats = if let Some(gs) = gpu_stats {
+            gs
+        } else if let Some(gt) = gpu_timings {
+            engine_render::gpu_profiler::GpuFrameStats {
+                pass_timings: gt,
+                ..Default::default()
+            }
+        } else if perf.gpu_stats.pass_timings.supported {
+            perf.gpu_stats
+        } else {
+            engine_render::gpu_profiler::GpuFrameStats::default()
+        };
+        if gpu_line_stats.pass_timings.supported
+            || drs_scale.is_some_and(|s| s.is_finite() && s > 0.0)
+        {
             let slot = self.next_line_slot();
-            let wrote = write_gpu_timing_hud_line(slot, &gpu_line_timings, drs_scale);
+            let wrote = write_gpu_frame_stats_hud_line(slot, &gpu_line_stats, drs_scale);
             debug_assert!(wrote);
         }
         if let Some(async_sim) = async_sim_stats {
@@ -887,9 +944,10 @@ impl PreparedPerfHud {
             1.0,
         ));
 
-        // 5x7 monochrome ASCII text quads sampled nearest from the pre-baked 64x64 font atlas.
+        // 5x7 monochrome ASCII text quads sampled nearest from the pre-baked 128x64 font atlas.
         let text_color = rgba_f32([235, 248, 255, 255]);
-        let inv_atlas = 1.0 / 64.0_f32;
+        let inv_atlas_x = 1.0 / 128.0_f32;
+        let inv_atlas_y = 1.0 / 64.0_f32;
         for (row_index, text) in active.iter().enumerate() {
             let base_y = self.box_y + pad + (row_index as u32) * line_h;
             if base_y >= viewport[1] {
@@ -897,7 +955,7 @@ impl PreparedPerfHud {
             }
             for (col_index, &ch) in text.as_bytes().iter().enumerate() {
                 let upper = ch.to_ascii_uppercase();
-                if upper <= b' ' || upper >= 96 {
+                if upper <= b' ' || upper >= 127 {
                     continue;
                 }
                 let base_x = self.box_x + pad + (col_index as u32) * char_w;
@@ -905,13 +963,13 @@ impl PreparedPerfHud {
                     break;
                 }
                 let cell = (upper - 32) as u32;
-                let cell_x = (cell % 8) * 8;
-                let cell_y = (cell / 8) * 8;
+                let cell_x = (cell % 16) * 8;
+                let cell_y = (cell / 16) * 8;
                 let uv_rect = [
-                    cell_x as f32 * inv_atlas,
-                    cell_y as f32 * inv_atlas,
-                    (cell_x + 5) as f32 * inv_atlas,
-                    (cell_y + 7) as f32 * inv_atlas,
+                    cell_x as f32 * inv_atlas_x,
+                    cell_y as f32 * inv_atlas_y,
+                    (cell_x + 5) as f32 * inv_atlas_x,
+                    (cell_y + 7) as f32 * inv_atlas_y,
                 ];
                 out.push(engine_desktop_ui::GpuUiQuad::textured(
                     [
@@ -982,22 +1040,23 @@ impl PreparedPerfHud {
     }
 }
 
-/// Pre-baked 64x64 RGBA8 bitmap atlas of the 5x7 ASCII F3 HUD glyphs (`32..96` in an 8x8 grid of
-/// 8x8 cells), built once per process and cached on the GPU by [`gpu_ui::GpuUiRenderer`].
+/// Pre-baked 128x64 RGBA8 bitmap atlas of the 5x7 printable ASCII F3 HUD glyphs (`32..128`
+/// in a 16x8 grid of 8x8 cells, including `|` for the GPU timing breakdown), built once per
+/// process and cached on the GPU by [`gpu_ui::GpuUiRenderer`].
 pub(super) fn perf_hud_font_texture() -> &'static engine_desktop_ui::GpuUiTextureEntry {
     static FONT_ATLAS: std::sync::OnceLock<engine_desktop_ui::GpuUiTextureEntry> =
         std::sync::OnceLock::new();
     FONT_ATLAS.get_or_init(|| {
-        let mut rgba = vec![0u8; 64 * 64 * 4];
-        for ch in 32u8..96u8 {
+        let mut rgba = vec![0u8; 128 * 64 * 4];
+        for ch in 32u8..128u8 {
             let cell = (ch - 32) as usize;
-            let cx = (cell % 8) * 8;
-            let cy = (cell / 8) * 8;
+            let cx = (cell % 16) * 8;
+            let cy = (cell / 16) * 8;
             let glyph = glyph_5x7(ch);
             for (gy, &bits) in glyph.iter().enumerate() {
                 for gx in 0..5usize {
                     if (bits & (1 << (4 - gx))) != 0 {
-                        let off = ((cy + gy) * 64 + (cx + gx)) * 4;
+                        let off = ((cy + gy) * 128 + (cx + gx)) * 4;
                         rgba[off..off + 4].copy_from_slice(&[255, 255, 255, 255]);
                     }
                 }
@@ -1006,7 +1065,7 @@ pub(super) fn perf_hud_font_texture() -> &'static engine_desktop_ui::GpuUiTextur
         engine_desktop_ui::GpuUiTextureEntry {
             id: "__kiln_perf_hud_font_5x7__".to_owned(),
             image: Arc::new(crate::native_ui::NativeUiImage {
-                width: 64,
+                width: 128,
                 height: 64,
                 rgba,
             }),

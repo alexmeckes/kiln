@@ -1885,5 +1885,69 @@ mod tests {
             f3_changed_px > 500,
             "GPU F3 perf overlay must draw visible panel, text, and sparkline ({f3_changed_px} px)"
         );
+
+        // Live GPU timing breakdown line (`GPU: 1.4ms | SHD 0.3 | OPQ 0.5 | PST 0.4 | DRW 12`)
+        // stays 100% GPU-eligible on `GpuUiRenderer::present_with_overlay` and renders extra
+        // text quads (including the `|` separators from the 128x64 font atlas) with zero CPU fallback!
+        let gpu_frame_stats = engine_render::gpu_profiler::GpuFrameStats {
+            draw_calls: 12,
+            indirect_draws: 3,
+            culled_instances: 64,
+            meshlets_drawn: 0,
+            pass_timings: engine_render::GpuPassTimings {
+                supported: true,
+                total_ms: 1.4,
+                cull_ms: 0.1,
+                z_prepass_ms: 0.1,
+                lighting_25d_ms: 0.0,
+                shadows_ms: 0.3,
+                opaque_ms: 0.5,
+                sky_ms: 0.0,
+                transparent_ms: 0.0,
+                post_ms: 0.4,
+                samples: 8,
+            },
+        };
+        perf.observe_gpu_stats(gpu_frame_stats);
+        let mut gpu_hud = PreparedPerfHud::default();
+        assert!(gpu_hud.prepare_into(
+            size,
+            &perf,
+            42,
+            PerfHudStats {
+                gpu_stats: Some(gpu_frame_stats),
+                ..Default::default()
+            },
+        ));
+        assert!(
+            gpu_hud
+                .active_lines()
+                .iter()
+                .any(|l| l == "GPU: 1.4ms | SHD 0.3 | OPQ 0.5 | PST 0.4 | DRW 12"),
+            "GPU F3 HUD must include compact GPU timing breakdown line: {:?}",
+            gpu_hud.active_lines()
+        );
+        let mut gpu_hud_quads = Vec::new();
+        gpu_hud.emit_gpu_quads(size, &perf, 1, &mut gpu_hud_quads);
+        assert!(
+            gpu_hud_quads.len() > hud_quads.len() + 20,
+            "GPU timing line must emit textured glyph quads including '|' separators"
+        );
+        let gpu_overlay_stats = screen
+            .gpu
+            .present_with_overlay(
+                &mut screen.renderer,
+                &draw_list,
+                &gpu_hud_quads,
+                std::slice::from_ref(perf_hud_font_texture()),
+            )
+            .unwrap();
+        assert!(gpu_overlay_stats.quads > overlay_stats.quads);
+        let with_gpu_f3 = screen.frame();
+        let (gpu_line_diff_px, _) = difference(&with_gpu_f3, &with_f3, 8);
+        assert!(
+            gpu_line_diff_px > 100,
+            "GPU timing line on F3 HUD must visibly render on the GPU ({gpu_line_diff_px} px)"
+        );
     }
 }
