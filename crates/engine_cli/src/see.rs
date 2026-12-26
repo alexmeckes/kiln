@@ -175,6 +175,7 @@ fn attempt_render_frame(
         CaptureAsset, CaptureAssetProvider, CaptureRequest, NativeCapture,
     };
     use engine_desktop::screen_report::analyze_rgba_image_health;
+    use std::{fs, path::Path};
 
     struct SeeAssetProvider {
         project: Project,
