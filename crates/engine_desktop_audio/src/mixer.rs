@@ -80,6 +80,19 @@ impl VoiceIntent {
 /// A validated device projection. Creating one never changes current playback.
 pub struct PreparedAudio {
     pub(super) voices: Vec<VoiceIntent>,
+    pub(super) procedural_voices: Vec<super::procedural_sfx::ProceduralVoiceIntent>,
+    pub(super) output_rate: u32,
+}
+
+impl PreparedAudio {
+    #[cfg(test)]
+    pub(super) fn from_voices(voices: Vec<VoiceIntent>) -> Self {
+        Self {
+            voices,
+            procedural_voices: Vec::new(),
+            output_rate: 48_000,
+        }
+    }
 }
 
 struct Voice {
@@ -95,6 +108,7 @@ struct Voice {
 #[derive(Default)]
 pub(super) struct Mixer {
     voices: Vec<Voice>,
+    procedural_voices: Vec<super::procedural_sfx::ProceduralVoice>,
     /// Reusable scratch for pending music-group admission checks in `Mixer::apply`.
     pending_groups_scratch: Vec<String>,
     pub underrun_frames: u64,
@@ -112,6 +126,8 @@ struct RetiredReverb {
 pub(super) struct RetiredAudio {
     _voices: Vec<Voice>,
     _intents: Vec<VoiceIntent>,
+    _procedural_voices: Vec<super::procedural_sfx::ProceduralVoice>,
+    _procedural_intents: Vec<super::procedural_sfx::ProceduralVoiceIntent>,
     _reverbs: Vec<RetiredReverb>,
 }
 
@@ -139,7 +155,7 @@ impl VoiceChunkParams {
 }
 
 /// Stack-allocated sub-block size for voice-outer rendering (zero heap allocation).
-const MIX_BLOCK_FRAMES: usize = 128;
+pub(super) const MIX_BLOCK_FRAMES: usize = 128;
 
 /// Sample one non-streaming clip frame at `position`, returning `(stereo, underrun)`.
 #[inline(always)]
@@ -355,7 +371,7 @@ fn sample_streaming_frame(
 
 /// Accumulate processed voice samples into `mix_buf` with hoisted `spatial` and `gain`.
 #[inline(always)]
-fn accumulate_voice_block(
+pub(super) fn accumulate_voice_block(
     mix: &mut [[f32; 2]],
     voice_samples: &[[f32; 2]],
     gain: [f32; 2],
@@ -934,6 +950,8 @@ impl Mixer {
         RetiredAudio {
             _voices: std::mem::take(&mut self.voices),
             _intents: Vec::new(),
+            _procedural_voices: std::mem::take(&mut self.procedural_voices),
+            _procedural_intents: Vec::new(),
             _reverbs: Vec::new(),
         }
     }
@@ -947,11 +965,11 @@ impl Mixer {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.voices.is_empty()
+        self.voices.is_empty() && self.procedural_voices.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.voices.len()
+        self.voices.len() + self.procedural_voices.len()
     }
 
     pub fn apply(&mut self, mut frame: PreparedAudio) -> RetiredAudio {
@@ -1056,9 +1074,52 @@ impl Mixer {
                 });
             }
         }
+        let mut retired_procedural_voices = Vec::new();
+        let mut retired_procedural_intents = Vec::new();
+        let mut pi = 0;
+        while pi < self.procedural_voices.len() {
+            if frame
+                .procedural_voices
+                .iter()
+                .any(|intent| intent.key == self.procedural_voices[pi].intent.key)
+            {
+                pi += 1;
+            } else {
+                retired_procedural_voices.push(self.procedural_voices.swap_remove(pi));
+            }
+        }
+        let default_rate = frame.output_rate.clamp(8_000, 192_000);
+        for intent in frame.procedural_voices {
+            if let Some(voice) = self
+                .procedural_voices
+                .iter_mut()
+                .find(|v| v.intent.key == intent.key)
+            {
+                let pause_changed = voice.intent.paused != intent.paused;
+                let dsp_changed = voice.intent.dsp != intent.dsp;
+                if pause_changed || dsp_changed {
+                    if let Some(old_rev) = voice.dsp.reconfigure(&intent.dsp, pause_changed) {
+                        retired_reverbs.push(RetiredReverb { _reverb: old_rev });
+                    }
+                    if voice.source_finished {
+                        voice.reverb_tail_remaining = 0;
+                        voice.ended = true;
+                    }
+                }
+                retired_procedural_intents.push(std::mem::replace(&mut voice.intent, intent));
+            } else {
+                self.procedural_voices
+                    .push(super::procedural_sfx::ProceduralVoice::new(
+                        intent,
+                        default_rate,
+                    ));
+            }
+        }
         RetiredAudio {
             _voices: retired_voices,
             _intents: retired_intents,
+            _procedural_voices: retired_procedural_voices,
+            _procedural_intents: retired_procedural_intents,
             _reverbs: retired_reverbs,
         }
     }
@@ -1074,12 +1135,15 @@ impl Mixer {
     where
         T: OutputSample,
     {
-        if self.voices.is_empty()
-            || self
-                .voices
-                .iter()
-                .all(|voice| voice.intent.paused || voice.ended)
-        {
+        let clips_silent = self
+            .voices
+            .iter()
+            .all(|voice| voice.intent.paused || voice.ended);
+        let procedural_silent = self
+            .procedural_voices
+            .iter()
+            .all(|voice| voice.intent.paused || voice.ended);
+        if clips_silent && procedural_silent {
             data.fill(T::from_f32(0.));
             return 0;
         }
@@ -1111,6 +1175,12 @@ impl Mixer {
                         &mut self.segment_crossings,
                     );
                 }
+                for voice in &mut self.procedural_voices {
+                    if voice.intent.paused || voice.ended {
+                        continue;
+                    }
+                    voice.render_block(output_rate, &mut mix_buf[..block_len], &mut voice_buf);
+                }
                 for (output, mixed) in block.iter_mut().zip(&mix_buf[..block_len]) {
                     let left = mixed[0].clamp(-1., 1.);
                     let right = mixed[1].clamp(-1., 1.);
@@ -1140,6 +1210,12 @@ impl Mixer {
                         &mut self.underrun_frames,
                         &mut self.segment_crossings,
                     );
+                }
+                for voice in &mut self.procedural_voices {
+                    if voice.intent.paused || voice.ended {
+                        continue;
+                    }
+                    voice.render_block(output_rate, &mut mix_buf[..block_len], &mut voice_buf);
                 }
                 for (output, mixed) in block.iter_mut().zip(&mix_buf[..block_len]) {
                     let left = mixed[0].clamp(-1., 1.);
@@ -1183,6 +1259,12 @@ impl Mixer {
                 &mut self.underrun_frames,
                 &mut self.segment_crossings,
             );
+        }
+        for voice in &mut self.procedural_voices {
+            if voice.intent.paused || voice.ended {
+                continue;
+            }
+            voice.render_sample(output_rate, &mut mixed);
         }
         [mixed[0].clamp(-1., 1.), mixed[1].clamp(-1., 1.)]
     }

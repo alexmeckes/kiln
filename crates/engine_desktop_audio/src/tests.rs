@@ -55,9 +55,7 @@ fn intent(key: &str, position: f64) -> VoiceIntent {
 }
 
 fn frame(voice: VoiceIntent) -> PreparedAudio {
-    PreparedAudio {
-        voices: vec![voice],
-    }
+    PreparedAudio::from_voices(vec![voice])
 }
 
 fn asset_cache() -> (String, BTreeMap<String, Arc<Clip>>) {
@@ -184,7 +182,7 @@ fn stop_retires_stale_voices_and_completed_frozen_intent_does_not_replay() {
     assert_eq!(mixer.next_frame(8000), [0.; 2]);
     mixer.apply(frame(intent("one", 3.)));
     assert_eq!(mixer.next_frame(8000), [0.; 2]);
-    mixer.apply(PreparedAudio { voices: Vec::new() });
+    mixer.apply(PreparedAudio::from_voices(Vec::new()));
     assert_eq!(mixer.len(), 0);
     assert_eq!(mixer.next_frame(8000), [0.; 2]);
 }
@@ -237,9 +235,7 @@ fn authored_loop_period_trims_clip_and_summed_output_is_bounded() {
     assert_eq!(mixer.next_frame(8000), [0.; 2]);
     let mut a = intent("a", 3.);
     a.gain = [4.; 2];
-    mixer.apply(PreparedAudio {
-        voices: vec![a, intent("b", 3.)],
-    });
+    mixer.apply(PreparedAudio::from_voices(vec![a, intent("b", 3.)]));
     assert_eq!(mixer.next_frame(8000), [1.; 2]);
 }
 
@@ -474,9 +470,7 @@ fn new_music_group_waits_for_all_windows_but_rolling_music_keeps_playing() {
         let mut second = intent(&format!("music:{generation}:second"), 0.);
         second.music_group = first.music_group.clone();
         second.window_ready = second_ready;
-        PreparedAudio {
-            voices: vec![first, second],
-        }
+        PreparedAudio::from_voices(vec![first, second])
     };
     let mut mixer = Mixer::default();
     mixer.apply(group(true, false, 1));
@@ -1185,9 +1179,7 @@ fn render_chunk_matches_next_frame_bit_for_bit_across_hermite_loop_spatial_and_r
             spatial: false,
         };
 
-        PreparedAudio {
-            voices: vec![v1, v2, v3],
-        }
+        PreparedAudio::from_voices(vec![v1, v2, v3])
     };
 
     const FRAMES: usize = 300;
@@ -1437,16 +1429,14 @@ fn wave42_block_mixer_matches_next_frame_across_all_voice_modes_and_streams() {
             spatial: false,
         };
 
-        PreparedAudio {
-            voices: vec![
-                v_mono_unity,
-                v_stereo_spatial,
-                v_linear,
-                v_hermite,
-                v_stream_dsp,
-                v_paused,
-            ],
-        }
+        PreparedAudio::from_voices(vec![
+            v_mono_unity,
+            v_stereo_spatial,
+            v_linear,
+            v_hermite,
+            v_stream_dsp,
+            v_paused,
+        ])
     };
 
     const FRAMES: usize = 517;
@@ -1554,5 +1544,234 @@ fn wave42_mixer_apply_reconfigures_reverb_in_place_without_delay_line_reallocati
     assert_eq!(
         mixer.voice_reverb_ptrs("rev-live").expect("reverb present"),
         ptrs_initial
+    );
+}
+
+#[test]
+fn all_13_procedural_foley_presets_route_through_spatial_reverb_and_occlusion_mixer_without_assets()
+{
+    use engine_features::{
+        AUDIO_LISTENER, AUDIO_OCCLUDER, AUDIO_ROOM, AudioOccluder, AudioReverb, AudioRoom,
+        FoleyEvent, FoleyPlugin, FoleyPreset, trigger_foley,
+    };
+
+    const LISTENER_ID: &str = "f1000000-0000-4000-8000-000000000001";
+    const ROOM_ID: &str = "f1000000-0000-4000-8000-000000000002";
+
+    assert_eq!(FoleyPreset::ALL.len(), 13);
+
+    let mut scene = engine_legacy::sample_scene();
+    scene.entities.clear();
+    scene.entities.insert(
+        LISTENER_ID.into(),
+        EntityDef {
+            label: "Listener".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    serde_json::to_value(engine_core::Transform::default()).unwrap(),
+                ),
+                (AUDIO_LISTENER.into(), json!({})),
+            ]),
+        },
+    );
+    scene.entities.insert(
+        ROOM_ID.into(),
+        EntityDef {
+            label: "Room".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    serde_json::to_value(engine_core::Transform::default()).unwrap(),
+                ),
+                (
+                    AUDIO_ROOM.into(),
+                    serde_json::to_value(AudioRoom {
+                        size: [20.0, 6.0, 20.0],
+                        absorption: [0.2; 6],
+                        mask: 1,
+                        priority: 0,
+                        wet: 0.45,
+                        enabled: true,
+                    })
+                    .unwrap(),
+                ),
+            ]),
+        },
+    );
+
+    let empty_clips: BTreeMap<String, Arc<Clip>> = BTreeMap::new();
+    const OUTPUT_RATE: u32 = 48_000;
+
+    for &preset in &FoleyPreset::ALL {
+        // 1. Direct PCM helper bit-exact determinism & bounds.
+        let pcm_a = synthesize_foley_pcm(preset, 12345, 0.9, OUTPUT_RATE);
+        let pcm_b = synthesize_foley_pcm(preset, 12345, 0.9, OUTPUT_RATE);
+        assert_eq!(pcm_a.len(), pcm_b.len());
+        assert!(!pcm_a.is_empty());
+        let mut pcm_peak = 0.0_f32;
+        for (&a, &b) in pcm_a.iter().zip(pcm_b.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits(), "{preset:?} non-deterministic PCM");
+            assert!(a.is_finite() && (-1.0..=1.0).contains(&a));
+            pcm_peak = pcm_peak.max(a.abs());
+        }
+        assert!(pcm_peak > 0.02, "{preset:?} synthesized silent PCM");
+
+        // 2. Full desktop 3D spatializer + StereoReverb + AudioRoom mixer with ZERO loaded assets.
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.add_plugin(FoleyPlugin).unwrap();
+        let engine = builder.build(scene.clone(), 1).unwrap();
+
+        let mut event = FoleyEvent::preset(preset, 12345, 0.9, Some([3.0, 0.0, -2.0]));
+        event.spatial = Some(AudioSpatial {
+            room_mask: 1,
+            physics: None,
+            occlusion_mask: 0,
+            min_distance: 1.0,
+            max_distance: 30.0,
+            rolloff: AudioRolloff::Inverse,
+        });
+        event.dsp = AudioDsp {
+            low_pass_hz: Some(12_000.0),
+            reverb: Some(AudioReverb {
+                wet: 0.35,
+                decay_seconds: 0.3,
+                pre_delay_seconds: 0.01,
+                damping: 0.4,
+                seed: 7,
+                impulse: None,
+            }),
+            ..AudioDsp::default()
+        };
+        let engine = engine
+            .edited_candidate(|world| {
+                trigger_foley(world, event)?;
+                Ok(())
+            })
+            .unwrap();
+
+        let prepared =
+            prepare_at_rate(&empty_clips, engine.world(), 1.0 / 60.0, false, OUTPUT_RATE).unwrap();
+        assert_eq!(prepared.voices.len(), 0);
+        assert_eq!(prepared.procedural_voices.len(), 1);
+
+        let mut chunk_mixer = Mixer::default();
+        chunk_mixer.apply(prepared);
+        let mut out_chunk = vec![0.0_f32; 2048 * 2];
+        let nonzero = chunk_mixer.render_chunk(&mut out_chunk, 2, OUTPUT_RATE);
+        assert!(
+            nonzero > 0,
+            "{preset:?} produced silence through desktop mixer"
+        );
+        let mut energy_l = 0.0_f64;
+        let mut energy_r = 0.0_f64;
+        for pair in out_chunk.as_chunks::<2>().0 {
+            assert!(
+                pair[0].is_finite()
+                    && pair[1].is_finite()
+                    && (-1.0..=1.0).contains(&pair[0])
+                    && (-1.0..=1.0).contains(&pair[1]),
+                "{preset:?} mixer output out of bounds or non-finite"
+            );
+            energy_l += f64::from(pair[0]) * f64::from(pair[0]);
+            energy_r += f64::from(pair[1]) * f64::from(pair[1]);
+        }
+        // Source is at +X (right of -Z-facing listener), so right ear must be louder than left.
+        assert!(
+            energy_r > energy_l,
+            "{preset:?} expected +X spatial pan (R > L): L={energy_l}, R={energy_r}"
+        );
+
+        // 3. Bit-exact parity between block `render_chunk` and scalar `next_frame`.
+        let prepared_scalar =
+            prepare_at_rate(&empty_clips, engine.world(), 1.0 / 60.0, false, OUTPUT_RATE).unwrap();
+        let mut scalar_mixer = Mixer::default();
+        scalar_mixer.apply(prepared_scalar);
+        for (i, pair) in out_chunk.as_chunks::<2>().0.iter().enumerate() {
+            let expected = scalar_mixer.next_frame(OUTPUT_RATE);
+            assert_eq!(
+                pair[0].to_bits(),
+                expected[0].to_bits(),
+                "{preset:?} L chunk/scalar mismatch at frame {i}"
+            );
+            assert_eq!(
+                pair[1].to_bits(),
+                expected[1].to_bits(),
+                "{preset:?} R chunk/scalar mismatch at frame {i}"
+            );
+        }
+    }
+
+    // 4. Occlusion box between listener and foley source attenuates energy deterministically.
+    let render_energy = |with_wall: bool| {
+        let mut s = scene.clone();
+        if with_wall {
+            s.entities.insert(
+                "f1000000-0000-4000-8000-000000000003".into(),
+                EntityDef {
+                    label: "Wall".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            serde_json::to_value(engine_core::Transform {
+                                translation: [0.0, 0.0, -2.5],
+                                ..engine_core::Transform::default()
+                            })
+                            .unwrap(),
+                        ),
+                        (
+                            AUDIO_OCCLUDER.into(),
+                            serde_json::to_value(AudioOccluder {
+                                size: [6.0, 4.0, 0.5],
+                                mask: 1,
+                                gain: 0.25,
+                                low_pass_hz: 600.0,
+                                enabled: true,
+                            })
+                            .unwrap(),
+                        ),
+                    ]),
+                },
+            );
+        }
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.add_plugin(FoleyPlugin).unwrap();
+        let engine = builder.build(s, 1).unwrap();
+        let mut event =
+            FoleyEvent::preset(FoleyPreset::MetallicClang, 77, 1.0, Some([0.0, 0.0, -5.0]));
+        event.spatial = Some(AudioSpatial {
+            room_mask: 0,
+            physics: None,
+            occlusion_mask: 1,
+            min_distance: 1.0,
+            max_distance: 40.0,
+            rolloff: AudioRolloff::Inverse,
+        });
+        let engine = engine
+            .edited_candidate(|world| {
+                trigger_foley(world, event)?;
+                Ok(())
+            })
+            .unwrap();
+        let prepared =
+            prepare_at_rate(&empty_clips, engine.world(), 1.0 / 60.0, false, OUTPUT_RATE).unwrap();
+        let mut mixer = Mixer::default();
+        mixer.apply(prepared);
+        let mut buf = vec![0.0_f32; 4096 * 2];
+        mixer.render_chunk(&mut buf, 2, OUTPUT_RATE);
+        buf.iter()
+            .map(|&v| f64::from(v) * f64::from(v))
+            .sum::<f64>()
+    };
+    let open_energy = render_energy(false);
+    let occluded_energy = render_energy(true);
+    assert!(
+        open_energy > occluded_energy * 4.0,
+        "occluder should strongly attenuate foley voice: open={open_energy}, occluded={occluded_energy}"
     );
 }

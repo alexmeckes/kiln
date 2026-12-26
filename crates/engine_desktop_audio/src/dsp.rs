@@ -364,8 +364,8 @@ mod tests {
             frames: 48000,
             reserved_bytes: 384000,
         });
-        mixer.apply(super::super::PreparedAudio {
-            voices: (0..64)
+        mixer.apply(super::super::PreparedAudio::from_voices(
+            (0..64)
                 .map(|i| super::super::mixer::VoiceIntent {
                     key: format!("probe:{i}"),
                     music_group: None,
@@ -383,7 +383,7 @@ mod tests {
                     dsp: config.clone(),
                 })
                 .collect(),
-        });
+        ));
         let start = std::time::Instant::now();
         let mut checksum = 0_f64;
         for _ in 0..48000 {

@@ -184,6 +184,88 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
 fn inside(p: Vec3, size: Vec3) -> bool {
     p.abs().cmple(size * 0.5).all()
 }
+pub(super) fn project_single_voice(
+    world: &EngineWorld,
+    listener: &super::AudioListenerFrame,
+    position: [f32; 3],
+    spatial: &super::AudioSpatial,
+    dsp: &mut super::AudioDsp,
+    out_room: &mut Option<AudioRoomFrame>,
+) -> Result<(), String> {
+    if spatial.room_mask == 0 || !world.has_component_type::<AudioRoom>() {
+        return Ok(());
+    }
+    let eye = Vec3::from_array(listener.eye);
+    let pos = Vec3::from_array(position);
+    with_rooms_scratch(|scratch| {
+        scratch.rooms.clear();
+        for (handle, room) in world.iter_handles::<AudioRoom>() {
+            if room.enabled && (room.mask & spatial.room_mask) != 0 {
+                let id = world.entity_id(handle).ok_or("Audio room handle missing")?;
+                let matrix = world.world_matrix(id)?;
+                let composed_size = frame(room, matrix)?;
+                scratch.rooms.push(RoomEntry {
+                    handle,
+                    room_size: room.size,
+                    absorption: room.absorption,
+                    mask: room.mask,
+                    priority: room.priority,
+                    wet: room.wet,
+                    inverse: matrix.inverse(),
+                    composed_size,
+                });
+            }
+        }
+        scratch.rooms.sort_by_key(|a| std::cmp::Reverse(a.priority));
+        for room in &scratch.rooms {
+            let source = room.inverse.transform_point3(pos);
+            let listener_local = room.inverse.transform_point3(eye);
+            if !inside(source, room.room_size.into())
+                || !inside(listener_local, room.room_size.into())
+            {
+                continue;
+            }
+            let quantize = |v: Vec3| (v * 4.).round() * 0.25;
+            let source = quantize(source);
+            let listener_local = quantize(listener_local);
+            let size = room.composed_size;
+            let scale = size.x / room.room_size[0];
+            let direct = source.distance(listener_local) * scale;
+            let mut reflections = Vec::with_capacity(6);
+            let mut area_absorption = 0.;
+            for wall in 0..6 {
+                let axis = wall / 2;
+                let sign = if wall % 2 == 0 { -1. } else { 1. };
+                let mut image = source;
+                image[axis] = sign * room.room_size[axis] - source[axis];
+                let distance = image.distance(listener_local) * scale;
+                reflections.push(AudioReflection {
+                    delay_seconds: ((distance - direct) / 343.).clamp(0., 1.),
+                    gain: libm::sqrtf(1. - room.absorption[wall]) / (6. * distance.max(1.)),
+                });
+                area_absorption +=
+                    size[(axis + 1) % 3] * size[(axis + 2) % 3] * room.absorption[wall];
+            }
+            dsp.reverb = Some(AudioReverb {
+                wet: room.wet,
+                decay_seconds: (0.161 * size.x * size.y * size.z / area_absorption).clamp(0.05, 2.),
+                pre_delay_seconds: 0.,
+                damping: room.absorption.iter().sum::<f32>() / 6.,
+                ..Default::default()
+            });
+            let id = world
+                .entity_id(room.handle)
+                .ok_or("Audio room handle missing")?;
+            *out_room = Some(AudioRoomFrame {
+                entity: id.to_owned(),
+                reflections,
+            });
+            break;
+        }
+        Ok(())
+    })
+}
+
 pub(super) fn project(world: &EngineWorld, mix: &mut AudioMixFrame) -> Result<(), String> {
     let Some(listener) = &mix.listener else {
         return Ok(());

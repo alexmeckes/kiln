@@ -3,9 +3,11 @@
 #![forbid(unsafe_code)]
 pub mod audio;
 pub mod audio_mixer;
+pub mod foley;
 
 pub use audio::*;
 pub use audio_mixer::*;
+pub use foley::*;
 
 pub const AUDIO_SOURCE: &str = "engine.audio_source@1";
 pub const AUDIO_STATE: &str = "engine.audio_state@1";

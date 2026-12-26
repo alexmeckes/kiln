@@ -8,18 +8,23 @@ pub mod capabilities;
 mod decode;
 mod dsp;
 mod mixer;
+pub mod procedural_sfx;
 mod reverb;
 mod streaming;
 pub use mixer::PreparedAudio;
 use mixer::{Clip, Mixer, VoiceIntent};
+pub use procedural_sfx::{
+    FoleyPreset, ProceduralSfx, ProceduralSfxRecipe, ProceduralSfxSynth, synthesize_foley_pcm,
+    synthesize_foley_stereo_pcm, synthesize_recipe_pcm,
+};
 
 #[cfg(feature = "output")]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use engine_core::EngineWorld;
 use engine_features::{
     AUDIO_MIXER, AUDIO_SOURCE, AudioListener, AudioListenerFrame, AudioMixer, AudioRolloff,
-    AudioSource, AudioSpatial, AudioState, audio_spatial_gain, extract_audio_mix,
-    follow_camera_view,
+    AudioSource, AudioSpatial, AudioState, FoleyQueue, audio_spatial_gain, extract_audio_mix,
+    extract_foley_mix, follow_camera_view,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -465,7 +470,7 @@ impl NativeAudio {
     /// restored or replaced world so old device phase cannot leak into the save.
     pub fn commit(&mut self, frame: PreparedAudio) -> Result<(), String> {
         self.last_idle_sync_key = None;
-        if frame.voices.is_empty() && !self.mixer_has_voices {
+        if frame.voices.is_empty() && frame.procedural_voices.is_empty() && !self.mixer_has_voices {
             return Ok(());
         }
         let retired = {
@@ -482,6 +487,9 @@ impl NativeAudio {
     }
 
     pub fn sync(&mut self, world: &EngineWorld, fixed_dt: f64, paused: bool) -> Result<(), String> {
+        let has_foley = world
+            .resource::<FoleyQueue>()
+            .is_some_and(|queue| !queue.events.is_empty());
         let idle_key = (
             world.world_instance_id(),
             world.world_swap_epoch(),
@@ -489,7 +497,7 @@ impl NativeAudio {
             fixed_dt.to_bits(),
             paused,
         );
-        if !self.mixer_has_voices && self.last_idle_sync_key == Some(idle_key) {
+        if !has_foley && !self.mixer_has_voices && self.last_idle_sync_key == Some(idle_key) {
             if let Some(message) = self.counters.take_error_notice(&mut self.error_reported) {
                 eprintln!(
                     "Native audio output failed: {message}. Further errors remain in audio diagnostics."
@@ -499,7 +507,7 @@ impl NativeAudio {
         }
         self.last_idle_sync_key = None;
         self.sync_with(world, fixed_dt, paused, &mut Skips::strict())?;
-        if !self.mixer_has_voices {
+        if !has_foley && !self.mixer_has_voices {
             self.last_idle_sync_key = Some(idle_key);
         }
         Ok(())
@@ -837,9 +845,16 @@ fn prepare_with(
 ) -> Result<PreparedAudio, String> {
     let has_mixer = world.has_component_type::<AudioMixer>();
     let has_source = world.has_component_type::<AudioSource>();
-    if !has_mixer && !has_source && !world.has_component_type::<AudioListener>() {
+    let has_foley = world
+        .resource::<FoleyQueue>()
+        .is_some_and(|queue| !queue.events.is_empty());
+    if !has_mixer && !has_source && !has_foley && !world.has_component_type::<AudioListener>() {
         validate_tick_duration(fixed_dt)?;
-        return Ok(PreparedAudio { voices: Vec::new() });
+        return Ok(PreparedAudio {
+            voices: Vec::new(),
+            procedural_voices: Vec::new(),
+            output_rate,
+        });
     }
     validate_world_with(clips, world, fixed_dt, skips)?;
     let mix = if has_mixer {
@@ -981,7 +996,45 @@ fn prepare_with(
             });
         }
     }
-    if voices.len() > MAX_NATIVE_AUDIO_VOICES {
+    let mut procedural_voices = Vec::new();
+    if has_foley && let Some(foley_mix) = extract_foley_mix(world, &listener)? {
+        let world_id = world.world_instance_id();
+        for voice in foley_mix.voices {
+            if voice
+                .dsp
+                .reverb
+                .as_ref()
+                .is_some_and(|reverb| reverb.impulse.is_some())
+            {
+                return Err(
+                    "Native audio projection requires unsupported imported reverb impulse".into(),
+                );
+            }
+            let gain = spatial_gains(
+                1.0,
+                voice.spatial.as_ref(),
+                voice.event.position.unwrap_or([0.0; 3]),
+                &listener,
+            );
+            let start_frame = (f64::from(voice.event.age_ticks) * fixed_dt * f64::from(output_rate))
+                .round() as usize;
+            procedural_voices.push(procedural_sfx::ProceduralVoiceIntent {
+                key: format!("foley:{world_id}:{}", voice.event.id),
+                sfx: voice.event.sfx,
+                seed: voice.event.seed,
+                pitch: voice.event.pitch,
+                pitch_variation: voice.event.pitch_variation,
+                intensity: voice.event.intensity,
+                start_frame,
+                paused,
+                gain,
+                spatial: voice.spatial.is_some(),
+                input_gain: voice.effective_gain,
+                dsp: dsp::PreparedDsp::new_with_room(&voice.dsp, voice.room.as_ref(), output_rate),
+            });
+        }
+    }
+    if voices.len() + procedural_voices.len() > MAX_NATIVE_AUDIO_VOICES {
         return Err("Native audio projection exceeds combined 64-voice device bound".into());
     }
     if voices
@@ -995,7 +1048,11 @@ fn prepare_with(
     for voice in &mut voices {
         streaming::retain_window(voice);
     }
-    Ok(PreparedAudio { voices })
+    Ok(PreparedAudio {
+        voices,
+        procedural_voices,
+        output_rate,
+    })
 }
 
 fn spatial_gains(
