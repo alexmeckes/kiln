@@ -30,6 +30,8 @@ pub mod entity_lifecycle;
 pub mod entity_pools;
 #[path = "frame_pacer.rs"]
 pub mod frame_pacer;
+#[path = "full_stack_determinism.rs"]
+pub mod full_stack_determinism;
 #[path = "game_flow_recipe.rs"]
 pub mod game_flow_recipe;
 #[path = "interaction_recipe.rs"]

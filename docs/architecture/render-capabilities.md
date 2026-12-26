@@ -615,3 +615,137 @@ WebGL2 and fixed-tick simulation determinism unchanged:
   `SceneRenderer::set_gpu_pre_skinning_enabled`, and observable via
   `SceneRenderer::gpu_pre_skinning_stats()` and
   `capabilities_json()["gpu_pre_skinning"]`.
+
+### Phase 1–4 Engine Performance Architecture
+
+Across four staged engineering phases, Kiln optimizes the full desktop simulation
+and rendering stack from ECS epochs through multi-core solvers, cache-friendly
+runtime data structures, and retained GPU submission while preserving bit-exact
+single-threaded/multi-threaded simulation determinism and portable WebGL2
+fallback contracts:
+
+#### Phase 1 — Fine-Grained Epochs, O(dirty) Physics & Lean Render/Feature Fast Paths
+
+- **Fine-grained `EngineWorld` mutation epochs & zero-clone desktop loops**
+  (`crates/engine_core/src/world.rs`, `crates/engine_desktop/src/native/window/mod.rs`,
+  `crates/engine_desktop/src/native/resources.rs`): splits coarse world change
+  tracking into dedicated `asset_ref_epoch`, `ui_mutation_epoch`, and
+  `audio_mutation_epoch` counters so native window, UI, audio, and asset
+  synchronization skip per-tick full-world scans, JSON roundtrips, and redundant
+  clones on idle ticks.
+- **O(dirty) physics reconciliation & zero-QuickHull steady state**
+  (`crates/engine_core/src/tick_dirty.rs`, `crates/engine_physics/src/reconcile.rs`,
+  `crates/engine_physics/src/state.rs`, `crates/engine_physics2d/src/simulation.rs`):
+  reconciles only entities mutated during the tick and caches built convex-hull
+  and triangle-mesh shapes so steady-state ticks incur zero QuickHull or trimesh
+  rebuilds.
+- **Hardware depth-to-`soft_depth` blit & Z-only opaque shadow pipeline**
+  (`crates/engine_render/src/depth_pack.wgsl`, `crates/engine_render/src/renderer_post.rs`,
+  `crates/engine_render/src/renderer_pipelines.rs`): populates `soft_depth` from
+  the primary hardware depth buffer via a fullscreen pack blit instead of
+  re-rendering scene geometry, and introduces a depth-only opaque shadow pipeline
+  that enables cross-material opaque shadow `multi_draw_indexed_indirect`
+  coalescing.
+- **Hardware-bilinear post, linear view-Z SSAO blur, fused Tone+LUT & direct swapchain compose**
+  (`crates/engine_render/src/tone.wgsl`, `crates/engine_render/src/renderer_tone.rs`,
+  `crates/engine_render/src/renderer_lut.rs`, `crates/engine_render/src/renderer_frame.rs`):
+  leverages hardware bilinear sampling in post-process passes, runs the bilateral
+  SSAO blur in linear view-Z space, fuses tone mapping with LUT color grading in
+  one pass, and composes directly into the swapchain surface when no intermediate
+  staging copy is needed.
+- **GPU particle hash cache & rules idle fast-path**
+  (`crates/engine_particles/src/gpu_particles.rs`, `crates/engine_features/src/rules.rs`):
+  caches deterministic GPU particle emitter hashes across unchanged ticks and
+  short-circuits `engine.rules@1` evaluation when no active rules or queued
+  signals require work.
+
+#### Phase 2 — 32-Core Work-Stealing, Deterministic Parallel Physics & Spatial Acceleration
+
+- **32-core lock-free nested work-stealing pool**
+  (`crates/engine_parallel/src/lib.rs`): `ParallelPool` scales native worker
+  concurrency up to 32 threads with lock-free nested work-stealing
+  (`for_each_chunk`, `for_each_chunk_mut`, `try_map_chunks`, `try_map_indexed`),
+  falling back cleanly to deterministic single-threaded execution on Wasm.
+- **Deterministic Rapier 0.36 parallel solver**
+  (`crates/engine_physics/src/parallel.rs`, `crates/engine_physics2d/src/parallel.rs`):
+  enables Rapier 0.36's deterministic multi-threaded solver (`SIMD_WIDTH = 4`)
+  for both 3D and 2D physics on native targets with bit-exact parity against
+  single-threaded runs.
+- **`ParallelWriteBuffer::set_by_handle` & reduced `FeaturesPlugin` `Trusted` barriers**
+  (`crates/engine_core/src/world.rs`, `crates/engine_core/src/system_access/waves.rs`,
+  `crates/engine_features/src/composition/runtime.rs`): supports direct
+  handle-indexed parallel component writes without per-write string-UUID hashing,
+  lifting sequential `Trusted` barriers across `FeaturesPlugin` into wider
+  parallel execution waves while preserving canonical commit order.
+- **Deterministic spatial hashes, parallel ORCA & parallel `SelfOnly` scripts**
+  (`crates/engine_script/src/script_vm/host/stores.rs`,
+  `crates/engine_script/src/script_vm/host/step.rs`,
+  `crates/engine_features/src/perception/runtime.rs`,
+  `crates/engine_navigation/src/crowd_avoidance.rs`,
+  `crates/engine_physics/src/navigation_runtime.rs`,
+  `crates/engine_physics2d/src/navigation2d_crowd.rs`): indexes spatial proximity
+  lookups for `engine_script` (`find_nearest_entity`,
+  `find_nearest_with_component`), perception sensors, and 3D/2D crowds in
+  deterministic grid spatial hashes, and dispatches ORCA crowd avoidance and
+  pure `SelfOnly` scripts concurrently across worker threads with bit-exact
+  UUID-ordered outputs.
+
+#### Phase 3 — Cache-Friendly ECS, SoA Animation/Particles, Two-Tier Physics & NavMesh Acceleration
+
+- **`ArchetypeOrderIndex` & O(dirty) `TypedQuery<Write<T>>`**
+  (`crates/engine_core/src/archetype_index.rs`,
+  `crates/engine_core/src/typed_queries.rs`): caches sorted archetype iteration
+  order per `topology_epoch` and tracks dirty component subsets so
+  `TypedQuery<Write<T>>` avoids full-ECS rescans on steady-state ticks.
+- **Flat SoA clip buffers, 65k-joint epoch-tracked `DenseRigTable` & multi-core animation**
+  (`crates/engine_animation/src/animation.rs`,
+  `crates/engine_animation/src/rig/dense.rs`,
+  `crates/engine_animation/src/rig/runtime.rs`): packs keyframe tracks into flat
+  Structure-of-Arrays buffers, caches up to 65,536 joints (`256 * MAX_JOINTS`) in
+  an epoch-tracked `DenseRigTable`, and evaluates rig poses in parallel across
+  worker cores via SoA `update_parallel`.
+- **Two-tier persistent physics BVHs, incremental character caches & integer event-driven contacts**
+  (`crates/engine_physics/src/queries.rs`, `crates/engine_physics/src/character.rs`,
+  `crates/engine_physics/src/simulation.rs`, `crates/engine_physics2d/src/queries.rs`,
+  `crates/engine_physics2d/src/state/pairs.rs`): separates static and dynamic
+  colliders into persistent two-tier query BVHs, refreshes kinematic character
+  query caches incrementally, and records contact pairs with integer handle keys
+  and event-driven deltas.
+- **Cohort SoA particles, NavMesh Region BVH/CSR/`O(T log T)` bake & typed runtime validation**
+  (`crates/engine_particles/src/particles_pool.rs`,
+  `crates/engine_particles/src/particles_runtime.rs`,
+  `crates/engine_navigation/src/navigation_query.rs`,
+  `crates/engine_navigation/src/navmesh_bake.rs`,
+  `crates/engine_features/src/runtime_validation.rs`): lays out live CPU
+  particles in cohort Structure-of-Arrays pools, accelerates navigation queries
+  and baking via a Region BVH, CSR polygon adjacency, and an `O(T log T)` bake
+  pipeline, and validates runtime component mutations in place with typed
+  validators instead of JSON serialization roundtrips.
+
+#### Phase 4 — Retained GPU Scene, Unified Shader Permutations & Bandwidth/Memory Compaction
+
+- **Persistent Retained GPU Scene & static/dynamic shadow caster partitioning**
+  (`crates/engine_render/src/retained_scene.rs`,
+  `crates/engine_render/src/renderer_view_pass/shadows.rs`): retains per-entity
+  GPU transforms and draw state across frames (`begin_retained_delta`,
+  `upsert_retained_entity`, `update_retained_transform`,
+  `remove_retained_entity`) with contiguous dirty-range upload coalescing
+  (`coalesce_dirty_ranges`), and partitions static versus dynamic shadow casters
+  so unchanged static casters skip per-frame CPU rebuild work.
+- **Unified WGSL shader composer, specialized permutations, prefiltered LDR IBL & 1-MDI full-PBR bindless**
+  (`crates/engine_render/src/renderer_program_shader.rs`,
+  `crates/engine_render/src/renderer_pipelines.rs`,
+  `crates/engine_render/src/renderer_ibl.rs`,
+  `crates/engine_render/src/bindless_textures.rs`,
+  `crates/engine_render/src/renderer_view_pass/batches.rs`): composes
+  specialized WGSL shader permutations (`PbrBasic`, `PbrAdvanced`,
+  `SplatmapTerrain`, `Toon`, `Unlit`) from the single unified `arena.wgsl`
+  source, prefilters LDR sky/environment IBL maps for roughness-accurate glossy
+  reflections, and collapses full-PBR opaque/cutout bindless draws into
+  single-call `multi_draw_indexed_indirect` buckets paired with Tiled Forward+
+  compute light culling.
+- **Compact GPU bandwidth & CPU RAM layout**: minimizes per-frame GPU upload
+  bandwidth and resident CPU scene memory via coalesced dirty-range instance
+  writes, deduplicated shared GPU material and static mega-buffer tables, and
+  recycled per-frame staging containers while preserving portable WebGL2 fallback
+  behavior and exact simulation determinism.

@@ -386,35 +386,50 @@ fn valid_late_spawn_initializes_next_tick_and_is_checkpointable_in_between() {
 
 #[test]
 fn imported_rig_key_budget_accepts_dense_clips_and_rejects_over_budget_without_caching() {
-    let clip = |tracks: usize, keys: usize| RigClip {
-        duration_ticks: 4096,
-        looped: true,
-        tracks: (0..tracks)
-            .map(|index| JointTrack {
-                joint: format!("node_{index}"),
-                property: AnimationProperty::Translation,
-                keys: (0..keys)
-                    .map(|tick| Keyframe {
-                        tick: tick as u32,
-                        value: vec![0., tick as f32 * 0.001, 0.],
-                    })
-                    .collect(),
+    let clip = |duration_ticks: u32, tracks: usize, keys: usize| {
+        let key_template: Vec<Keyframe> = (0..keys)
+            .map(|tick| Keyframe {
+                tick: tick as u32,
+                value: vec![0., tick as f32 * 0.001, 0.],
             })
-            .collect(),
-        markers: vec![],
+            .collect();
+        RigClip {
+            duration_ticks,
+            looped: true,
+            tracks: (0..tracks)
+                .map(|index| JointTrack {
+                    joint: format!("node_{index}"),
+                    property: AnimationProperty::Translation,
+                    keys: key_template.clone(),
+                })
+                .collect(),
+            markers: vec![],
+        }
     };
     let dense = Rig {
         autoplay: None,
         clips_asset: None,
-        clips: [("run".into(), clip(17, 1025))].into(),
+        clips: [("run".into(), clip(4096, 33, 4096))].into(),
     };
     validate_rig(&dense).unwrap();
+
+    const KEYS_PER_TRACK: usize = 16_384;
+    let over_budget_tracks = (engine_animation::MAX_RIG_KEYS / KEYS_PER_TRACK) + 1;
     let excessive = Rig {
         autoplay: None,
         clips_asset: None,
-        clips: [("run".into(), clip(33, 4096))].into(),
+        clips: [(
+            "run".into(),
+            clip(KEYS_PER_TRACK as u32, over_budget_tracks, KEYS_PER_TRACK),
+        )]
+        .into(),
     };
-    assert!(validate_rig(&excessive).unwrap_err().contains("131072"));
+    let expected_cap = engine_animation::MAX_RIG_KEYS.to_string();
+    assert!(
+        validate_rig(&excessive)
+            .unwrap_err()
+            .contains(&expected_cap)
+    );
 }
 
 #[test]
