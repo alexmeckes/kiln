@@ -2,36 +2,44 @@ name: Mobile game exports
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 7 * * *'
   push:
     branches: [main]
-    paths:
-      - 'crates/**'
-      - 'hosts/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'scripts/verify/check-mobile-ci.py'
-      - 'scripts/package-android.py'
-      - 'scripts/package-ios.py'
-      - '.github/workflows/mobile.yml'
   pull_request:
     paths:
-      - 'crates/**'
+      - 'crates/engine_android/**'
+      - 'crates/engine_ios/**'
+      - 'crates/engine_ios_scene/**'
+      - 'crates/engine_desktop/**'
+      - 'crates/engine_render/**'
+      - 'crates/engine_web/**'
+      - 'crates/engine_cli/**'
+      - 'crates/engine_cli_export/**'
+      - 'crates/engine_cli_package/**'
+      - 'crates/engine_cli_core/**'
+      - 'crates/engine_platform/**'
+      - 'crates/engine_platform_host/**'
       - 'hosts/**'
+      - 'web/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
+      - '.cargo/**'
       - 'scripts/verify/check-mobile-ci.py'
       - 'scripts/package-android.py'
       - 'scripts/package-ios.py'
+      - 'scripts/check-16kb.py'
+      - 'scripts/check-android-back.py'
       - '.github/workflows/mobile.yml'
+      - '.github/actions/setup-rust/**'
 
 permissions:
   contents: read
 
 concurrency:
-  group: mobile-${{ github.ref }}
-  cancel-in-progress: true
+  group: mobile-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: '0'
@@ -50,24 +58,14 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Install pinned Rust toolchain and iOS Simulator target
-        run: |
-          rustup show
-          rustup target add aarch64-apple-ios-sim
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: |
-            cargo-downloads-v3-${{ runner.os }}-
-      - name: Configure sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-      - name: Check iOS scene host crate
-        run: cargo check -p engine_ios_scene --target aarch64-apple-ios-sim --locked
-      - name: Build kiln CLI
-        run: cargo build -p engine_cli --locked
+          targets: aarch64-apple-ios-sim
+          fetch: 'false'
+      - name: Check iOS scene host crate and build kiln CLI
+        run: |
+          cargo check -p engine_ios_scene --target aarch64-apple-ios-sim --locked
+          cargo build -p engine_cli --locked
       - name: Mobile CI harness self-test
         run: python3 scripts/verify/check-mobile-ci.py --self-test
       - name: Export, verify, and smoke-launch iOS Simulator app
@@ -89,34 +87,10 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Install pinned Rust toolchain and Android arm64 target
-        run: |
-          rustup show
-          rustup target add aarch64-linux-android
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: |
-            cargo-downloads-v3-${{ runner.os }}-
-      - name: Configure sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-      - name: Configure fast Linux linker (lld)
-        run: |
-          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
-            sudo apt-get update -qq && sudo apt-get install -y -qq clang lld >/dev/null 2>&1 || true
-          fi
-          if command -v clang >/dev/null 2>&1 && clang -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            echo "Enabled clang + lld for x86_64-unknown-linux-gnu links"
-          elif command -v cc >/dev/null 2>&1 && cc -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            echo "Enabled cc + lld for x86_64-unknown-linux-gnu links"
-          else
-            echo "lld unavailable; falling back to default linker"
-          fi
+          targets: aarch64-linux-android
+          fetch: 'false'
       - name: Configure Java 17 and Android SDK/NDK
         run: |
           set -euo pipefail
@@ -166,10 +140,10 @@ jobs:
           echo "CC_aarch64_linux_android=$NDK_BIN/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
           echo "CXX_aarch64_linux_android=$NDK_BIN/aarch64-linux-android26-clang++" >> "$GITHUB_ENV"
           echo "AR_aarch64_linux_android=$NDK_BIN/llvm-ar" >> "$GITHUB_ENV"
-      - name: Check Android native host crate
-        run: cargo check -p engine_android --target aarch64-linux-android --locked
-      - name: Build kiln CLI
-        run: cargo build -p engine_cli --locked
+      - name: Check Android native host crate and build kiln CLI
+        run: |
+          cargo check -p engine_android --target aarch64-linux-android --locked
+          cargo build -p engine_cli --locked
       - name: Mobile CI harness self-test
         run: python3 scripts/verify/check-mobile-ci.py --self-test
       - name: Export, verify, and check 16 KB alignment of Android dev APK
