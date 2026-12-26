@@ -40,6 +40,7 @@ struct Entry {
     request: Request,
     state: State,
     used: u64,
+    owner_count: usize,
 }
 struct Owner {
     ids: BTreeSet<String>,
@@ -75,6 +76,11 @@ pub struct ResourceLedger {
     clock: u64,
     eviction_count: u64,
     discarded: u64,
+    resident_encoded: u64,
+    resident_decoded: u64,
+    reserved_encoded: u64,
+    reserved_decoded: u64,
+    in_flight: usize,
 }
 impl ResourceLedger {
     pub fn new(budget: Budget) -> Result<Self, String> {
@@ -93,7 +99,77 @@ impl ResourceLedger {
             clock: 0,
             eviction_count: 0,
             discarded: 0,
+            resident_encoded: 0,
+            resident_decoded: 0,
+            reserved_encoded: 0,
+            reserved_decoded: 0,
+            in_flight: 0,
         })
+    }
+    #[inline]
+    fn account_leave(&mut self, request: &Request, state: &State) {
+        match state {
+            State::Loading { .. } => {
+                self.in_flight -= 1;
+                self.reserved_encoded -= request.encoded;
+                self.reserved_decoded -= request.decoded;
+            }
+            State::Ready { encoded, decoded } => {
+                self.resident_encoded -= *encoded;
+                self.resident_decoded -= *decoded;
+            }
+            State::Queued | State::Failed(_) => {}
+        }
+    }
+    fn set_entry_state(&mut self, id: &str, new_state: State) {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return;
+        };
+        let old_state = std::mem::replace(&mut entry.state, new_state);
+        let req_encoded = entry.request.encoded;
+        let req_decoded = entry.request.decoded;
+        let new_snapshot = match &entry.state {
+            State::Loading { .. } => Some((true, req_encoded, req_decoded)),
+            State::Ready { encoded, decoded } => Some((false, *encoded, *decoded)),
+            State::Queued | State::Failed(_) => None,
+        };
+        match old_state {
+            State::Loading { .. } => {
+                self.in_flight -= 1;
+                self.reserved_encoded -= req_encoded;
+                self.reserved_decoded -= req_decoded;
+            }
+            State::Ready { encoded, decoded } => {
+                self.resident_encoded -= encoded;
+                self.resident_decoded -= decoded;
+            }
+            State::Queued | State::Failed(_) => {}
+        }
+        if let Some((is_loading, encoded, decoded)) = new_snapshot {
+            if is_loading {
+                self.in_flight += 1;
+                self.reserved_encoded += encoded;
+                self.reserved_decoded += decoded;
+            } else {
+                self.resident_encoded += encoded;
+                self.resident_decoded += decoded;
+            }
+        }
+    }
+    /// O(1) running count of currently in-flight reservations.
+    #[inline]
+    pub fn in_flight(&self) -> usize {
+        self.in_flight
+    }
+    /// O(1) running byte totals: `(resident_encoded, resident_decoded, reserved_encoded, reserved_decoded)`.
+    #[inline]
+    pub fn byte_totals(&self) -> (u64, u64, u64, u64) {
+        (
+            self.resident_encoded,
+            self.resident_decoded,
+            self.reserved_encoded,
+            self.reserved_decoded,
+        )
     }
     /// Replace one complete owner read set atomically. Lower priority wins.
     /// Speculative sets can exceed the budget and report partial readiness.
@@ -135,7 +211,7 @@ impl ResourceLedger {
             .iter()
             .filter(|(id, e)| {
                 !selected.contains_key(*id)
-                    && self.owner_count(id) == 0
+                    && e.owner_count == 0
                     && !matches!(e.state, State::Loading { .. })
             })
             .count();
@@ -152,7 +228,7 @@ impl ResourceLedger {
                 .iter()
                 .filter(|(id, e)| {
                     !selected.contains_key(*id)
-                        && self.owner_count(id) == 0
+                        && e.owner_count == 0
                         && !matches!(e.state, State::Loading { .. })
                 })
                 .min_by_key(|(id, e)| (e.used, (*id).clone()))
@@ -167,34 +243,53 @@ impl ResourceLedger {
                     request: request.clone(),
                     state: State::Queued,
                     used: self.clock,
+                    owner_count: 0,
                 })
                 .used = self.clock;
         }
-        self.owners.insert(
+        let new_ids: BTreeSet<String> = selected.into_keys().collect();
+        for id in &new_ids {
+            if let Some(entry) = self.entries.get_mut(id) {
+                entry.owner_count += 1;
+            }
+        }
+        if let Some(previous) = self.owners.insert(
             owner.into(),
             Owner {
-                ids: selected.into_keys().collect(),
+                ids: new_ids,
                 priority,
             },
-        );
+        ) {
+            for id in &previous.ids {
+                if let Some(entry) = self.entries.get_mut(id) {
+                    entry.owner_count -= 1;
+                }
+            }
+        }
         self.cancel_unowned();
         Ok(())
     }
     pub fn release(&mut self, owner: &str) {
-        self.owners.remove(owner);
+        if let Some(previous) = self.owners.remove(owner) {
+            for id in &previous.ids {
+                if let Some(entry) = self.entries.get_mut(id) {
+                    entry.owner_count -= 1;
+                }
+            }
+        }
         self.cancel_unowned();
     }
     pub fn clear(&mut self) {
         self.owners.clear();
+        for entry in self.entries.values_mut() {
+            entry.owner_count = 0;
+        }
         self.cancel_unowned();
         self.trim();
     }
-    fn owner_count(&self, id: &str) -> usize {
-        self.owners.values().filter(|o| o.ids.contains(id)).count()
-    }
     fn cancel_unowned(&mut self) {
-        for (id, entry) in &mut self.entries {
-            if !self.owners.values().any(|owner| owner.ids.contains(id))
+        for entry in self.entries.values_mut() {
+            if entry.owner_count == 0
                 && let State::Loading { cancelled, .. } = &mut entry.state
             {
                 *cancelled = true;
@@ -202,7 +297,8 @@ impl ResourceLedger {
         }
     }
     fn evict(&mut self, id: &str) {
-        if self.entries.remove(id).is_some() {
+        if let Some(removed) = self.entries.remove(id) {
+            self.account_leave(&removed.request, &removed.state);
             self.eviction_count = self.eviction_count.saturating_add(1);
         }
     }
@@ -212,9 +308,7 @@ impl ResourceLedger {
         let ids: Vec<_> = self
             .entries
             .iter()
-            .filter(|(id, e)| {
-                self.owner_count(id) == 0 && !matches!(e.state, State::Loading { .. })
-            })
+            .filter(|(_, e)| e.owner_count == 0 && !matches!(e.state, State::Loading { .. }))
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
@@ -224,14 +318,13 @@ impl ResourceLedger {
     /// Reserve before starting an actual fetch/decode. Never start work when
     /// this returns None. A blocked owner must wait or fail without evicting pins.
     pub fn reserve_next(&mut self) -> Result<Option<Ticket>, String> {
-        let status = self.status();
-        if status.in_flight >= self.budget.concurrent {
+        if self.in_flight >= self.budget.concurrent {
             return Ok(None);
         }
         let mut candidates: Vec<_> = self
             .entries
             .iter()
-            .filter(|(_, e)| matches!(e.state, State::Queued))
+            .filter(|(_, e)| e.owner_count > 0 && matches!(e.state, State::Queued))
             .filter_map(|(id, _)| {
                 self.owners
                     .values()
@@ -245,10 +338,9 @@ impl ResourceLedger {
         for (_, id) in candidates {
             let request = self.entries[&id].request.clone();
             loop {
-                let status = self.status();
-                if status.resident_encoded + status.reserved_encoded + request.encoded
+                if self.resident_encoded + self.reserved_encoded + request.encoded
                     <= self.budget.encoded
-                    && status.resident_decoded + status.reserved_decoded + request.decoded
+                    && self.resident_decoded + self.reserved_decoded + request.decoded
                         <= self.budget.decoded
                 {
                     break;
@@ -256,9 +348,7 @@ impl ResourceLedger {
                 let victim = self
                     .entries
                     .iter()
-                    .filter(|(key, e)| {
-                        self.owner_count(key) == 0 && matches!(e.state, State::Ready { .. })
-                    })
+                    .filter(|(_, e)| e.owner_count == 0 && matches!(e.state, State::Ready { .. }))
                     .min_by_key(|(id, e)| (e.used, (*id).clone()))
                     .map(|(id, _)| id.clone());
                 if let Some(victim) = victim {
@@ -267,10 +357,8 @@ impl ResourceLedger {
                     break;
                 }
             }
-            let status = self.status();
-            if status.resident_encoded + status.reserved_encoded + request.encoded
-                > self.budget.encoded
-                || status.resident_decoded + status.reserved_decoded + request.decoded
+            if self.resident_encoded + self.reserved_encoded + request.encoded > self.budget.encoded
+                || self.resident_decoded + self.reserved_decoded + request.decoded
                     > self.budget.decoded
             {
                 continue;
@@ -279,14 +367,15 @@ impl ResourceLedger {
                 return Err("Resource ticket serial exhausted".into());
             }
             self.serial += 1;
-            self.entries.get_mut(&id).unwrap().state = State::Loading {
-                serial: self.serial,
-                cancelled: false,
-            };
-            return Ok(Some(Ticket {
-                serial: self.serial,
-                request,
-            }));
+            let serial = self.serial;
+            self.set_entry_state(
+                &id,
+                State::Loading {
+                    serial,
+                    cancelled: false,
+                },
+            );
+            return Ok(Some(Ticket { serial, request }));
         }
         Ok(None)
     }
@@ -309,11 +398,11 @@ impl ResourceLedger {
         if serial != ticket.serial || entry.request != ticket.request {
             return Ok(false);
         }
-        let owned = self.owner_count(&ticket.request.id) > 0;
+        let owned = entry.owner_count > 0;
         if cancelled || !owned {
             self.discarded += 1;
             if owned {
-                self.entries.get_mut(&ticket.request.id).unwrap().state = State::Queued;
+                self.set_entry_state(&ticket.request.id, State::Queued);
             } else {
                 self.evict(&ticket.request.id);
             }
@@ -329,16 +418,16 @@ impl ResourceLedger {
             Err(message) => State::Failed(message.chars().take(600).collect()),
         };
         let accepted = matches!(state, State::Ready { .. });
-        self.entries.get_mut(&ticket.request.id).unwrap().state = state;
+        self.set_entry_state(&ticket.request.id, state);
         Ok(accepted)
     }
     /// Failed immutable data never retries implicitly on every frame.
     pub fn retry(&mut self, id: &str) -> Result<(), String> {
-        let entry = self.entries.get_mut(id).ok_or("Unknown resource")?;
+        let entry = self.entries.get(id).ok_or("Unknown resource")?;
         if !matches!(entry.state, State::Failed(_)) {
             return Err("Only failed resources can retry".into());
         }
-        entry.state = State::Queued;
+        self.set_entry_state(id, State::Queued);
         Ok(())
     }
     pub fn ready(&self, owner: &str) -> bool {
@@ -364,29 +453,38 @@ impl ResourceLedger {
     pub fn status(&self) -> Status {
         let mut status = Status {
             budget: self.budget,
-            resident_encoded: 0,
-            resident_decoded: 0,
-            reserved_encoded: 0,
-            reserved_decoded: 0,
-            in_flight: 0,
+            resident_encoded: self.resident_encoded,
+            resident_decoded: self.resident_decoded,
+            reserved_encoded: self.reserved_encoded,
+            reserved_decoded: self.reserved_decoded,
+            in_flight: self.in_flight,
             owners: self.owners.len(),
-            entries: Vec::new(),
+            entries: Vec::with_capacity(self.entries.len()),
             started: self.serial,
             evicted: self.eviction_count,
             discarded: self.discarded,
         };
+        #[cfg(debug_assertions)]
+        let (mut chk_re, mut chk_rd, mut chk_se, mut chk_sd, mut chk_if) =
+            (0u64, 0u64, 0u64, 0u64, 0usize);
         for (id, e) in &self.entries {
             let (phase, error) = match &e.state {
                 State::Queued => ("queued", None),
                 State::Loading { cancelled, .. } => {
-                    status.in_flight += 1;
-                    status.reserved_encoded += e.request.encoded;
-                    status.reserved_decoded += e.request.decoded;
+                    #[cfg(debug_assertions)]
+                    {
+                        chk_if += 1;
+                        chk_se += e.request.encoded;
+                        chk_sd += e.request.decoded;
+                    }
                     (if *cancelled { "cancelling" } else { "loading" }, None)
                 }
                 State::Ready { encoded, decoded } => {
-                    status.resident_encoded += encoded;
-                    status.resident_decoded += decoded;
+                    #[cfg(debug_assertions)]
+                    {
+                        chk_re += *encoded;
+                        chk_rd += *decoded;
+                    }
                     ("ready", None)
                 }
                 State::Failed(error) => ("failed", Some(error.clone())),
@@ -394,9 +492,17 @@ impl ResourceLedger {
             status.entries.push(EntryStatus {
                 id: id.clone(),
                 phase,
-                owners: self.owner_count(id),
+                owners: e.owner_count,
                 error,
             });
+        }
+        #[cfg(debug_assertions)]
+        {
+            debug_assert_eq!(chk_re, self.resident_encoded);
+            debug_assert_eq!(chk_rd, self.resident_decoded);
+            debug_assert_eq!(chk_se, self.reserved_encoded);
+            debug_assert_eq!(chk_sd, self.reserved_decoded);
+            debug_assert_eq!(chk_if, self.in_flight);
         }
         status
     }

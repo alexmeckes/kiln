@@ -390,3 +390,136 @@ fn a_full_glyph_atlas_restarts_the_frame_and_an_impossible_one_uses_the_cpu() {
         .unwrap();
     assert_eq!(view.fallback_reason, Some(GpuUiFallbackReason::Capacity));
 }
+
+#[test]
+fn gpu_ui_stays_eligible_with_hud_images_nine_slice_and_bitmap_fonts() {
+    use engine_features::{UI_BITMAP_FONT, UI_IMAGE, UI_STYLE};
+
+    let id = |n: u32| format!("f5700000-0000-4000-8000-{n:012x}");
+    let icon_tex = "a".repeat(64);
+    let font_tex = "b".repeat(64);
+    let font_entity = id(99);
+
+    let scene = json!({
+        "schema_version": 1,
+        "id": id(0),
+        "label": "HUD Icons + Bitmap Font GPU Eligibility",
+        "entities": {
+            font_entity.clone(): {
+                "label": "HudBitmapFont",
+                "parent": null,
+                "components": {
+                    UI_BITMAP_FONT: {
+                        "name": "PixelHud",
+                        "texture": font_tex,
+                        "size": [16, 8],
+                        "line_height": 6,
+                        "baseline": 5,
+                        "glyphs": [
+                            {"char": " ", "source": [0, 0, 0, 0], "advance": 3, "offset": [0, 0]},
+                            {"char": "A", "source": [0, 0, 4, 6], "advance": 5, "offset": [0, -5]},
+                            {"char": "B", "source": [4, 0, 4, 6], "advance": 5, "offset": [0, -5]}
+                        ],
+                        "kerning": [],
+                        "fallback": " ",
+                        "license": "Fixture authored for engine tests"
+                    }
+                }
+            },
+            id(1): {
+                "label": "IconBadge",
+                "parent": null,
+                "components": {
+                    UI: {
+                        "kind": "panel",
+                        "text": "",
+                        "rect": [10, 10, 48, 48],
+                        "background": [0.05, 0.08, 0.12, 0.8]
+                    },
+                    UI_IMAGE: {
+                        "texture": icon_tex,
+                        "size": [4, 4],
+                        "source": [0, 0, 4, 4],
+                        "insets": [1, 1, 1, 1],
+                        "tint": [1.0, 0.9, 0.8, 1.0]
+                    },
+                    UI_MASK: { "kind": "rounded_rect", "radius": 6.0 }
+                }
+            },
+            id(2): {
+                "label": "BitmapScore",
+                "parent": null,
+                "components": {
+                    UI: {
+                        "kind": "panel",
+                        "text": "AB",
+                        "rect": [70, 12, 120, 32],
+                        "background": [0.0, 0.0, 0.0, 0.5],
+                        "color": [1.0, 1.0, 0.2, 1.0]
+                    },
+                    UI_TEXT: {
+                        "bitmap": { "font": font_entity, "scale": 2 }
+                    },
+                    UI_STYLE: {
+                        "overrides": {
+                            "normal": {
+                                "background": [0.0, 0.0, 0.0, 0.5],
+                                "text_shadow": { "offset": [1, 1], "color": [0.0, 0.0, 0.0, 0.8] }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let engine = builder
+        .build(serde_json::from_value(scene).unwrap(), 1)
+        .unwrap();
+
+    let mut images = NativeUiImages::new();
+    images.insert(
+        icon_tex.clone(),
+        std::sync::Arc::new(NativeUiImage {
+            width: 4,
+            height: 4,
+            rgba: vec![255u8; 4 * 4 * 4],
+        }),
+    );
+    images.insert(
+        font_tex.clone(),
+        std::sync::Arc::new(NativeUiImage {
+            width: 16,
+            height: 8,
+            rgba: vec![255u8; 16 * 8 * 4],
+        }),
+    );
+
+    let mut ui = NativeUi::new();
+    let view = ui
+        .emit_gpu_draw_list_cached(engine.world(), 320, 180, &images, &BTreeMap::new(), Some(1))
+        .unwrap();
+    assert!(
+        view.eligible,
+        "HUD with icon image + nine-slice + bitmap font must stay GPU-eligible, got {:?}",
+        view.fallback_reason
+    );
+    assert_eq!(view.fallback_reason, None);
+    assert!(view.bitmap_text);
+    assert_eq!(view.textures.len(), 2);
+    assert!(
+        view.quads
+            .iter()
+            .any(|q| (q.flags & GPU_UI_FLAG_TEXTURED) != 0 && (q.flags & GPU_UI_FLAG_MASKED) != 0),
+        "expected rounded-masked textured nine-slice quads"
+    );
+    assert!(
+        view.quads
+            .iter()
+            .any(|q| (q.flags & GPU_UI_FLAG_TEXTURE_ALPHA_SOLID) != 0),
+        "expected solid-alpha bitmap text shadow quad"
+    );
+    assert_eq!(ui.frame.rgba.len(), 4, "zero CPU RGBA buffer allocation");
+}

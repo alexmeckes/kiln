@@ -20,6 +20,9 @@ impl NativeUi {
         self.gpu_last_fallback = Some(reason);
         self.gpu_scroll_only_eligible = false;
         self.gpu_quads.clear();
+        self.gpu_textures.clear();
+        self.gpu_texture_pages.clear();
+        self.gpu_bitmap_text = false;
         self.gpu_frame_uploads.clear();
         self.gpu_last_paint_key = None;
     }
@@ -152,6 +155,8 @@ impl NativeUi {
                 eligible: true,
                 fallback_reason: None,
                 quads: &self.gpu_quads,
+                textures: &self.gpu_textures,
+                bitmap_text: self.gpu_bitmap_text,
                 atlas_uploads: &self.gpu_frame_uploads,
                 atlas_reset: false,
                 atlas_size: self.gpu_atlas.size(),
@@ -184,6 +189,8 @@ impl NativeUi {
                 eligible: true,
                 fallback_reason: None,
                 quads: &self.gpu_quads,
+                textures: &self.gpu_textures,
+                bitmap_text: self.gpu_bitmap_text,
                 atlas_uploads: &self.gpu_frame_uploads,
                 atlas_reset: false,
                 atlas_size: self.gpu_atlas.size(),
@@ -299,6 +306,8 @@ impl NativeUi {
                             eligible: false,
                             fallback_reason: Some(reason),
                             quads: &self.gpu_quads,
+                            textures: &self.gpu_textures,
+                            bitmap_text: self.gpu_bitmap_text,
                             atlas_uploads: &self.gpu_frame_uploads,
                             atlas_reset: false,
                             atlas_size: self.gpu_atlas.size(),
@@ -312,6 +321,7 @@ impl NativeUi {
                         .unwrap_or_else(|| options.clone());
                     if !self.emit_quads_from_nodes(
                         world,
+                        images,
                         [width, height],
                         [est_rw, est_rh],
                         raster_scale,
@@ -327,6 +337,8 @@ impl NativeUi {
                             eligible: false,
                             fallback_reason: self.gpu_last_fallback,
                             quads: &self.gpu_quads,
+                            textures: &self.gpu_textures,
+                            bitmap_text: self.gpu_bitmap_text,
                             atlas_uploads: &self.gpu_frame_uploads,
                             atlas_reset: false,
                             atlas_size: self.gpu_atlas.size(),
@@ -354,6 +366,8 @@ impl NativeUi {
                         eligible: true,
                         fallback_reason: None,
                         quads: &self.gpu_quads,
+                        textures: &self.gpu_textures,
+                        bitmap_text: self.gpu_bitmap_text,
                         atlas_uploads: &self.gpu_frame_uploads,
                         atlas_reset,
                         atlas_size: self.gpu_atlas.size(),
@@ -490,6 +504,8 @@ impl NativeUi {
                 eligible: false,
                 fallback_reason: Some(reason),
                 quads: &self.gpu_quads,
+                textures: &self.gpu_textures,
+                bitmap_text: self.gpu_bitmap_text,
                 atlas_uploads: &self.gpu_frame_uploads,
                 atlas_reset: false,
                 atlas_size: self.gpu_atlas.size(),
@@ -541,6 +557,7 @@ impl NativeUi {
             let raster_tuple = (scale_bits, effective_options, img_fp);
             if !self.emit_quads_from_nodes(
                 world,
+                images,
                 [width, height],
                 [raster_width, raster_height],
                 raster_scale,
@@ -559,6 +576,8 @@ impl NativeUi {
                     eligible: false,
                     fallback_reason: self.gpu_last_fallback,
                     quads: &self.gpu_quads,
+                    textures: &self.gpu_textures,
+                    bitmap_text: self.gpu_bitmap_text,
                     atlas_uploads: &self.gpu_frame_uploads,
                     atlas_reset: false,
                     atlas_size: self.gpu_atlas.size(),
@@ -570,7 +589,7 @@ impl NativeUi {
             atlas_reset = self.gpu_atlas.take_pending(&mut self.gpu_frame_uploads);
 
             self.painted_drag = self.drag.feedback.clone();
-            self.frame.bitmap_text = false;
+            self.frame.bitmap_text = self.gpu_bitmap_text;
             self.frame.width = raster_width;
             self.frame.height = raster_height;
             self.frame.raster_scale = raster_scale;
@@ -627,6 +646,8 @@ impl NativeUi {
             eligible: true,
             fallback_reason: None,
             quads: &self.gpu_quads,
+            textures: &self.gpu_textures,
+            bitmap_text: self.gpu_bitmap_text,
             atlas_uploads: &self.gpu_frame_uploads,
             atlas_reset,
             atlas_size: self.gpu_atlas.size(),

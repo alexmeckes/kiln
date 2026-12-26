@@ -1,8 +1,8 @@
 //! Quad emission, rounded/clipped box batching, and glyph atlas lookup for GPU UI frames.
 
-use super::{GPU_UI_FLAG_MASKED, GpuGlyphAtlas, GpuUiFallbackReason, GpuUiQuad};
+use super::{GPU_UI_FLAG_MASKED, GpuGlyphAtlas, GpuUiFallbackReason, GpuUiQuad, GpuUiTextureEntry};
 use crate::canvas::{self, EmbeddedFaces, GlyphCacheKey, Outline};
-use crate::{BTreeMap, EngineWorld, Face, Node, Raster, UiText, UiTextReport};
+use crate::{BTreeMap, EngineWorld, Face, NativeUiImages, Node, Raster, UiText, UiTextReport};
 
 #[inline]
 fn clip_xywh_to_x0y0x1y1(clip: [f32; 4], viewport: [u32; 2]) -> Option<[f32; 4]> {
@@ -37,20 +37,9 @@ pub(super) fn check_gpu_eligibility(
         if node.resolved.viewport.is_some() {
             return Some(GpuUiFallbackReason::ViewportPunchout);
         }
-        if node.resolved.image.is_some()
-            || node
-                .paint
-                .as_ref()
-                .and_then(|p| p.face_image.as_ref())
-                .is_some()
-        {
-            return Some(GpuUiFallbackReason::CustomImage);
-        }
-        if node.text.bitmap.is_some() {
-            return Some(GpuUiFallbackReason::BitmapFont);
-        }
         if !node.resolved.clip_masks.is_empty() {
-            // Single rounded-rect clip mask aligned to the element itself is handled natively via SDF.
+            // Single rounded-rect clip mask aligned to the element itself is handled natively via SDF
+            // (for both solid/box/progress fills and textured images).
             let supported_rounded = node.resolved.clip_masks.len() == 1
                 && matches!(
                     node.resolved.clip_masks[0].shape,
@@ -59,22 +48,10 @@ pub(super) fn check_gpu_eligibility(
                 && node.resolved.clip_masks[0].rect == node.resolved.rect
                 && node.collection_cells.is_empty()
                 && node.text.fragments.is_empty()
-                && node.text.shaped.is_none();
+                && node.text.shaped.is_none()
+                && node.text.bitmap.is_none();
             if !supported_rounded {
                 return Some(GpuUiFallbackReason::ComplexClipMask);
-            }
-        }
-        for (cell, text) in &node.collection_cells {
-            if text.bitmap.is_some() {
-                return Some(GpuUiFallbackReason::BitmapFont);
-            }
-            if let Some(p) = &cell.presentation {
-                if p.image.is_some() || p.paint.face_image.is_some() {
-                    return Some(GpuUiFallbackReason::CustomImage);
-                }
-                if p.texts.iter().any(|part| part.text.bitmap.is_some()) {
-                    return Some(GpuUiFallbackReason::BitmapFont);
-                }
             }
         }
     }
@@ -86,11 +63,147 @@ pub(super) struct GpuQuadEmitter<'a> {
     pub(super) raster: Raster<'a>,
     pub(super) atlas: &'a mut GpuGlyphAtlas,
     pub(super) quads: &'a mut Vec<GpuUiQuad>,
+    pub(super) images: &'a NativeUiImages,
+    pub(super) textures: &'a mut Vec<GpuUiTextureEntry>,
+    pub(super) texture_pages: &'a mut BTreeMap<String, u32>,
     /// The current element's rounded clip mask, in points: rectangle and radius.
     pub(super) mask: Option<([f32; 4], f32)>,
 }
 
 impl<'a> GpuQuadEmitter<'a> {
+    fn register_texture(&mut self, texture_id: &str) -> Option<(u32, u32, u32)> {
+        let image = self.images.get(texture_id)?;
+        if image.is_placeholder() || image.width == 0 || image.height == 0 {
+            return None;
+        }
+        if let Some(&page) = self.texture_pages.get(texture_id) {
+            return Some((page, image.width, image.height));
+        }
+        let page = (self.textures.len() + 1) as u32;
+        self.textures.push(GpuUiTextureEntry {
+            id: texture_id.to_owned(),
+            image: std::sync::Arc::clone(image),
+        });
+        self.texture_pages.insert(texture_id.to_owned(), page);
+        Some((page, image.width, image.height))
+    }
+
+    pub(super) fn emit_image_layers(
+        &mut self,
+        report: &engine_features::UiImageReport,
+        origin: [f32; 4],
+        clip_pt: [f32; 4],
+    ) {
+        self.emit_image(report, origin, clip_pt);
+        for overlay in &report.overlays {
+            self.emit_image(overlay, origin, clip_pt);
+        }
+    }
+
+    fn emit_image(
+        &mut self,
+        report: &engine_features::UiImageReport,
+        origin: [f32; 4],
+        clip_pt: [f32; 4],
+    ) {
+        if report.tint[3] <= 0.0 {
+            return;
+        }
+        let Some((page, tex_w, tex_h)) = self.register_texture(&report.texture) else {
+            return;
+        };
+        let Some(clip_px) = clip_xywh_to_x0y0x1y1(self.raster.rect(clip_pt), self.viewport) else {
+            return;
+        };
+        let linear = self.raster.linear(&report.texture);
+        let inv_w = 1.0 / tex_w as f32;
+        let inv_h = 1.0 / tex_h as f32;
+        for quad in &report.quads {
+            let [qx, qy, w, h] = quad.rect;
+            if w <= 0.0 || h <= 0.0 {
+                continue;
+            }
+            let rect = self.raster.rect([origin[0] + qx, origin[1] + qy, w, h]);
+            if !quad_visible_in_clip(rect, clip_px) {
+                continue;
+            }
+            let uv_rect = [
+                quad.source[0] * inv_w,
+                quad.source[1] * inv_h,
+                (quad.source[0] + quad.source[2]) * inv_w,
+                (quad.source[1] + quad.source[3]) * inv_h,
+            ];
+            let mut gpu_quad =
+                GpuUiQuad::textured(rect, clip_px, report.tint, uv_rect, page, linear, false);
+            if let Some((mask, radius)) = self.mask {
+                gpu_quad.flags |= GPU_UI_FLAG_MASKED;
+                gpu_quad.border_color = self.raster.rect(mask);
+                gpu_quad.corner_radius = radius * self.raster.scale;
+            }
+            self.quads.push(gpu_quad);
+        }
+    }
+
+    fn emit_bitmap_colored(
+        &mut self,
+        text: &engine_features::UiBitmapTextReport,
+        origin: [f32; 2],
+        clip_pt: [f32; 4],
+        solid: bool,
+        color_override: Option<[f32; 4]>,
+    ) -> Result<(), String> {
+        let atlas = self
+            .images
+            .get(&text.texture)
+            .ok_or("Bitmap font atlas was not admitted")?;
+        if atlas.is_placeholder() {
+            return Ok(());
+        }
+        if [atlas.width, atlas.height] != text.size {
+            return Err("Bitmap atlas dimensions differ".into());
+        }
+        let Some((page, tex_w, tex_h)) = self.register_texture(&text.texture) else {
+            return Ok(());
+        };
+        let Some(clip_px) = clip_xywh_to_x0y0x1y1(self.raster.rect(clip_pt), self.viewport) else {
+            return Ok(());
+        };
+        let linear = !solid && self.raster.linear(&text.texture);
+        let origin = origin.map(|v| (v + 0.5).floor());
+        let scale = f32::from(text.scale);
+        let inv_w = 1.0 / tex_w as f32;
+        let inv_h = 1.0 / tex_h as f32;
+        for glyph in &text.glyphs {
+            let tint = color_override.unwrap_or(glyph.color);
+            if tint[3] <= 0.0 || glyph.source[2] == 0 || glyph.source[3] == 0 {
+                continue;
+            }
+            let rect = self.raster.rect([
+                (origin[0] + glyph.position[0] + 0.5).floor(),
+                (origin[1] + glyph.position[1] + 0.5).floor(),
+                glyph.source[2] as f32 * scale,
+                glyph.source[3] as f32 * scale,
+            ]);
+            if !quad_visible_in_clip(rect, clip_px) {
+                continue;
+            }
+            let uv_rect = [
+                glyph.source[0] as f32 * inv_w,
+                glyph.source[1] as f32 * inv_h,
+                (glyph.source[0] + glyph.source[2]) as f32 * inv_w,
+                (glyph.source[1] + glyph.source[3]) as f32 * inv_h,
+            ];
+            let mut gpu_quad =
+                GpuUiQuad::textured(rect, clip_px, tint, uv_rect, page, linear, solid);
+            if let Some((mask, radius)) = self.mask {
+                gpu_quad.flags |= GPU_UI_FLAG_MASKED;
+                gpu_quad.border_color = self.raster.rect(mask);
+                gpu_quad.corner_radius = radius * self.raster.scale;
+            }
+            self.quads.push(gpu_quad);
+        }
+        Ok(())
+    }
     #[inline]
     pub(super) fn push_solid(&mut self, rect_pt: [f32; 4], clip_pt: [f32; 4], color: [f32; 4]) {
         if color[3] <= 0.0 || rect_pt[2] <= 0.0 || rect_pt[3] <= 0.0 {
@@ -369,7 +482,7 @@ impl<'a> GpuQuadEmitter<'a> {
             clip_pt,
             paint,
         } = target;
-        if text.shaped.is_none() && text.fragments.is_empty() {
+        if text.bitmap.is_none() && text.shaped.is_none() && text.fragments.is_empty() {
             return Ok(());
         }
         let mut copies = Vec::new();
@@ -397,6 +510,18 @@ impl<'a> GpuQuadEmitter<'a> {
                     copies.push((offset, effect.color));
                 }
             }
+        }
+        if let Some(bitmap) = &text.bitmap {
+            for (offset, color) in copies {
+                self.emit_bitmap_colored(
+                    bitmap,
+                    [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
+                    clip_pt,
+                    true,
+                    Some(color),
+                )?;
+            }
+            return self.emit_bitmap_colored(bitmap, origin, clip_pt, false, None);
         }
         if let Some(shaped) = &text.shaped {
             let options = world

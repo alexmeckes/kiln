@@ -18,6 +18,8 @@ const FLAG_ALIASED: u32 = 2u;
 const FLAG_ROUNDED: u32 = 4u;
 const FLAG_BORDER: u32 = 8u;
 const FLAG_MASKED: u32 = 16u;
+const FLAG_TEXTURED: u32 = 32u;
+const FLAG_TEXTURE_ALPHA_SOLID: u32 = 64u;
 
 struct QuadInstance {
     @location(0) rect: vec4<f32>,
@@ -87,8 +89,9 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 }
 
 fn evaluate_ui_fragment(in: VertexOut) -> vec4<f32> {
-    // Sample glyph atlas in uniform control flow before per-fragment clipping/discard.
-    let atlas_cov = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
+    // Sample bound texture (glyph R8 atlas or external RGBA8 UI texture) in uniform control flow
+    // before per-fragment clipping/discard.
+    let tex_sample = textureSample(glyph_atlas, glyph_sampler, in.uv);
 
     if (in.pixel_pos.x < in.clip_rect.x
         || in.pixel_pos.y < in.clip_rect.y
@@ -97,8 +100,31 @@ fn evaluate_ui_fragment(in: VertexOut) -> vec4<f32> {
         discard;
     }
 
+    if ((in.flags & FLAG_TEXTURED) != 0u) {
+        var out_col: vec4<f32>;
+        if ((in.flags & FLAG_TEXTURE_ALPHA_SOLID) != 0u) {
+            out_col = vec4<f32>(in.fill_color.rgb, tex_sample.a * in.fill_color.a);
+        } else {
+            out_col = tex_sample * in.fill_color;
+        }
+        if ((in.flags & FLAG_MASKED) != 0u) {
+            let mask_half = in.border_color.zw * 0.5;
+            let mask_radius = min(in.shape_params.x, min(mask_half.x, mask_half.y));
+            let mask_dist = sd_rounded_box(
+                in.pixel_pos - in.border_color.xy - mask_half,
+                mask_half,
+                mask_radius,
+            );
+            out_col.a *= clamp(0.5 - mask_dist, 0.0, 1.0);
+        }
+        if (out_col.a <= 0.0) {
+            discard;
+        }
+        return out_col;
+    }
+
     if ((in.flags & FLAG_GLYPH_MASK) != 0u) {
-        var cov = atlas_cov;
+        var cov = tex_sample.r;
         if ((in.flags & FLAG_ALIASED) != 0u) {
             cov = select(0.0, 1.0, cov >= 0.5);
         }

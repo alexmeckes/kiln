@@ -22,9 +22,10 @@ use engine_features::{
 };
 pub use gpu_ui::{
     GPU_UI_ATLAS_DEFAULT_SIZE, GPU_UI_ATLAS_MAX_SIZE, GPU_UI_FLAG_ALIASED, GPU_UI_FLAG_BORDER,
-    GPU_UI_FLAG_GLYPH_MASK, GPU_UI_FLAG_MASKED, GPU_UI_FLAG_ROUNDED, GPU_UI_FLAG_SOLID,
-    GPU_UI_MAX_QUADS, GPU_UI_QUAD_BYTES, GpuAtlasEntry, GpuAtlasUpload, GpuGlyphAtlas,
-    GpuGlyphAtlasStats, GpuUiDrawListView, GpuUiFallbackReason, GpuUiQuad, pack_gpu_ui_quads_le,
+    GPU_UI_FLAG_GLYPH_MASK, GPU_UI_FLAG_LINEAR_FILTER, GPU_UI_FLAG_MASKED, GPU_UI_FLAG_ROUNDED,
+    GPU_UI_FLAG_SOLID, GPU_UI_FLAG_TEXTURE_ALPHA_SOLID, GPU_UI_FLAG_TEXTURED, GPU_UI_MAX_QUADS,
+    GPU_UI_QUAD_BYTES, GpuAtlasEntry, GpuAtlasUpload, GpuGlyphAtlas, GpuGlyphAtlasStats,
+    GpuUiDrawListView, GpuUiFallbackReason, GpuUiQuad, GpuUiTextureEntry, pack_gpu_ui_quads_le,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use ttf_parser::{Face, OutlineBuilder, Tag};
@@ -319,6 +320,9 @@ pub struct NativeUi {
     layout_cache: engine_features::UiLayoutCache,
     gpu_atlas: GpuGlyphAtlas,
     gpu_quads: Vec<GpuUiQuad>,
+    gpu_textures: Vec<GpuUiTextureEntry>,
+    gpu_texture_pages: BTreeMap<String, u32>,
+    gpu_bitmap_text: bool,
     gpu_frame_uploads: Vec<GpuAtlasUpload>,
     gpu_last_paint_key: Option<[u8; 32]>,
     gpu_last_fallback: Option<GpuUiFallbackReason>,
@@ -427,6 +431,9 @@ impl NativeUi {
             layout_cache: engine_features::UiLayoutCache::new(),
             gpu_atlas: GpuGlyphAtlas::default(),
             gpu_quads: Vec::new(),
+            gpu_textures: Vec::new(),
+            gpu_texture_pages: BTreeMap::new(),
+            gpu_bitmap_text: false,
             gpu_frame_uploads: Vec::new(),
             gpu_last_paint_key: None,
             gpu_last_fallback: None,

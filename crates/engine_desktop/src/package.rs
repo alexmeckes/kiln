@@ -11,11 +11,13 @@ const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_HOT_RELOAD_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 
-const HOT_RELOAD_ASSET_EXTENSIONS: [&str; 15] = [
+const HOT_RELOAD_ASSET_EXTENSIONS: [&str; 19] = [
     "glb",
+    "moldpack",
     "png",
     "jpg",
     "jpeg",
+    "ktx2",
     "wav",
     "flac",
     "mp3",
@@ -27,6 +29,8 @@ const HOT_RELOAD_ASSET_EXTENSIONS: [&str; 15] = [
     "terrain",
     "instances",
     "rig",
+    "krig",
+    "vat",
 ];
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -373,14 +377,18 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
                 | "opus"
                 | "audio"
                 | "glb"
+                | "moldpack"
                 | "png"
                 | "jpg"
                 | "jpeg"
+                | "ktx2"
                 | "material"
                 | "tile"
                 | "terrain"
                 | "instances"
                 | "rig"
+                | "krig"
+                | "vat"
         )
 }
 
@@ -541,6 +549,36 @@ impl VerifiedPackage {
 
     pub fn hot_reload_assets(&self) -> Option<&Path> {
         self.hot_reload_assets.as_deref()
+    }
+
+    /// Read up to `max_bytes` from the start of a payload (for lightweight header/dimension
+    /// inspection without hashing or buffering the entire asset). Returns `Ok(None)` if
+    /// unavailable.
+    pub fn read_payload_prefix(&self, path: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
+        if let Some(bytes) = self.files.get(path) {
+            let take = bytes.len().min(max_bytes);
+            return Ok(Some(bytes[..take].to_vec()));
+        }
+        if let Some(root) = self.asset_root.as_ref()
+            && self.config.payloads.iter().any(|p| p.path == path)
+        {
+            use std::io::Read;
+            let full = root.join(path);
+            reject_symlinks(&full)?;
+            let mut file = fs::File::open(&full).map_err(|e| e.to_string())?;
+            let mut buf = vec![0u8; max_bytes];
+            let mut read = 0usize;
+            while read < max_bytes {
+                let n = file.read(&mut buf[read..]).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                read += n;
+            }
+            buf.truncate(read);
+            return Ok(Some(buf));
+        }
+        Ok(None)
     }
 
     /// Resolve a content-addressed SHA-256 asset from the configured hot-reload
