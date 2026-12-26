@@ -32,7 +32,6 @@ pub(crate) struct Vertex {
 const _: () = assert!(
     cfg!(target_endian = "little")
         && std::mem::size_of::<Vertex>() == 88
-        && std::mem::size_of::<Vertex>() == crate::mega_buffer::DEFAULT_VERTEX_STRIDE
         && std::mem::size_of::<Vertex>() == crate::gpu_skinning::SKIN_VERTEX_STRIDE
         && std::mem::size_of::<Vertex>()
             == std::mem::size_of::<crate::gpu_skinning::GpuSkinVertex>()
@@ -54,73 +53,160 @@ const _: () = assert!(
             == std::mem::offset_of!(crate::gpu_skinning::GpuSkinVertex, tangent)
 );
 
-const _: () = assert!(
-    engine_assets::MAX_JOINTS <= 256,
-    "skin joints must fit in 8 bits"
-);
-
-/// Copies a morph source for upload, storing each vertex index in the unused high joint
-/// bytes. The shader reads it there because WebGL2 has no input slot left for `vertex_index`.
-pub(crate) fn with_morph_vertex_indices(vertices: &[Vertex]) -> Vec<Vertex> {
-    let mut output = vertices.to_vec();
-    for (index, vertex) in output.iter_mut().enumerate() {
-        let bytes = (index as u32).to_le_bytes();
-        for (joint, byte) in vertex.joints.iter_mut().zip(bytes) {
-            *joint = (*joint & 0xff) | (u16::from(byte) << 8);
-        }
-    }
-    output
+/// Compact 40-byte vertex stream for static (non-skinned, non-morphed) meshes.
+/// Preserves full `f32x2` UV0 precision while encoding unit normal/tangent with 16-bit
+/// signed octahedral coordinates (`Snorm16x4`), UV1 with IEEE-754 `Float16x2`, and
+/// vertex color with `Unorm8x4` — cutting static vertex memory and VS bandwidth by 2.2x.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct StaticVertex {
+    pub(super) position: [f32; 3],
+    pub(super) uv: [f32; 2],
+    pub(super) oct_nrm_tan: [i16; 4],
+    pub(super) uv1: [u16; 2],
+    pub(super) color: [u8; 4],
+    pub(super) tangent_sign: f32,
 }
 
+const _: () = assert!(
+    cfg!(target_endian = "little")
+        && std::mem::size_of::<StaticVertex>() == 40
+        && std::mem::size_of::<StaticVertex>() == crate::mega_buffer::DEFAULT_VERTEX_STRIDE
+        && std::mem::offset_of!(StaticVertex, position) == 0
+        && std::mem::offset_of!(StaticVertex, uv) == 12
+        && std::mem::offset_of!(StaticVertex, oct_nrm_tan) == 20
+        && std::mem::offset_of!(StaticVertex, uv1) == 28
+        && std::mem::offset_of!(StaticVertex, color) == 32
+        && std::mem::offset_of!(StaticVertex, tangent_sign) == 36
+);
+
+#[inline]
+pub(super) fn encode_oct_snorm16(v: [f32; 3]) -> [i16; 2] {
+    let len_sq = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if !len_sq.is_finite() || len_sq <= 1e-24 {
+        return [0, 0];
+    }
+    let inv_len = 1.0 / len_sq.sqrt();
+    let x = v[0] * inv_len;
+    let y = v[1] * inv_len;
+    let z = v[2] * inv_len;
+    let l1 = x.abs() + y.abs() + z.abs();
+    let mut ox = x / l1;
+    let mut oy = y / l1;
+    if z < 0.0 {
+        let sx = if ox >= 0.0 { 1.0 } else { -1.0 };
+        let sy = if oy >= 0.0 { 1.0 } else { -1.0 };
+        let nx = (1.0 - oy.abs()) * sx;
+        let ny = (1.0 - ox.abs()) * sy;
+        ox = nx;
+        oy = ny;
+    }
+    [
+        (ox.clamp(-1.0, 1.0) * 32767.0).round() as i16,
+        (oy.clamp(-1.0, 1.0) * 32767.0).round() as i16,
+    ]
+}
+
+impl StaticVertex {
+    #[inline]
+    pub(super) fn from_vertex(v: &Vertex) -> Self {
+        let oct_n = encode_oct_snorm16(v.normal);
+        let tan_len_sq =
+            v.tangent[0] * v.tangent[0] + v.tangent[1] * v.tangent[1] + v.tangent[2] * v.tangent[2];
+        let (oct_t, tangent_sign) = if tan_len_sq.is_finite() && tan_len_sq > 1e-24 {
+            (
+                encode_oct_snorm16([v.tangent[0], v.tangent[1], v.tangent[2]]),
+                if v.tangent[3] < 0.0 { -1.0 } else { 1.0 },
+            )
+        } else {
+            ([0, 0], 0.0)
+        };
+        Self {
+            position: v.position,
+            uv: v.uv,
+            oct_nrm_tan: [oct_n[0], oct_n[1], oct_t[0], oct_t[1]],
+            uv1: [
+                crate::vat::f32_to_f16_bits(v.uv1[0]),
+                crate::vat::f32_to_f16_bits(v.uv1[1]),
+            ],
+            color: v
+                .color
+                .map(|c| ((u32::from(c) * 255 + 32767) / 65535) as u8),
+            tangent_sign,
+        }
+    }
+}
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct Instance {
-    pub(super) model: [[f32; 4]; 4],
-    pub(super) normal: [[f32; 4]; 3],
+    /// Row-major 3x4 affine model matrix (implicit bottom row `[0, 0, 0, 1]`).
+    /// Storing 3 rows instead of 4x4 + precomputed 3x4 normal matrix cuts GPU instance
+    /// bandwidth by 33% (`144B -> 96B`) and frees 3 vertex attribute slots; the vertex
+    /// shader derives the exact 3x3 cofactor inverse-transpose normal matrix in ~6 ALU ops.
+    pub(super) model_rows: [[f32; 4]; 3],
+    /// Per-instance metadata: `[lod_fade, no_shadows, bindless_or_palette_row, 0.0]`.
+    pub(super) meta: [f32; 4],
     pub(super) color: [f32; 4],
     pub(super) material: [f32; 4],
 }
+const _: () = assert!(std::mem::size_of::<Instance>() == 96);
 impl Instance {
+    #[inline]
     pub(super) fn with_model(model: Mat4, color: [f32; 3], roughness: f32, metallic: f32) -> Self {
-        let (normal, negative_det) = if model.x_axis.w == 0.
-            && model.y_axis.w == 0.
-            && model.z_axis.w == 0.
-            && model.w_axis.w == 1.
-        {
-            // Fast affine 3x3 cofactor inverse-transpose: avoids a full 4x4 inverse and
-            // a redundant second determinant computation on every 3D instance.
-            let x = model.x_axis.truncate();
-            let y = model.y_axis.truncate();
-            let z = model.z_axis.truncate();
-            let c0 = y.cross(z);
-            let c1 = z.cross(x);
-            let c2 = x.cross(y);
-            let det = x.dot(c0);
-            let inv_det = 1. / det;
-            let n0 = c0 * inv_det;
-            let n1 = c1 * inv_det;
-            let n2 = c2 * inv_det;
-            (
-                [
-                    [n0.x, n0.y, n0.z, 0.],
-                    [n1.x, n1.y, n1.z, 0.],
-                    [n2.x, n2.y, n2.z, 0.],
-                ],
-                det < 0.,
-            )
-        } else {
-            let mut n = model.inverse().transpose().to_cols_array_2d();
-            n[0][3] = 0.; // Reserved presentation-only LOD dither lane.
-            n[1][3] = 0.; // Explicit instance shadow bypass.
-            n[2][3] = 0.; // Reserved palette row.
-            ([n[0], n[1], n[2]], model.determinant() < 0.)
-        };
+        let x = model.x_axis;
+        let y = model.y_axis;
+        let z = model.z_axis;
+        let w = model.w_axis;
+        let negative_det = x.truncate().dot(y.truncate().cross(z.truncate())) < 0.0;
         Self {
-            model: model.to_cols_array_2d(),
-            normal,
+            model_rows: [
+                [x.x, y.x, z.x, w.x],
+                [x.y, y.y, z.y, w.y],
+                [x.z, y.z, z.z, w.z],
+            ],
+            meta: [0.0; 4],
             color: [color[0], color[1], color[2], 1.0],
             material: [roughness, metallic, 0., if negative_det { 2. } else { 0. }],
         }
+    }
+
+    #[inline]
+    pub(crate) fn model_mat4(&self) -> Mat4 {
+        let [r0, r1, r2] = self.model_rows;
+        Mat4::from_cols_array_2d(&[
+            [r0[0], r1[0], r2[0], 0.0],
+            [r0[1], r1[1], r2[1], 0.0],
+            [r0[2], r1[2], r2[2], 0.0],
+            [r0[3], r1[3], r2[3], 1.0],
+        ])
+    }
+
+    #[inline]
+    pub(super) fn translation(&self) -> Vec3 {
+        Vec3::new(
+            self.model_rows[0][3],
+            self.model_rows[1][3],
+            self.model_rows[2][3],
+        )
+    }
+
+    /// Reference 3x3 cofactor inverse-transpose matching `_engine_cofactor_normal_matrix` in `arena.wgsl`.
+    #[cfg(test)]
+    pub(super) fn normal_matrix(&self) -> [[f32; 3]; 3] {
+        let [r0, r1, r2] = self.model_rows;
+        let c0 = Vec3::new(r0[0], r1[0], r2[0]);
+        let c1 = Vec3::new(r0[1], r1[1], r2[1]);
+        let c2 = Vec3::new(r0[2], r1[2], r2[2]);
+        let n0 = c1.cross(c2);
+        let n1 = c2.cross(c0);
+        let n2 = c0.cross(c1);
+        let det = c0.dot(n0);
+        let inv_det = if det == 0.0 { 0.0 } else { 1.0 / det };
+        [
+            (n0 * inv_det).to_array(),
+            (n1 * inv_det).to_array(),
+            (n2 * inv_det).to_array(),
+        ]
     }
 }
 #[repr(C)]
@@ -158,7 +244,14 @@ pub(super) struct Mesh {
     pub(super) vertices: Option<wgpu::Buffer>,
     pub(super) indices: Option<wgpu::Buffer>,
     pub(super) mega_alloc: Option<crate::mega_buffer::MegaMeshAllocation>,
+    /// True when the GPU vertex buffer (mega-buffer or per-mesh) stores compact 40B `StaticVertex`.
+    pub(super) compact_vertices: bool,
     pub(super) count: u32,
+    /// Compact 12B/vertex CPU positions for static (non-skinned, non-morphed) meshes,
+    /// used by ray picking and decal clipping (7.3x smaller than retaining 88B `Vertex`).
+    pub(super) cpu_positions: Vec<[f32; 3]>,
+    /// Full 88B/vertex CPU geometry retained ONLY for skinned or morphed meshes
+    /// (empty for static meshes).
     pub(super) cpu_vertices: Vec<Vertex>,
     pub(super) morph_targets: Vec<engine_assets::MorphTarget>,
     pub(super) morph_weights: Vec<f32>,
@@ -180,6 +273,32 @@ pub(super) struct Mesh {
     pub(super) material_name: Option<String>,
     pub(super) has_uv: bool,
     pub(super) has_uv1: bool,
+}
+impl Mesh {
+    #[inline]
+    pub(super) fn vertex_count(&self) -> usize {
+        if !self.cpu_vertices.is_empty() {
+            self.cpu_vertices.len()
+        } else {
+            self.cpu_positions.len()
+        }
+    }
+
+    #[inline]
+    pub(super) fn position(&self, index: usize) -> [f32; 3] {
+        if !self.cpu_vertices.is_empty() {
+            self.cpu_vertices[index].position
+        } else {
+            self.cpu_positions[index]
+        }
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn cpu_vertex_bytes(&self) -> usize {
+        self.cpu_vertices.len() * std::mem::size_of::<Vertex>()
+            + self.cpu_positions.len() * std::mem::size_of::<[f32; 3]>()
+    }
 }
 pub(super) struct Asset {
     pub(super) nodes: Vec<engine_assets::AssetNode>,
@@ -642,19 +761,19 @@ impl TransparentDraw<'_> {
 }
 
 pub(super) struct TiledMeshPipelines {
-    pub(super) opaque: wgpu::RenderPipeline,
-    pub(super) opaque_culled: wgpu::RenderPipeline,
-    pub(super) blend: wgpu::RenderPipeline,
+    pub(super) opaque: pipelines::VertexPipelinePair,
+    pub(super) opaque_culled: pipelines::VertexPipelinePair,
+    pub(super) blend: pipelines::VertexPipelinePair,
 }
 
 pub(super) struct ScenePipelines {
-    pub(super) soft_depth: wgpu::RenderPipeline,
-    pub(super) outline_depth: wgpu::RenderPipeline,
+    pub(super) soft_depth: pipelines::VertexPipelinePair,
+    pub(super) outline_depth: pipelines::VertexPipelinePair,
     /// The outline prepass with the extra normal target (crease lines).
-    pub(super) outline_normals: wgpu::RenderPipeline,
-    pub(super) opaque: wgpu::RenderPipeline,
-    pub(super) opaque_culled: wgpu::RenderPipeline,
-    pub(super) blend: wgpu::RenderPipeline,
+    pub(super) outline_normals: pipelines::VertexPipelinePair,
+    pub(super) opaque: pipelines::VertexPipelinePair,
+    pub(super) opaque_culled: pipelines::VertexPipelinePair,
+    pub(super) blend: pipelines::VertexPipelinePair,
     pub(super) grid: wgpu::RenderPipeline,
     pub(super) particles: wgpu::RenderPipeline,
     pub(super) additive_particles: wgpu::RenderPipeline,
@@ -862,6 +981,7 @@ pub(super) struct BatchPassState {
     pub(super) permutation: Option<program_shader::ShaderPermutation>,
     pub(super) cull_back: Option<bool>,
     pub(super) bindless: Option<bool>,
+    pub(super) compact_vertex: Option<bool>,
     pub(super) material_slot: Option<usize>,
     pub(super) skin: Option<Option<usize>>,
     pub(super) morph: Option<Option<crate::morph_gpu::GpuMorphBinding>>,

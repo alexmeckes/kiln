@@ -29,13 +29,14 @@ struct CompressedImageWork {
 }
 struct MeshWork {
     source: Option<glb::ImportedPrimitive>,
+    staging_static_vertices: Vec<StaticVertex>,
     mesh: Option<Mesh>,
-    /// GPU morph sources upload this copy; `cpu_vertices` keep plain joints.
-    morph_vertices: Option<Vec<Vertex>>,
     bounds: (Vec3, Vec3),
     max_dimension: u32,
     mega_eligible: bool,
     storage_vertices: bool,
+    retain_cpu_vertices: bool,
+    compact_vertices: bool,
     offset: usize,
     indices: bool,
 }
@@ -217,19 +218,21 @@ impl PendingUpload {
         }
         let has_skins = !parsed.skins.is_empty();
         for (source, bounds) in parsed.primitives.into_iter().zip(bounds) {
-            let mega_eligible = !has_skins
-                && source.morph_targets.is_empty()
-                && !source.vertices.is_empty()
-                && !source.indices.is_empty();
+            let retain_cpu_vertices = has_skins || !source.morph_targets.is_empty();
+            let compact_vertices = !retain_cpu_vertices;
+            let mega_eligible =
+                compact_vertices && !source.vertices.is_empty() && !source.indices.is_empty();
             let storage_vertices = has_skins && gpu_pre_skin_storage && !source.vertices.is_empty();
             work.push_back(Work::Mesh(Box::new(MeshWork {
                 source: Some(source),
+                staging_static_vertices: Vec::new(),
                 mesh: None,
-                morph_vertices: None,
                 bounds,
                 max_dimension,
                 mega_eligible,
                 storage_vertices,
+                retain_cpu_vertices,
+                compact_vertices,
                 offset: 0,
                 indices: false,
             })));
@@ -737,9 +740,6 @@ impl MeshWork {
             } else {
                 None
             };
-            self.morph_vertices = gpu_morph
-                .is_some()
-                .then(|| with_morph_vertex_indices(&p.vertices));
             let mega_alloc = if self.mega_eligible && mega_buffer.is_enabled() {
                 u32::try_from(p.vertices.len())
                     .ok()
@@ -764,10 +764,15 @@ impl MeshWork {
                 } else {
                     wgpu::BufferUsages::VERTEX
                 };
+                let gpu_vertex_stride = if self.compact_vertices {
+                    std::mem::size_of::<StaticVertex>()
+                } else {
+                    std::mem::size_of::<Vertex>()
+                };
                 (
                     Some(buffer(
                         "Staged vertices",
-                        (p.vertices.len() * std::mem::size_of::<Vertex>()) as u64,
+                        (p.vertices.len() * gpu_vertex_stride) as u64,
                         vertex_usage,
                     )),
                     Some(buffer(
@@ -777,12 +782,22 @@ impl MeshWork {
                     )),
                 )
             };
+            let (cpu_positions, cpu_vertices) = if self.retain_cpu_vertices {
+                (Vec::new(), p.vertices)
+            } else {
+                let positions: Vec<[f32; 3]> = p.vertices.iter().map(|v| v.position).collect();
+                self.staging_static_vertices =
+                    p.vertices.iter().map(StaticVertex::from_vertex).collect();
+                (positions, Vec::new())
+            };
             self.mesh = Some(Mesh {
                 vertices,
                 indices,
                 mega_alloc,
+                compact_vertices: self.compact_vertices,
                 count: p.indices.len() as u32,
-                cpu_vertices: p.vertices,
+                cpu_positions,
+                cpu_vertices,
                 triangles: p.indices,
                 local_bounds: self.bounds,
                 morph_targets: p.morph_targets,
@@ -808,9 +823,10 @@ impl MeshWork {
         let mesh = self.mesh.as_ref().unwrap();
         let data: &[u8] = if self.indices {
             bytemuck::cast_slice(&mesh.triangles)
+        } else if self.retain_cpu_vertices {
+            bytemuck::cast_slice(&mesh.cpu_vertices)
         } else {
-            let vertices = self.morph_vertices.as_ref().unwrap_or(&mesh.cpu_vertices);
-            bytemuck::cast_slice(vertices)
+            bytemuck::cast_slice(&self.staging_static_vertices)
         };
         let bytes = buffer_bytes(data.len() - self.offset, budget);
         if bytes > 0 {
@@ -839,9 +855,10 @@ impl MeshWork {
             if self.indices {
                 return (bytes, true);
             }
+            // Drop temporary CPU vertex staging immediately once uploaded to GPU.
+            self.staging_static_vertices = Vec::new();
             self.indices = true;
             self.offset = 0;
-            self.morph_vertices = None;
         }
         (bytes, false)
     }

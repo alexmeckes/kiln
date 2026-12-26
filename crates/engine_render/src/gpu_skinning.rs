@@ -629,7 +629,7 @@ pub fn deform_vertices_cpu(vertices: &[GpuSkinVertex], palette: &[Mat4]) -> Vec<
             if palette.is_empty() {
                 Mat4::IDENTITY
             } else {
-                palette[usize::from(joint & 0xff).min(palette.len() - 1)]
+                palette[(joint as usize).min(palette.len() - 1)]
             }
         };
         let skin = m(v.joints[0]) * v.weights[0]
@@ -986,12 +986,9 @@ mod tests {
         combined_src.extend_from_slice(&mesh_a_vertices);
         combined_src.extend_from_slice(&mesh_b_vertices);
 
-        // Upload packed morph vertices: their high joint bytes must not reach the palette.
-        let packed_src =
-            crate::renderer::with_morph_vertex_indices(bytemuck::cast_slice(&combined_src));
         let src_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("GPU pre-skinning test source vertices"),
-            contents: bytemuck::cast_slice(&packed_src),
+            contents: bytemuck::cast_slice(&combined_src),
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
         });
 

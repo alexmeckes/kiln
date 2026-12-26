@@ -124,9 +124,11 @@ pub(super) fn mesh(
             }),
         ),
         mega_alloc: None,
+        compact_vertices: false,
         count: indices.len() as u32,
         local_bounds: skin::bounds(vertices.iter().map(|v| Vec3::from_array(v.position))).unwrap(),
-        cpu_vertices: vertices,
+        cpu_positions: vertices.iter().map(|v| v.position).collect(),
+        cpu_vertices: Vec::new(),
         morph_targets: Vec::new(),
         morph_weights: Vec::new(),
         gpu_morph: None,
@@ -147,6 +149,22 @@ pub(super) fn mesh(
         has_uv: true,
     }
 }
+/// Pair of render pipelines sharing one shader module and layout: `full` binds the 88B
+/// `Vertex` stream (skinned, morphed, terrain, built-in primitives), while `compact` binds
+/// the 40B `StaticVertex` stream (static imported meshes & `GeometryMegaBuffer`).
+#[derive(Clone)]
+pub(super) struct VertexPipelinePair {
+    pub(super) full: wgpu::RenderPipeline,
+    pub(super) compact: wgpu::RenderPipeline,
+}
+
+impl VertexPipelinePair {
+    #[inline]
+    pub(super) fn get(&self, compact: bool) -> &wgpu::RenderPipeline {
+        if compact { &self.compact } else { &self.full }
+    }
+}
+
 pub(super) fn geometry_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -155,7 +173,7 @@ pub(super) fn geometry_pipeline(
     shadow: bool,
     blended: bool,
     cache: Option<&wgpu::PipelineCache>,
-) -> wgpu::RenderPipeline {
+) -> VertexPipelinePair {
     geometry_pipeline_kind(
         device, shader, layout, format, shadow, blended, false, cache,
     )
@@ -170,7 +188,7 @@ pub(super) fn geometry_pipeline_kind(
     blended: bool,
     soft: bool,
     cache: Option<&wgpu::PipelineCache>,
-) -> wgpu::RenderPipeline {
+) -> VertexPipelinePair {
     geometry_pipeline_mode(
         device,
         shader,
@@ -207,9 +225,13 @@ pub(super) fn geometry_pipeline_mode(
     format: wgpu::TextureFormat,
     mode: GeometryPass,
     cache: Option<&wgpu::PipelineCache>,
-) -> wgpu::RenderPipeline {
+) -> VertexPipelinePair {
     geometry_pipeline_mode_samples(device, shader, layout, format, mode, 1, cache)
 }
+pub(super) const FULL_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
+pub(super) const COMPACT_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0=>Float32x3,11=>Float32x2,1=>Snorm16x4,12=>Float16x2,13=>Unorm8x4,14=>Float32];
+pub(super) const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,9=>Float32x4,10=>Float32x4];
+
 pub(super) fn geometry_pipeline_mode_samples(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -217,6 +239,41 @@ pub(super) fn geometry_pipeline_mode_samples(
     format: wgpu::TextureFormat,
     mode: GeometryPass,
     sample_count: u32,
+    cache: Option<&wgpu::PipelineCache>,
+) -> VertexPipelinePair {
+    VertexPipelinePair {
+        full: geometry_pipeline_variant(
+            device,
+            shader,
+            layout,
+            format,
+            mode,
+            sample_count,
+            false,
+            cache,
+        ),
+        compact: geometry_pipeline_variant(
+            device,
+            shader,
+            layout,
+            format,
+            mode,
+            sample_count,
+            true,
+            cache,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn geometry_pipeline_variant(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    mode: GeometryPass,
+    sample_count: u32,
+    compact_vertex: bool,
     cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let shadow = mode == GeometryPass::Shadow;
@@ -243,11 +300,30 @@ pub(super) fn geometry_pipeline_mode_samples(
     } else {
         None
     };
-    // Pack uv+uv1 into Float32x4 and joints+color (Unorm16x4) into Uint32x4 so total
-    // attributes stay at 15 (locations 0..=14), leaving a slot for ANGLE's gl_InstanceID
-    // within WebGL2's 16-attribute limit.
-    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
-    let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
+    // 6 vertex + 6 instance attributes = 12 total, leaving generous headroom under
+    // WebGL2/ANGLE's 16-attribute limit (including gl_InstanceID).
+    let (vertex_stride, vertex_attributes, vertex_entry) = if compact_vertex {
+        (
+            std::mem::size_of::<StaticVertex>() as u64,
+            &COMPACT_VERTEX_ATTRIBUTES,
+            if shadow {
+                "_engine_vertex_shadow_static"
+            } else {
+                "_engine_vertex_main_static"
+            },
+        )
+    } else {
+        (
+            std::mem::size_of::<Vertex>() as u64,
+            &FULL_VERTEX_ATTRIBUTES,
+            if shadow {
+                "_engine_vertex_shadow"
+            } else {
+                "_engine_vertex_main"
+            },
+        )
+    };
+    let instance_attributes = INSTANCE_ATTRIBUTES;
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(if shadow {
             "Shadow caster pipeline"
@@ -257,17 +333,13 @@ pub(super) fn geometry_pipeline_mode_samples(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some(if shadow {
-                "_engine_vertex_shadow"
-            } else {
-                "_engine_vertex_main"
-            }),
+            entry_point: Some(vertex_entry),
             compilation_options: Default::default(),
             buffers: &[
                 Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    array_stride: vertex_stride,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &vertex_attributes,
+                    attributes: vertex_attributes,
                 }),
                 Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Instance>() as u64,
@@ -344,56 +416,74 @@ pub(super) fn geometry_pipeline_mode_samples(
         cache,
     })
 }
-/// Hardware Z-only opaque shadow caster pipeline (`fragment: None`, `cull_mode: Back`).
+/// Hardware Z-only opaque shadow caster pipeline pair (`fragment: None`, `cull_mode: Back`).
 /// Uses pipeline layout `[camera_layout, None, None, skin_layout]` with NO `@group(2)` material bind group.
 pub(super) fn shadow_depth_only_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     cache: Option<&wgpu::PipelineCache>,
-) -> wgpu::RenderPipeline {
-    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
-    let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Shadow caster depth-only opaque pipeline"),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some("_engine_vertex_shadow_depth"),
-            compilation_options: Default::default(),
-            buffers: &[
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &vertex_attributes,
-                }),
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Instance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &instance_attributes,
-                }),
-            ],
-        },
-        fragment: None,
-        primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            stencil: Default::default(),
-            bias: wgpu::DepthBiasState {
-                constant: 2,
-                slope_scale: 2.,
-                clamp: 0.,
+) -> VertexPipelinePair {
+    let build = |compact_vertex: bool| {
+        let (vertex_stride, vertex_attributes, entry_point) = if compact_vertex {
+            (
+                std::mem::size_of::<StaticVertex>() as u64,
+                &COMPACT_VERTEX_ATTRIBUTES,
+                "_engine_vertex_shadow_depth_static",
+            )
+        } else {
+            (
+                std::mem::size_of::<Vertex>() as u64,
+                &FULL_VERTEX_ATTRIBUTES,
+                "_engine_vertex_shadow_depth",
+            )
+        };
+        let instance_attributes = INSTANCE_ATTRIBUTES;
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Shadow caster depth-only opaque pipeline"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: vertex_stride,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: vertex_attributes,
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Instance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &instance_attributes,
+                    }),
+                ],
             },
-        }),
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache,
-    })
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.,
+                    clamp: 0.,
+                },
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache,
+        })
+    };
+    VertexPipelinePair {
+        full: build(false),
+        compact: build(true),
+    }
 }
 pub(super) fn line_pipeline(
     device: &wgpu::Device,
@@ -469,9 +559,9 @@ pub(super) fn line_pipeline_samples(
 
 /// Color-pass scene pipelines compiled for 4x hardware MSAA on demand (zero startup cost when msaa == 1).
 pub(super) struct MsaaScenePipelines {
-    pub(super) opaque: wgpu::RenderPipeline,
-    pub(super) opaque_culled: wgpu::RenderPipeline,
-    pub(super) blend: wgpu::RenderPipeline,
+    pub(super) opaque: VertexPipelinePair,
+    pub(super) opaque_culled: VertexPipelinePair,
+    pub(super) blend: VertexPipelinePair,
     pub(super) grid: wgpu::RenderPipeline,
     pub(super) particles: wgpu::RenderPipeline,
     pub(super) additive_particles: wgpu::RenderPipeline,
@@ -753,9 +843,9 @@ pub(super) struct SpecializedMeshPipelineVariant {
     pub(super) sample_count: u32,
     pub(super) permutation: program_shader::ShaderPermutation,
     pub(super) tiled: bool,
-    pub(super) opaque: wgpu::RenderPipeline,
-    pub(super) opaque_culled: wgpu::RenderPipeline,
-    pub(super) opaque_equal: Option<wgpu::RenderPipeline>,
+    pub(super) opaque: VertexPipelinePair,
+    pub(super) opaque_culled: VertexPipelinePair,
+    pub(super) opaque_equal: Option<VertexPipelinePair>,
 }
 
 /// Lazily compiled specialized native/WebGPU mesh pipelines composed from the single shared
@@ -795,7 +885,7 @@ impl SpecializedMeshPipelines {
         cull_back: bool,
         depth_equal: bool,
         cache: Option<&wgpu::PipelineCache>,
-    ) -> wgpu::RenderPipeline {
+    ) -> VertexPipelinePair {
         let mode = if depth_equal && cull_back {
             GeometryPass::OpaqueEqual
         } else if cull_back {
@@ -983,6 +1073,7 @@ impl SpecializedMeshPipelines {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn get(
         &self,
         format: wgpu::TextureFormat,
@@ -991,6 +1082,7 @@ impl SpecializedMeshPipelines {
         tiled: bool,
         cull_back: bool,
         depth_equal: bool,
+        compact_vertex: bool,
     ) -> Option<&wgpu::RenderPipeline> {
         let variant = self.variants.iter().find(|v| {
             v.format == format
@@ -999,11 +1091,11 @@ impl SpecializedMeshPipelines {
                 && v.tiled == tiled
         })?;
         if depth_equal && cull_back {
-            variant.opaque_equal.as_ref()
+            variant.opaque_equal.as_ref().map(|p| p.get(compact_vertex))
         } else if cull_back {
-            Some(&variant.opaque_culled)
+            Some(variant.opaque_culled.get(compact_vertex))
         } else {
-            Some(&variant.opaque)
+            Some(variant.opaque.get(compact_vertex))
         }
     }
 }
@@ -1014,9 +1106,9 @@ pub(super) struct BindlessMaterialPipelineVariant {
     pub(super) sample_count: u32,
     pub(super) permutation: program_shader::ShaderPermutation,
     pub(super) tiled: bool,
-    pub(super) opaque: wgpu::RenderPipeline,
-    pub(super) opaque_culled: wgpu::RenderPipeline,
-    pub(super) opaque_equal: Option<wgpu::RenderPipeline>,
+    pub(super) opaque: VertexPipelinePair,
+    pub(super) opaque_culled: VertexPipelinePair,
+    pub(super) opaque_equal: Option<VertexPipelinePair>,
 }
 
 /// Lazily compiled native-only bindless PBR pipelines composed from the single shared
@@ -1058,70 +1150,88 @@ impl BindlessMaterialPipelines {
         cull_back: bool,
         depth_equal: bool,
         cache: Option<&wgpu::PipelineCache>,
-    ) -> wgpu::RenderPipeline {
-        let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
-        let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
-        let label = match (cull_back, depth_equal) {
-            (true, true) => "Bindless PBR opaque equal-depth pipeline",
-            (true, false) => "Bindless PBR opaque backface-culled pipeline",
-            (false, _) => "Bindless PBR opaque pipeline",
+    ) -> VertexPipelinePair {
+        let build = |compact_vertex: bool| {
+            let (vertex_stride, vertex_attributes, entry_point) = if compact_vertex {
+                (
+                    std::mem::size_of::<StaticVertex>() as u64,
+                    &COMPACT_VERTEX_ATTRIBUTES,
+                    "_engine_vertex_main_static",
+                )
+            } else {
+                (
+                    std::mem::size_of::<Vertex>() as u64,
+                    &FULL_VERTEX_ATTRIBUTES,
+                    "_engine_vertex_main",
+                )
+            };
+            let instance_attributes = INSTANCE_ATTRIBUTES;
+            let label = match (cull_back, depth_equal) {
+                (true, true) => "Bindless PBR opaque equal-depth pipeline",
+                (true, false) => "Bindless PBR opaque backface-culled pipeline",
+                (false, _) => "Bindless PBR opaque pipeline",
+            };
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: vertex_stride,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: vertex_attributes,
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<Instance>() as u64,
+                            step_mode: wgpu::VertexStepMode::Instance,
+                            attributes: &instance_attributes,
+                        }),
+                    ],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(if cull_back {
+                        "_engine_fragment_opaque"
+                    } else {
+                        "_engine_fragment_main"
+                    }),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: cull_back.then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24Plus,
+                    depth_write_enabled: Some(!depth_equal),
+                    depth_compare: Some(if depth_equal {
+                        wgpu::CompareFunction::Equal
+                    } else {
+                        wgpu::CompareFunction::LessEqual
+                    }),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: sample_count,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache,
+            })
         };
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some("_engine_vertex_main"),
-                compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &vertex_attributes,
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Instance>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &instance_attributes,
-                    }),
-                ],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some(if cull_back {
-                    "_engine_fragment_opaque"
-                } else {
-                    "_engine_fragment_main"
-                }),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                cull_mode: cull_back.then_some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth24Plus,
-                depth_write_enabled: Some(!depth_equal),
-                depth_compare: Some(if depth_equal {
-                    wgpu::CompareFunction::Equal
-                } else {
-                    wgpu::CompareFunction::LessEqual
-                }),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: sample_count,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache,
-        })
+        VertexPipelinePair {
+            full: build(false),
+            compact: build(true),
+        }
     }
 
     fn shader_for(
@@ -1290,6 +1400,7 @@ impl BindlessMaterialPipelines {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn get(
         &self,
         format: wgpu::TextureFormat,
@@ -1298,6 +1409,7 @@ impl BindlessMaterialPipelines {
         tiled: bool,
         cull_back: bool,
         depth_equal: bool,
+        compact_vertex: bool,
     ) -> &wgpu::RenderPipeline {
         let variant = self
             .variants
@@ -1314,10 +1426,11 @@ impl BindlessMaterialPipelines {
                 .opaque_equal
                 .as_ref()
                 .expect("bindless equal-depth pipeline initialized before drawing")
+                .get(compact_vertex)
         } else if cull_back {
-            &variant.opaque_culled
+            variant.opaque_culled.get(compact_vertex)
         } else {
-            &variant.opaque
+            variant.opaque.get(compact_vertex)
         }
     }
 }

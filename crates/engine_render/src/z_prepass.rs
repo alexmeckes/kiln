@@ -1,15 +1,17 @@
 //! Opt-in opaque depth pre-pass and `CompareFunction::Equal` opaque color pipelines
 //! for hardware early-Z overdraw elimination on primary views.
+use super::pipelines::VertexPipelinePair;
 use super::post::Accumulation;
-use super::{Batch, Instance, Vertex};
+use super::{Batch, Instance, StaticVertex, Vertex};
 
 fn vertex_buffer_layouts<'a>(
+    vertex_stride: u64,
     vertex_attributes: &'a [wgpu::VertexAttribute; 6],
-    instance_attributes: &'a [wgpu::VertexAttribute; 9],
+    instance_attributes: &'a [wgpu::VertexAttribute; 6],
 ) -> [Option<wgpu::VertexBufferLayout<'a>>; 2] {
     [
         Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
+            array_stride: vertex_stride,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: vertex_attributes,
         }),
@@ -27,38 +29,56 @@ fn build_depth_only_pipeline(
     layout: &wgpu::PipelineLayout,
     sample_count: u32,
     pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> wgpu::RenderPipeline {
-    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
-    let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
-    let buffers = vertex_buffer_layouts(&vertex_attributes, &instance_attributes);
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Opaque Z-prepass depth-only pipeline"),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some("_engine_vertex_main"),
-            compilation_options: Default::default(),
-            buffers: &buffers,
-        },
-        fragment: None,
-        primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: wgpu::MultisampleState {
-            count: sample_count,
-            ..Default::default()
-        },
-        multiview_mask: None,
-        cache: pipeline_cache,
-    })
+) -> VertexPipelinePair {
+    let build = |compact_vertex: bool| {
+        let (stride, vertex_attributes, entry_point) = if compact_vertex {
+            (
+                std::mem::size_of::<StaticVertex>() as u64,
+                &super::pipelines::COMPACT_VERTEX_ATTRIBUTES,
+                "_engine_vertex_main_static",
+            )
+        } else {
+            (
+                std::mem::size_of::<Vertex>() as u64,
+                &super::pipelines::FULL_VERTEX_ATTRIBUTES,
+                "_engine_vertex_main",
+            )
+        };
+        let instance_attributes = super::pipelines::INSTANCE_ATTRIBUTES;
+        let buffers = vertex_buffer_layouts(stride, vertex_attributes, &instance_attributes);
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Opaque Z-prepass depth-only pipeline"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: sample_count,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: pipeline_cache,
+        })
+    };
+    VertexPipelinePair {
+        full: build(false),
+        compact: build(true),
+    }
 }
 
 fn build_equal_color_pipeline(
@@ -69,47 +89,65 @@ fn build_equal_color_pipeline(
     sample_count: u32,
     label: &'static str,
     pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> wgpu::RenderPipeline {
-    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint32x4,13=>Float32x4,14=>Float32x4];
-    let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
-    let buffers = vertex_buffer_layouts(&vertex_attributes, &instance_attributes);
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some("_engine_vertex_main"),
-            compilation_options: Default::default(),
-            buffers: &buffers,
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some("_engine_fragment_opaque"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Equal),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: wgpu::MultisampleState {
-            count: sample_count,
-            ..Default::default()
-        },
-        multiview_mask: None,
-        cache: pipeline_cache,
-    })
+) -> VertexPipelinePair {
+    let build = |compact_vertex: bool| {
+        let (stride, vertex_attributes, entry_point) = if compact_vertex {
+            (
+                std::mem::size_of::<StaticVertex>() as u64,
+                &super::pipelines::COMPACT_VERTEX_ATTRIBUTES,
+                "_engine_vertex_main_static",
+            )
+        } else {
+            (
+                std::mem::size_of::<Vertex>() as u64,
+                &super::pipelines::FULL_VERTEX_ATTRIBUTES,
+                "_engine_vertex_main",
+            )
+        };
+        let instance_attributes = super::pipelines::INSTANCE_ATTRIBUTES;
+        let buffers = vertex_buffer_layouts(stride, vertex_attributes, &instance_attributes);
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("_engine_fragment_opaque"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Equal),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: sample_count,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: pipeline_cache,
+        })
+    };
+    VertexPipelinePair {
+        full: build(false),
+        compact: build(true),
+    }
 }
 
 /// Lazily allocated Z-prepass state and pipeline variants owned by `SceneRenderer`.
@@ -119,17 +157,17 @@ pub(super) struct ZPrepassState {
     pub(super) draws: u64,
     pub(super) frames: u64,
     depth_pipeline_layout: Option<wgpu::PipelineLayout>,
-    depth_1x: Option<wgpu::RenderPipeline>,
-    depth_4x: Option<wgpu::RenderPipeline>,
-    color_equal_ldr_1x: Option<wgpu::RenderPipeline>,
-    color_equal_hdr_1x: Option<wgpu::RenderPipeline>,
-    color_equal_ldr_4x: Option<wgpu::RenderPipeline>,
-    color_equal_hdr_4x: Option<wgpu::RenderPipeline>,
+    depth_1x: Option<VertexPipelinePair>,
+    depth_4x: Option<VertexPipelinePair>,
+    color_equal_ldr_1x: Option<VertexPipelinePair>,
+    color_equal_hdr_1x: Option<VertexPipelinePair>,
+    color_equal_ldr_4x: Option<VertexPipelinePair>,
+    color_equal_hdr_4x: Option<VertexPipelinePair>,
     color_equal_tiled_layout: Option<wgpu::PipelineLayout>,
-    color_equal_tiled_ldr_1x: Option<wgpu::RenderPipeline>,
-    color_equal_tiled_hdr_1x: Option<wgpu::RenderPipeline>,
-    color_equal_tiled_ldr_4x: Option<wgpu::RenderPipeline>,
-    color_equal_tiled_hdr_4x: Option<wgpu::RenderPipeline>,
+    color_equal_tiled_ldr_1x: Option<VertexPipelinePair>,
+    color_equal_tiled_hdr_1x: Option<VertexPipelinePair>,
+    color_equal_tiled_ldr_4x: Option<VertexPipelinePair>,
+    color_equal_tiled_hdr_4x: Option<VertexPipelinePair>,
 }
 
 pub(super) struct ZPrepassDepthInputs<'a> {
@@ -292,15 +330,21 @@ impl ZPrepassState {
     }
 
     #[inline]
-    pub(super) fn depth_pipeline(&self, sample_count: u32) -> &wgpu::RenderPipeline {
+    pub(super) fn depth_pipeline(
+        &self,
+        sample_count: u32,
+        compact_vertex: bool,
+    ) -> &wgpu::RenderPipeline {
         if sample_count == 4 {
             self.depth_4x
                 .as_ref()
                 .expect("Z-prepass 4x depth pipeline initialized before drawing")
+                .get(compact_vertex)
         } else {
             self.depth_1x
                 .as_ref()
                 .expect("Z-prepass 1x depth pipeline initialized before drawing")
+                .get(compact_vertex)
         }
     }
 
@@ -309,6 +353,7 @@ impl ZPrepassState {
         &self,
         accumulation: Accumulation,
         sample_count: u32,
+        compact_vertex: bool,
     ) -> &wgpu::RenderPipeline {
         match (accumulation, sample_count == 4) {
             (Accumulation::Rgba16Float, false) => self
@@ -328,6 +373,7 @@ impl ZPrepassState {
                 .as_ref()
                 .expect("Z-prepass 4x LDR color-equal pipeline initialized before drawing"),
         }
+        .get(compact_vertex)
     }
 
     #[inline]
@@ -335,6 +381,7 @@ impl ZPrepassState {
         &self,
         accumulation: Accumulation,
         sample_count: u32,
+        compact_vertex: bool,
     ) -> &wgpu::RenderPipeline {
         match (accumulation, sample_count == 4) {
             (Accumulation::Rgba16Float, false) => self
@@ -354,5 +401,6 @@ impl ZPrepassState {
                 .as_ref()
                 .expect("Z-prepass 4x LDR tiled color-equal pipeline initialized before drawing"),
         }
+        .get(compact_vertex)
     }
 }

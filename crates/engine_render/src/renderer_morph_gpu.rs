@@ -867,6 +867,10 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {{ return material_defa
                 out.contains("texelFetch"),
                 "expected vertex texelFetch for GPU morph in {entry_name}"
             );
+            assert!(
+                out.contains("gl_VertexID"),
+                "expected gl_VertexID for GPU morph in {entry_name}"
+            );
             // ANGLE in WKWebView counts both built-ins against the 16 vertex inputs.
             let attributes = out
                 .lines()
@@ -1219,8 +1223,7 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {{ return material_defa
                 );
             }
 
-            // With every weight at zero the morph source is skinned like any other mesh, so the
-            // vertex indices packed into its joints must not select bones.
+            // With every weight at zero the morph source is skinned like any other mesh.
             let ref_hash = format!("{:064x}", 0xA210_1004_u64);
             let ref_asset = make_pack_asset(
                 "cpu_ref_actor",

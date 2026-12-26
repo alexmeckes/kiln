@@ -81,6 +81,19 @@ impl Pair {
         }
     }
 }
+#[derive(Clone)]
+pub(super) struct MeshPair {
+    pub accumulation: super::pipelines::VertexPipelinePair,
+    pub revealage: super::pipelines::VertexPipelinePair,
+}
+impl MeshPair {
+    pub fn get(&self, phase: Phase, compact_vertex: bool) -> &wgpu::RenderPipeline {
+        match phase {
+            Phase::Accumulation => self.accumulation.get(compact_vertex),
+            Phase::Revealage => self.revealage.get(compact_vertex),
+        }
+    }
+}
 pub(super) fn color_targets(phase: Phase) -> [Option<wgpu::ColorTargetState>; 1] {
     let (format, src_factor, dst_factor) = match phase {
         Phase::Accumulation => (
@@ -109,7 +122,7 @@ pub(super) fn color_targets(phase: Phase) -> [Option<wgpu::ColorTargetState>; 1]
     })]
 }
 pub(super) struct Pipelines {
-    pub mesh: Pair,
+    pub mesh: MeshPair,
     pub particles: Pair,
     pub trails: Pair,
     ldr: wgpu::RenderPipeline,
@@ -210,7 +223,7 @@ impl Pipelines {
             )
         };
         Self {
-            mesh: Pair {
+            mesh: MeshPair {
                 accumulation: mesh(Phase::Accumulation),
                 revealage: mesh(Phase::Revealage),
             },

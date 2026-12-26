@@ -72,11 +72,10 @@ fn skin_vertices(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let v = src_vertices[dispatch.src_vertex_offset + idx];
     let max_joint = arrayLength(&joint_palette) - 1u;
     let base = dispatch.palette_offset;
-    // Joints fit in 8 bits; morph sources keep their vertex index in the high bytes.
-    let j0 = min(base + (v.joints_01 & 0xffu), max_joint);
-    let j1 = min(base + ((v.joints_01 >> 16u) & 0xffu), max_joint);
-    let j2 = min(base + (v.joints_23 & 0xffu), max_joint);
-    let j3 = min(base + ((v.joints_23 >> 16u) & 0xffu), max_joint);
+    let j0 = min(base + (v.joints_01 & 0xffffu), max_joint);
+    let j1 = min(base + (v.joints_01 >> 16u), max_joint);
+    let j2 = min(base + (v.joints_23 & 0xffffu), max_joint);
+    let j3 = min(base + (v.joints_23 >> 16u), max_joint);
 
     let skin = joint_palette[j0] * v.weight_0
         + joint_palette[j1] * v.weight_1

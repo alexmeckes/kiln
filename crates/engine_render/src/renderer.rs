@@ -202,8 +202,6 @@ mod config;
 #[path = "renderer_containers.rs"]
 mod containers;
 pub(crate) use containers::Vertex;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) use containers::with_morph_vertex_indices;
 use containers::*;
 #[path = "renderer_frame.rs"]
 mod frame;
@@ -293,16 +291,34 @@ impl PreparedMesh {
 }
 pub struct PreparedTexture {
     texture: texture::DecodedTexture,
-    base_rgba: Vec<u8>,
+    /// Lazily decoded mip-0 RGBA8 cache for compressed KTX2 textures when `.rgba()` is requested.
+    /// Uncompressed `DecodedTexture::Rgba` borrows `levels[0].rgba` directly without cloning.
+    base_rgba_cache: std::sync::OnceLock<Vec<u8>>,
     environment: environment::ImageLighting,
     prefiltered_ldr_mips: Option<Vec<(u32, u32, Vec<u8>)>>,
 }
 impl PreparedTexture {
     /// Borrow the decoded sRGB base level for bounded host-side UI painting.
     /// Hosts retaining a copy must account for it in their resource reservation.
+    /// For compressed KTX2 textures, mip 0 is CPU-decompressed lazily on first call.
     pub fn rgba(&self) -> (u32, u32, &[u8]) {
         let (width, height) = self.texture.dimensions();
-        (width, height, &self.base_rgba)
+        let bytes = match &self.texture {
+            texture::DecodedTexture::Rgba(image) => image.levels[0].rgba.as_slice(),
+            texture::DecodedTexture::Compressed(ktx2) => self
+                .base_rgba_cache
+                .get_or_init(|| {
+                    engine_assets::moldpack::decode_ktx2_mip_to_rgba8(ktx2.format, &ktx2.levels[0])
+                        .unwrap_or_default()
+                })
+                .as_slice(),
+        };
+        (width, height, bytes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_cached_base_rgba(&self) -> bool {
+        self.base_rgba_cache.get().is_some()
     }
 
     /// Returns `true` when this prepared texture carries block-compressed KTX2 mip payloads.
@@ -321,38 +337,61 @@ impl PreparedTexture {
     }
 
     fn from_decoded(decoded: texture::DecodedTexture) -> Result<Self, String> {
-        let (base_rgba, environment) = match &decoded {
+        let base_rgba_cache = std::sync::OnceLock::new();
+        let (width, height) = decoded.dimensions();
+        let (environment, prefiltered_ldr_mips) = match &decoded {
             texture::DecodedTexture::Rgba(image) => {
-                (image.levels[0].rgba.clone(), environment::analyze(image))
+                let env = environment::analyze(image);
+                let prefiltered = if env.equirectangular {
+                    Some(
+                        ibl::prefilter_ggx_equirect_rgba8(width, height, &image.levels[0].rgba)?
+                            .to_srgb_rgba8_mips(),
+                    )
+                } else {
+                    None
+                };
+                (env, prefiltered)
             }
             texture::DecodedTexture::Compressed(ktx2) => {
-                let base_rgba = engine_assets::moldpack::decode_ktx2_mip_to_rgba8(
-                    ktx2.format,
-                    &ktx2.levels[0],
-                )?;
-                let mip0 = texture::Image {
-                    levels: vec![texture::Mip {
-                        width: ktx2.width,
-                        height: ktx2.height,
-                        rgba: base_rgba.clone(),
-                    }],
-                    has_alpha: decoded.has_alpha(),
-                    mip_count: 1,
-                };
-                let mut env = environment::analyze(&mip0);
-                env.max_mip = (ktx2.levels.len().saturating_sub(1)) as f32;
-                (base_rgba, env)
+                let equirectangular = ktx2.width == ktx2.height * 2 && ktx2.height >= 2;
+                let max_mip = (ktx2.levels.len().saturating_sub(1)) as f32;
+                if equirectangular {
+                    let base_rgba = engine_assets::moldpack::decode_ktx2_mip_to_rgba8(
+                        ktx2.format,
+                        &ktx2.levels[0],
+                    )?;
+                    let prefiltered = ibl::prefilter_ggx_equirect_rgba8(width, height, &base_rgba)?
+                        .to_srgb_rgba8_mips();
+                    let mip0 = texture::Image {
+                        levels: vec![texture::Mip {
+                            width: ktx2.width,
+                            height: ktx2.height,
+                            rgba: base_rgba,
+                        }],
+                        has_alpha: decoded.has_alpha(),
+                        mip_count: 1,
+                    };
+                    let mut env = environment::analyze(&mip0);
+                    env.max_mip = max_mip;
+                    let _ = base_rgba_cache.set(mip0.levels.into_iter().next().unwrap().rgba);
+                    (env, Some(prefiltered))
+                } else {
+                    // Non-equirectangular KTX2 textures (all PBR material maps) never need CPU
+                    // RGBA8 decompression during decode; `.rgba()` decodes lazily only if called.
+                    let env = environment::ImageLighting {
+                        coefficients: [[0.; 4]; 9],
+                        max_mip,
+                        equirectangular: false,
+                        prefiltered_ggx: false,
+                        rgbm_range: 0.0,
+                    };
+                    (env, None)
+                }
             }
-        };
-        let (width, height) = decoded.dimensions();
-        let prefiltered_ldr_mips = if environment.equirectangular {
-            Some(ibl::prefilter_ggx_equirect_rgba8(width, height, &base_rgba)?.to_srgb_rgba8_mips())
-        } else {
-            None
         };
         Ok(Self {
             texture: decoded,
-            base_rgba,
+            base_rgba_cache,
             environment,
             prefiltered_ldr_mips,
         })
@@ -498,8 +537,8 @@ pub struct SceneRenderer {
     scene_srgb: Option<ScenePipelines>,
     scene_builder: SceneBuilder,
     oit: Option<oit::Pipelines>,
-    shadow_pipeline: wgpu::RenderPipeline,
-    shadow_depth_only_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: pipelines::VertexPipelinePair,
+    shadow_depth_only_pipeline: pipelines::VertexPipelinePair,
     shadow_clear_pipeline: wgpu::RenderPipeline,
     soft_depth_geometry_passes: u64,
     soft_depth_blit_passes: u64,
@@ -676,7 +715,7 @@ pub struct SceneRenderer {
     tiled_mesh_srgb: Option<TiledMeshPipelines>,
     tiled_mesh_msaa_ldr: Option<TiledMeshPipelines>,
     tiled_mesh_msaa_hdr: Option<TiledMeshPipelines>,
-    tiled_oit_mesh: Option<oit::Pair>,
+    tiled_oit_mesh: Option<oit::MeshPair>,
     opaque_bundles: render_bundle::OpaqueBundleCache,
     surface_generation: u64,
     shadow_group_generation: u64,
@@ -2005,7 +2044,7 @@ impl SceneRenderer {
                 compiled += 3;
             }
             if need_default_oit {
-                self.tiled_oit_mesh = Some(oit::Pair {
+                self.tiled_oit_mesh = Some(oit::MeshPair {
                     accumulation: geometry_pipeline_mode(
                         &self.device,
                         &shader,
