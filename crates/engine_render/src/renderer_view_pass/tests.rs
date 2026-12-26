@@ -6697,3 +6697,465 @@ fn phase5a_msaa4_hiz_and_shadow_megabuffer_single_mdi() {
         "MSAA 4x Hi-Z + shadow mega-buffer 1-MDI must incur zero GPU validation faults"
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn make_high_poly_sphere_pack_asset(
+    name: &str,
+    radius: f32,
+    stacks: usize,
+    slices: usize,
+) -> engine_assets::moldpack::PackAsset {
+    use engine_assets::moldpack::{PackAsset, PackMaterial, PackMesh, PackSubMesh};
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices = Vec::new();
+    for stack in 0..=stacks {
+        let v = stack as f32 / stacks as f32;
+        let phi = v * std::f32::consts::PI;
+        let (sin_p, cos_p) = (phi.sin(), phi.cos());
+        for slice in 0..=slices {
+            let u = slice as f32 / slices as f32;
+            let theta = u * std::f32::consts::TAU;
+            let (sin_t, cos_t) = (theta.sin(), theta.cos());
+            let nx = sin_p * cos_t;
+            let ny = cos_p;
+            let nz = sin_p * sin_t;
+            positions.push([nx * radius, ny * radius, nz * radius]);
+            normals.push([nx, ny, nz]);
+            uvs.push([u, v]);
+        }
+    }
+    let stride = slices + 1;
+    for stack in 0..stacks {
+        for slice in 0..slices {
+            let a = (stack * stride + slice) as u32;
+            let b = ((stack + 1) * stride + slice) as u32;
+            let c = ((stack + 1) * stride + slice + 1) as u32;
+            let d = (stack * stride + slice + 1) as u32;
+            if stack > 0 {
+                indices.extend_from_slice(&[a, d, b]);
+            }
+            if stack + 1 < stacks {
+                indices.extend_from_slice(&[b, d, c]);
+            }
+        }
+    }
+    let vcount = positions.len();
+    let icount = indices.len() as u32;
+    PackAsset {
+        name: name.into(),
+        materials: vec![PackMaterial {
+            name: Some("sphere_mat".into()),
+            base_color: [0.78, 0.42, 0.28, 1.0],
+            metallic: 0.15,
+            roughness: 0.45,
+            ..PackMaterial::default()
+        }],
+        textures: Vec::new(),
+        lods: vec![PackMesh {
+            name: format!("{name}_mesh"),
+            lod_level: 0,
+            positions,
+            normals,
+            uvs,
+            tangents: vec![[1.0, 0.0, 0.0, 1.0]; vcount],
+            colors: Vec::new(),
+            indices,
+            submeshes: vec![PackSubMesh {
+                material_index: 0,
+                material_slot: 0,
+                index_offset: 0,
+                index_count: icount,
+            }],
+            bounds: ([-radius, -radius, -radius], [radius, radius, radius]),
+            max_distance_error: 0.0,
+            max_normal_error_deg: 0.0,
+        }],
+        colliders: Vec::new(),
+        skin: None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn persistent_object_table_4b_object_id_cull_matches_direct_with_hidden_dynamic_and_multi_mesh_mdi()
+{
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer.set_hi_z_occlusion_enabled(false);
+
+    let mesh_ids: Vec<String> = (0..3u64).map(|i| format!("{:064x}", 0xD600 + i)).collect();
+    for (i, id) in mesh_ids.iter().enumerate() {
+        let asset = make_test_lod_pack_asset(
+            &format!("obj_table_mesh_{i}"),
+            0.4 + 0.1 * i as f32,
+            0.9 + 0.25 * i as f32,
+            i == 2,
+        );
+        renderer.import_moldpack_asset(id, &asset, 0, &[]).unwrap();
+    }
+
+    let make_ent = |idx: usize,
+                    mesh_id: &str,
+                    role: &str,
+                    active: bool,
+                    pos: [f32; 3],
+                    color: [f32; 3]|
+     -> RenderEntity {
+        RenderEntity {
+            id: format!("e6c00000-0000-4000-8000-{idx:012}"),
+            label: format!("ObjTableEnt {idx}"),
+            kind: "mesh".into(),
+            role: role.into(),
+            active,
+            color,
+            roughness: 0.5,
+            metallic: 0.1,
+            material_override: true,
+            translation: pos,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+            world_matrix: Some(Mat4::from_translation(Vec3::from_array(pos)).to_cols_array_2d()),
+            color_texture: None,
+            material_features: Some(Box::new(engine_model::MaterialFeatures::default())),
+            surface: None,
+            light: None,
+            light2d: None,
+            light2d_environment: None,
+            light2d_occluder: None,
+            light2d_receiver: None,
+            environment_lighting: None,
+            reflection_probe: None,
+            lightmap: None,
+            decal: None,
+            debug_draw: None,
+            gpu_particle_emitter: None,
+            gpu_particle_state: None,
+            instance_set: None,
+            instance_burst: None,
+            vat_crowd: None,
+            procedural_mesh: None,
+            terrain: None,
+            mesh_id: Some(mesh_id.into()),
+            mesh_node: None,
+            mesh_lod: None,
+            lod: None,
+            camera2d: None,
+            skin: None,
+            morph_weights: None,
+            sprite: None,
+            tilemap: None,
+            sprite_skin: None,
+            render_pipeline: None,
+            view_texture: None,
+            pixel_snap: None,
+            dither_fade: None,
+        }
+    };
+
+    let mut entities = Vec::new();
+    // 18 in-frustum static meshes across 3 distinct MegaBuffer geometries.
+    for i in 0..18usize {
+        let x = (i % 6) as f32 * 1.6 - 4.0;
+        let z = (i / 6) as f32 * 1.8 - 1.8;
+        entities.push(make_ent(
+            i,
+            &mesh_ids[i % 3],
+            "decoration",
+            true,
+            [x, 0.0, z],
+            [
+                0.3 + 0.25 * (i % 3) as f32,
+                0.55,
+                0.85 - 0.2 * (i % 3) as f32,
+            ],
+        ));
+    }
+    // 6 far off-frustum static meshes (culled by flat compute pass).
+    for i in 0..6usize {
+        entities.push(make_ent(
+            100 + i,
+            &mesh_ids[i % 3],
+            "decoration",
+            true,
+            [40.0 + i as f32 * 2.0, 0.0, 40.0],
+            [0.9, 0.2, 0.2],
+        ));
+    }
+    // 3 hidden (active = false) static entities right in front of the camera (must render 0 pixels).
+    for (i, mesh_id) in mesh_ids.iter().enumerate() {
+        entities.push(make_ent(
+            200 + i,
+            mesh_id,
+            "decoration",
+            false,
+            [(i as f32 - 1.0) * 1.1, 0.8, 3.0],
+            [1.0, 0.0, 1.0],
+        ));
+    }
+    // 6 dynamic moving actors.
+    let dyn_start = entities.len();
+    for i in 0..6usize {
+        entities.push(make_ent(
+            300 + i,
+            &mesh_ids[i % 3],
+            "actor",
+            true,
+            [(i as f32 - 2.5) * 1.4, 0.3, 1.6],
+            [0.95, 0.72, 0.25],
+        ));
+    }
+
+    let cam = |yaw: f32| {
+        serde_json::json!({
+            "projection": "perspective",
+            "target": [0.0, 0.4, 0.0],
+            "yaw": yaw,
+            "pitch": 0.38,
+            "distance": 13.0,
+            "ortho_height": 10.0,
+            "fov_y": 0.75,
+            "near": 0.1,
+            "far": 80.0
+        })
+        .to_string()
+    };
+
+    for step in 0..3usize {
+        let yaw = 0.25 + step as f32 * 0.55;
+        renderer.set_camera(&cam(yaw)).unwrap();
+        // Move dynamic actors and toggle one static prop inactive in-place on step 1.
+        for j in 0..6usize {
+            let e = &mut entities[dyn_start + j];
+            let pos = [
+                (j as f32 - 2.5) * 1.4 + step as f32 * 0.35,
+                0.3 + step as f32 * 0.2,
+                1.6 - step as f32 * 0.4,
+            ];
+            e.translation = pos;
+            e.world_matrix = Some(Mat4::from_translation(Vec3::from_array(pos)).to_cols_array_2d());
+        }
+        entities[0].active = step != 1;
+
+        renderer.set_gpu_culling_enabled(false);
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let direct_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+
+        renderer.set_gpu_culling_enabled(true);
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let gpu_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+        assert_eq!(
+            gpu_sha, direct_sha,
+            "persistent ObjectTable + 4B object_id flat cull must match direct rendering bit-for-bit on step={step}"
+        );
+    }
+
+    if renderer.gpu_culling_supported() {
+        let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+        assert!(
+            caps["culling"]["gpu_cull_dispatches"].as_u64().unwrap() >= 3,
+            "flat object cull must have dispatched across all steps"
+        );
+        let id_bytes = caps["culling"]["visible_object_id_bytes_allocated"]
+            .as_u64()
+            .unwrap();
+        assert!(
+            id_bytes > 0 && id_bytes.is_multiple_of(4),
+            "visible_object_ids buffer must allocate 4-byte u32 object IDs"
+        );
+        if renderer.multi_draw_indirect_supported() {
+            assert!(
+                caps["culling"]["mdi_coalesced_draws"].as_u64().unwrap() >= 1,
+                "multi-mesh MegaBuffer batches must coalesce into MDI calls"
+            );
+        }
+    }
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn mega_buffer_64_tri_meshlet_gpu_normal_cone_and_frustum_culling_matches_whole_mesh_and_culls_backfaces()
+ {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer.set_hi_z_occlusion_enabled(false);
+
+    // 24x32 UV sphere = 1,472 triangles (>= 512) -> 23 64-tri meshlets in GeometryMegaBuffer!
+    let sphere_id = format!("{:064x}", 0xD700_u64);
+    let sphere_asset = make_high_poly_sphere_pack_asset("high_poly_sphere", 1.8, 24, 32);
+    assert!(sphere_asset.lods[0].indices.len() / 3 >= crate::mega_buffer::MESHLET_MIN_TRIANGLES);
+    renderer
+        .import_moldpack_asset(&sphere_id, &sphere_asset, 0, &[])
+        .unwrap();
+
+    let make_sphere_ent = |idx: usize, pos: [f32; 3]| -> RenderEntity {
+        RenderEntity {
+            id: format!("e6d00000-0000-4000-8000-{idx:012}"),
+            label: format!("HighPolySphere {idx}"),
+            kind: "mesh".into(),
+            role: "decoration".into(),
+            active: true,
+            color: [0.85, 0.45, 0.3],
+            roughness: 0.45,
+            metallic: 0.15,
+            material_override: false,
+            translation: pos,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+            world_matrix: Some(Mat4::from_translation(Vec3::from_array(pos)).to_cols_array_2d()),
+            color_texture: None,
+            material_features: Some(Box::new(engine_model::MaterialFeatures::default())),
+            surface: None,
+            light: None,
+            light2d: None,
+            light2d_environment: None,
+            light2d_occluder: None,
+            light2d_receiver: None,
+            environment_lighting: None,
+            reflection_probe: None,
+            lightmap: None,
+            decal: None,
+            debug_draw: None,
+            gpu_particle_emitter: None,
+            gpu_particle_state: None,
+            instance_set: None,
+            instance_burst: None,
+            vat_crowd: None,
+            procedural_mesh: None,
+            terrain: None,
+            mesh_id: Some(sphere_id.clone()),
+            mesh_node: None,
+            mesh_lod: None,
+            lod: None,
+            camera2d: None,
+            skin: None,
+            morph_weights: None,
+            sprite: None,
+            tilemap: None,
+            sprite_skin: None,
+            render_pipeline: None,
+            view_texture: None,
+            pixel_snap: None,
+            dither_fade: None,
+        }
+    };
+
+    // Instance 0: centered in camera frustum (front half visible, back half normal-cone culled).
+    // Instance 1: far behind/outside frustum (100% frustum-culled across all meshlets).
+    let entities = vec![
+        make_sphere_ent(1, [0.0, 0.0, 0.0]),
+        make_sphere_ent(2, [45.0, 0.0, 45.0]),
+    ];
+
+    let cam = |yaw: f32| {
+        serde_json::json!({
+            "projection": "perspective",
+            "target": [0.0, 0.0, 0.0],
+            "yaw": yaw,
+            "pitch": 0.25,
+            "distance": 6.5,
+            "ortho_height": 6.0,
+            "fov_y": 0.75,
+            "near": 0.1,
+            "far": 40.0
+        })
+        .to_string()
+    };
+
+    for yaw in [0.0_f32, 1.2, 2.5] {
+        renderer.set_camera(&cam(yaw)).unwrap();
+        renderer.set_depth_prepass_enabled(yaw > 2.0);
+
+        // Whole-mesh direct baseline.
+        renderer.set_gpu_culling_enabled(false);
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let whole_mesh_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+
+        // 64-tri MegaBuffer meshlet GPU normal-cone + frustum culling.
+        renderer.set_gpu_culling_enabled(true);
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let meshlet_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+        assert_eq!(
+            meshlet_sha, whole_mesh_sha,
+            "64-tri meshlet GPU normal-cone/frustum culling must render pixel-identical to whole-mesh draw at yaw={yaw}"
+        );
+    }
+
+    if renderer.gpu_culling_supported() && renderer.mega_buffer.is_enabled() {
+        let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+        let total_meshlets = caps["culling"]["mega_buffer_meshlets"].as_u64().unwrap();
+        let total_tasks = caps["culling"]["meshlet_last_view_tasks"].as_u64().unwrap();
+        assert!(
+            total_meshlets >= 20,
+            "expected >= 20 64-tri meshlets for 1,472-tri sphere, got {total_meshlets}"
+        );
+        assert_eq!(
+            caps["culling"]["mega_buffer_meshlet_meshes"]
+                .as_u64()
+                .unwrap(),
+            1
+        );
+        assert!(
+            caps["culling"]["meshlet_cull_dispatches"].as_u64().unwrap() >= 3,
+            "expected meshlet compute cull to dispatch on each camera angle"
+        );
+        assert_eq!(
+            total_tasks,
+            total_meshlets * 2,
+            "2 sphere instances must submit 2 * total_meshlets tasks"
+        );
+
+        // Read back the GPU atomic draw count from `meshlet_draw_counts` to PROVE that
+        // backfacing + off-frustum meshlets were actually culled on the GPU!
+        let culler = renderer.gpu_cull.as_ref().unwrap();
+        let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Meshlet draw count readback"),
+            size: 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = renderer
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Meshlet count readback copy"),
+            });
+        enc.copy_buffer_to_buffer(culler.meshlet_draw_counts(), 0, &readback, 0, 4);
+        renderer.queue.submit(Some(enc.finish()));
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let mapped = slice.get_mapped_range().expect("mapped meshlet draw count");
+        let visible_meshlets = u32::from_le_bytes(mapped[..4].try_into().expect("4 bytes"));
+        drop(mapped);
+        readback.unmap();
+        assert!(
+            visible_meshlets > 0 && u64::from(visible_meshlets) < total_meshlets,
+            "expected GPU normal-cone + frustum cull to emit strictly fewer than 1 sphere's meshlets ({total_meshlets}) out of {total_tasks} tasks (2 spheres), got {visible_meshlets}"
+        );
+    }
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[test]
+fn source_stamp_registers_gpu_cull_and_meshlet_cull_shaders() {
+    let fp = crate::source_stamp::engine_shader_fingerprint();
+    assert_eq!(fp.len(), 64);
+    assert!(fp.bytes().all(|b| b.is_ascii_hexdigit()));
+    let stamp_src = include_str!("../source_stamp.rs");
+    assert!(stamp_src.contains("\"gpu_cull.wgsl\""));
+    assert!(stamp_src.contains("\"meshlet_cull.wgsl\""));
+}
