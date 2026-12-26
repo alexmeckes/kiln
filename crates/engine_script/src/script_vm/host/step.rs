@@ -2672,6 +2672,9 @@ mod p2_parity_tests {
             .unwrap();
         let mut engine = builder.build(scene, 7).unwrap();
 
+        let _cache_read_guard = super::super::cache::CACHE_CLEAR_TEST_LOCK
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         // Ticks 0..2 compile & enter steady-state.
         engine.step(InputState::default()).unwrap();
         engine.step(InputState::default()).unwrap();

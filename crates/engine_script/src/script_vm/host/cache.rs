@@ -14,6 +14,9 @@ static CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 pub(super) static GLOBAL_TL_HITS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
+pub(crate) static CACHE_CLEAR_TEST_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(test)]
 thread_local! {
     pub(super) static TL_SOURCE_HASH_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -317,6 +320,12 @@ pub fn clear_compiled_script_cache() {
 pub(crate) fn cached_program_ptr(entity_id: &str) -> Option<usize> {
     let guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
     guard.cached_ptr(entity_id)
+}
+
+#[cfg(test)]
+pub(crate) fn cached_program_arc(entity_id: &str) -> Option<Arc<Program>> {
+    let guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
+    guard.entries.get(entity_id).map(|e| Arc::clone(&e.program))
 }
 
 pub(super) fn get_or_compile_script_global(
