@@ -320,7 +320,11 @@ let bundle, manifest, campaign, build, hub, district, isolatedAsset, expectedAss
 async function boot(page, surface, backend) {
   await streamObservers.get(page)?.capture();
   const url = `${surface === 'studio' ? service.url : server.url}/?backend=${backend}&measure=1`;
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  // Software rendering has stalled a reload past 30 seconds on a hosted runner.
+  await page.goto(url, {
+    waitUntil: 'domcontentloaded',
+    timeout: args.software ? 120000 : 30000,
+  });
   await page.waitForFunction(
     (kind) => Boolean(kind === 'studio' ? window.engineStudio : window.enginePlayer),
     surface,

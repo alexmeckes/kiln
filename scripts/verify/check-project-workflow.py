@@ -110,7 +110,9 @@ def main():
         # SDK edits by a concurrently running developer invalidate publication.
         # A stable snapshot must eventually build; no partial build is accepted.
         for attempt in range(3):
-            result = subprocess.run([str(engine), "build", "--project", str(project)], capture_output=True, text=True, timeout=900)
+            # The first build compiles the engine for native and Wasm from scratch: about 25 minutes
+            # on four cores.
+            result = subprocess.run([str(engine), "build", "--project", str(project)], capture_output=True, text=True, timeout=2700)
             envelope = json.loads(result.stdout)
             if envelope.get("ok"):
                 return envelope["result"]
@@ -248,7 +250,7 @@ console.log(JSON.stringify({ok:true,state_hash:native.state_hash}));
 
                     # Earlier builds use Release. engine dev builds the separate,
                     # still-cold Dev native+Wasm profile before binding HTTP.
-                    # Preserve that cold-start coverage with the build's 900s
+                    # Preserve that cold-start coverage with a 900s
                     # budget; incremental reload/failure/recovery stay at 300s.
                     ready = await_http(lambda status: status["status"] == "ready",
                                        maximum=900, phase="cold dev profile build and startup")
