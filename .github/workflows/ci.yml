@@ -358,6 +358,27 @@ jobs:
         run: >-
           node scripts/browser/check-audio-studio.mjs --output test-results/audio-studio
           --backend webgl --software
+      # Suites that build for themselves queue on Cargo's build lock until their own timeouts
+      # expire. Building per package keeps the features they select, so they find fresh examples.
+      - name: Build conformance examples
+        run: |
+          build() {
+            package=$1
+            shift
+            cargo build --locked -p "$package" "${@/#/--example=}"
+            cargo build --locked -p "$package" "${@/#/--example=}" --release --target wasm32-unknown-unknown
+          }
+          build engine_core motion_plugin
+          build engine_features feature_demo interaction_patterns navigation_demo particles_demo \
+            sprite_animation_demo audio_mixer_demo sequence_demo prefab_composition_demo \
+            rig_camera_demo animation_blend_demo controller_conformance_demo root_motion_demo
+          build engine_physics character_motion_demo navigation_character_demo root_motion_character_demo
+          build engine_assets retarget_character
+          # These two suites compare release builds on both targets.
+          for example in engine_features/ik_demo engine_physics2d/physics2d_demo; do
+            cargo build --locked -p "${example%/*}" --example "${example#*/}" --release
+            cargo build --locked -p "${example%/*}" --example "${example#*/}" --release --target wasm32-unknown-unknown
+          done
       - name: Native and Wasm example conformance suites (19 suites, parallel)
         run: |
           python3 - <<'PY'
