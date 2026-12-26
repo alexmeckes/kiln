@@ -79,6 +79,15 @@ pub fn validate_behavior_regions(source: &BehaviorRegions) -> Result<(), String>
     }
     Ok(())
 }
+pub(super) fn validate_regions_state(state: &BehaviorRegionsState) -> Result<(), String> {
+    validate_state(state)
+}
+pub(super) fn validate_pair_regions(
+    source: &BehaviorRegions,
+    state: &BehaviorRegionsState,
+) -> Result<(), String> {
+    validate_pair(source, state)
+}
 fn validate_state(state: &BehaviorRegionsState) -> Result<(), String> {
     if state.regions.is_empty()
         || state.regions.len() > MAX_BEHAVIOR_REGIONS

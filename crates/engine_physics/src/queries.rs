@@ -458,6 +458,11 @@ pub(crate) fn overlap_read(
     scene.overlap_unchecked(query)
 }
 
+thread_local! {
+    static SPHERE_CAST_EXCLUDED_SCRATCH: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub(crate) fn sphere_cast_read(
     world: &engine_core::ReadWorld<'_>,
     origin: [f32; 3],
@@ -469,13 +474,37 @@ pub(crate) fn sphere_cast_read(
     if excluded_ids.len() > MAX_QUERY_EXCLUSIONS3D {
         return Err("Sphere cast supports at most 64 exclusions".into());
     }
-    let mut excluded = Vec::new();
-    for id in excluded_ids {
-        if world.contains(id)? {
-            excluded.push(id.clone());
+    let mut excluded = SPHERE_CAST_EXCLUDED_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut buf| std::mem::take(&mut *buf))
+            .unwrap_or_default()
+    });
+    let mut count = 0usize;
+    let collect_res: Result<(), String> = (|| {
+        for id in excluded_ids {
+            if world.contains(id)? {
+                if let Some(slot) = excluded.get_mut(count) {
+                    slot.clear();
+                    slot.push_str(id);
+                } else {
+                    excluded.push(id.clone());
+                }
+                count += 1;
+            }
         }
+        Ok(())
+    })();
+    if let Err(err) = collect_res {
+        excluded.clear();
+        SPHERE_CAST_EXCLUDED_SCRATCH.with(|cell| {
+            if let Ok(mut buf) = cell.try_borrow_mut() {
+                *buf = excluded;
+            }
+        });
+        return Err(err);
     }
-    let query = ShapeCastQuery3d {
+    excluded.truncate(count);
+    let mut query = ShapeCastQuery3d {
         query: ShapeQuery3d {
             shape: ConvexShape3d::Sphere { radius },
             position: origin,
@@ -488,12 +517,25 @@ pub(crate) fn sphere_cast_read(
         direction,
         max_distance,
     };
-    Ok(shape_cast_read(world, &query)?.map(|hit| SphereHit {
-        entity_id: hit.entity_id,
-        distance: hit.distance,
-        point: hit.point,
-        normal: hit.normal,
-    }))
+    let result = shape_cast_read(world, &query).map(|hit| {
+        hit.map(|hit| SphereHit {
+            entity_id: hit.entity_id,
+            distance: hit.distance,
+            point: hit.point,
+            normal: hit.normal,
+        })
+    });
+    let mut returned = std::mem::take(&mut query.query.filter.excluded_entities);
+    if returned.capacity() > MAX_QUERY_EXCLUSIONS3D {
+        returned.truncate(MAX_QUERY_EXCLUSIONS3D);
+        returned.shrink_to(MAX_QUERY_EXCLUSIONS3D);
+    }
+    SPHERE_CAST_EXCLUDED_SCRATCH.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            *buf = returned;
+        }
+    });
+    result
 }
 
 #[derive(Clone, Copy)]

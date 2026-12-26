@@ -159,14 +159,18 @@ fn update_parallel(
     if !world.has_component_type::<FollowCamera>() {
         return Ok(());
     }
-    let mut updates = Vec::new();
-    for (id, _) in world.iter::<FollowCamera>()? {
+    for (handle, _) in world.iter_handles::<FollowCamera>()? {
+        let Some(id) = world.entity_id(handle)? else {
+            continue;
+        };
         if let Some(resolved) = resolve_read(world, id)? {
-            updates.push((id.to_owned(), resolved));
+            let unchanged = world
+                .get_by_handle::<CameraObstructionState>(handle)?
+                .is_some_and(|existing| existing == &resolved);
+            if !unchanged {
+                out.set_by_handle(handle, resolved)?;
+            }
         }
-    }
-    if !updates.is_empty() {
-        out.set_components(updates)?;
     }
     Ok(())
 }

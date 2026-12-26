@@ -120,6 +120,10 @@ impl Plugin for PhysicsPlugin {
         perception::register(builder)?;
         particles::register(builder)?;
         builder.register_resource(PHYSICS_STATE, PhysicsState::default(), validate_state)?;
+        builder.register_resource_fast_merkle_hash::<PhysicsState>(
+            PHYSICS_STATE,
+            PhysicsState::fast_merkle_hash,
+        )?;
         builder.register_resource_clock_fields::<PhysicsState>(
             PHYSICS_STATE,
             engine_core::ClockFields::new(&["/links/*/motion_receipt/tick"]),

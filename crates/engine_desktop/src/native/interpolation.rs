@@ -540,12 +540,18 @@ impl DenseTopology {
     #[inline]
     fn matches_engine(&self, engine: &Engine) -> bool {
         let world = engine.world();
+        let hot_len = engine.presentation_hot_world_matrices().len();
+        let row_count = if hot_len == world.entity_count() {
+            hot_len
+        } else {
+            engine.presentation_ref().len()
+        };
         self.world_instance_id == world.world_instance_id()
             && self.world_swap_epoch == world.world_swap_epoch()
             && self.topology_epoch == world.topology_epoch()
             && self.reset_epoch == world.presentation_reset_epoch()
             && self.scene_id == world.scene_id()
-            && self.ids.len() == engine.presentation_ref().len()
+            && self.ids.len() == row_count
     }
 
     fn rebuild(&mut self, engine: &Engine) {
@@ -711,6 +717,16 @@ fn capture_sprite_batches(
 }
 
 #[inline]
+fn unflatten_mat4(m: [f32; 16]) -> [[f32; 4]; 4] {
+    [
+        [m[0], m[1], m[2], m[3]],
+        [m[4], m[5], m[6], m[7]],
+        [m[8], m[9], m[10], m[11]],
+        [m[12], m[13], m[14], m[15]],
+    ]
+}
+
+#[inline]
 fn entity_world_mat(entity: &RenderEntity) -> [[f32; 4]; 4] {
     entity
         .world_matrix
@@ -765,6 +781,12 @@ pub struct DesktopVisualInterpolator {
     /// Slots changed in `engine.presentation_ref()` since `reusable_entities` last synced.
     pending_src_dirty_slots: Vec<usize>,
     pending_src_full_sync: bool,
+    /// `true` when every tick observed since `reusable_entities` last synced only patched
+    /// transforms (`full_rebuilt_last_step == 0 && modifiers_run_last_step == 0` and
+    /// `full_passes` unchanged), allowing O(K) sync directly from `Engine::presentation_hot_*`
+    /// without materializing or touching cold ~600B `RenderEntity` rows.
+    pending_src_transform_only: bool,
+    last_observed_full_passes: u64,
     /// Tracking relative to the previous `sample_entities*` call for exact `RetainedScene` dirty hints
     /// even across `interpolated <-> exact` tick boundaries.
     last_sample_topo_key: Option<(u64, u64, u64, u64)>,
@@ -786,6 +808,8 @@ pub struct DesktopVisualInterpolator {
     scratch_world_mats: Vec<[[f32; 4]; 4]>,
     #[cfg(test)]
     pub(crate) render_entity_clones: u64,
+    #[cfg(test)]
+    pub(crate) hot_soa_sync_updates: u64,
     #[cfg(test)]
     pub(crate) interpolated_entity_updates: u64,
 }
@@ -1248,6 +1272,8 @@ impl DesktopVisualInterpolator {
         self.reusable_modified_slots.clear();
         self.pending_src_dirty_slots.clear();
         self.pending_src_full_sync = true;
+        self.pending_src_transform_only = false;
+        self.last_observed_full_passes = engine.presentation_receipt().full_passes;
         self.pending_emitted_src_dirty.clear();
         self.pending_emitted_full_sync = true;
         self.last_sample_topo_key = None;
@@ -1370,6 +1396,15 @@ impl DesktopVisualInterpolator {
         if structural_change {
             self.capture_full(engine, true);
             return;
+        }
+
+        let receipt = engine.presentation_receipt();
+        let tick_transform_only = receipt.full_rebuilt_last_step == 0
+            && receipt.modifiers_run_last_step == 0
+            && receipt.full_passes == self.last_observed_full_passes;
+        self.last_observed_full_passes = receipt.full_passes;
+        if !tick_transform_only {
+            self.pending_src_transform_only = false;
         }
 
         // O(K) incremental shift: roll `prev_transforms` forward ONLY at the previous tick's changed slots!
@@ -1531,8 +1566,17 @@ impl DesktopVisualInterpolator {
             return Err("Render interpolation alpha must be finite and within 0..=1".into());
         }
         let world = engine.world();
-        let src = engine.presentation_ref();
-        let n = src.len();
+        let hot_mats = engine.presentation_hot_world_matrices();
+        let hot_trs = engine.presentation_hot_trs();
+        let hot_active = engine.presentation_hot_active();
+        let hot_available = hot_mats.len() == world.entity_count()
+            && hot_trs.len() == hot_mats.len()
+            && hot_active.len() == hot_mats.len();
+        let n = if hot_available {
+            hot_mats.len()
+        } else {
+            engine.presentation_ref().len()
+        };
         let pres_rev = engine.presentation_revision();
         let topo_key = (
             world.world_instance_id(),
@@ -1603,11 +1647,14 @@ impl DesktopVisualInterpolator {
             } else {
                 None
             };
-            return Ok((src, matrices));
+            return Ok((engine.presentation_ref(), matrices));
         }
 
-        // Sync `reusable_entities` with `src` in O(K) (ZERO clones on same-tick 120–240 Hz sub-frames!).
+        // Sync `reusable_entities` with `engine` in O(K):
+        // - ZERO clones on same-tick 120–240 Hz sub-frames
+        // - ZERO cold ~600B `RenderEntity` clones on transform-only ticks via Hot SoA arrays!
         if !self.reusable_valid || self.pending_src_full_sync || self.reusable_entities.len() != n {
+            let src = engine.presentation_ref();
             let overlap = self.reusable_entities.len().min(n);
             for (slot, item) in self
                 .reusable_entities
@@ -1632,10 +1679,13 @@ impl DesktopVisualInterpolator {
             self.reusable_modified_slots.clear();
             self.pending_src_dirty_slots.clear();
             self.pending_src_full_sync = false;
+            self.pending_src_transform_only = true;
         } else if self.reusable_tick != self.curr_tick || self.reusable_pres_rev != pres_rev {
             let sync_stamp = self.next_stamp(n);
             #[cfg(test)]
             let mut clones = 0u64;
+            #[cfg(test)]
+            let mut hot_updates = 0u64;
             for &slot in self
                 .reusable_modified_slots
                 .iter()
@@ -1643,21 +1693,42 @@ impl DesktopVisualInterpolator {
             {
                 if slot < n && self.slot_stamp[slot] != sync_stamp {
                     self.slot_stamp[slot] = sync_stamp;
-                    self.reusable_entities[slot].clone_from(&src[slot]);
-                    #[cfg(test)]
-                    {
-                        clones += 1;
+                    let can_hot_slot = self.pending_src_transform_only
+                        && hot_available
+                        && self.reusable_entities[slot].skin.is_none()
+                        && self.reusable_entities[slot].sprite_skin.is_none();
+                    if can_hot_slot {
+                        let trs = hot_trs[slot];
+                        let entity = &mut self.reusable_entities[slot];
+                        entity.world_matrix = Some(unflatten_mat4(hot_mats[slot]));
+                        entity.translation = trs.translation;
+                        entity.rotation = trs.rotation;
+                        entity.scale = trs.scale;
+                        entity.active = hot_active[slot];
+                        #[cfg(test)]
+                        {
+                            hot_updates += 1;
+                        }
+                    } else {
+                        let src = engine.presentation_ref();
+                        self.reusable_entities[slot].clone_from(&src[slot]);
+                        #[cfg(test)]
+                        {
+                            clones += 1;
+                        }
                     }
                 }
             }
             #[cfg(test)]
             {
                 self.render_entity_clones = self.render_entity_clones.saturating_add(clones);
+                self.hot_soa_sync_updates = self.hot_soa_sync_updates.saturating_add(hot_updates);
             }
             self.reusable_tick = self.curr_tick;
             self.reusable_pres_rev = pres_rev;
             self.reusable_modified_slots.clear();
             self.pending_src_dirty_slots.clear();
+            self.pending_src_transform_only = true;
         }
 
         // Interpolate ONLY the K active continuous slots (never touching static entities -> 0 ULP drift!).
@@ -1675,7 +1746,7 @@ impl DesktopVisualInterpolator {
                 let slot = self.active_interp_slots[idx];
                 let ok = self.active_interp_continuous[idx];
                 if !ok {
-                    // Snapped entity already holds exact `src[slot]` pose in `reusable_entities[slot]`.
+                    // Snapped entity already holds exact current-tick pose in `reusable_entities[slot]`.
                     continue;
                 }
                 let prev_t = self.prev_transforms[slot];
@@ -1692,8 +1763,10 @@ impl DesktopVisualInterpolator {
                 let world_m = if let Some(parent_slot) = pose.parent_slot {
                     let parent_m = if self.slot_stamp[parent_slot] == mat_stamp {
                         self.scratch_world_mats[self.slot_local_idx[parent_slot]]
+                    } else if hot_available {
+                        unflatten_mat4(hot_mats[parent_slot])
                     } else {
-                        entity_world_mat(&src[parent_slot])
+                        entity_world_mat(&engine.presentation_ref()[parent_slot])
                     };
                     mat4_mul(parent_m, local_m)
                 } else {
@@ -1731,8 +1804,10 @@ impl DesktopVisualInterpolator {
                         }
                         let mat = if self.slot_stamp[bs] == mat_stamp {
                             self.scratch_world_mats[self.slot_local_idx[bs]]
+                        } else if hot_available {
+                            unflatten_mat4(hot_mats[bs])
                         } else {
-                            entity_world_mat(&src[bs])
+                            entity_world_mat(&engine.presentation_ref()[bs])
                         };
                         skin.bone_world.push(planar_matrix_from_mat4(mat)?);
                     }
@@ -1750,8 +1825,10 @@ impl DesktopVisualInterpolator {
                         }
                         let mat = if self.slot_stamp[js] == mat_stamp {
                             self.scratch_world_mats[self.slot_local_idx[js]]
+                        } else if hot_available {
+                            unflatten_mat4(hot_mats[js])
                         } else {
-                            entity_world_mat(&src[js])
+                            entity_world_mat(&engine.presentation_ref()[js])
                         };
                         skin.joint_world_matrices.push(mat);
                     }
@@ -2437,6 +2514,7 @@ mod tests {
         engine.step(InputState::default()).unwrap();
         interp.observe(&engine);
         let clones_before_tick = interp.render_entity_clones;
+        let hot_updates_before_tick = interp.hot_soa_sync_updates;
         let (_, _, used_next, dirty_next) = interp
             .sample_entities_with_matrices_and_dirty(&engine, 0.25, false)
             .unwrap();
@@ -2448,8 +2526,13 @@ mod tests {
         );
         assert_eq!(
             interp.render_entity_clones - clones_before_tick,
+            0,
+            "transform-only tick must sync via Hot SoA arrays with ZERO cold RenderEntity clones"
+        );
+        assert_eq!(
+            interp.hot_soa_sync_updates - hot_updates_before_tick,
             moving_count as u64,
-            "new tick must only clone the K dirty RenderEntity rows, not all N"
+            "transform-only tick must sync the K dirty slots from Hot SoA arrays"
         );
 
         // Tick 2 -> 3 -> 4: mover 0 stops moving on tick 3, so it restores to exact tick pose cleanly!

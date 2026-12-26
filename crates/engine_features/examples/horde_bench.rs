@@ -12,15 +12,15 @@
 //! frame pacing.
 
 use engine_core::{
-    EngineBuilder, EngineWorld, InputState, PresentationMode, SpriteBatch2d, SpriteBatches2d,
-    SpriteBlend, SpriteInstance2d, SystemDescriptor, TickContext, Transform, ValidationPolicy,
-    interpolate_sprite_batches_validated_into,
+    EngineBuilder, EngineWorld, EntityHandle, InputState, PresentationMode, SpriteBatch2d,
+    SpriteBatches2d, SpriteBlend, SpriteInstance2d, SystemDescriptor, TickContext, Transform,
+    ValidationPolicy, interpolate_sprite_batches_validated_into,
 };
 use engine_features::{FeaturesPlugin, SpatialHash2d};
 use engine_model::{EntityDef, MAX_2D_QUADS, MAX_ENTITIES, Scene, Sprite};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, hint::black_box, sync::OnceLock, time::Instant};
+use std::{cell::RefCell, collections::BTreeMap, hint::black_box, sync::OnceLock, time::Instant};
 
 const DEFAULT_ENTITY_COUNTS: &[usize] = &[500, 2_000, 4_000];
 const DEFAULT_BATCH_COUNTS: &[usize] = &[500, 2_000, 4_000, 16_000, 65_000];
@@ -37,6 +37,13 @@ enum BenchMode {
     Both,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EntityAccessMode {
+    Accessor,
+    Uuid,
+    Both,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct HordeClock {
@@ -46,6 +53,7 @@ struct HordeClock {
 
 struct BenchConfig {
     mode: BenchMode,
+    entity_access: EntityAccessMode,
     entity_counts: Vec<usize>,
     batch_counts: Vec<usize>,
     warmup_ticks: u32,
@@ -185,7 +193,58 @@ fn step_position(index: usize, step: u64, dt: f32, x: f32, y: f32) -> (f32, f32)
     (nx, ny)
 }
 
-fn horde_move(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+thread_local! {
+    static HORDE_HANDLES: RefCell<(u64, u64, usize, Vec<EntityHandle>)> =
+        const { RefCell::new((0, 0, 0, Vec::new())) };
+}
+
+fn horde_move_accessor(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    let (count, step) = {
+        let clock = world
+            .resource_mut::<HordeClock>()
+            .ok_or("Missing bench.horde_clock@1 resource")?;
+        clock.steps = clock.steps.saturating_add(1);
+        (clock.entity_count as usize, clock.steps)
+    };
+    let dt = context.dt;
+    let instance_id = world.world_instance_id();
+    let topo_epoch = world.topology_epoch();
+    HORDE_HANDLES.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.0 != instance_id || cache.1 != topo_epoch || cache.2 != count {
+            let ids = entity_ids();
+            cache.3.clear();
+            cache.3.reserve(count);
+            for id in ids.iter().take(count) {
+                let handle = world
+                    .entity_handle(id)
+                    .ok_or_else(|| format!("Missing entity handle for horde sprite {id}"))?;
+                cache.3.push(handle);
+            }
+            cache.0 = instance_id;
+            cache.1 = topo_epoch;
+            cache.2 = count;
+        }
+        let mut accessor = world.component_write_accessor::<Transform>();
+        for (index, &handle) in cache.3.iter().enumerate() {
+            let transform = accessor
+                .get_mut(handle)
+                .ok_or_else(|| format!("Missing Transform on horde sprite {index}"))?;
+            let (nx, ny) = step_position(
+                index,
+                step,
+                dt,
+                transform.translation[0],
+                transform.translation[1],
+            );
+            transform.translation[0] = nx;
+            transform.translation[1] = ny;
+        }
+        Ok(())
+    })
+}
+
+fn horde_move_uuid(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let (count, step) = {
         let clock = world
             .resource_mut::<HordeClock>()
@@ -269,6 +328,7 @@ fn phase_duration(phases: &[engine_core::ProfileSample], name: &str) -> f64 {
 
 struct CaseReport {
     entities: usize,
+    access_label: &'static str,
     policy_label: &'static str,
     validation_policy: ValidationPolicy,
     tick: Stats,
@@ -295,6 +355,7 @@ impl CaseReport {
     fn to_json(&self) -> Value {
         json!({
             "entities": self.entities,
+            "access_mode": self.access_label,
             "policy_label": self.policy_label,
             "validation_policy": self.validation_policy,
             "tick_ms": self.tick.to_json(),
@@ -370,9 +431,15 @@ fn run_entity_case(
     count: usize,
     policy: ValidationPolicy,
     policy_label: &'static str,
+    use_accessor: bool,
     warmup_ticks: u32,
     measured_ticks: u32,
 ) -> Result<CaseReport, String> {
+    let access_label = if use_accessor {
+        "component_write_accessor"
+    } else {
+        "uuid_get_mut"
+    };
     let mut builder = EngineBuilder::new();
     builder.add_plugin(FeaturesPlugin)?;
     builder.register_resource(
@@ -394,7 +461,11 @@ fn run_entity_case(
         SystemDescriptor::new("bench.horde_move")
             .writes(HORDE_CLOCK_RESOURCE)
             .writes("engine.transform3d@1"),
-        horde_move,
+        if use_accessor {
+            horde_move_accessor
+        } else {
+            horde_move_uuid
+        },
     )?;
 
     let scene = build_scene(count);
@@ -455,6 +526,7 @@ fn run_entity_case(
 
     Ok(CaseReport {
         entities: count,
+        access_label,
         policy_label,
         validation_policy: policy,
         tick: Stats::from_samples(&mut tick_samples),
@@ -612,6 +684,7 @@ fn parse_counts(raw: &str, max: usize, flag: &str) -> Result<Vec<usize>, String>
 
 fn parse_args() -> Result<BenchConfig, String> {
     let mut mode = BenchMode::Entities;
+    let mut entity_access = EntityAccessMode::Accessor;
     let mut entity_counts = DEFAULT_ENTITY_COUNTS.to_vec();
     let mut batch_counts = DEFAULT_BATCH_COUNTS.to_vec();
     let mut warmup_ticks = DEFAULT_WARMUP_TICKS;
@@ -631,6 +704,17 @@ fn parse_args() -> Result<BenchConfig, String> {
                     "batches" => BenchMode::Batches,
                     "both" => BenchMode::Both,
                     _ => return Err(format!("Invalid --mode value: {raw}")),
+                };
+            }
+            "--entity-access" => {
+                let raw = args
+                    .next()
+                    .ok_or("--entity-access requires accessor, uuid, or both")?;
+                entity_access = match raw.as_str() {
+                    "accessor" => EntityAccessMode::Accessor,
+                    "uuid" => EntityAccessMode::Uuid,
+                    "both" => EntityAccessMode::Both,
+                    _ => return Err(format!("Invalid --entity-access value: {raw}")),
                 };
             }
             "--warmup" => {
@@ -668,6 +752,7 @@ fn parse_args() -> Result<BenchConfig, String> {
 
     Ok(BenchConfig {
         mode,
+        entity_access,
         entity_counts,
         batch_counts,
         warmup_ticks,
@@ -797,19 +882,21 @@ fn run_spatial_bench(warmup_ticks: u32, measured_ticks: u32) -> Result<SpatialBe
 
 fn print_table(
     cases: &[CaseReport],
+    uuid_cases: &[CaseReport],
     batch_cases: &[BatchCaseReport],
     spatial: Option<&SpatialBenchReport>,
     config: &BenchConfig,
 ) {
     if !cases.is_empty() {
         println!(
-            "| Entities | Validation | Tick median / p95 / max (ms) | Systems median (ms) | World validation median / max (ms) | Presentation median (ms) | Other median (ms) | Patched / Rebuilt / Modifiers |"
+            "| Entities | Access | Validation | Tick median / p95 / max (ms) | Systems median (ms) | World validation median / max (ms) | Presentation median (ms) | Other median (ms) | Patched / Rebuilt / Modifiers |"
         );
-        println!("| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
-        for case in cases {
+        println!("| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+        for case in cases.iter().chain(uuid_cases.iter()) {
             println!(
-                "| {} | {} | {:.3} / {:.3} / {:.3} | {:.3} | {:.3} / {:.3} | {:.3} | {:.3} | {} / {} / {} |",
+                "| {} | {} | {} | {:.3} / {:.3} / {:.3} | {:.3} | {:.3} / {:.3} | {:.3} | {:.3} | {} / {} / {} |",
                 case.entities,
+                case.access_label,
                 case.policy_label,
                 case.tick.median_ms,
                 case.tick.p95_ms,
@@ -888,14 +975,17 @@ fn print_table(
 fn main() -> Result<(), String> {
     let config = parse_args()?;
     let mut cases = Vec::new();
+    let mut uuid_cases = Vec::new();
     let mut batch_cases = Vec::new();
 
     if matches!(config.mode, BenchMode::Entities | BenchMode::Both) {
+        let primary_accessor = !matches!(config.entity_access, EntityAccessMode::Uuid);
         for &count in &config.entity_counts {
             let full = run_entity_case(
                 count,
                 ValidationPolicy::Full,
                 "full",
+                primary_accessor,
                 config.warmup_ticks,
                 config.measured_ticks,
             )?;
@@ -905,6 +995,7 @@ fn main() -> Result<(), String> {
                     every: PERIODIC_EVERY,
                 },
                 "periodic_300",
+                primary_accessor,
                 config.warmup_ticks,
                 config.measured_ticks,
             )?;
@@ -913,6 +1004,26 @@ fn main() -> Result<(), String> {
                 return Err(format!(
                     "State hash mismatch between Full and Periodic({PERIODIC_EVERY}) for N={count}"
                 ));
+            }
+            if matches!(config.entity_access, EntityAccessMode::Both) {
+                let mut uuid_periodic = run_entity_case(
+                    count,
+                    ValidationPolicy::Periodic {
+                        every: PERIODIC_EVERY,
+                    },
+                    "periodic_300",
+                    false,
+                    config.warmup_ticks,
+                    config.measured_ticks,
+                )?;
+                uuid_periodic.matches_full_state =
+                    uuid_periodic.final_state_hash == full.final_state_hash;
+                if !uuid_periodic.matches_full_state {
+                    return Err(format!(
+                        "State hash mismatch between ComponentWriteAccessor and UUID get_mut for N={count}"
+                    ));
+                }
+                uuid_cases.push(uuid_periodic);
             }
             cases.push(full);
             cases.push(periodic);
@@ -939,7 +1050,7 @@ fn main() -> Result<(), String> {
     };
 
     if config.table {
-        print_table(&cases, &batch_cases, spatial.as_ref(), &config);
+        print_table(&cases, &uuid_cases, &batch_cases, spatial.as_ref(), &config);
     } else {
         let mut report = json!({
             "scope": "native_horde_moving_sprites",
@@ -948,9 +1059,17 @@ fn main() -> Result<(), String> {
             "warmup_ticks": config.warmup_ticks,
             "measured_ticks": config.measured_ticks,
             "periodic_every": PERIODIC_EVERY,
-            "passed": cases.iter().all(|c| c.matches_full_state),
+            "passed": cases.iter().chain(uuid_cases.iter()).all(|c| c.matches_full_state),
             "cases": cases.iter().map(CaseReport::to_json).collect::<Vec<_>>(),
         });
+        if !uuid_cases.is_empty() {
+            report["uuid_cases"] = json!(
+                uuid_cases
+                    .iter()
+                    .map(CaseReport::to_json)
+                    .collect::<Vec<_>>()
+            );
+        }
         if !batch_cases.is_empty() {
             report["batch_cases"] = json!(
                 batch_cases

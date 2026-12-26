@@ -94,8 +94,8 @@ impl EngineBuilder {
         .expect("builtin lifecycle digest");
         if let Some(binding) = out.registry.resources.get_mut(ENTITY_LIFECYCLE) {
             let direct = canonical_hash::state::ResourceWriter::for_entity_lifecycle();
-            binding.stream_hash = direct;
             binding.stream_hash_matches_checked = direct.is_some();
+            binding.stream_hash = direct.clone();
             if let (Some(fast), Some(writer)) = (&mut binding.hash, direct) {
                 fast.writer = writer;
             }
@@ -988,6 +988,43 @@ impl EngineBuilder {
         self.promote_optional_access(name);
         Ok(self)
     }
+    /// Register an optional zero-JSON, zero-base64 binary Merkle digest feeder for
+    /// [`Engine::fast_state_hash`] on an already-registered resource.
+    ///
+    /// Canonical [`Engine::state_hash`], snapshots, and checkpoints keep using the
+    /// resource's standard `Serialize` wire format unchanged. The feeder MUST feed
+    /// every authoritative serialized field deterministically so restored/cloned
+    /// worlds match bit-identically and every field mutation changes the digest.
+    #[allow(clippy::type_complexity)]
+    pub fn register_resource_fast_merkle_hash<T: 'static>(
+        &mut self,
+        name: &str,
+        hash: fn(&T, &mut dyn FnMut(&[u8])) -> Result<(), String>,
+    ) -> Result<&mut Self, String> {
+        let binding = self
+            .registry
+            .resources
+            .get_mut(name)
+            .ok_or_else(|| format!("Unknown resource {name}"))?;
+        if binding.ty != TypeId::of::<T>() {
+            return Err(format!("Resource type mismatch for {name}"));
+        }
+        let fast: canonical_hash::state::FastMerkleResourceFn =
+            Arc::new(move |res_name, borrowed, sink| {
+                let value = borrowed
+                    .downcast_ref::<T>()
+                    .ok_or_else(|| format!("Digest type mismatch for {res_name}"))?;
+                hash(value, sink)
+            });
+        if let Some(writer) = binding.stream_hash.as_mut() {
+            writer.fast_merkle = Some(fast);
+        } else {
+            binding.stream_hash = Some(canonical_hash::state::ResourceWriter::fast_merkle_only(
+                fast,
+            ));
+        }
+        Ok(self)
+    }
     /// Registered logical action names in the same order as the action catalog.
     pub fn action_names(&self) -> impl Iterator<Item = &str> {
         self.registry.actions.keys().map(String::as_str)
@@ -1052,8 +1089,8 @@ impl EngineBuilder {
         )?;
         if let Some(binding) = self.registry.resources.get_mut(PREVIOUS_ACTIONS) {
             let direct = canonical_hash::state::ResourceWriter::for_previous_actions();
-            binding.stream_hash = direct;
             binding.stream_hash_matches_checked = direct.is_some();
+            binding.stream_hash = direct.clone();
             if let (Some(fast), Some(writer)) = (&mut binding.hash, direct) {
                 fast.writer = writer;
             }
@@ -1079,8 +1116,8 @@ impl EngineBuilder {
         )?;
         if let Some(binding) = self.registry.resources.get_mut(SPRITE_BATCHES2D) {
             let direct = canonical_hash::state::ResourceWriter::for_sprite_batches2d();
-            binding.stream_hash = direct;
             binding.stream_hash_matches_checked = direct.is_some();
+            binding.stream_hash = direct.clone();
             if let (Some(fast), Some(writer)) = (&mut binding.hash, direct) {
                 fast.writer = writer;
             }

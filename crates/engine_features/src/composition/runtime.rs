@@ -471,10 +471,11 @@ mod trusted_barrier_tests {
             .filter_map(|entry| entry["name"].as_str())
             .collect();
         assert!(
-            trusted_names.len() <= 1,
-            "Expected <= 1 Trusted barrier in FeaturesPlugin (behavior only), got {trusted_names:?}"
+            trusted_names.is_empty(),
+            "Expected 0 Trusted barriers in FeaturesPlugin, got {trusted_names:?}"
         );
         for migrated in [
+            "features.behavior",
             "features.path_transform",
             "features.tweens",
             "features.sequence",

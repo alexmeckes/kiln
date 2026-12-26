@@ -41,6 +41,7 @@ pub(crate) struct SimulationScratch3d {
     pub(crate) writeback_indices: Vec<u32>,
     pub(crate) delta_contact_handles: Vec<(ColliderHandle, ColliderHandle)>,
     pub(crate) delta_sensor_handles: Vec<(ColliderHandle, ColliderHandle)>,
+    pub(crate) pending_motion: Vec<character_motion::PendingMotion>,
 }
 
 std::thread_local! {
@@ -109,7 +110,21 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     let mut kinematics = kinematic_commands::apply(world, context.dt)?;
     ragdoll_balance::apply(world, context)?;
     vehicle::apply(world, context)?;
-    let motion = character::step(world, context)?;
+    let mut motion = SIMULATION_SCRATCH_3D.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut s.pending_motion))
+            .unwrap_or_default()
+    });
+    let char_res = character::step_into(world, context, &mut motion);
+    if let Err(err) = char_res {
+        cap_vec_3d(&mut motion, MAX_SCRATCH_CAP_3D);
+        SIMULATION_SCRATCH_3D.with(|cell| {
+            if let Ok(mut s) = cell.try_borrow_mut() {
+                s.pending_motion = motion;
+            }
+        });
+        return Err(err);
+    }
     let gravity = world
         .resource::<PhysicsSettings>()
         .ok_or("Missing physics settings")?
@@ -411,7 +426,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     let finalize_res: Result<(), String> = (|| {
         publish_res?;
         vehicle::complete(world)?;
-        character_motion::publish(world, motion)?;
+        character_motion::publish(world, &motion)?;
         joints_backend::complete(world)?;
         joints_backend::publish_status(world)?;
         for (kind, (a, b)) in events.drain(..) {
@@ -420,6 +435,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         Ok(())
     })();
     cap_vec_3d(&mut events, MAX_SCRATCH_CAP_3D);
+    cap_vec_3d(&mut motion, MAX_SCRATCH_CAP_3D);
     SIMULATION_SCRATCH_3D.with(|cell| {
         if let Ok(mut s) = cell.try_borrow_mut() {
             s.current_pair_indices = current_pairs;
@@ -429,6 +445,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             s.writeback_indices = writeback_indices;
             s.delta_contact_handles = delta_contacts;
             s.delta_sensor_handles = delta_sensors;
+            s.pending_motion = motion;
         }
     });
     if finalize_res.is_ok() {

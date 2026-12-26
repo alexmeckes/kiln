@@ -30,7 +30,7 @@ pub(super) fn tree_source_hash_matches(
         compute_tree_source_hash,
     )
 }
-pub(super) fn children(n: &BehaviorTreeNode) -> Vec<&str> {
+pub(in crate::behavior) fn children(n: &BehaviorTreeNode) -> Vec<&str> {
     match n {
         BehaviorTreeNode::Sequence { children }
         | BehaviorTreeNode::Selector { children }
@@ -228,7 +228,7 @@ pub(super) fn actions(s: &BehaviorTree) -> BTreeSet<String> {
         })
         .collect()
 }
-pub(super) fn state_valid(s: &BehaviorTreeState) -> Result<(), String> {
+pub(in crate::behavior) fn state_valid(s: &BehaviorTreeState) -> Result<(), String> {
     if s.source_hash.len() != 64
         || !s
             .source_hash
@@ -253,7 +253,10 @@ pub(super) fn state_valid(s: &BehaviorTreeState) -> Result<(), String> {
     super::super::validation::parameters(&s.parameters)?;
     Ok(())
 }
-pub(super) fn pair(source: &BehaviorTree, s: &BehaviorTreeState) -> Result<(), String> {
+pub(in crate::behavior) fn pair(
+    source: &BehaviorTree,
+    s: &BehaviorTreeState,
+) -> Result<(), String> {
     state_valid(s)?;
     if !tree_source_hash_matches(source, &s.source_hash)?
         || s.memory.keys().ne(source.nodes.keys())

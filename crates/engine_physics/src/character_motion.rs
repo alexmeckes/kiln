@@ -250,15 +250,27 @@ pub(crate) fn submit_character_motion_by_handle(
 
 pub(crate) struct PendingMotion {
     pub handle: EntityHandle,
-    pub id: String,
     pub request: CharacterMotionRequest,
     pub start_translation: [f32; 3],
     pub start_rotation: [f32; 4],
 }
 
+#[derive(Default)]
+struct PublishMotionScratch {
+    receipts: Vec<(EntityHandle, CharacterMotionReceipt)>,
+    dirty_motion_links: Vec<u32>,
+    next_receipt_links: Vec<u32>,
+    pending_links: Vec<(u32, usize)>,
+}
+
+std::thread_local! {
+    static PUBLISH_MOTION_SCRATCH: std::cell::RefCell<PublishMotionScratch> =
+        std::cell::RefCell::new(PublishMotionScratch::default());
+}
+
 /// Read actual post-pipeline endpoints; never pretend a controller's requested
 /// target equals the final body position. Legacy bodies retain no receipt fields.
-pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> Result<(), String> {
+pub(crate) fn publish(world: &mut EngineWorld, pending: &[PendingMotion]) -> Result<(), String> {
     let has_component = world.has_component_type::<CharacterMotion>();
     if pending.is_empty()
         && !has_component
@@ -279,118 +291,162 @@ pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> R
     } else {
         std::collections::BTreeSet::new()
     };
-    let mut receipts = Vec::with_capacity(pending.len());
-    let physics = world
-        .resource_mut::<PhysicsState>()
-        .ok_or("Missing physics state")?;
-    let mut dirty_motion_links = Vec::new();
-    let mut next_receipt_links = Vec::with_capacity(pending.len() + frozen.len());
-    if !physics.motion_receipt_links_valid {
-        // First tick after restore, clone, or structural body change: scan once to
-        // establish the exact set of links carrying motion receipts.
-        for (idx, entry) in physics.links.entries_mut().iter_mut().enumerate() {
-            let link = &mut entry.value;
-            let is_frozen = entry.handle.is_some_and(|h| frozen.contains(&h));
-            if !is_frozen {
-                if link.motion_receipt.is_some() || link.motion_suspended {
-                    link.motion_receipt = None;
-                    link.motion_suspended = false;
-                    dirty_motion_links.push(idx as u32);
+    let mut scratch = PUBLISH_MOTION_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default()
+    });
+    scratch.receipts.clear();
+    scratch.dirty_motion_links.clear();
+    scratch.next_receipt_links.clear();
+    scratch.pending_links.clear();
+
+    let result: Result<(), String> = (|| {
+        let physics = world
+            .resource_mut::<PhysicsState>()
+            .ok_or("Missing physics state")?;
+        for (p_idx, item) in pending.iter().enumerate() {
+            let link_idx = physics
+                .links
+                .index_by_handle_trusted(item.handle)
+                .ok_or("Missing character body link")?;
+            scratch.pending_links.push((link_idx as u32, p_idx));
+        }
+        if !physics.motion_receipt_links_valid {
+            // First tick after restore, clone, or structural body change: scan once to
+            // establish the exact set of links carrying motion receipts.
+            for (idx, entry) in physics.links.entries_mut().iter_mut().enumerate() {
+                let idx_u32 = idx as u32;
+                let link = &mut entry.value;
+                let is_frozen = entry.handle.is_some_and(|h| frozen.contains(&h));
+                if !is_frozen {
+                    let will_overwrite = scratch
+                        .pending_links
+                        .iter()
+                        .any(|&(p_link, _)| p_link == idx_u32);
+                    if !will_overwrite && (link.motion_receipt.is_some() || link.motion_suspended) {
+                        link.motion_receipt = None;
+                        link.motion_suspended = false;
+                        scratch.dirty_motion_links.push(idx_u32);
+                    }
+                } else {
+                    let has_receipt = link.motion_receipt.is_some();
+                    if link.motion_suspended != has_receipt {
+                        link.motion_suspended = has_receipt;
+                        scratch.dirty_motion_links.push(idx_u32);
+                    }
+                    if has_receipt {
+                        scratch.next_receipt_links.push(idx_u32);
+                    }
                 }
+            }
+            physics.motion_receipt_links_valid = true;
+        } else if !physics.motion_receipt_links.is_empty() {
+            for i in 0..physics.motion_receipt_links.len() {
+                let link_idx = physics.motion_receipt_links[i];
+                let entry = physics.links.get_index_mut(link_idx as usize);
+                let link = &mut entry.value;
+                let is_frozen = entry.handle.is_some_and(|h| frozen.contains(&h));
+                if !is_frozen {
+                    let will_overwrite = scratch
+                        .pending_links
+                        .iter()
+                        .any(|&(p_link, _)| p_link == link_idx);
+                    if !will_overwrite && (link.motion_receipt.is_some() || link.motion_suspended) {
+                        link.motion_receipt = None;
+                        link.motion_suspended = false;
+                        scratch.dirty_motion_links.push(link_idx);
+                    }
+                } else {
+                    let has_receipt = link.motion_receipt.is_some();
+                    if link.motion_suspended != has_receipt {
+                        link.motion_suspended = has_receipt;
+                        scratch.dirty_motion_links.push(link_idx);
+                    }
+                    if has_receipt {
+                        scratch.next_receipt_links.push(link_idx);
+                    }
+                }
+            }
+        }
+        for &(link_idx_u32, p_idx) in &scratch.pending_links {
+            let pending_item = &pending[p_idx];
+            let link = &mut physics.links.get_index_mut(link_idx_u32 as usize).value;
+            let end = &link.last_transform;
+            let applied = std::array::from_fn(|axis| {
+                end.translation[axis] - pending_item.start_translation[axis]
+            });
+            let (planar_residual, blocked) = residual(pending_item.request.displacement, applied);
+            let receipt = CharacterMotionReceipt {
+                tick: pending_item.request.tick,
+                requested_displacement: pending_item.request.displacement,
+                applied_displacement: applied,
+                planar_residual,
+                blocked,
+                delta_yaw: pending_item.request.delta_yaw,
+                start_translation: pending_item.start_translation,
+                end_translation: end.translation,
+                start_rotation: pending_item.start_rotation,
+                end_rotation: end.rotation,
+            };
+            validate_receipt(&receipt)?;
+            if let Some(existing) = &mut link.motion_receipt {
+                **existing = receipt.clone();
             } else {
-                let has_receipt = link.motion_receipt.is_some();
-                if link.motion_suspended != has_receipt {
-                    link.motion_suspended = has_receipt;
-                    dirty_motion_links.push(idx as u32);
-                }
-                if has_receipt {
-                    next_receipt_links.push(idx as u32);
+                link.motion_receipt = Some(Box::new(receipt.clone()));
+            }
+            link.motion_suspended = false;
+            scratch.next_receipt_links.push(link_idx_u32);
+            scratch.dirty_motion_links.push(link_idx_u32);
+            scratch.receipts.push((pending_item.handle, receipt));
+        }
+        scratch.next_receipt_links.sort_unstable();
+        scratch.next_receipt_links.dedup();
+        physics.clean_no_motion_receipts = scratch.next_receipt_links.is_empty();
+        physics.motion_receipt_links.clear();
+        physics
+            .motion_receipt_links
+            .extend_from_slice(&scratch.next_receipt_links);
+        if !scratch.dirty_motion_links.is_empty() {
+            for &link_idx in &scratch.dirty_motion_links {
+                if physics.live_dirty_links.binary_search(&link_idx).is_err() {
+                    physics.live_dirty_links.push(link_idx);
                 }
             }
+            physics.live_dirty_links.sort_unstable();
+            physics.live_dirty_links.dedup();
         }
-        physics.motion_receipt_links_valid = true;
-    } else if !physics.motion_receipt_links.is_empty() {
-        let prev_links = std::mem::take(&mut physics.motion_receipt_links);
-        for link_idx in prev_links {
-            let entry = physics.links.get_index_mut(link_idx as usize);
-            let link = &mut entry.value;
-            let is_frozen = entry.handle.is_some_and(|h| frozen.contains(&h));
-            if !is_frozen {
-                if link.motion_receipt.is_some() || link.motion_suspended {
-                    link.motion_receipt = None;
-                    link.motion_suspended = false;
-                    dirty_motion_links.push(link_idx);
-                }
+        for (handle, receipt) in scratch.receipts.drain(..) {
+            if let Some(motion) = world.get_mut_by_handle::<CharacterMotion>(handle) {
+                motion.request = None;
+                motion.receipt = Some(receipt);
             } else {
-                let has_receipt = link.motion_receipt.is_some();
-                if link.motion_suspended != has_receipt {
-                    link.motion_suspended = has_receipt;
-                    dirty_motion_links.push(link_idx);
-                }
-                if has_receipt {
-                    next_receipt_links.push(link_idx);
-                }
+                let id = world
+                    .entity_id(handle)
+                    .ok_or("Missing character entity id")?
+                    .to_owned();
+                world.insert(
+                    &id,
+                    CharacterMotion {
+                        request: None,
+                        receipt: Some(receipt),
+                    },
+                )?;
             }
         }
-    }
-    for pending in pending {
-        let link_idx = physics
-            .links
-            .index_by_handle_checked(pending.handle, &pending.id)
-            .ok_or("Missing character body link")?;
-        let link = &mut physics.links.get_index_mut(link_idx).value;
-        let end = &link.last_transform;
-        let applied =
-            std::array::from_fn(|axis| end.translation[axis] - pending.start_translation[axis]);
-        let (planar_residual, blocked) = residual(pending.request.displacement, applied);
-        let receipt = CharacterMotionReceipt {
-            tick: pending.request.tick,
-            requested_displacement: pending.request.displacement,
-            applied_displacement: applied,
-            planar_residual,
-            blocked,
-            delta_yaw: pending.request.delta_yaw,
-            start_translation: pending.start_translation,
-            end_translation: end.translation,
-            start_rotation: pending.start_rotation,
-            end_rotation: end.rotation,
-        };
-        validate_receipt(&receipt)?;
-        link.motion_receipt = Some(Box::new(receipt.clone()));
-        link.motion_suspended = false;
-        let link_idx_u32 = link_idx as u32;
-        next_receipt_links.push(link_idx_u32);
-        dirty_motion_links.push(link_idx_u32);
-        receipts.push((pending.handle, pending.id, receipt));
-    }
-    next_receipt_links.sort_unstable();
-    next_receipt_links.dedup();
-    physics.clean_no_motion_receipts = next_receipt_links.is_empty();
-    physics.motion_receipt_links = next_receipt_links;
-    if !dirty_motion_links.is_empty() {
-        for link_idx in dirty_motion_links {
-            if physics.live_dirty_links.binary_search(&link_idx).is_err() {
-                physics.live_dirty_links.push(link_idx);
-            }
+        Ok(())
+    })();
+
+    scratch.receipts.clear();
+    scratch.dirty_motion_links.clear();
+    scratch.next_receipt_links.clear();
+    scratch.pending_links.clear();
+    PUBLISH_MOTION_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
         }
-        physics.live_dirty_links.sort_unstable();
-        physics.live_dirty_links.dedup();
-    }
-    for (handle, id, receipt) in receipts {
-        if let Some(motion) = world.get_mut_by_handle::<CharacterMotion>(handle) {
-            motion.request = None;
-            motion.receipt = Some(receipt);
-        } else {
-            world.insert(
-                &id,
-                CharacterMotion {
-                    request: None,
-                    receipt: Some(receipt),
-                },
-            )?;
-        }
-    }
-    Ok(())
+    });
+    result
 }
 
 pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {

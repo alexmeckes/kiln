@@ -9,6 +9,7 @@ pub mod tree;
 pub use tree::*;
 pub mod interaction;
 mod invocation;
+mod parallel;
 mod registry;
 pub use invocation::BoundBehaviorCall;
 pub(crate) use registry::BehaviorSceneView;
@@ -283,12 +284,12 @@ impl Plugin for BehaviorPlugin {
             register(builder)?;
         }
         let mut system = SystemDescriptor::new("features.behavior")
+            .reads(engine_core::system_access::ENTITIES)
             .reads(BEHAVIOR)
             .reads(BEHAVIOR_TREE)
             .reads(BEHAVIOR_REGIONS)
             .writes(BEHAVIOR_REGIONS_STATE)
             .writes(BEHAVIOR_TREE_STATE)
-            .reads(crate::SEQUENCE_CUES)
             .writes(BEHAVIOR_STATE)
             .writes(BEHAVIOR_SIGNALS);
         let catalog = builder.catalog();
@@ -322,19 +323,7 @@ impl Plugin for BehaviorPlugin {
                 system = system.after(name);
             }
         }
-        let registry = builder.extension::<BehaviorRegistry>().unwrap();
-        for descriptor in registry
-            .command_descriptors()
-            .into_iter()
-            .chain(registry.condition_descriptors())
-        {
-            for name in descriptor.reads {
-                system = system.reads(name);
-            }
-            for name in descriptor.writes {
-                system = system.writes(name);
-            }
-        }
+        let registry = builder.extension::<BehaviorRegistry>().unwrap().clone();
         builder.add_startup_system(
             SystemDescriptor::new("behavior.initialize")
                 .writes(BEHAVIOR_STATE)
@@ -347,7 +336,65 @@ impl Plugin for BehaviorPlugin {
                 .writes(BEHAVIOR_REGIONS_STATE),
             runtime::initialize,
         )?;
-        builder.add_system(system, runtime::update)?;
+        if !registry.has_custom_capabilities() {
+            builder.add_parallel_write_system_when(
+                system,
+                parallel::is_active,
+                parallel::update_parallel,
+            )?;
+            let mut optional_writes = parallel::optional_parallel_writes(&registry);
+            if let Some(target_registry) =
+                builder.extension::<crate::sequence_targets::SequenceTargetRegistry>()
+            {
+                for target in target_registry.descriptors() {
+                    optional_writes.insert(target.component);
+                }
+            }
+            for core in [
+                BEHAVIOR_STATE,
+                BEHAVIOR_TREE_STATE,
+                BEHAVIOR_REGIONS_STATE,
+                BEHAVIOR_SIGNALS,
+            ] {
+                optional_writes.remove(core);
+            }
+            let mut optional_reads = parallel::optional_parallel_reads(&registry);
+            for core in [
+                BEHAVIOR,
+                BEHAVIOR_TREE,
+                BEHAVIOR_REGIONS,
+                BEHAVIOR_STATE,
+                BEHAVIOR_TREE_STATE,
+                BEHAVIOR_REGIONS_STATE,
+                BEHAVIOR_SIGNALS,
+            ] {
+                optional_reads.remove(core);
+            }
+            for write in &optional_writes {
+                optional_reads.remove(write);
+            }
+            for name in optional_reads {
+                builder.add_optional_system_read("features.behavior", name)?;
+            }
+            for name in optional_writes {
+                builder.add_optional_system_write("features.behavior", name)?;
+            }
+        } else {
+            system = system.reads(crate::SEQUENCE_CUES);
+            for descriptor in registry
+                .command_descriptors()
+                .into_iter()
+                .chain(registry.condition_descriptors())
+            {
+                for name in descriptor.reads {
+                    system = system.reads(name);
+                }
+                for name in descriptor.writes {
+                    system = system.writes(name);
+                }
+            }
+            builder.add_system(system, runtime::update)?;
+        }
         builder.add_restore_validator(runtime::validate_world);
         Ok(())
     }
