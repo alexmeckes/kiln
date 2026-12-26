@@ -80,12 +80,13 @@ impl PreparedSlot {
                 .spawn(typed_queries::RuntimeEntityId {
                     id: Arc::clone(&id_arc),
                     uuid,
+                    handle: crate::EntityHandle(u32::MAX),
                 })
                 .id();
             for &copy in &member.copies {
                 copy(&self.ecs, member.source, &mut world.ecs, entity);
             }
-            world.entities.insert(
+            let handle = world.entities.insert(
                 id_arc,
                 EntityMeta {
                     entity,
@@ -95,6 +96,11 @@ impl PreparedSlot {
                     label_valid: member.label_valid,
                 },
             );
+            world
+                .ecs
+                .get_mut::<typed_queries::RuntimeEntityId>(entity)
+                .expect("pooled entity has RuntimeEntityId")
+                .handle = handle;
             ids.push(member.id.clone());
         }
         if !ids.is_empty() {
