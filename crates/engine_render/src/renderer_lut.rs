@@ -14,11 +14,15 @@
 use super::TextureAsset;
 use super::interner::{AssetMap, TextureId};
 use super::post::{Accumulation, fullscreen_pipeline};
+use super::program_shader;
 use engine_model::{
     LUT_DITHER_STEPS, LutBlendMode, LutFilter, LutPreset, LutSettings, PostProcessSettings,
     ToneMapping,
 };
 use serde_json::{Value, json};
+use std::{cell::Cell, rc::Rc};
+
+pub(super) const LUT_UNPACK_3D_WGSL: &str = include_str!("lut_unpack_3d.wgsl");
 
 /// Bind groups kept for the most recent texture pairs; a dormant night strip keeps its
 /// pair across frames, and replaced textures fall out of the list.
@@ -176,12 +180,118 @@ pub(super) fn synthesize_preset_strip(preset: LutPreset) -> Vec<u8> {
     strip
 }
 
+/// Deterministic pure-Rust 16³ (16×16×16 RGBA8) 3D volume synthesizer for built-in presets,
+/// consumed by hardware `texture_3d<f32>` trilinear LUT sampling on native/WebGPU.
+pub(super) fn synthesize_preset_volume_3d(preset: LutPreset) -> Vec<u8> {
+    let n = PRESET_LUT_SIZE;
+    let mut vol = vec![255u8; (n * n * n * 4) as usize];
+    let inv = 1.0 / (n - 1) as f32;
+    for b in 0..n {
+        for g in 0..n {
+            for r in 0..n {
+                let graded =
+                    grade_preset_rgb(preset, [r as f32 * inv, g as f32 * inv, b as f32 * inv]);
+                let at = (((b * n + g) * n + r) * 4) as usize;
+                vol[at] = (graded[0].clamp(0.0, 1.0) * 255.0 + 0.5).floor() as u8;
+                vol[at + 1] = (graded[1].clamp(0.0, 1.0) * 255.0 + 0.5).floor() as u8;
+                vol[at + 2] = (graded[2].clamp(0.0, 1.0) * 255.0 + 0.5).floor() as u8;
+            }
+        }
+    }
+    vol
+}
+
+/// Hardware `texture_3d<f32>` specialization of `program_shader::tone_filtered()`.
+/// Replaces the 8-tap manual 2D strip trilinear lerp with a single hardware trilinear
+/// `textureSampleLevel` while preserving exact `textureLoad` integer indexing for `nearest`.
+pub(super) fn tone_filtered_3d_lut() -> String {
+    let base = program_shader::tone_filtered();
+    let with_bindings = base.replacen(
+        "@group(1) @binding(0) var lut_a: texture_2d<f32>;\n@group(1) @binding(1) var lut_b: texture_2d<f32>;",
+        "@group(1) @binding(0) var lut_a: texture_3d<f32>;\n@group(1) @binding(1) var lut_b: texture_3d<f32>;\n@group(1) @binding(2) var lut_sampler: sampler;",
+        1,
+    );
+    debug_assert!(
+        with_bindings.contains("var lut_a: texture_3d<f32>;"),
+        "tone.wgsl 2D LUT binding anchor must match"
+    );
+    const LUT_2D_FN_ANCHOR: &str = r#"fn lut_texel(lut: texture_2d<f32>, size: i32, index: vec3<i32>) -> vec3<f32> {
+    return textureLoad(lut,vec2<i32>(index.z*size+index.x,index.y),0).rgb;
+}
+// `color` is sRGB-encoded in 0..1; the result is the strip's encoded colour.
+fn lut_lookup(lut: texture_2d<f32>, color: vec3<f32>) -> vec3<f32> {
+    let size = i32(settings.lut.x);
+    let top = vec3<i32>(size-1);
+    let position = color*f32(size-1);
+    if settings.lut.y > 0.5 {
+        let base = floor(position);
+        let weight = position-base;
+        let low = min(vec3<i32>(base),top);
+        let high = min(low+vec3<i32>(1),top);
+        let c000 = lut_texel(lut,size,vec3(low.x,low.y,low.z));
+        let c100 = lut_texel(lut,size,vec3(high.x,low.y,low.z));
+        let c010 = lut_texel(lut,size,vec3(low.x,high.y,low.z));
+        let c110 = lut_texel(lut,size,vec3(high.x,high.y,low.z));
+        let c001 = lut_texel(lut,size,vec3(low.x,low.y,high.z));
+        let c101 = lut_texel(lut,size,vec3(high.x,low.y,high.z));
+        let c011 = lut_texel(lut,size,vec3(low.x,high.y,high.z));
+        let c111 = lut_texel(lut,size,vec3(high.x,high.y,high.z));
+        let near = mix(mix(c000,c100,weight.x),mix(c010,c110,weight.x),weight.y);
+        let far = mix(mix(c001,c101,weight.x),mix(c011,c111,weight.x),weight.y);
+        return mix(near,far,weight.z);
+    }
+    return lut_texel(lut,size,min(vec3<i32>(floor(position+vec3(0.5))),top));
+}"#;
+    const LUT_3D_FN_REPLACEMENT: &str = r#"// `color` is sRGB-encoded in 0..1; hardware trilinear 3D LUT sampling (1 tap).
+fn lut_lookup(lut: texture_3d<f32>, color: vec3<f32>) -> vec3<f32> {
+    let size = max(settings.lut.x, 2.0);
+    if settings.lut.y > 0.5 {
+        let uvw = (color * (size - 1.0) + vec3<f32>(0.5)) / size;
+        return textureSampleLevel(lut, lut_sampler, uvw, 0.0).rgb;
+    }
+    let top = vec3<i32>(i32(size) - 1);
+    let coord = clamp(vec3<i32>(floor(color * (size - 1.0) + vec3<f32>(0.5))), vec3<i32>(0), top);
+    return textureLoad(lut, coord, 0).rgb;
+}"#;
+    let out = with_bindings.replacen(LUT_2D_FN_ANCHOR, LUT_3D_FN_REPLACEMENT, 1);
+    debug_assert!(
+        out.contains("textureSampleLevel(lut, lut_sampler, uvw, 0.0)"),
+        "tone.wgsl 2D lut_lookup anchor must match"
+    );
+    out
+}
+
 struct PresetEntry {
     _texture: wgpu::Texture,
     group: wgpu::BindGroup,
 }
 
-/// The grade pass's uniform values and the strip textures it reads.
+struct Lut3dUnpack {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+    sampler: wgpu::Sampler,
+}
+
+/// Deferred one-shot GPU unpack of custom 2D LUT strip(s) into cached `texture_3d<f32>` volumes.
+#[derive(Clone)]
+pub(super) struct PendingLut3dUnpack {
+    uploaded: Rc<Cell<bool>>,
+    size: u32,
+    group_a: wgpu::BindGroup,
+    group_b: Option<wgpu::BindGroup>,
+}
+
+struct CachedLutPair {
+    src_a: wgpu::TextureView,
+    src_b: wgpu::TextureView,
+    size: u32,
+    _vol_a: Option<wgpu::Texture>,
+    _vol_b: Option<wgpu::Texture>,
+    group: wgpu::BindGroup,
+    pending_unpack: Option<PendingLut3dUnpack>,
+}
+
+/// The grade pass's uniform values and the strip/3D textures it reads.
 #[derive(Clone)]
 pub(super) struct Grade {
     pub group: wgpu::BindGroup,
@@ -190,6 +300,8 @@ pub(super) struct Grade {
     /// Overscan of the target being graded, in internal pixels: 0 except for the
     /// primary target in pixel mode.
     pub overscan: u32,
+    /// One-shot 2D-strip -> 3D-volume unpack job for custom LUT textures on native/WebGPU.
+    pub pending_unpack: Option<PendingLut3dUnpack>,
 }
 
 /// Pipeline, layout and bind-group cache of the fused tone + LUT grade pass.
@@ -197,8 +309,9 @@ pub(super) struct Pipeline {
     pub pipeline: wgpu::RenderPipeline,
     pipeline_surface: Option<wgpu::RenderPipeline>,
     textures: wgpu::BindGroupLayout,
-    groups: Vec<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
+    groups: Vec<CachedLutPair>,
     presets: [Option<PresetEntry>; 5],
+    unpack_3d: Option<Lut3dUnpack>,
 }
 
 impl Pipeline {
@@ -209,32 +322,127 @@ impl Pipeline {
         tone: &wgpu::BindGroupLayout,
         shader: &wgpu::ShaderModule,
         surface_format: wgpu::TextureFormat,
+        use_3d_lut: bool,
         pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
-        let strip = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
+        let (textures, lut_shader, unpack_3d) = if use_3d_lut {
+            let vol = |binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            };
+            let textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Hardware 3D LUT volumes + sampler"),
+                entries: &[
+                    vol(0),
+                    vol(1),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+            let shader_3d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Fused tone + hardware 3D LUT grade"),
+                source: wgpu::ShaderSource::Wgsl(tone_filtered_3d_lut().into()),
+            });
+            let unpack_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("2D LUT strip to 3D volume unpack"),
+                source: wgpu::ShaderSource::Wgsl(LUT_UNPACK_3D_WGSL.into()),
+            });
+            let unpack_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("LUT 2D->3D unpack layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            view_dimension: wgpu::TextureViewDimension::D3,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+            let unpack_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("LUT 2D->3D unpack pipeline layout"),
+                bind_group_layouts: &[Some(&unpack_layout)],
+                immediate_size: 0,
+            });
+            let unpack_pipeline =
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("LUT 2D->3D unpack compute pipeline"),
+                    layout: Some(&unpack_pl),
+                    module: &unpack_shader,
+                    entry_point: Some("unpack_lut_strip_to_3d"),
+                    compilation_options: Default::default(),
+                    cache: pipeline_cache,
+                });
+            let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Hardware 3D LUT trilinear clamp sampler"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                ..Default::default()
+            });
+            (
+                textures,
+                Some(shader_3d),
+                Some(Lut3dUnpack {
+                    layout: unpack_layout,
+                    pipeline: unpack_pipeline,
+                    sampler,
+                }),
+            )
+        } else {
+            let strip = |binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            };
+            let textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("LUT strips"),
+                entries: &[strip(0), strip(1)],
+            });
+            (textures, None, None)
         };
-        let textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("LUT strips"),
-            entries: &[strip(0), strip(1)],
-        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Fused tone + LUT grade pipeline"),
             bind_group_layouts: &[Some(tone), Some(&textures)],
             immediate_size: 0,
         });
+        let active_shader = lut_shader.as_ref().unwrap_or(shader);
         let make = |format| {
             fullscreen_pipeline(
                 device,
                 &layout,
-                shader,
+                active_shader,
                 "tone_graded_fragment",
                 format,
                 false,
@@ -250,15 +458,54 @@ impl Pipeline {
             textures,
             groups: Vec::new(),
             presets: [const { None }; 5],
+            unpack_3d,
         }
+    }
+
+    #[inline]
+    pub fn uses_3d_lut(&self) -> bool {
+        self.unpack_3d.is_some()
+    }
+
+    #[inline]
+    pub fn bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.textures
+    }
+
+    /// Execute any pending one-shot 2D-strip -> 3D-volume unpack before grading reads the volume.
+    pub fn ensure_unpacked(&self, encoder: &mut wgpu::CommandEncoder, grade: &Grade) {
+        let Some(unpack) = &self.unpack_3d else {
+            return;
+        };
+        let Some(pending) = &grade.pending_unpack else {
+            return;
+        };
+        if pending.uploaded.get() {
+            return;
+        }
+        let wg = pending.size.div_ceil(4);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Unpack 2D LUT strip into hardware 3D texture"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&unpack.pipeline);
+            pass.set_bind_group(0, &pending.group_a, &[]);
+            pass.dispatch_workgroups(wg, wg, wg);
+            if let Some(group_b) = &pending.group_b {
+                pass.set_bind_group(0, group_b, &[]);
+                pass.dispatch_workgroups(wg, wg, wg);
+            }
+        }
+        pending.uploaded.set(true);
     }
 
     pub fn pipeline_for_direct(&self) -> &wgpu::RenderPipeline {
         self.pipeline_surface.as_ref().unwrap_or(&self.pipeline)
     }
 
-    /// Lazily upload and cache a built-in procedural 16³ LUT strip (zero per-frame
-    /// texture or bind-group allocations after first use).
+    /// Lazily upload and cache a built-in procedural 16³ LUT (hardware 3D texture on
+    /// native/WebGPU, 2D strip on WebGL2; zero per-frame allocations after first use).
     pub fn preset_grade(
         &mut self,
         device: &wgpu::Device,
@@ -266,61 +513,123 @@ impl Pipeline {
         preset: LutPreset,
     ) -> Option<Grade> {
         let slot = preset_slot(preset)?;
+        let unpack_3d = self.unpack_3d.as_ref();
+        let layout = &self.textures;
         let entry = self.presets[slot].get_or_insert_with(|| {
-            let [width, height] = LutSettings::strip_dimensions(PRESET_LUT_SIZE);
-            let bytes = synthesize_preset_strip(preset);
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Built-in LUT preset strip"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            queue.write_texture(
-                texture.as_image_copy(),
-                &bytes,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * 4),
-                    rows_per_image: Some(height),
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Built-in LUT preset binding"),
-                layout: &self.textures,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
+            if let Some(unpack) = unpack_3d {
+                let n = PRESET_LUT_SIZE;
+                let bytes = synthesize_preset_volume_3d(preset);
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Built-in 3D LUT preset volume"),
+                    size: wgpu::Extent3d {
+                        width: n,
+                        height: n,
+                        depth_or_array_layers: n,
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&view),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D3,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                queue.write_texture(
+                    texture.as_image_copy(),
+                    &bytes,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(n * 4),
+                        rows_per_image: Some(n),
                     },
-                ],
-            });
-            PresetEntry {
-                _texture: texture,
-                group,
+                    wgpu::Extent3d {
+                        width: n,
+                        height: n,
+                        depth_or_array_layers: n,
+                    },
+                );
+                let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D3),
+                    ..Default::default()
+                });
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Built-in 3D LUT preset binding"),
+                    layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&unpack.sampler),
+                        },
+                    ],
+                });
+                PresetEntry {
+                    _texture: texture,
+                    group,
+                }
+            } else {
+                let [width, height] = LutSettings::strip_dimensions(PRESET_LUT_SIZE);
+                let bytes = synthesize_preset_strip(preset);
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Built-in LUT preset strip"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                queue.write_texture(
+                    texture.as_image_copy(),
+                    &bytes,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(width * 4),
+                        rows_per_image: Some(height),
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Built-in LUT preset binding"),
+                    layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                    ],
+                });
+                PresetEntry {
+                    _texture: texture,
+                    group,
+                }
             }
         });
         Some(Grade {
             group: entry.group.clone(),
             settings: [PRESET_LUT_SIZE as f32, 1., 0., 0.],
             overscan: 0,
+            pending_unpack: None,
         })
     }
 
@@ -329,41 +638,147 @@ impl Pipeline {
         self.presets.iter().filter(|entry| entry.is_some()).count()
     }
 
-    /// The grade for `lut` reading `strips` (A, then B or A again). The bind group is
-    /// cached by texture pair and rebuilt when either texture is replaced.
+    /// The grade for `lut` reading `strips` (A, then B or A again). The bind group
+    /// (and unpacked 3D textures on native/WebGPU) is cached by texture pair and
+    /// rebuilt only when either texture is replaced.
     pub fn grade(
         &mut self,
         device: &wgpu::Device,
         lut: &LutSettings,
         strips: [&wgpu::TextureView; 2],
     ) -> Grade {
-        let group = match self
-            .groups
-            .iter()
-            .find(|(a, b, _)| *a == *strips[0] && *b == *strips[1])
-        {
-            Some((.., group)) => group.clone(),
+        let (group, pending_unpack) = match self.groups.iter().find(|entry| {
+            entry.src_a == *strips[0] && entry.src_b == *strips[1] && entry.size == lut.size
+        }) {
+            Some(entry) => (entry.group.clone(), entry.pending_unpack.clone()),
             None => {
-                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("LUT strip binding"),
-                    layout: &self.textures,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(strips[0]),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(strips[1]),
-                        },
-                    ],
-                });
+                let entry = if let Some(unpack) = &self.unpack_3d {
+                    let make_vol = |label| {
+                        device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some(label),
+                            size: wgpu::Extent3d {
+                                width: lut.size,
+                                height: lut.size,
+                                depth_or_array_layers: lut.size,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D3,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                                | wgpu::TextureUsages::STORAGE_BINDING,
+                            view_formats: &[],
+                        })
+                    };
+                    let vol_a = make_vol("Custom 3D LUT volume A");
+                    let view_a = vol_a.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::D3),
+                        ..Default::default()
+                    });
+                    let unpack_bg_a = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("LUT 2D->3D unpack A"),
+                        layout: &unpack.layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(strips[0]),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(&view_a),
+                            },
+                        ],
+                    });
+                    let same_strip = *strips[0] == *strips[1];
+                    let (vol_b, view_b_opt, unpack_bg_b) = if same_strip {
+                        (None, None, None)
+                    } else {
+                        let vol_b = make_vol("Custom 3D LUT volume B");
+                        let view_b = vol_b.create_view(&wgpu::TextureViewDescriptor {
+                            dimension: Some(wgpu::TextureViewDimension::D3),
+                            ..Default::default()
+                        });
+                        let bg_b = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("LUT 2D->3D unpack B"),
+                            layout: &unpack.layout,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: wgpu::BindingResource::TextureView(strips[1]),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::TextureView(&view_b),
+                                },
+                            ],
+                        });
+                        (Some(vol_b), Some(view_b), Some(bg_b))
+                    };
+                    let view_b = view_b_opt.as_ref().unwrap_or(&view_a);
+                    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Hardware 3D LUT binding"),
+                        layout: &self.textures,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&view_a),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(view_b),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::Sampler(&unpack.sampler),
+                            },
+                        ],
+                    });
+                    let pending = PendingLut3dUnpack {
+                        uploaded: Rc::new(Cell::new(false)),
+                        size: lut.size,
+                        group_a: unpack_bg_a,
+                        group_b: unpack_bg_b,
+                    };
+                    CachedLutPair {
+                        src_a: strips[0].clone(),
+                        src_b: strips[1].clone(),
+                        size: lut.size,
+                        _vol_a: Some(vol_a),
+                        _vol_b: vol_b,
+                        group,
+                        pending_unpack: Some(pending),
+                    }
+                } else {
+                    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("LUT strip binding"),
+                        layout: &self.textures,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(strips[0]),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(strips[1]),
+                            },
+                        ],
+                    });
+                    CachedLutPair {
+                        src_a: strips[0].clone(),
+                        src_b: strips[1].clone(),
+                        size: lut.size,
+                        _vol_a: None,
+                        _vol_b: None,
+                        group,
+                        pending_unpack: None,
+                    }
+                };
                 if self.groups.len() == CACHED_PAIRS {
                     self.groups.remove(0);
                 }
-                self.groups
-                    .push((strips[0].clone(), strips[1].clone(), group.clone()));
-                group
+                let result = (entry.group.clone(), entry.pending_unpack.clone());
+                self.groups.push(entry);
+                result
             }
         };
         let (mode, blend) = match (&lut.blend_to, lut.blend_mode) {
@@ -388,6 +803,7 @@ impl Pipeline {
                 blend,
             ],
             overscan: 0,
+            pending_unpack,
         }
     }
 }
@@ -733,6 +1149,56 @@ mod tests {
                     "presets {:?} and {:?} must produce distinct LUT strips",
                     strips[i].0, strips[j].0
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn wave6_lut_unpack_3d_and_tone_3d_lut_validate_strict_naga_and_match_strip_grid() {
+        let unpack_mod = naga::front::wgsl::parse_str(LUT_UNPACK_3D_WGSL).unwrap_or_else(|e| {
+            panic!(
+                "lut_unpack_3d.wgsl parse failed:\n{}",
+                e.emit_to_string(LUT_UNPACK_3D_WGSL)
+            )
+        });
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&unpack_mod)
+        .expect("lut_unpack_3d.wgsl must pass strict WebGPU validation");
+        assert_eq!(unpack_mod.entry_points.len(), 1);
+        assert_eq!(unpack_mod.entry_points[0].name, "unpack_lut_strip_to_3d");
+
+        let tone_3d = tone_filtered_3d_lut();
+        assert!(tone_3d.contains("var lut_a: texture_3d<f32>;"));
+        assert!(tone_3d.contains("textureSampleLevel(lut, lut_sampler, uvw, 0.0)"));
+        let tone_3d_mod = naga::front::wgsl::parse_str(&tone_3d).unwrap_or_else(|e| {
+            panic!(
+                "tone_filtered_3d_lut parse failed:\n{}",
+                e.emit_to_string(&tone_3d)
+            )
+        });
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&tone_3d_mod)
+        .expect("tone_filtered_3d_lut must pass strict WebGPU validation");
+
+        // Every grid texel (r, g, b) in the 3D volume must match the 2D strip bit-for-bit.
+        let n = PRESET_LUT_SIZE;
+        let strip = synthesize_preset_strip(LutPreset::CinematicWarm);
+        let vol = synthesize_preset_volume_3d(LutPreset::CinematicWarm);
+        assert_eq!(vol.len(), (n * n * n * 4) as usize);
+        for b in 0..n {
+            for g in 0..n {
+                for r in 0..n {
+                    let [sx, sy] = strip_texel(n, [r, g, b]);
+                    let s_at = ((sy * n * n + sx) * 4) as usize;
+                    let v_at = (((b * n + g) * n + r) * 4) as usize;
+                    assert_eq!(&vol[v_at..v_at + 4], &strip[s_at..s_at + 4]);
+                }
             }
         }
     }

@@ -22,6 +22,7 @@ pub fn engine_shader_fingerprint() -> &'static str {
         }
         for (name, src) in [
             ("arena.wgsl", include_str!("arena.wgsl")),
+            ("bloom_compute.wgsl", include_str!("bloom_compute.wgsl")),
             (
                 "renderer_program_shader.rs",
                 include_str!("renderer_program_shader.rs"),
@@ -34,6 +35,7 @@ pub fn engine_shader_fingerprint() -> &'static str {
             ("hiz_downsample.wgsl", include_str!("hiz_downsample.wgsl")),
             ("ibl_prefilter.wgsl", include_str!("ibl_prefilter.wgsl")),
             ("light_cull.wgsl", include_str!("light_cull.wgsl")),
+            ("lut_unpack_3d.wgsl", include_str!("lut_unpack_3d.wgsl")),
             ("mipmap_blit.wgsl", include_str!("mipmap_blit.wgsl")),
             ("oit-output.wgsl", include_str!("oit-output.wgsl")),
             ("oit-resolve.wgsl", include_str!("oit-resolve.wgsl")),
@@ -43,10 +45,16 @@ pub fn engine_shader_fingerprint() -> &'static str {
             ("skin_compute.wgsl", include_str!("skin_compute.wgsl")),
             ("sky.wgsl", include_str!("sky.wgsl")),
             ("soft-depth.wgsl", include_str!("soft-depth.wgsl")),
+            ("spd_hiz.wgsl", include_str!("spd_hiz.wgsl")),
             ("sprites.wgsl", include_str!("sprites.wgsl")),
             ("tone.wgsl", include_str!("tone.wgsl")),
+            (
+                "tone_fxaa_compute.wgsl",
+                include_str!("tone_fxaa_compute.wgsl"),
+            ),
             ("toon.wgsl", include_str!("toon.wgsl")),
             ("trails.wgsl", include_str!("trails.wgsl")),
+            ("uber_post.wgsl", include_str!("uber_post.wgsl")),
             ("ui-overlay.wgsl", include_str!("ui-overlay.wgsl")),
             ("ui-views.wgsl", include_str!("ui-views.wgsl")),
             ("vat_crowd.wgsl", include_str!("vat_crowd.wgsl")),
