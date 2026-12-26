@@ -32,6 +32,7 @@ pub fn engine_shader_fingerprint() -> &'static str {
             ("gpu_cull.wgsl", include_str!("gpu_cull.wgsl")),
             ("gpu_particles.wgsl", include_str!("gpu_particles.wgsl")),
             ("hiz_downsample.wgsl", include_str!("hiz_downsample.wgsl")),
+            ("ibl_prefilter.wgsl", include_str!("ibl_prefilter.wgsl")),
             ("light_cull.wgsl", include_str!("light_cull.wgsl")),
             ("mipmap_blit.wgsl", include_str!("mipmap_blit.wgsl")),
             ("oit-output.wgsl", include_str!("oit-output.wgsl")),

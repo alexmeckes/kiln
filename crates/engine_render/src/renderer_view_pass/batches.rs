@@ -42,11 +42,12 @@ pub(super) struct CameraGpuCullRequest<'a> {
     pub(super) batches: &'a [Batch],
     pub(super) visible_opaque: &'a [(usize, bool)],
     pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
+    pub(super) dirty_aabb_slots: Option<&'a [u32]>,
     pub(super) frustum: Option<&'a gpu_bounds::FrustumPlanes>,
     pub(super) camera_eye: Vec3,
     pub(super) has_outline_pass: bool,
     pub(super) target_size: [u32; 2],
-    pub(super) has_msaa: bool,
+    pub(super) hiz_depth_supported: bool,
 }
 
 pub(super) struct ShadowGpuCullRequest<'a> {
@@ -54,6 +55,7 @@ pub(super) struct ShadowGpuCullRequest<'a> {
     pub(super) shadow_cull_frustums: &'a [gpu_cull::ShadowCullFrustum],
     pub(super) shadow_frustum_visible: &'a [(usize, bool)],
     pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
+    pub(super) dirty_aabb_slots: Option<&'a [u32]>,
     pub(super) camera_eye: Vec3,
 }
 
@@ -1364,7 +1366,7 @@ impl SceneRenderer {
             return;
         };
         let hiz_active = self.active_camera_slot == 0
-            && !request.has_msaa
+            && request.hiz_depth_supported
             && self.hi_z.cull_binding(request.target_size).is_some();
         let default_min_batch_instances = if hiz_active {
             1
@@ -1398,7 +1400,7 @@ impl SceneRenderer {
             self.flush_open_encoder(open_encoder);
             *prior_view_in_encoder = false;
         }
-        let hiz_binding = (self.active_camera_slot == 0 && !request.has_msaa)
+        let hiz_binding = (self.active_camera_slot == 0 && request.hiz_depth_supported)
             .then(|| self.hi_z.cull_binding(request.target_size))
             .flatten();
         let encoder = open_encoder.get_or_insert_with(|| {
@@ -1419,6 +1421,7 @@ impl SceneRenderer {
                     generation: self.instance_buffer_generation,
                     data_revision: self.opaque_instance_data_revision,
                     world_bounds: request.instance_world_bounds,
+                    dirty_aabb_slots: request.dirty_aabb_slots,
                 },
                 frustum: request.frustum,
                 camera_eye: request.camera_eye,
@@ -2094,6 +2097,7 @@ impl SceneRenderer {
             shadow_cull_frustums,
             shadow_frustum_visible,
             instance_world_bounds,
+            dirty_aabb_slots,
             camera_eye,
         } = request;
         let Some(mut culler) = self.gpu_cull.take() else {
@@ -2106,11 +2110,22 @@ impl SceneRenderer {
                 .iter()
                 .any(|&(batch_index, is_inside)| {
                     let b = &batches[batch_index];
-                    (!is_inside || b.lod_chain.is_some())
+                    let has_lod = b.lod_chain.is_some();
+                    let is_mega = !has_lod
+                        && b.skin.is_none()
+                        && b.morph.is_none()
+                        && self.geometry_buffer_source(b.geometry)
+                            == GeometryBufferSource::MegaBuffer;
+                    let min_instances = if is_mega && culler.mdi_enabled {
+                        1
+                    } else {
+                        gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES
+                    };
+                    (!is_inside || has_lod || (is_mega && culler.mdi_enabled))
                         && !b.blended
                         && b.casts_shadow
                         && b.world_bounds.is_some()
-                        && b.end.saturating_sub(b.start) >= gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES
+                        && b.end.saturating_sub(b.start) >= min_instances
                 })
         {
             self.flush_open_encoder(open_encoder);
@@ -2135,10 +2150,12 @@ impl SceneRenderer {
                     generation: self.instance_buffer_generation,
                     data_revision: self.opaque_instance_data_revision,
                     world_bounds: instance_world_bounds,
+                    dirty_aabb_slots,
                 },
                 camera_eye,
             },
             |geometry, skin| self.geometry_draw_range(&geometry, skin),
+            |geometry| self.geometry_buffer_source(geometry) == GeometryBufferSource::MegaBuffer,
         );
         self.gpu_cull = Some(culler);
     }

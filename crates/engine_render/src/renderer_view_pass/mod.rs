@@ -928,8 +928,7 @@ impl SceneRenderer {
             && entities
                 .iter()
                 .any(|e| e.mesh_lod.is_some() && e.instance_set.is_none());
-        let retained_active =
-            use_retained && mesh_particles.is_empty() && self.retained_scene.active;
+        let retained_active = use_retained && self.retained_scene.active;
         let can_share_mesh_prep = !retained_active
             && multi_view
             && !has_entity_mesh_lod
@@ -946,7 +945,7 @@ impl SceneRenderer {
         let mesh_prep_hit = can_share_mesh_prep
             && self.frame_prep.opaque_batches_final
             && self.frame_prep.mesh_key == Some(mesh_key);
-        let selected_meshes = if !mesh_prep_hit && has_entity_mesh_lod {
+        let selected_meshes = if !retained_active && !mesh_prep_hit && has_entity_mesh_lod {
             selection::Selection::new(entities, |e| {
                 (e.active
                     && !(exclude_view_textures && e.view_texture.is_some())
@@ -958,6 +957,8 @@ impl SceneRenderer {
             selection::Selection::borrowed(entities)
         };
         let mut retained_transparent = Vec::new();
+        let mut retained_overlay_indices = Vec::new();
+        let mut overlay_selection: Option<selection::Selection<'_, RenderEntity>> = None;
         let mut transparent: BorrowedVecLease<
             '_,
             TransparentPending<'static>,
@@ -969,14 +970,21 @@ impl SceneRenderer {
         #[cfg(feature = "allocation-tracing")]
         work.stage(2);
         let mut retained_lease: Option<retained_scene::RetainedScene> = None;
+        let mut overlay_opaque_instance_count = 0usize;
+        let mut overlay_static_count = 0usize;
+        let mut overlay_scene_bounds: Option<(Vec3, Vec3)> = None;
+        let mut overlay_has_unbounded = false;
+        let mut retained_resolve_split = 0usize;
         let (
             static_count,
             opaque_instance_end,
             opaque_batch_end,
             opaque_bounds_end,
-            transparent_range_start,
+            tail_range_start,
         ) = if retained_active {
             staging.uploads.meshes.clear();
+            staging.containers.batches.clear();
+            staging.containers.instance_world_bounds.clear();
             self.environment_receipts.begin_view();
             self.mesh_lod_receipts.clear();
             self.terrain_receipts.clear();
@@ -987,10 +995,22 @@ impl SceneRenderer {
             )?;
             let mut ret = std::mem::take(&mut self.retained_scene);
             ret.truncate_view_transparent();
-            let opaque_instance_end = ret.opaque_instance_count;
-            let opaque_batch_end = ret.opaque_batch_count;
-            let opaque_bounds_end = ret.render_world_bounds.len();
+            if presence.environment {
+                for (slot_idx, env_id) in &ret.environment_receipt_entries {
+                    if let Some(slot) = ret.slots.get(*slot_idx)
+                        && slot.active
+                        && !slot.removed
+                    {
+                        self.environment_receipts
+                            .push(&slot.id, env_id.as_deref(), None);
+                    }
+                }
+            }
+            let retained_opaque_instance_end = ret.opaque_instance_count;
+            let retained_opaque_batch_end = ret.opaque_batch_count;
+            retained_resolve_split = retained_opaque_batch_end;
             retained_transparent = std::mem::take(&mut ret.transparent_entries);
+            retained_overlay_indices = std::mem::take(&mut ret.overlay_entity_indices);
             if !retained_transparent.is_empty() {
                 let cam_eye = view_camera.eye();
                 let view_direction = (view_camera.target - cam_eye).normalize();
@@ -1013,20 +1033,184 @@ impl SceneRenderer {
                     ));
                 }
             }
-            let view_transparent_count = transparent.len();
-            let transparent_range_start = if !prior_view_in_encoder
-                || self.frame_prep.live_instance_end < opaque_instance_end
-                || self.frame_prep.live_instance_end + view_transparent_count > 50_000
-            {
-                if prior_view_in_encoder && view_transparent_count > 0 {
+
+            // Hybrid per-entity overlay: evaluate ONLY special entities (skinned hero, morph,
+            // terrain, LOD, surface program, toon, outline, instance_set/burst, mesh_particles)
+            // without touching the 50K retained static/dynamic entities!
+            let has_overlay = !retained_overlay_indices.is_empty()
+                || !mesh_particles.is_empty()
+                || presence.instance_set
+                || presence.instance_burst;
+            let tail_range_start = if has_overlay {
+                if presence.morph && prior_view_in_encoder {
                     self.flush_open_encoder(open_encoder);
                     prior_view_in_encoder = false;
                 }
-                self.frame_prep.live_instance_end = opaque_instance_end;
-                opaque_instance_end
+                let mut env_probes: BorrowedVecLease<
+                    '_,
+                    environment::Probe<'static>,
+                    environment::Probe<'_>,
+                > = BorrowedVecLease::new(&mut staging.containers.environment_probes);
+                let environment = if presence.environment {
+                    let env_vec = std::mem::take(&mut env_probes.active);
+                    match environment::frame_with_probes(entities, env_vec) {
+                        Ok(frame) => frame,
+                        Err(msg) => {
+                            drop(transparent);
+                            drop(pending_skins);
+                            drop(overlay_selection);
+                            ret.transparent_entries = retained_transparent;
+                            ret.overlay_entity_indices = retained_overlay_indices;
+                            ret.truncate_view_transparent();
+                            self.retained_scene = ret;
+                            return Err(error(msg));
+                        }
+                    }
+                } else {
+                    environment::Frame::default()
+                };
+                let sel = overlay_selection.insert(selection::Selection::indexed(
+                    entities,
+                    &retained_overlay_indices,
+                    |e| {
+                        (has_entity_mesh_lod
+                            && e.active
+                            && !(exclude_view_textures && e.view_texture.is_some())
+                            && e.mesh_lod.is_some()
+                            && e.instance_set.is_none())
+                        .then(|| self.mesh_level_selection(e))
+                    },
+                ));
+                let collect_res = self.collect_mesh_draws(
+                    sel,
+                    None,
+                    mesh_particles,
+                    exclude_view_textures,
+                    &environment,
+                    &mut MeshCollectBuffers {
+                        group_map: &mut staging.containers.group_map,
+                        group_keys: &mut staging.containers.group_keys,
+                        group_material_ids: &mut staging.containers.group_material_ids,
+                        group_lists: &mut staging.containers.group_lists,
+                        transparent: &mut transparent,
+                        shared_transparent: None,
+                        pending_skins: &mut pending_skins,
+                        skin_scratch: &mut staging.containers.skin_scratch,
+                        camera_frustum: camera_frustum.as_ref(),
+                    },
+                );
+                if let Err(err) = collect_res {
+                    env_probes.active = environment.into_probes();
+                    drop(transparent);
+                    drop(pending_skins);
+                    drop(overlay_selection);
+                    ret.transparent_entries = retained_transparent;
+                    ret.overlay_entity_indices = retained_overlay_indices;
+                    ret.truncate_view_transparent();
+                    self.retained_scene = ret;
+                    return Err(err);
+                }
+                let overlay_static = match self.build_opaque_batches(
+                    entities,
+                    presence,
+                    &environment,
+                    &mut OpaqueBatchBuffers {
+                        group_keys: &staging.containers.group_keys,
+                        group_material_ids: &staging.containers.group_material_ids,
+                        group_lists: &mut staging.containers.group_lists,
+                        group_order: &mut staging.containers.group_order,
+                        instances: &mut staging.uploads.meshes,
+                        batches: &mut staging.containers.batches,
+                        instance_world_bounds: &mut staging.containers.instance_world_bounds,
+                        bounds_spans: &mut staging.containers.bounds_spans,
+                        lod_bucket_indices: &mut staging.containers.lod_bucket_indices,
+                    },
+                ) {
+                    Ok(n) => n,
+                    Err(err) => {
+                        env_probes.active = environment.into_probes();
+                        drop(transparent);
+                        drop(pending_skins);
+                        drop(overlay_selection);
+                        ret.transparent_entries = retained_transparent;
+                        ret.overlay_entity_indices = retained_overlay_indices;
+                        ret.truncate_view_transparent();
+                        self.retained_scene = ret;
+                        return Err(err);
+                    }
+                };
+                env_probes.active = environment.into_probes();
+                overlay_static_count = overlay_static;
+                overlay_opaque_instance_count = staging.uploads.meshes.len();
+                let needed_tail = overlay_opaque_instance_count + transparent.len();
+                let start = if !prior_view_in_encoder
+                    || self.frame_prep.live_instance_end < retained_opaque_instance_end
+                    || self.frame_prep.live_instance_end + needed_tail > 50_000
+                {
+                    if prior_view_in_encoder && needed_tail > 0 {
+                        self.flush_open_encoder(open_encoder);
+                        prior_view_in_encoder = false;
+                    }
+                    self.frame_prep.live_instance_end = retained_opaque_instance_end;
+                    retained_opaque_instance_end
+                } else {
+                    self.frame_prep.live_instance_end
+                };
+                if !staging.containers.batches.is_empty() {
+                    let mut omin = Vec3::splat(f32::INFINITY);
+                    let mut omax = Vec3::splat(f32::NEG_INFINITY);
+                    let start_u32 = start as u32;
+                    for mut batch in staging.containers.batches.drain(..) {
+                        if let Some((bmin, bmax)) = batch.world_bounds {
+                            omin = omin.min(bmin);
+                            omax = omax.max(bmax);
+                        } else {
+                            overlay_has_unbounded = true;
+                        }
+                        if batch.static_instances.is_none() {
+                            batch.start += start_u32;
+                            batch.end += start_u32;
+                            batch.is_dynamic = true;
+                        }
+                        ret.render_batches.push(batch);
+                    }
+                    if omin.is_finite() {
+                        overlay_scene_bounds = Some((omin, omax));
+                    }
+                }
+                if !staging.containers.instance_world_bounds.is_empty() {
+                    if ret.render_world_bounds.len() < start {
+                        ret.render_world_bounds
+                            .resize(start, (Vec3::ZERO, Vec3::ZERO));
+                    }
+                    ret.render_world_bounds
+                        .extend_from_slice(&staging.containers.instance_world_bounds);
+                    if !ret.aabb_full_upload_needed {
+                        for idx in start..ret.render_world_bounds.len() {
+                            ret.dirty_aabb_slots.push(idx as u32);
+                        }
+                    }
+                }
+                start
             } else {
-                self.frame_prep.live_instance_end
+                let view_transparent_count = transparent.len();
+                if !prior_view_in_encoder
+                    || self.frame_prep.live_instance_end < retained_opaque_instance_end
+                    || self.frame_prep.live_instance_end + view_transparent_count > 50_000
+                {
+                    if prior_view_in_encoder && view_transparent_count > 0 {
+                        self.flush_open_encoder(open_encoder);
+                        prior_view_in_encoder = false;
+                    }
+                    self.frame_prep.live_instance_end = retained_opaque_instance_end;
+                    retained_opaque_instance_end
+                } else {
+                    self.frame_prep.live_instance_end
+                }
             };
+            let opaque_instance_end = retained_opaque_instance_end + overlay_opaque_instance_count;
+            let opaque_batch_end = ret.render_batches.len();
+            let opaque_bounds_end = ret.render_world_bounds.len();
             if multi_view {
                 #[cfg(test)]
                 if self.frame_prep.mesh_key == Some(mesh_key) {
@@ -1038,11 +1222,11 @@ impl SceneRenderer {
             }
             retained_lease = Some(ret);
             (
-                0usize,
+                overlay_static_count,
                 opaque_instance_end,
                 opaque_batch_end,
                 opaque_bounds_end,
-                transparent_range_start,
+                tail_range_start,
             )
         } else if mesh_prep_hit {
             #[cfg(test)]
@@ -1244,7 +1428,7 @@ impl SceneRenderer {
                     (
                         &mut ret.render_batches,
                         &mut ret.render_world_bounds,
-                        transparent_range_start as u32,
+                        tail_range_start as u32,
                     )
                 } else {
                     (
@@ -1353,8 +1537,13 @@ impl SceneRenderer {
                     .iter()
                     .any(|d| !matches!(d, TransparentDraw::Mesh(_)));
             if let Some(ret) = retained_lease.as_mut() {
-                if mesh_only_this_view {
-                    for batch in &mut ret.render_batches[opaque_batch_end..] {
+                let has_overlay_batches = ret.render_batches.len() > retained_resolve_split
+                    && (!retained_overlay_indices.is_empty()
+                        || !mesh_particles.is_empty()
+                        || presence.instance_set
+                        || presence.instance_burst);
+                if mesh_only_this_view && !has_overlay_batches {
+                    for batch in &mut ret.render_batches[retained_resolve_split..] {
                         batch.material_slot = self.materials.slot(&batch.material);
                     }
                     staging
@@ -1362,11 +1551,15 @@ impl SceneRenderer {
                         .transparent_materials
                         .resize(transparent_draws.len(), None);
                 } else {
+                    let (preserved, resolve_tail) =
+                        ret.render_batches.split_at_mut(retained_resolve_split);
                     self.resolve_view_materials(
                         settings,
                         &mut MaterialResolveBuffers {
-                            batches: &mut ret.render_batches[opaque_batch_end..],
+                            batches: resolve_tail,
+                            preserved_batches: preserved,
                             instances: &mut staging.uploads.meshes,
+                            instance_index_offset: tail_range_start,
                             xy_draws: &xy_draws,
                             cutout_batches: &cutout_batches,
                             transparent_draws: &transparent_draws,
@@ -1386,18 +1579,19 @@ impl SceneRenderer {
                     )?;
                 }
                 let batch_count = ret.render_batches.len();
-                self.mesh_instance_count = opaque_instance_end + view_transparent_mesh_count;
+                self.mesh_instance_count =
+                    opaque_instance_end + view_transparent_mesh_count + static_count;
                 self.mesh_batch_count = batch_count;
                 // Temporarily return retained_scene to upload ONLY dirty instance ranges.
                 self.retained_scene = retained_lease.take().expect("retained lease");
                 retained_gpu_outcome = self.upload_retained_instances(
                     &staging.uploads.meshes,
-                    transparent_range_start,
+                    overlay_opaque_instance_count,
+                    tail_range_start,
                     open_encoder,
                     &mut prior_view_in_encoder,
                 )?;
-                self.frame_prep.live_instance_end =
-                    transparent_range_start + staging.uploads.meshes.len();
+                self.frame_prep.live_instance_end = tail_range_start + staging.uploads.meshes.len();
                 retained_lease = Some(std::mem::take(&mut self.retained_scene));
             } else {
                 let can_skip_mesh_materials = mesh_prep_hit
@@ -1439,7 +1633,9 @@ impl SceneRenderer {
                         settings,
                         &mut MaterialResolveBuffers {
                             batches: &mut staging.containers.batches,
+                            preserved_batches: &[],
                             instances: &mut staging.uploads.meshes,
+                            instance_index_offset: 0,
                             xy_draws: &xy_draws,
                             cutout_batches: &cutout_batches,
                             transparent_draws: &transparent_draws,
@@ -1533,7 +1729,7 @@ impl SceneRenderer {
                         &self.queue,
                         &self.instance_buffer,
                         instances,
-                        transparent_range_start,
+                        tail_range_start,
                         false,
                     ) {
                         self.instance_data_revision = self.instance_data_revision.wrapping_add(1);
@@ -1601,20 +1797,33 @@ impl SceneRenderer {
             let (
                 batches,
                 world_bounds,
+                dirty_aabb_slots,
                 retained_instances,
                 promoted_old_aabbs,
                 retained_scene_bounds,
                 static_bvh_token,
             ) = if let Some(ret) = retained_lease.as_ref() {
+                let combined_bounds = if overlay_has_unbounded {
+                    None
+                } else {
+                    Some(match (ret.scene_bounds(), overlay_scene_bounds) {
+                        (base, None) => base,
+                        ((bmin, bmax), Some((omin, omax))) => (bmin.min(omin), bmax.max(omax)),
+                    })
+                };
+                let dirty_aabbs =
+                    (!ret.aabb_full_upload_needed).then_some(ret.dirty_aabb_slots.as_slice());
                 (
                     ret.render_batches.as_slice(),
                     ret.render_world_bounds.as_slice(),
+                    dirty_aabbs,
                     Some((
                         ret.static_instances.as_slice(),
                         ret.dynamic_instances.as_slice(),
+                        tail_range_start,
                     )),
                     ret.promoted_old_aabbs_this_frame.as_slice(),
-                    Some(ret.scene_bounds()),
+                    combined_bounds,
                     Some((
                         self.static_opaque_instance_data_revision,
                         self.static_promotion_revision,
@@ -1625,6 +1834,7 @@ impl SceneRenderer {
                 (
                     staging.containers.batches.as_slice(),
                     staging.containers.instance_world_bounds.as_slice(),
+                    None,
                     None,
                     &[][..],
                     None,
@@ -1739,6 +1949,7 @@ impl SceneRenderer {
                     instances,
                     retained_instances,
                     instance_world_bounds: world_bounds,
+                    dirty_aabb_slots,
                     precomputed_frustums: &staging.containers.skin_shadow_frustums,
                     promoted_old_aabbs,
                     static_promotion_only: retained_gpu_outcome.static_promotion_written
@@ -1786,6 +1997,12 @@ impl SceneRenderer {
                     );
                     (0, 0)
                 };
+            let hiz_depth_supported = target.depth_msaa.is_none()
+                || self
+                    .post_passes
+                    .depth_pack
+                    .as_ref()
+                    .is_some_and(post::DepthPack::msaa_supported);
             self.prepare_gpu_cull(
                 open_encoder,
                 &mut prior_view_in_encoder,
@@ -1793,11 +2010,12 @@ impl SceneRenderer {
                     batches,
                     visible_opaque,
                     instance_world_bounds: world_bounds,
+                    dirty_aabb_slots,
                     frustum: camera_frustum.as_ref(),
                     camera_eye: view_camera.eye(),
                     has_outline_pass: target.outline.is_some(),
                     target_size: target.size,
-                    has_msaa: target.depth_msaa.is_some(),
+                    hiz_depth_supported,
                 },
             );
             if self.tiled_lighting_enabled() {
@@ -1986,16 +2204,28 @@ impl SceneRenderer {
                 && self.hi_z.enabled()
                 && self.gpu_cull.as_ref().is_some_and(|c| c.enabled)
             {
-                if target.depth_msaa.is_none() {
+                if let Some(depth_msaa) = target.depth_msaa.as_ref() {
+                    if hiz_depth_supported {
+                        self.hi_z.build(
+                            &self.device,
+                            &mut encoder,
+                            depth_msaa,
+                            true,
+                            target.size,
+                            self.view_projection,
+                        );
+                    } else {
+                        self.hi_z.invalidate();
+                    }
+                } else {
                     self.hi_z.build(
                         &self.device,
                         &mut encoder,
                         &target.depth,
+                        false,
                         target.size,
                         self.view_projection,
                     );
-                } else {
-                    self.hi_z.invalidate();
                 }
             }
             self.encode_post_and_overlay_passes(
@@ -2011,9 +2241,13 @@ impl SceneRenderer {
         })();
         drop(transparent);
         drop(pending_skins);
+        drop(overlay_selection);
         if let Some(mut ret) = retained_lease {
             ret.transparent_entries = retained_transparent;
+            ret.overlay_entity_indices = retained_overlay_indices;
             ret.truncate_view_transparent();
+            ret.dirty_aabb_slots.clear();
+            ret.aabb_full_upload_needed = false;
             self.retained_scene = ret;
         }
         view_result

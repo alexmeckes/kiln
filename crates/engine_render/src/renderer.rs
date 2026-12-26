@@ -190,7 +190,7 @@ use pipelines::{
     GeometryPass, diagnostics_error, geometry_pipeline, geometry_pipeline_kind,
     geometry_pipeline_mode, instance_buffer, line_pipeline, mesh, missing_asset_error,
     missing_uv_error, sha256_matches_hex, shadow_clear_pipeline, shadow_depth_only_pipeline,
-    texture_not_loaded_error, texture_view, unsupported_srgb_accumulation_error,
+    shadow_depth_texture_and_view, texture_not_loaded_error, unsupported_srgb_accumulation_error,
 };
 #[path = "renderer_scene_init.rs"]
 mod scene_init;
@@ -295,7 +295,6 @@ pub struct PreparedTexture {
     /// Uncompressed `DecodedTexture::Rgba` borrows `levels[0].rgba` directly without cloning.
     base_rgba_cache: std::sync::OnceLock<Vec<u8>>,
     environment: environment::ImageLighting,
-    prefiltered_ldr_mips: Option<Vec<(u32, u32, Vec<u8>)>>,
 }
 impl PreparedTexture {
     /// Borrow the decoded sRGB base level for bounded host-side UI painting.
@@ -339,61 +338,22 @@ impl PreparedTexture {
     fn from_decoded(decoded: texture::DecodedTexture) -> Result<Self, String> {
         let base_rgba_cache = std::sync::OnceLock::new();
         let (width, height) = decoded.dimensions();
-        let (environment, prefiltered_ldr_mips) = match &decoded {
-            texture::DecodedTexture::Rgba(image) => {
-                let env = environment::analyze(image);
-                let prefiltered = if env.equirectangular {
-                    Some(
-                        ibl::prefilter_ggx_equirect_rgba8(width, height, &image.levels[0].rgba)?
-                            .to_srgb_rgba8_mips(),
-                    )
-                } else {
-                    None
-                };
-                (env, prefiltered)
-            }
-            texture::DecodedTexture::Compressed(ktx2) => {
-                let equirectangular = ktx2.width == ktx2.height * 2 && ktx2.height >= 2;
-                let max_mip = (ktx2.levels.len().saturating_sub(1)) as f32;
-                if equirectangular {
-                    let base_rgba = engine_assets::moldpack::decode_ktx2_mip_to_rgba8(
-                        ktx2.format,
-                        &ktx2.levels[0],
-                    )?;
-                    let prefiltered = ibl::prefilter_ggx_equirect_rgba8(width, height, &base_rgba)?
-                        .to_srgb_rgba8_mips();
-                    let mip0 = texture::Image {
-                        levels: vec![texture::Mip {
-                            width: ktx2.width,
-                            height: ktx2.height,
-                            rgba: base_rgba,
-                        }],
-                        has_alpha: decoded.has_alpha(),
-                        mip_count: 1,
-                    };
-                    let mut env = environment::analyze(&mip0);
-                    env.max_mip = max_mip;
-                    let _ = base_rgba_cache.set(mip0.levels.into_iter().next().unwrap().rgba);
-                    (env, Some(prefiltered))
-                } else {
-                    // Non-equirectangular KTX2 textures (all PBR material maps) never need CPU
-                    // RGBA8 decompression during decode; `.rgba()` decodes lazily only if called.
-                    let env = environment::ImageLighting {
-                        coefficients: [[0.; 4]; 9],
-                        max_mip,
-                        equirectangular: false,
-                        prefiltered_ggx: false,
-                        rgbm_range: 0.0,
-                    };
-                    (env, None)
-                }
-            }
+        let equirectangular = width == height * 2 && height >= 2;
+        let max_mip = decoded.mip_levels().saturating_sub(1) as f32;
+        // Strictly lazy 2:1 LDR IBL: never run CPU GGX prefiltering, SH integration, or
+        // KTX2 CPU decompression during texture decode/import! Only textures actually bound
+        // to `environment_lighting` or `reflection_probe` trigger lazy IBL prefiltering.
+        let environment = environment::ImageLighting {
+            coefficients: [[0.; 4]; 9],
+            max_mip,
+            equirectangular,
+            prefiltered_ggx: false,
+            rgbm_range: 0.0,
         };
         Ok(Self {
             texture: decoded,
             base_rgba_cache,
             environment,
-            prefiltered_ldr_mips,
         })
     }
 }
@@ -632,7 +592,9 @@ pub struct SceneRenderer {
     shadow_group: wgpu::BindGroup,
     /// A 1x1 depth texture cleared to 1.0 until the first frame that needs the
     /// real directional map or local atlas (`stability::ensure_shadow_targets`).
+    shadow_depth_texture: wgpu::Texture,
     shadow_depth: wgpu::TextureView,
+    local_shadow_depth_texture: wgpu::Texture,
     local_shadow_depth: wgpu::TextureView,
     /// True until the current shadow depth texture has been cleared to 1.0 with no casters.
     shadow_depth_dirty: bool,
@@ -839,6 +801,10 @@ pub struct SceneRenderer {
     material_cache_retained_on_update: u64,
     shader_cache: crate::shader_cache::ShaderModuleCache,
     gpu_mipmaps: crate::gpu_mipmaps::GpuMipmapGenerator,
+    gpu_ibl: crate::ibl::GpuIblPrefilterer,
+    ibl_prefilters_executed: u64,
+    gpu_ibl_prefilters: u64,
+    cpu_ibl_prefilters: u64,
     gpu_pre_skinning: crate::gpu_skinning::GpuPreSkinner,
     pre_skinned_slices: FastMap<(Geometry, u32), crate::gpu_skinning::PreSkinnedSlice>,
     material_table: crate::material_table::GpuMaterialTable,
@@ -1156,6 +1122,12 @@ impl SceneRenderer {
         self.hi_z.enabled()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_gpu_ibl_enabled(&mut self, enabled: bool) {
+        self.gpu_ibl = ibl::GpuIblPrefilterer::new(enabled && self.gpu_ibl.is_supported());
+        self.gpu_ibl.set_pipeline_cache(self.pipeline_cache.clone());
+    }
+
     /// Whether the active adapter/device supports GPU compute frustum culling + `draw_indexed_indirect`.
     pub fn gpu_culling_supported(&self) -> bool {
         self.gpu_cull_caps.supported
@@ -1461,6 +1433,7 @@ impl SceneRenderer {
         self.hi_z.set_pipeline_cache(self.pipeline_cache.clone());
         self.gpu_mipmaps
             .set_pipeline_cache(self.pipeline_cache.clone());
+        self.gpu_ibl.set_pipeline_cache(self.pipeline_cache.clone());
         self.gpu_pre_skinning
             .set_pipeline_cache(self.pipeline_cache.clone());
     }

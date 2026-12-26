@@ -736,20 +736,21 @@ impl SceneRenderer {
             ],
         });
         let shadow_size = 2048.min(max_dimension);
-        let shadow_depth = texture_view(
+        let static_shadow_copy_supported = info.backend != wgpu::Backend::Gl;
+        let (shadow_depth_texture, shadow_depth) = shadow_depth_texture_and_view(
             &device,
             1,
             1,
-            wgpu::TextureFormat::Depth32Float,
             true,
+            static_shadow_copy_supported,
             "Directional shadow placeholder",
         );
-        let local_shadow_depth = texture_view(
+        let (local_shadow_depth_texture, local_shadow_depth) = shadow_depth_texture_and_view(
             &device,
             1,
             1,
-            wgpu::TextureFormat::Depth32Float,
             true,
+            static_shadow_copy_supported,
             "Local shadow atlas placeholder",
         );
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1125,6 +1126,14 @@ impl SceneRenderer {
         hi_z.set_pipeline_cache(pipeline_cache.clone());
         let mut gpu_mipmaps = crate::gpu_mipmaps::GpuMipmapGenerator::new();
         gpu_mipmaps.set_pipeline_cache(pipeline_cache.clone());
+        let gpu_ibl_supported = crate::ibl::GpuIblPrefilterer::detect_supported(
+            info.backend,
+            &downlevel,
+            &device.limits(),
+            hdr_filterable,
+        );
+        let mut gpu_ibl = crate::ibl::GpuIblPrefilterer::new(gpu_ibl_supported);
+        gpu_ibl.set_pipeline_cache(pipeline_cache.clone());
         let gpu_profiler =
             crate::gpu_profiler::GpuProfiler::new(&device, timestamp_queries_supported);
         let dynamic_resolution = crate::dynamic_resolution::DynamicResolutionController::default();
@@ -1274,7 +1283,9 @@ impl SceneRenderer {
             secondary_camera_uniforms: Vec::new(),
             active_camera_slot: 0,
             shadow_group,
+            shadow_depth_texture,
             shadow_depth,
+            local_shadow_depth_texture,
             local_shadow_depth,
             shadow_depth_dirty: true,
             local_shadow_depth_dirty: true,
@@ -1373,7 +1384,7 @@ impl SceneRenderer {
             prepared_transforms: Vec::new(),
             prepared_transforms_key: None,
             frame_prep: FramePrep::default(),
-            shadow_cache: ShadowMapCache::default(),
+            shadow_cache: ShadowMapCache::new(static_shadow_copy_supported),
             frame_lights: None,
             material_binding_creations: 0,
             material_binding_reuses: 0,
@@ -1475,6 +1486,10 @@ impl SceneRenderer {
             material_cache_retained_on_update: 0,
             shader_cache: crate::shader_cache::ShaderModuleCache::default(),
             gpu_mipmaps,
+            gpu_ibl,
+            ibl_prefilters_executed: 0,
+            gpu_ibl_prefilters: 0,
+            cpu_ibl_prefilters: 0,
             gpu_pre_skinning,
             pre_skinned_slices: FastMap::default(),
             material_table,

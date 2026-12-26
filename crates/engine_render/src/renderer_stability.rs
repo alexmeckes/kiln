@@ -341,14 +341,16 @@ impl SceneRenderer {
         if let Some((width, height)) = directional
             && self.shadow_alloc.directional != Some((width, height))
         {
-            self.shadow_depth = texture_view(
+            let (tex, view) = shadow_depth_texture_and_view(
                 &self.device,
                 width,
                 height,
-                wgpu::TextureFormat::Depth32Float,
                 true,
+                self.shadow_cache.static_copy_supported,
                 "Directional shadow map",
             );
+            self.shadow_depth_texture = tex;
+            self.shadow_depth = view;
             self.shadow_depth_dirty = true;
             self.shadow_cache.invalidate_directional(true);
             self.shadow_alloc.directional = Some((width, height));
@@ -357,14 +359,16 @@ impl SceneRenderer {
         }
         if local && self.shadow_alloc.local.is_none() {
             let size = self.shadow_size;
-            self.local_shadow_depth = texture_view(
+            let (tex, view) = shadow_depth_texture_and_view(
                 &self.device,
                 size,
                 size,
-                wgpu::TextureFormat::Depth32Float,
                 true,
+                self.shadow_cache.static_copy_supported,
                 "Local point/spot shadow atlas",
             );
+            self.local_shadow_depth_texture = tex;
+            self.local_shadow_depth = view;
             self.local_shadow_depth_dirty = true;
             self.shadow_cache.invalidate_local(true);
             self.shadow_alloc.local = Some(size);

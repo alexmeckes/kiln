@@ -28,8 +28,10 @@ pub(super) struct HiZCullBinding<'a> {
 
 struct HiZPipelines {
     depth_copy_layout: wgpu::BindGroupLayout,
+    depth_copy_msaa_layout: wgpu::BindGroupLayout,
     mip_downsample_layout: wgpu::BindGroupLayout,
     copy_pipeline: wgpu::ComputePipeline,
+    copy_msaa_pipeline: wgpu::ComputePipeline,
     downsample_pipeline: wgpu::ComputePipeline,
 }
 
@@ -65,6 +67,23 @@ impl HiZPipelines {
                 dst_storage_entry,
             ],
         });
+        let depth_copy_msaa_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Hi-Z mip 0 MSAA 4x depth copy layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: true,
+                        },
+                        count: None,
+                    },
+                    dst_storage_entry,
+                ],
+            });
         let mip_downsample_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Hi-Z mip downsample layout"),
@@ -87,6 +106,12 @@ impl HiZPipelines {
             bind_group_layouts: &[Some(&depth_copy_layout)],
             immediate_size: 0,
         });
+        let copy_msaa_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Hi-Z mip 0 MSAA 4x depth copy pipeline layout"),
+                bind_group_layouts: &[Some(&depth_copy_msaa_layout)],
+                immediate_size: 0,
+            });
         let downsample_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Hi-Z mip downsample pipeline layout"),
@@ -101,6 +126,14 @@ impl HiZPipelines {
             compilation_options: Default::default(),
             cache: pipeline_cache,
         });
+        let copy_msaa_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Hi-Z copy MSAA 4x depth to mip 0"),
+            layout: Some(&copy_msaa_pipeline_layout),
+            module: &shader,
+            entry_point: Some("copy_depth_mip0_msaa"),
+            compilation_options: Default::default(),
+            cache: pipeline_cache,
+        });
         let downsample_pipeline =
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("Hi-Z conservative max-depth mip downsample"),
@@ -112,8 +145,10 @@ impl HiZPipelines {
             });
         Self {
             depth_copy_layout,
+            depth_copy_msaa_layout,
             mip_downsample_layout,
             copy_pipeline,
+            copy_msaa_pipeline,
             downsample_pipeline,
         }
     }
@@ -302,12 +337,13 @@ impl HiZPyramid {
     }
 
     /// Build the conservative `R32Float` max-depth Hi-Z pyramid from the primary view's
-    /// completed 1x hardware depth texture so the next frame's GPU cull pass can occlude-cull.
+    /// completed 1x or 4x MSAA hardware depth texture so the next frame's GPU cull pass can occlude-cull.
     pub(super) fn build(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         depth_view: &wgpu::TextureView,
+        multisampled: bool,
         size: [u32; 2],
         view_projection: Mat4,
     ) {
@@ -336,26 +372,49 @@ impl HiZPyramid {
             self.pyramid_generation = self.pyramid_generation.wrapping_add(1);
         }
         let pyramid = self.pyramid.as_ref().expect("Hi-Z pyramid allocated");
-        let copy_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Hi-Z mip 0 depth copy bind group"),
-            layout: &pipelines.depth_copy_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(depth_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&pyramid.mip0_view),
-                },
-            ],
-        });
+        let (copy_bg, copy_pipeline) = if multisampled {
+            (
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Hi-Z mip 0 MSAA 4x depth copy bind group"),
+                    layout: &pipelines.depth_copy_msaa_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(depth_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&pyramid.mip0_view),
+                        },
+                    ],
+                }),
+                &pipelines.copy_msaa_pipeline,
+            )
+        } else {
+            (
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Hi-Z mip 0 depth copy bind group"),
+                    layout: &pipelines.depth_copy_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(depth_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&pyramid.mip0_view),
+                        },
+                    ],
+                }),
+                &pipelines.copy_pipeline,
+            )
+        };
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Hi-Z conservative max-depth pyramid build"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&pipelines.copy_pipeline);
+            pass.set_pipeline(copy_pipeline);
             pass.set_bind_group(0, &copy_bg, &[]);
             pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
 
@@ -390,9 +449,10 @@ mod tests {
         )
         .validate(&module)
         .expect("hiz_downsample.wgsl must pass strict WebGPU validation");
-        assert_eq!(module.entry_points.len(), 2);
+        assert_eq!(module.entry_points.len(), 3);
         assert_eq!(module.entry_points[0].name, "copy_depth_mip0");
-        assert_eq!(module.entry_points[1].name, "downsample_mip");
+        assert_eq!(module.entry_points[1].name, "copy_depth_mip0_msaa");
+        assert_eq!(module.entry_points[2].name, "downsample_mip");
     }
 
     #[test]

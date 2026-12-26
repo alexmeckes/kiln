@@ -580,7 +580,18 @@ fn _engine_lod_discard(pixel:vec2<f32>, fade:f32)->bool {
 }
 // @end shadow_fragment_entry
 // @section shadow_sampling
-fn _engine_shadow_atlas_sample(clip: vec4<f32>, ndotl: f32, u_offset: f32, u_scale: f32) -> f32 {
+// Interleaved Gradient Noise (Jimenez 2014) for per-pixel Poisson disk rotation and
+// dithered cascade selection: zero texture fetches, strictly WebGL2 GLSL ES 300 safe.
+fn _engine_ign(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+}
+fn _engine_shadow_atlas_sample(
+    clip: vec4<f32>,
+    ndotl: f32,
+    u_offset: f32,
+    u_scale: f32,
+    pixel: vec2<f32>,
+) -> f32 {
     let p = clip.xyz / clip.w;
     let tile_uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
     let outside = any(tile_uv < vec2<f32>(0.0)) || any(tile_uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0;
@@ -597,14 +608,17 @@ fn _engine_shadow_atlas_sample(clip: vec4<f32>, ndotl: f32, u_offset: f32, u_sca
         visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5, 0.5) * texel, low, high), depth);
         return select(visible * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
     }
-    let step = texel * pcf;
-    var visible = 0.0;
-    for (var dy = -1; dy <= 1; dy += 1) {
-        for (var dx = -1; dx <= 1; dx += 1) {
-            visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(f32(dx), f32(dy)) * step, low, high), depth);
-        }
-    }
-    return select(visible * (1.0 / 9.0), 1.0, outside || _engine_camera.settings.z < 0.5);
+    let angle = _engine_ign(pixel) * 6.2831853;
+    let ca = cos(angle);
+    let sa = sin(angle);
+    let r0 = vec2<f32>(ca, sa);
+    let r1 = vec2<f32>(-sa, ca);
+    let radius = texel * pcf;
+    var visible = textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + (r0 * 0.28 + r1 * 0.42) * radius, low, high), depth);
+    visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + (r0 * -0.78 + r1 * 0.34) * radius, low, high), depth);
+    visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + (r0 * 0.66 + r1 * -0.64) * radius, low, high), depth);
+    visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + (r0 * -0.22 + r1 * -0.94) * radius, low, high), depth);
+    return select(visible * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
 }
 fn _engine_shadow_edge_fade(shadow: f32, p: vec3<f32>) -> f32 {
     let edge = max(abs(p.x), abs(p.y));
@@ -613,27 +627,23 @@ fn _engine_shadow_edge_fade(shadow: f32, p: vec3<f32>) -> f32 {
     }
     return mix(shadow, 1.0, smoothstep(0.9, 1.0, edge));
 }
-fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32) -> f32 {
+fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32, pixel: vec2<f32>) -> f32 {
     if _engine_camera.shadow_cascade.x > 1.5 {
         let p0 = position.xyz / position.w;
         let edge = max(max(abs(p0.x), abs(p0.y)), abs(p0.z * 2.0 - 1.0));
         let c0_valid = edge < 1.0;
-        let far_clip = _engine_camera.light_projection_far * vec4<f32>(world, 1.0);
-        if !c0_valid {
-            let far_vis = _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5);
+        let blend = clamp(_engine_camera.shadow_cascade.y, 0.0, 0.5);
+        var use_far = !c0_valid;
+        if c0_valid && blend > 0.0001 && edge > 1.0 - blend {
+            let t = smoothstep(1.0 - blend, 1.0, edge);
+            use_far = _engine_ign(pixel + vec2<f32>(17.0, 31.0)) < t;
+        }
+        if use_far {
+            let far_clip = _engine_camera.light_projection_far * vec4<f32>(world, 1.0);
+            let far_vis = _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5, pixel);
             return _engine_shadow_edge_fade(far_vis, far_clip.xyz / far_clip.w);
         }
-        let near_vis = _engine_shadow_atlas_sample(position, ndotl, 0.0, 0.5);
-        let blend = clamp(_engine_camera.shadow_cascade.y, 0.0, 0.5);
-        if blend <= 0.0001 || edge <= 1.0 - blend {
-            return near_vis;
-        }
-        let far_vis = _engine_shadow_edge_fade(
-            _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5),
-            far_clip.xyz / far_clip.w,
-        );
-        let t = smoothstep(1.0 - blend, 1.0, edge);
-        return mix(near_vis, far_vis, t);
+        return _engine_shadow_atlas_sample(position, ndotl, 0.0, 0.5, pixel);
     }
     let p = position.xyz / position.w;
     let uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
@@ -650,14 +660,17 @@ fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32) 
         let shadow = select(visibility * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
         return _engine_shadow_edge_fade(shadow, p);
     }
-    let step = texel * pcf;
-    var visibility = 0.0;
-    for (var dy = -1; dy <= 1; dy += 1) {
-        for (var dx = -1; dx <= 1; dx += 1) {
-            visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(f32(dx), f32(dy)) * step, depth);
-        }
-    }
-    let shadow = select(visibility * (1.0 / 9.0), 1.0, outside || _engine_camera.settings.z < 0.5);
+    let angle = _engine_ign(pixel) * 6.2831853;
+    let ca = cos(angle);
+    let sa = sin(angle);
+    let r0 = vec2<f32>(ca, sa);
+    let r1 = vec2<f32>(-sa, ca);
+    let radius = texel * pcf;
+    var visibility = textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + (r0 * 0.28 + r1 * 0.42) * radius, depth);
+    visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + (r0 * -0.78 + r1 * 0.34) * radius, depth);
+    visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + (r0 * 0.66 + r1 * -0.64) * radius, depth);
+    visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + (r0 * -0.22 + r1 * -0.94) * radius, depth);
+    let shadow = select(visibility * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
     return _engine_shadow_edge_fade(shadow, p);
 }
 // Cube-face order matches the CPU atlas planner: +X,-X,+Y,-Y,+Z,-Z.
@@ -667,7 +680,7 @@ fn _engine_point_shadow_face(delta: vec3<f32>) -> u32 {
     if a.y >= a.z { return select(3u, 2u, delta.y >= 0.0); }
     return select(5u, 4u, delta.z >= 0.0);
 }
-fn _engine_local_shadow_visibility(light: _engine_LocalLight, world: vec3<f32>, ndotl: f32) -> f32 {
+fn _engine_local_shadow_visibility(light: _engine_LocalLight, world: vec3<f32>, ndotl: f32, pixel: vec2<f32>) -> f32 {
     if light.inner_kind.z < 0.5 || _engine_camera.settings.z < 0.5 { return 1.0; }
     var index = u32(light.inner_kind.z) - 1u;
     if light.inner_kind.w > 5.5 { index += _engine_point_shadow_face(world - light.position_range.xyz); }
@@ -691,14 +704,17 @@ fn _engine_local_shadow_visibility(light: _engine_LocalLight, world: vec3<f32>, 
         visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5,0.5) * texel,low,high),depth);
         return select(visible * 0.25, 1.0, outside);
     }
-    let step = texel * pcf;
-    var visible = 0.0;
-    for (var dy = -1; dy <= 1; dy += 1) {
-        for (var dx = -1; dx <= 1; dx += 1) {
-            visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(f32(dx), f32(dy)) * step, low, high), depth);
-        }
-    }
-    return select(visible * (1.0 / 9.0), 1.0, outside);
+    let angle = _engine_ign(pixel) * 6.2831853;
+    let ca = cos(angle);
+    let sa = sin(angle);
+    let r0 = vec2<f32>(ca, sa);
+    let r1 = vec2<f32>(-sa, ca);
+    let radius = texel * pcf;
+    var visible = textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + (r0 * 0.28 + r1 * 0.42) * radius, low, high), depth);
+    visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + (r0 * -0.78 + r1 * 0.34) * radius, low, high), depth);
+    visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + (r0 * 0.66 + r1 * -0.64) * radius, low, high), depth);
+    visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + (r0 * -0.22 + r1 * -0.94) * radius, low, high), depth);
+    return select(visible * 0.25, 1.0, outside);
 }
 // @end shadow_sampling
 // @section pbr_core_helpers
@@ -1086,77 +1102,110 @@ fn _engine_moldpack_splatmap(texel: vec4<f32>, world_pos: vec3<f32>, n: vec3<f32
     let w = sw / max(dot(sw, vec4<f32>(1.0)), 0.0001);
 
     let xz = world_pos.xz;
-    let macro_fbm = _engine_fbm3(xz * 0.24);
+    let slope_rock = clamp((0.72 - abs(n.y)) / 0.26, 0.0, 1.0);
+    let rock_weight = clamp(w.b + slope_rock * 0.85 * (1.0 - w.b), 0.0, 1.0);
+
     let micro_fbm = _engine_fbm3(xz * 2.35 + vec2<f32>(4.1, 7.3));
     let micro_dx = _engine_fbm3((xz + vec2<f32>(0.08, 0.0)) * 2.35 + vec2<f32>(4.1, 7.3)) - micro_fbm;
     let micro_dz = _engine_fbm3((xz + vec2<f32>(0.0, 0.08)) * 2.35 + vec2<f32>(4.1, 7.3)) - micro_fbm;
 
+    var macro_fbm = 0.0;
+    if w.r > 0.01 || w.a > 0.01 {
+        macro_fbm = _engine_fbm3(xz * 0.24);
+    }
+
+    var dirt_fbm = 0.0;
+    if w.g > 0.01 || w.a > 0.01 {
+        dirt_fbm = _engine_fbm3(xz * 0.55 + vec2<f32>(13.7, 5.9));
+    }
+
+    var albedo = vec3<f32>(0.0);
+    var rough = 0.0;
+    var flat_grad = vec2<f32>(0.0);
+
     // R = Grass: sunlit mossy highland meadow with 3-octave FBM sun-dappled patches & micro-tufts.
-    let grass_moss = vec3<f32>(0.11, 0.27, 0.055);
-    let grass_clover = vec3<f32>(0.24, 0.44, 0.095);
-    let grass_sun_tip = vec3<f32>(0.36, 0.42, 0.11);
-    let grass_base = mix(grass_moss, grass_clover, smoothstep(0.24, 0.78, macro_fbm));
-    let grass_albedo = mix(grass_base, grass_sun_tip, smoothstep(0.55, 0.90, micro_fbm) * 0.42)
-        * (0.84 + 0.30 * micro_fbm);
-    let grass_grad = vec2<f32>(micro_dx, micro_dz) * 1.45;
+    if w.r > 0.01 {
+        let grass_moss = vec3<f32>(0.11, 0.27, 0.055);
+        let grass_clover = vec3<f32>(0.24, 0.44, 0.095);
+        let grass_sun_tip = vec3<f32>(0.36, 0.42, 0.11);
+        let grass_base = mix(grass_moss, grass_clover, smoothstep(0.24, 0.78, macro_fbm));
+        let grass_albedo = mix(grass_base, grass_sun_tip, smoothstep(0.55, 0.90, micro_fbm) * 0.42)
+            * (0.84 + 0.30 * micro_fbm);
+        let grass_grad = vec2<f32>(micro_dx, micro_dz) * 1.45;
+        albedo += grass_albedo * w.r;
+        rough += 0.86 * w.r;
+        flat_grad += grass_grad * w.r;
+    }
 
     // G = Dirt: warm loamy soil with pebbled grain and soft road-shoulder blending.
-    let dirt_fbm = _engine_fbm3(xz * 0.55 + vec2<f32>(13.7, 5.9));
-    let pebble = _engine_value_noise2(xz * 6.8 + vec2<f32>(2.3, 9.4));
-    let pebble_dx = _engine_value_noise2((xz + vec2<f32>(0.06, 0.0)) * 6.8 + vec2<f32>(2.3, 9.4)) - pebble;
-    let pebble_dz = _engine_value_noise2((xz + vec2<f32>(0.0, 0.06)) * 6.8 + vec2<f32>(2.3, 9.4)) - pebble;
-    let dirt_loam = vec3<f32>(0.23, 0.14, 0.072);
-    let dirt_ochre = vec3<f32>(0.42, 0.27, 0.14);
-    let dirt_pebble = vec3<f32>(0.50, 0.44, 0.36);
-    var dirt_albedo = mix(dirt_loam, dirt_ochre, smoothstep(0.22, 0.80, dirt_fbm));
-    dirt_albedo = mix(dirt_albedo, dirt_pebble, smoothstep(0.74, 0.92, pebble) * 0.45);
-    let dirt_grad = vec2<f32>(micro_dx * 0.9 + pebble_dx * 1.2, micro_dz * 0.9 + pebble_dz * 1.2);
+    if w.g > 0.01 {
+        let pebble = _engine_value_noise2(xz * 6.8 + vec2<f32>(2.3, 9.4));
+        let pebble_dx = _engine_value_noise2((xz + vec2<f32>(0.06, 0.0)) * 6.8 + vec2<f32>(2.3, 9.4)) - pebble;
+        let pebble_dz = _engine_value_noise2((xz + vec2<f32>(0.0, 0.06)) * 6.8 + vec2<f32>(2.3, 9.4)) - pebble;
+        let dirt_loam = vec3<f32>(0.23, 0.14, 0.072);
+        let dirt_ochre = vec3<f32>(0.42, 0.27, 0.14);
+        let dirt_pebble = vec3<f32>(0.50, 0.44, 0.36);
+        var dirt_albedo = mix(dirt_loam, dirt_ochre, smoothstep(0.22, 0.80, dirt_fbm));
+        dirt_albedo = mix(dirt_albedo, dirt_pebble, smoothstep(0.74, 0.92, pebble) * 0.45);
+        let dirt_grad = vec2<f32>(micro_dx * 0.9 + pebble_dx * 1.2, micro_dz * 0.9 + pebble_dz * 1.2);
+        albedo += dirt_albedo * w.g;
+        rough += 0.90 * w.g;
+        flat_grad += dirt_grad * w.g;
+    }
 
     // B = Cliff Rock & steep slopes: triplanar stratified fractured rock with crevice darkening.
-    let an = abs(n);
-    let tri_w = an / max(an.x + an.y + an.z, 0.0001);
-    let rock_zy = _engine_fbm3(vec2<f32>(world_pos.z * 0.45, world_pos.y * 1.85)) * 0.65
-        + _engine_fbm3(vec2<f32>(world_pos.z * 1.9, world_pos.y * 0.65)) * 0.35;
-    let rock_xy = _engine_fbm3(vec2<f32>(world_pos.x * 0.45, world_pos.y * 1.85)) * 0.65
-        + _engine_fbm3(vec2<f32>(world_pos.x * 1.9, world_pos.y * 0.65)) * 0.35;
-    let rock_xz = _engine_fbm3(xz * 0.95 + vec2<f32>(8.2, 14.6));
-    let rock_detail = rock_zy * tri_w.x + rock_xz * tri_w.y + rock_xy * tri_w.z;
-    let rock_crevice = smoothstep(0.22, 0.56, rock_detail);
-    let rock_strata_hi = smoothstep(0.58, 0.88, rock_detail);
-    let cliff_dark = vec3<f32>(0.11, 0.115, 0.125);
-    let cliff_mid = vec3<f32>(0.29, 0.27, 0.25);
-    let cliff_warm = vec3<f32>(0.42, 0.38, 0.32);
-    let cliff_albedo = mix(mix(cliff_dark, cliff_mid, rock_crevice), cliff_warm, rock_strata_hi * 0.55);
-    let rock_dy = (_engine_fbm3(vec2<f32>(world_pos.x * 0.45, (world_pos.y + 0.08) * 1.85)) - rock_xy) * tri_w.z
-        + (_engine_fbm3(vec2<f32>(world_pos.z * 0.45, (world_pos.y + 0.08) * 1.85)) - rock_zy) * tri_w.x;
+    var cliff_albedo = vec3<f32>(0.0);
+    var rock_strata_hi = 0.0;
+    var rock_dy = 0.0;
+    if w.b > 0.01 || slope_rock > 0.01 {
+        let an = abs(n);
+        let tri_w = an / max(an.x + an.y + an.z, 0.0001);
+        let rock_zy = _engine_fbm3(vec2<f32>(world_pos.z * 0.45, world_pos.y * 1.85)) * 0.65
+            + _engine_fbm3(vec2<f32>(world_pos.z * 1.9, world_pos.y * 0.65)) * 0.35;
+        let rock_xy = _engine_fbm3(vec2<f32>(world_pos.x * 0.45, world_pos.y * 1.85)) * 0.65
+            + _engine_fbm3(vec2<f32>(world_pos.x * 1.9, world_pos.y * 0.65)) * 0.35;
+        let rock_xz = _engine_fbm3(xz * 0.95 + vec2<f32>(8.2, 14.6));
+        let rock_detail = rock_zy * tri_w.x + rock_xz * tri_w.y + rock_xy * tri_w.z;
+        let rock_crevice = smoothstep(0.22, 0.56, rock_detail);
+        rock_strata_hi = smoothstep(0.58, 0.88, rock_detail);
+        let cliff_dark = vec3<f32>(0.11, 0.115, 0.125);
+        let cliff_mid = vec3<f32>(0.29, 0.27, 0.25);
+        let cliff_warm = vec3<f32>(0.42, 0.38, 0.32);
+        cliff_albedo = mix(mix(cliff_dark, cliff_mid, rock_crevice), cliff_warm, rock_strata_hi * 0.55);
+        rock_dy = (_engine_fbm3(vec2<f32>(world_pos.x * 0.45, (world_pos.y + 0.08) * 1.85)) - rock_xy) * tri_w.z
+            + (_engine_fbm3(vec2<f32>(world_pos.z * 0.45, (world_pos.y + 0.08) * 1.85)) - rock_zy) * tri_w.x;
+        albedo += cliff_albedo * w.b;
+        rough += (0.84 - 0.14 * rock_strata_hi) * w.b;
+    }
 
     // A = Road Cobble: jittered 2D Voronoi flagstones with recessed mortar seams & per-stone tint.
-    let cobble_p = xz * 1.65 + vec2<f32>(macro_fbm * 0.18, micro_fbm * 0.10);
-    let vor = _engine_voronoi_cobble(cobble_p);
-    let mortar_mask = smoothstep(0.055, 0.145, vor.x);
-    let stone_id = vor.y;
-    let stone_sand = vec3<f32>(0.48, 0.41, 0.32);
-    let stone_granite = vec3<f32>(0.34, 0.33, 0.31);
-    let stone_lime = vec3<f32>(0.55, 0.49, 0.39);
-    var stone_tint = mix(stone_granite, stone_sand, smoothstep(0.15, 0.65, stone_id));
-    stone_tint = mix(stone_tint, stone_lime, smoothstep(0.65, 0.95, stone_id) * 0.7);
-    stone_tint *= 0.86 + 0.24 * micro_fbm;
-    let mortar_albedo = vec3<f32>(0.13, 0.11, 0.085) * (0.85 + 0.30 * dirt_fbm);
-    let road_albedo = mix(mortar_albedo, stone_tint, mortar_mask);
-    let road_rough = mix(0.94, 0.64 + 0.14 * (1.0 - stone_id), mortar_mask);
-    let road_grad = vor.zw * 0.42 + vec2<f32>(micro_dx, micro_dz) * 0.55;
-
-    var albedo = grass_albedo * w.r + dirt_albedo * w.g + cliff_albedo * w.b + road_albedo * w.a;
-    var rough = 0.86 * w.r + 0.90 * w.g + (0.84 - 0.14 * rock_strata_hi) * w.b + road_rough * w.a;
+    if w.a > 0.01 {
+        let cobble_p = xz * 1.65 + vec2<f32>(macro_fbm * 0.18, micro_fbm * 0.10);
+        let vor = _engine_voronoi_cobble(cobble_p);
+        let mortar_mask = smoothstep(0.055, 0.145, vor.x);
+        let stone_id = vor.y;
+        let stone_sand = vec3<f32>(0.48, 0.41, 0.32);
+        let stone_granite = vec3<f32>(0.34, 0.33, 0.31);
+        let stone_lime = vec3<f32>(0.55, 0.49, 0.39);
+        var stone_tint = mix(stone_granite, stone_sand, smoothstep(0.15, 0.65, stone_id));
+        stone_tint = mix(stone_tint, stone_lime, smoothstep(0.65, 0.95, stone_id) * 0.7);
+        stone_tint *= 0.86 + 0.24 * micro_fbm;
+        let mortar_albedo = vec3<f32>(0.13, 0.11, 0.085) * (0.85 + 0.30 * dirt_fbm);
+        let road_albedo = mix(mortar_albedo, stone_tint, mortar_mask);
+        let road_rough = mix(0.94, 0.64 + 0.14 * (1.0 - stone_id), mortar_mask);
+        let road_grad = vor.zw * 0.42 + vec2<f32>(micro_dx, micro_dz) * 0.55;
+        albedo += road_albedo * w.a;
+        rough += road_rough * w.a;
+        flat_grad += road_grad * w.a;
+    }
 
     // Steep slopes (`abs(world_normal.y) < 0.72`) smoothly transition into triplanar cliff rock.
-    let slope_rock = clamp((0.72 - abs(n.y)) / 0.26, 0.0, 1.0);
-    let rock_weight = clamp(w.b + slope_rock * 0.85 * (1.0 - w.b), 0.0, 1.0);
-    albedo = mix(albedo, cliff_albedo, slope_rock * 0.85);
-    rough = mix(rough, 0.80 - 0.12 * rock_strata_hi, slope_rock * 0.85);
+    if slope_rock > 0.01 {
+        albedo = mix(albedo, cliff_albedo, slope_rock * 0.85);
+        rough = mix(rough, 0.80 - 0.12 * rock_strata_hi, slope_rock * 0.85);
+    }
 
     // Combine world-space micro-bump perturbation cleanly and renormalize.
-    let flat_grad = grass_grad * w.r + dirt_grad * w.g + road_grad * w.a;
     let rock_bump = vec3<f32>(micro_dx * 1.8, rock_dy * 2.4, micro_dz * 1.8) * rock_weight;
     let bump = vec3<f32>(-flat_grad.x, 0.0, -flat_grad.y) * (1.0 - slope_rock * 0.75) + rock_bump;
     let raw_n = n + bump * 0.48;
@@ -1375,7 +1424,7 @@ fn _engine_shade_surface(
                     let cone=select(1.0,clamp((cosine-light.direction_outer.w)/max(width,0.00001),0.,1.),width>0.00001);
                     attenuation*=cone*cone;
                 }
-                let local_shadow=select(_engine_local_shadow_visibility(emitter,input.world,max(ndotl,0.0)),1.,input.no_shadows > 0.5);
+                let local_shadow=select(_engine_local_shadow_visibility(emitter,input.world,max(ndotl,0.0),input.clip.xy),1.,input.no_shadows > 0.5);
                 if ndotl > 0.0 {
                     let local_rad=light.color_intensity.rgb*(light.color_intensity.w*attenuation*local_shadow);
                     // @section pbr_local_brdf
@@ -1559,10 +1608,9 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     let needs_shadow = nl > 0.0
         || translucency_code != 0u
         || (flags & 24u) != 0u
-        || _engine_camera.env_fx.w > 0.0
         || _engine_surface.transforms[4].rotation_set.w > 0.0;
     if _engine_camera.settings.z >= 0.5 && (lit_pbr || lit_toon) && needs_shadow && input.no_shadows <= 0.5 {
-        shadow = _engine_shadow_visibility(input.shadow_position, input.world, nl);
+        shadow = _engine_shadow_visibility(input.shadow_position, input.world, nl, input.clip.xy);
     }
     // @end standard_shadow_eval_main
     var baked = vec3<f32>(0.0);
@@ -1630,10 +1678,9 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     let needs_shadow = nl > 0.0
         || translucency_code != 0u
         || (flags & 24u) != 0u
-        || _engine_camera.env_fx.w > 0.0
         || _engine_surface.transforms[4].rotation_set.w > 0.0;
     if _engine_camera.settings.z >= 0.5 && (lit_pbr || lit_toon) && needs_shadow && input.no_shadows <= 0.5 {
-        shadow = _engine_shadow_visibility(input.shadow_position, input.world, nl);
+        shadow = _engine_shadow_visibility(input.shadow_position, input.world, nl, input.clip.xy);
     }
     // @end standard_shadow_eval_opaque
     var baked = vec3<f32>(0.0);

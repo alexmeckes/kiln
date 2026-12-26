@@ -74,6 +74,9 @@ impl SceneRenderer {
         }
         let presence =
             self.resolve_presence_with_hint(Some((world_epoch, 0)), entities, dirty_indices);
+        if presence.environment {
+            self.ensure_scene_environments_ready(entities)?;
+        }
         self.sync_retained_from_entities(
             Some((world_epoch, 0)),
             entities,
@@ -121,6 +124,12 @@ impl SceneRenderer {
             }
         };
         self.surface_cache = surface_cache;
+        if presence.environment
+            && let Err(err) = self.ensure_scene_environments_ready(&aux_entities)
+        {
+            self.retained_scene.auxiliary_entities = aux_entities;
+            return Err(err);
+        }
         self.prepared_transforms_key = None;
         self.frame_lights = None;
         self.frame_prep.clear();
@@ -267,6 +276,9 @@ impl SceneRenderer {
                 }
             };
         self.surface_cache = surface_cache;
+        if presence.environment {
+            self.ensure_scene_environments_ready(entities)?;
+        }
         let use_retained =
             self.sync_retained_from_entities(world_epoch, entities, dirty_indices, presence)?;
         self.prepared_transforms_key = None;

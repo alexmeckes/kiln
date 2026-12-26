@@ -4,7 +4,8 @@
 //! on adapters lacking compute or indirect-first-instance support (such as WebGL2).
 use super::hi_z::{HIZ_DEPTH_EPSILON, HiZCullBinding};
 use super::interner::FastMap;
-use super::{Batch, Geometry, Instance, MAX_BATCH_LODS, UploadCache, gpu_bounds};
+use super::retained_scene::coalesce_dirty_ranges;
+use super::{Batch, Geometry, Instance, MAX_BATCH_LODS, gpu_bounds};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
@@ -806,8 +807,11 @@ pub(super) struct GpuCuller {
     dynamic_aabb_capacity: usize,
     dynamic_aabb_generation: u64,
     dynamic_aabb_data_revision: u64,
-    dynamic_aabb_upload_cache: UploadCache<GpuAabb>,
-    aabb_scratch: Vec<GpuAabb>,
+    aabb_mirror: Vec<GpuAabb>,
+    dirty_aabb_indices_scratch: Vec<u32>,
+    dirty_aabb_upload_bytes: u64,
+    dirty_aabb_upload_ranges: u64,
+    full_aabb_uploads: u64,
 
     camera: CullLane,
     /// Per-batch indirect byte offsets for the current camera view (`None` = direct draw).
@@ -929,8 +933,11 @@ impl GpuCuller {
             dynamic_aabb_capacity,
             dynamic_aabb_generation: 1,
             dynamic_aabb_data_revision: 0,
-            dynamic_aabb_upload_cache: UploadCache::default(),
-            aabb_scratch: Vec::new(),
+            aabb_mirror: Vec::new(),
+            dirty_aabb_indices_scratch: Vec::new(),
+            dirty_aabb_upload_bytes: 0,
+            dirty_aabb_upload_ranges: 0,
+            full_aabb_uploads: 0,
             camera,
             batch_indirect_slots: Vec::new(),
             shadow,
@@ -1164,16 +1171,33 @@ impl GpuCuller {
             .flatten()
     }
 
+    #[inline]
+    pub(super) fn dirty_aabb_upload_bytes(&self) -> u64 {
+        self.dirty_aabb_upload_bytes
+    }
+
+    #[inline]
+    pub(super) fn dirty_aabb_upload_ranges(&self) -> u64 {
+        self.dirty_aabb_upload_ranges
+    }
+
+    #[inline]
+    pub(super) fn full_aabb_uploads(&self) -> u64 {
+        self.full_aabb_uploads
+    }
+
     pub(super) fn invalidate_cached_dispatch(&mut self) {
         self.camera.invalidate();
         self.shadow.invalidate();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn sync_dynamic_aabbs(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         instance_world_bounds: &[(Vec3, Vec3)],
+        dirty_aabb_slots: Option<&[u32]>,
         max_dynamic_end: usize,
         batches: &[Batch],
         pending_batches: &[PendingBatch],
@@ -1189,37 +1213,107 @@ impl GpuCuller {
             self.dynamic_aabb_generation = self.dynamic_aabb_generation.wrapping_add(1);
             resized = true;
         }
-        self.aabb_scratch.clear();
-        self.aabb_scratch.reserve(upload_len);
-        self.aabb_scratch.extend(
-            instance_world_bounds
-                .iter()
-                .map(|&(min, max)| GpuAabb::from_bounds(min, max)),
-        );
-        if self.aabb_scratch.len() < upload_len {
-            self.aabb_scratch.resize(upload_len, GpuAabb::default());
+
+        let stride = std::mem::size_of::<GpuAabb>() as u64;
+        if resized || self.aabb_mirror.len() != upload_len {
+            self.aabb_mirror.clear();
+            self.aabb_mirror.reserve(upload_len);
+            self.aabb_mirror.extend(
+                instance_world_bounds
+                    .iter()
+                    .map(|&(min, max)| GpuAabb::from_bounds(min, max)),
+            );
+            if self.aabb_mirror.len() < upload_len {
+                self.aabb_mirror.resize(upload_len, GpuAabb::default());
+            }
+            for item in pending_batches {
+                if item.static_buf_id == 0
+                    && item.count == 1
+                    && let Some((bmin, bmax)) = batches[item.batch_index].world_bounds
+                {
+                    let idx = item.src_start as usize;
+                    if idx < self.aabb_mirror.len() {
+                        self.aabb_mirror[idx] = GpuAabb::from_bounds(bmin, bmax);
+                    }
+                }
+            }
+            queue.write_buffer(
+                &self.dynamic_aabb_buffer,
+                0,
+                bytemuck::cast_slice(&self.aabb_mirror),
+            );
+            self.full_aabb_uploads = self.full_aabb_uploads.saturating_add(1);
+            self.dynamic_aabb_data_revision = self.dynamic_aabb_data_revision.wrapping_add(1);
+            return;
         }
-        // Single-instance dynamic batches store their world AABB directly in `batch.world_bounds`
-        // rather than `instance_world_bounds`; mirror them when Hi-Z routes single-instance batches.
+
+        // Incremental dirty-range upload: never re-hash or re-upload unchanged static AABBs!
+        self.dirty_aabb_indices_scratch.clear();
+        if let Some(dirty_slots) = dirty_aabb_slots {
+            // O(K) exact retained fast path: update ONLY the dirty indices reported by RetainedScene.
+            for &raw_idx in dirty_slots {
+                let idx = raw_idx as usize;
+                if idx < self.aabb_mirror.len() {
+                    let next = instance_world_bounds
+                        .get(idx)
+                        .map_or_else(GpuAabb::default, |&(min, max)| {
+                            GpuAabb::from_bounds(min, max)
+                        });
+                    if bytemuck::bytes_of(&self.aabb_mirror[idx]) != bytemuck::bytes_of(&next) {
+                        self.aabb_mirror[idx] = next;
+                        self.dirty_aabb_indices_scratch.push(raw_idx);
+                    }
+                }
+            }
+        } else {
+            // Diff-based fallback: scan for changed slots and upload ONLY coalesced dirty ranges.
+            let bounds_len = instance_world_bounds.len().min(self.aabb_mirror.len());
+            for (idx, &(min, max)) in instance_world_bounds[..bounds_len].iter().enumerate() {
+                let next = GpuAabb::from_bounds(min, max);
+                if bytemuck::bytes_of(&self.aabb_mirror[idx]) != bytemuck::bytes_of(&next) {
+                    self.aabb_mirror[idx] = next;
+                    self.dirty_aabb_indices_scratch.push(idx as u32);
+                }
+            }
+            let zero = GpuAabb::default();
+            for idx in bounds_len..self.aabb_mirror.len() {
+                if bytemuck::bytes_of(&self.aabb_mirror[idx]) != bytemuck::bytes_of(&zero) {
+                    self.aabb_mirror[idx] = zero;
+                    self.dirty_aabb_indices_scratch.push(idx as u32);
+                }
+            }
+        }
+        // Mirror single-instance dynamic batch AABBs when Hi-Z or mega-buffer routes them.
         for item in pending_batches {
             if item.static_buf_id == 0
                 && item.count == 1
                 && let Some((bmin, bmax)) = batches[item.batch_index].world_bounds
             {
                 let idx = item.src_start as usize;
-                if idx < self.aabb_scratch.len() {
-                    self.aabb_scratch[idx] = GpuAabb::from_bounds(bmin, bmax);
+                if idx < self.aabb_mirror.len() {
+                    let next = GpuAabb::from_bounds(bmin, bmax);
+                    if bytemuck::bytes_of(&self.aabb_mirror[idx]) != bytemuck::bytes_of(&next) {
+                        self.aabb_mirror[idx] = next;
+                        self.dirty_aabb_indices_scratch.push(idx as u32);
+                    }
                 }
             }
         }
-        if self.dynamic_aabb_upload_cache.write_if_changed(
-            queue,
-            &self.dynamic_aabb_buffer,
-            &self.aabb_scratch,
-            resized,
-        ) {
-            self.dynamic_aabb_data_revision = self.dynamic_aabb_data_revision.wrapping_add(1);
+        if self.dirty_aabb_indices_scratch.is_empty() {
+            return;
         }
+        let ranges = coalesce_dirty_ranges(&mut self.dirty_aabb_indices_scratch, 16);
+        for (start, end) in ranges {
+            let slice = &self.aabb_mirror[start as usize..end as usize];
+            let byte_offset = u64::from(start) * stride;
+            let bytes = bytemuck::cast_slice(slice);
+            queue.write_buffer(&self.dynamic_aabb_buffer, byte_offset, bytes);
+            self.dirty_aabb_upload_bytes = self
+                .dirty_aabb_upload_bytes
+                .saturating_add(bytes.len() as u64);
+            self.dirty_aabb_upload_ranges = self.dirty_aabb_upload_ranges.saturating_add(1);
+        }
+        self.dynamic_aabb_data_revision = self.dynamic_aabb_data_revision.wrapping_add(1);
     }
 
     /// Inspect `visible_opaque` for large intersecting opaque batches and multi-LOD instanced
@@ -1247,6 +1341,7 @@ impl GpuCuller {
                     generation: dynamic_instance_gen,
                     data_revision: dynamic_instance_data_revision,
                     world_bounds: instance_world_bounds,
+                    dirty_aabb_slots,
                 },
             frustum,
             camera_eye,
@@ -1553,6 +1648,7 @@ impl GpuCuller {
                 device,
                 queue,
                 instance_world_bounds,
+                dirty_aabb_slots,
                 max_dynamic_end,
                 batches,
                 &pending,
@@ -1601,18 +1697,21 @@ impl GpuCuller {
     }
 
     /// Inspect all active shadow frustums (directional cascades + local shadow-atlas faces)
-    /// for large intersecting shadow-caster batches (`>= 512` instances) and multi-LOD caster
-    /// batches and record ONE unified compute pass populating disjoint compacted slices and
-    /// contiguous `DrawIndexedIndirectArgs` before any shadow render pass opens.
-    pub(super) fn prepare_shadow_passes<F>(
+    /// for mega-buffer batches (threshold=1 when MDI is active), large intersecting
+    /// shadow-caster batches (`>= 512` instances), and multi-LOD caster batches and record
+    /// ONE unified compute pass populating disjoint compacted slices and contiguous
+    /// `DrawIndexedIndirectArgs` before any shadow render pass opens.
+    pub(super) fn prepare_shadow_passes<F, M>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         input: ShadowCullInput<'_>,
         draw_range_for: F,
+        is_mega_buffer: M,
     ) where
         F: Fn(Geometry, Option<usize>) -> (u32, u32, i32),
+        M: Fn(Geometry) -> bool,
     {
         let ShadowCullInput {
             batches,
@@ -1624,6 +1723,7 @@ impl GpuCuller {
                     generation: dynamic_instance_gen,
                     data_revision: dynamic_instance_data_revision,
                     world_bounds: instance_world_bounds,
+                    dirty_aabb_slots,
                 },
             camera_eye,
         } = input;
@@ -1652,14 +1752,23 @@ impl GpuCuller {
             {
                 let batch = &batches[batch_index];
                 let has_lod = batch.lod_chain.is_some();
-                if is_inside && !has_lod {
+                let is_mega = !has_lod
+                    && batch.skin.is_none()
+                    && batch.morph.is_none()
+                    && is_mega_buffer(batch.geometry);
+                let min_batch_instances = if is_mega && self.mdi_enabled {
+                    1
+                } else {
+                    GPU_CULL_MIN_BATCH_INSTANCES
+                };
+                if is_inside && !has_lod && !(is_mega && self.mdi_enabled) {
                     continue;
                 }
                 if batch.blended || !batch.casts_shadow || batch.world_bounds.is_none() {
                     continue;
                 }
                 let count = batch.end.saturating_sub(batch.start);
-                if count < GPU_CULL_MIN_BATCH_INSTANCES {
+                if count < min_batch_instances {
                     continue;
                 }
                 if batch.static_instances.is_some() {
@@ -1667,7 +1776,7 @@ impl GpuCuller {
                         continue;
                     }
                 } else {
-                    if (batch.end as usize) > instance_world_bounds.len() {
+                    if count > 1 && (batch.end as usize) > instance_world_bounds.len() {
                         continue;
                     }
                     max_dynamic_end = max_dynamic_end.max(batch.end as usize);
@@ -1875,6 +1984,7 @@ impl GpuCuller {
                 device,
                 queue,
                 instance_world_bounds,
+                dirty_aabb_slots,
                 max_dynamic_end,
                 batches,
                 &pending,
@@ -1935,6 +2045,7 @@ pub(super) struct DynamicInstanceSource<'a> {
     pub(super) generation: u64,
     pub(super) data_revision: u64,
     pub(super) world_bounds: &'a [(Vec3, Vec3)],
+    pub(super) dirty_aabb_slots: Option<&'a [u32]>,
 }
 
 struct DispatchDynamicBuffers<'a> {
