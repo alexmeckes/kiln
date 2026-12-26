@@ -1261,9 +1261,10 @@ pub(crate) fn update_parallel_with_mode(
             seq_res?;
         }
 
-        // Phase 3: stage IK (if any), handle-based component writes, observations, and events in canonical order.
+        // Phase 3: stage IK (if any), SkeletonPose FK, handle-based component writes, observations, and events.
         let mut controller_states = Vec::with_capacity(jobs.len());
         let mut blend_states = Vec::with_capacity(jobs.len());
+        let mut skeleton_pose_writes = Vec::new();
         let mut root_states = Vec::new();
         let mut obs_writes = Vec::new();
         let mut transform_writes = Vec::new();
@@ -1309,7 +1310,78 @@ pub(crate) fn update_parallel_with_mode(
             );
 
             if let Some(commit_poses) = out_slot.commit_poses {
-                if job.has_ik {
+                if job.dense.has_skeleton_pose {
+                    let mut skel = world
+                        .get_by_handle::<crate::SkeletonPose>(handle)?
+                        .ok_or("Packed controller rig is missing SkeletonPose")?
+                        .clone();
+                    let rig_world = if world.parent(id)?.is_none()
+                        && let Some(t) = world.get_by_handle::<Transform>(handle)?
+                    {
+                        crate::simd_pose::trs_to_mat4(t.translation, t.rotation, t.scale)
+                    } else {
+                        world.world_matrix(id)?
+                    };
+                    if job.has_ik {
+                        let mut pose_map: BTreeMap<String, Transform> = job
+                            .dense
+                            .joints
+                            .iter()
+                            .enumerate()
+                            .map(|(i, j)| (j.name.to_string(), commit_poses.to_transform(i)))
+                            .collect();
+                        let ik = crate::ik::prepare_sample(world, id, &mut pose_map)?;
+                        skel.ensure_current_arrays();
+                        for joint in job.dense.joints {
+                            if let Some(t) = pose_map.get(joint.name.as_ref()) {
+                                let sidx = usize::from(joint.skeleton_index);
+                                if sidx < skel.positions.len() {
+                                    skel.positions[sidx] = t.translation;
+                                    skel.rotations[sidx] = t.rotation;
+                                    skel.scales[sidx] = t.scale;
+                                }
+                            }
+                        }
+                        skel.recompute_fk(rig_world)?;
+                        for (joint, slot) in job.dense.joints.iter().zip(cur_transforms.iter()) {
+                            if joint.materialized && slot.is_none() {
+                                return Err("Controller joint missing transform".into());
+                            }
+                        }
+                        ik.commit_parallel(out)?;
+                        for joint in job.dense.joints {
+                            if !joint.materialized {
+                                continue;
+                            }
+                            let t = if joint.socket_direct_to_rig {
+                                crate::simd_pose::compose_rig_local_trs(
+                                    usize::from(joint.skeleton_index),
+                                    &skel.parent_indices,
+                                    &skel.positions,
+                                    &skel.rotations,
+                                    &skel.scales,
+                                )
+                            } else {
+                                pose_map.remove(joint.name.as_ref()).unwrap_or_else(|| {
+                                    skel.local_transform(usize::from(joint.skeleton_index))
+                                })
+                            };
+                            transform_writes.push((joint.handle, t));
+                        }
+                    } else {
+                        commit_poses.write_to_skeleton_pose(
+                            job.dense.joints,
+                            &mut skel,
+                            rig_world,
+                        )?;
+                        commit_poses.push_materialized_sockets(
+                            job.dense.joints,
+                            &skel,
+                            &mut transform_writes,
+                        );
+                    }
+                    skeleton_pose_writes.push((handle, skel));
+                } else if job.has_ik {
                     let mut pose_map: BTreeMap<String, Transform> = job
                         .dense
                         .joints
@@ -1383,6 +1455,9 @@ pub(crate) fn update_parallel_with_mode(
         }
         if !controller_states.is_empty() {
             out.set_components_by_handle(controller_states)?;
+        }
+        if !skeleton_pose_writes.is_empty() {
+            out.set_components_by_handle(skeleton_pose_writes)?;
         }
         if !transform_writes.is_empty() {
             out.set_components_by_handle(transform_writes)?;

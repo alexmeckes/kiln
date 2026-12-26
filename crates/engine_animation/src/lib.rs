@@ -16,6 +16,8 @@ pub mod motion_warp;
 pub mod pose_constraints;
 pub mod rig;
 pub mod root_motion;
+pub mod simd_pose;
+pub mod skeleton_pose;
 pub mod sprite_animation;
 pub(crate) mod world_read;
 
@@ -44,6 +46,8 @@ pub use motion_warp::*;
 pub use pose_constraints::*;
 pub use rig::*;
 pub use root_motion::*;
+pub use simd_pose::*;
+pub use skeleton_pose::*;
 pub use sprite_animation::*;
 
 pub const ANIMATION: &str = "engine.animation@1";
@@ -128,6 +132,12 @@ pub mod __animation_internal {
     }
     pub fn animation_lod_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::animation_lod::validate_world(world)
+    }
+    pub fn skeleton_pose_register(builder: &mut EngineBuilder) -> Result<(), String> {
+        crate::skeleton_pose::register(builder)
+    }
+    pub fn skeleton_pose_validate_world(world: &EngineWorld) -> Result<(), String> {
+        crate::skeleton_pose::validate_world(world)
     }
     pub fn morph_animation_register(builder: &mut EngineBuilder) -> Result<(), String> {
         crate::morph_animation::register(builder)

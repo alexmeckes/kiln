@@ -81,7 +81,8 @@ pub(super) fn interpolate_in_place(acc: &mut [Transform], other: &[Transform], a
     }
 }
 
-/// Blend two contiguous SoA joint slices into `dst` with bit-identical math to `blend_pose`.
+/// Blend two contiguous SoA joint slices into `dst` 4 joints at a time using FMA-free
+/// IEEE-754 SIMD arithmetic bit-identical to `blend_pose`.
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn interpolate_soa_into(
@@ -96,34 +97,11 @@ fn interpolate_soa_into(
     b_s: &[Vec3],
     amount: f32,
 ) {
-    if amount == 0.0 {
-        dst_t.copy_from_slice(a_t);
-        dst_r.copy_from_slice(a_r);
-        dst_s.copy_from_slice(a_s);
-        return;
-    }
-    if amount == 1.0 {
-        dst_t.copy_from_slice(b_t);
-        dst_r.copy_from_slice(b_r);
-        dst_s.copy_from_slice(b_s);
-        return;
-    }
-    for ((out, &from), &to) in dst_t.iter_mut().zip(a_t.iter()).zip(b_t.iter()) {
-        *out = from.lerp(to, amount);
-    }
-    for ((out, &from), &to) in dst_r.iter_mut().zip(a_r.iter()).zip(b_r.iter()) {
-        let mut b = to;
-        if from.dot(b) < 0.0 {
-            b = -b;
-        }
-        *out = (from + (b - from) * amount).normalize();
-    }
-    for ((out, &from), &to) in dst_s.iter_mut().zip(a_s.iter()).zip(b_s.iter()) {
-        *out = from.lerp(to, amount);
-    }
+    crate::simd_pose::blend_soa_4wide(dst_t, dst_r, dst_s, a_t, a_r, a_s, b_t, b_r, b_s, amount);
 }
 
-/// Blend `other` into `acc` in place over contiguous SoA joint slices.
+/// Blend `other` into `acc` in place over contiguous SoA joint slices 4 joints at a time
+/// using FMA-free IEEE-754 SIMD arithmetic.
 #[inline]
 fn interpolate_soa_in_place(
     acc_t: &mut [Vec3],
@@ -134,28 +112,9 @@ fn interpolate_soa_in_place(
     other_s: &[Vec3],
     amount: f32,
 ) {
-    if amount == 0.0 {
-        return;
-    }
-    if amount == 1.0 {
-        acc_t.copy_from_slice(other_t);
-        acc_r.copy_from_slice(other_r);
-        acc_s.copy_from_slice(other_s);
-        return;
-    }
-    for (from, &to) in acc_t.iter_mut().zip(other_t.iter()) {
-        *from = from.lerp(to, amount);
-    }
-    for (from, &to) in acc_r.iter_mut().zip(other_r.iter()) {
-        let mut b = to;
-        if from.dot(b) < 0.0 {
-            b = -b;
-        }
-        *from = (*from + (b - *from) * amount).normalize();
-    }
-    for (from, &to) in acc_s.iter_mut().zip(other_s.iter()) {
-        *from = from.lerp(to, amount);
-    }
+    crate::simd_pose::blend_soa_in_place_4wide(
+        acc_t, acc_r, acc_s, other_t, other_r, other_s, amount,
+    );
 }
 
 /// Choose one representative for q and -q, including the ambiguous 180-degree

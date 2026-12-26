@@ -674,8 +674,9 @@ pub(crate) fn update_parallel_with_mode(
             seq_res?;
         }
 
-        // Phase 3: stage IK (if present), joint transforms, states, and root motion in canonical order.
+        // Phase 3: stage IK (if present), SkeletonPose FK, joint transforms, states, and root motion.
         let mut blend_state_writes = Vec::with_capacity(jobs.len());
+        let mut skeleton_pose_writes = Vec::new();
         let mut root_motion_writes = Vec::new();
         let mut transform_writes = Vec::new();
 
@@ -700,7 +701,108 @@ pub(crate) fn update_parallel_with_mode(
                     ..
                 } => {
                     let state = out_slot.state.unwrap();
-                    if !has_ik {
+                    if job.dense.has_skeleton_pose {
+                        let mut skel = world
+                            .get_by_handle::<crate::SkeletonPose>(job.handle)?
+                            .ok_or("Packed blend rig is missing SkeletonPose")?
+                            .clone();
+                        let rig_world = if world.parent(job.id)?.is_none()
+                            && let Some(t) = world.get_by_handle::<Transform>(job.handle)?
+                        {
+                            crate::simd_pose::trs_to_mat4(t.translation, t.rotation, t.scale)
+                        } else {
+                            world.world_matrix(job.id)?
+                        };
+                        if !has_ik {
+                            out_slot.poses.write_to_skeleton_pose(
+                                job.dense.joints,
+                                &mut skel,
+                                rig_world,
+                            )?;
+                            for joint in job.dense.joints {
+                                if joint.materialized
+                                    && world.get_by_handle::<Transform>(joint.handle)?.is_none()
+                                {
+                                    return Err("Blend joint has no Transform".into());
+                                }
+                            }
+                            out_slot.poses.push_materialized_sockets(
+                                job.dense.joints,
+                                &skel,
+                                &mut transform_writes,
+                            );
+                            blend_state_writes.push((job.handle, state));
+                            if let Some(output) = out_slot.root_motion {
+                                root_motion_writes.push((job.handle, output));
+                            }
+                            skeleton_pose_writes.push((job.handle, skel));
+                        } else {
+                            let mut pose_map: BTreeMap<String, Transform> = job
+                                .dense
+                                .joints
+                                .iter()
+                                .enumerate()
+                                .map(|(i, j)| (j.name.to_string(), out_slot.poses.to_transform(i)))
+                                .collect();
+                            let rm_out = if root_motion.is_some() {
+                                crate::root_motion::prepare_sample(
+                                    world,
+                                    job.id,
+                                    &state,
+                                    previous_clips.as_ref(),
+                                    &mut pose_map,
+                                )?
+                            } else {
+                                None
+                            };
+                            let modifiers =
+                                crate::ik::prepare_sample(world, job.id, &mut pose_map)?;
+                            skel.ensure_current_arrays();
+                            for joint in job.dense.joints {
+                                if let Some(t) = pose_map.get(joint.name.as_ref()) {
+                                    let sidx = usize::from(joint.skeleton_index);
+                                    if sidx < skel.positions.len() {
+                                        skel.positions[sidx] = t.translation;
+                                        skel.rotations[sidx] = t.rotation;
+                                        skel.scales[sidx] = t.scale;
+                                    }
+                                }
+                            }
+                            skel.recompute_fk(rig_world)?;
+                            for joint in job.dense.joints {
+                                if joint.materialized
+                                    && world.get_by_handle::<Transform>(joint.handle)?.is_none()
+                                {
+                                    return Err("Blend joint has no Transform".into());
+                                }
+                            }
+                            modifiers.commit_parallel(out)?;
+                            blend_state_writes.push((job.handle, state));
+                            if let Some(output) = rm_out {
+                                root_motion_writes.push((job.handle, output));
+                            }
+                            for joint in job.dense.joints {
+                                if !joint.materialized {
+                                    continue;
+                                }
+                                let t = if joint.socket_direct_to_rig {
+                                    crate::simd_pose::compose_rig_local_trs(
+                                        usize::from(joint.skeleton_index),
+                                        &skel.parent_indices,
+                                        &skel.positions,
+                                        &skel.rotations,
+                                        &skel.scales,
+                                    )
+                                } else {
+                                    pose_map.remove(joint.name.as_ref()).unwrap_or_else(|| {
+                                        skel.local_transform(usize::from(joint.skeleton_index))
+                                    })
+                                };
+                                transform_writes.push((joint.handle, t));
+                            }
+                            skeleton_pose_writes.push((job.handle, skel));
+                        }
+                    } else if !has_ik {
                         for joint in job.dense.joints {
                             if world.get_by_handle::<Transform>(joint.handle)?.is_none() {
                                 return Err("Blend joint has no Transform".into());
@@ -756,6 +858,9 @@ pub(crate) fn update_parallel_with_mode(
         if !blend_state_writes.is_empty() {
             out.set_components_by_handle(blend_state_writes)?;
         }
+        if !skeleton_pose_writes.is_empty() {
+            out.set_components_by_handle(skeleton_pose_writes)?;
+        }
         if !root_motion_writes.is_empty() {
             out.set_components_by_handle(root_motion_writes)?;
         }
@@ -805,6 +910,43 @@ fn commit_initial_sample_dense(
 
     let has_root_motion = world.get_by_handle::<crate::RootMotion>(handle).is_some();
     let has_ik = crate::ik::owns_rig(world, id);
+    if dense.has_skeleton_pose && !has_root_motion && !has_ik {
+        for joint in dense.joints {
+            if joint.materialized && world.get_by_handle::<Transform>(joint.handle).is_none() {
+                return Err("Blend joint has no Transform".into());
+            }
+        }
+        let rig_world = if world.parent_handle(handle).is_none()
+            && let Some(t) = world.get_by_handle::<Transform>(handle)
+        {
+            crate::simd_pose::trs_to_mat4(t.translation, t.rotation, t.scale)
+        } else {
+            world.world_matrix(id)?
+        };
+        if let Some(current) = world.get_mut_by_handle::<AnimationBlendState>(handle) {
+            *current = state;
+        } else {
+            world.insert(id, state)?;
+        }
+        let mut socket_writes = Vec::with_capacity(dense.materialized_count);
+        {
+            let skel = world
+                .get_mut_by_handle::<crate::SkeletonPose>(handle)
+                .ok_or("Packed blend rig is missing SkeletonPose")?;
+            buffers
+                .poses
+                .write_to_skeleton_pose(dense.joints, skel, rig_world)?;
+            if dense.materialized_count > 0 {
+                buffers
+                    .poses
+                    .push_materialized_sockets(dense.joints, skel, &mut socket_writes);
+            }
+        }
+        for (jh, t) in socket_writes {
+            *world.get_mut_by_handle::<Transform>(jh).unwrap() = t;
+        }
+        return Ok(());
+    }
     if !has_root_motion && !has_ik {
         for joint in dense.joints {
             if world.get_by_handle::<Transform>(joint.handle).is_none() {
@@ -963,7 +1105,7 @@ fn commit_plan_in_place_dense(
 
     if !has_root_motion && !has_ik {
         for joint in joints {
-            if world.get_by_handle::<Transform>(joint.handle).is_none() {
+            if joint.materialized && world.get_by_handle::<Transform>(joint.handle).is_none() {
                 return Err("Blend joint has no Transform".into());
             }
         }
@@ -1156,6 +1298,32 @@ fn commit_plan_in_place_dense(
             compact_weights.write_into(&graph, &mut current.weights);
             current.sampled_tick = tick;
         }
+        if world.has_component_type::<crate::SkeletonPose>()
+            && world
+                .get_by_handle::<crate::SkeletonPose>(plan.handle)
+                .is_some()
+        {
+            let id = world.entity_id(plan.handle).unwrap().to_owned();
+            let rig_world = if world.parent_handle(plan.handle).is_none()
+                && let Some(t) = world.get_by_handle::<Transform>(plan.handle)
+            {
+                crate::simd_pose::trs_to_mat4(t.translation, t.rotation, t.scale)
+            } else {
+                world.world_matrix(&id)?
+            };
+            let mut socket_writes = Vec::new();
+            {
+                let skel = world
+                    .get_mut_by_handle::<crate::SkeletonPose>(plan.handle)
+                    .unwrap();
+                poses.write_to_skeleton_pose(joints, skel, rig_world)?;
+                poses.push_materialized_sockets(joints, skel, &mut socket_writes);
+            }
+            for (jh, t) in socket_writes {
+                *world.get_mut_by_handle::<Transform>(jh).unwrap() = t;
+            }
+            return Ok(());
+        }
         for (i, joint) in joints.iter().enumerate() {
             *world.get_mut_by_handle::<Transform>(joint.handle).unwrap() = poses.to_transform(i);
         }
@@ -1211,7 +1379,7 @@ fn commit_plan_in_place_dense(
             )?)
         };
         for joint in joints {
-            if world.get_by_handle::<Transform>(joint.handle).is_none() {
+            if joint.materialized && world.get_by_handle::<Transform>(joint.handle).is_none() {
                 return Err("Blend joint has no Transform".into());
             }
         }
@@ -1220,6 +1388,32 @@ fn commit_plan_in_place_dense(
             .unwrap() = state;
         if let Some(output) = root_motion {
             world.insert(&id, output)?;
+        }
+        if world.has_component_type::<crate::SkeletonPose>()
+            && world
+                .get_by_handle::<crate::SkeletonPose>(plan.handle)
+                .is_some()
+        {
+            let id = world.entity_id(plan.handle).unwrap().to_owned();
+            let rig_world = if world.parent_handle(plan.handle).is_none()
+                && let Some(t) = world.get_by_handle::<Transform>(plan.handle)
+            {
+                crate::simd_pose::trs_to_mat4(t.translation, t.rotation, t.scale)
+            } else {
+                world.world_matrix(&id)?
+            };
+            let mut socket_writes = Vec::new();
+            {
+                let skel = world
+                    .get_mut_by_handle::<crate::SkeletonPose>(plan.handle)
+                    .unwrap();
+                poses.write_to_skeleton_pose(joints, skel, rig_world)?;
+                poses.push_materialized_sockets(joints, skel, &mut socket_writes);
+            }
+            for (jh, t) in socket_writes {
+                *world.get_mut_by_handle::<Transform>(jh).unwrap() = t;
+            }
+            return Ok(());
         }
         for (i, joint) in joints.iter().enumerate() {
             *world.get_mut_by_handle::<Transform>(joint.handle).unwrap() = poses.to_transform(i);

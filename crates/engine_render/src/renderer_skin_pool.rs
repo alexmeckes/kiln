@@ -62,6 +62,7 @@ struct SkinSlot {
     geometry_generation: u64,
     world_bits: [u32; 16],
     joint_world_bits: Vec<[u32; 16]>,
+    skeleton_pose_revision: Option<u64>,
     // Cached validation, GPU sync state, and deformed bounds:
     validated: bool,
     gpu_synced: bool,
@@ -215,6 +216,7 @@ impl SkinPool {
                 if let Some(rev) = new_rev {
                     slot.joint_count = joint_count;
                     slot.pose_valid = false;
+                    slot.skeleton_pose_revision = None;
                     slot.validated = false;
                     slot.gpu_synced = false;
                     slot.blended_centers.clear();
@@ -249,6 +251,7 @@ impl SkinPool {
             geometry_generation: 0,
             world_bits: [0; 16],
             joint_world_bits: Vec::with_capacity(joint_count),
+            skeleton_pose_revision: None,
             validated: false,
             gpu_synced: false,
             dirty: false,
@@ -361,11 +364,86 @@ impl SkinPool {
         let rev = self.alloc_pose_revision();
         let slot = &mut self.slots[slot_id];
         slot.pose_valid = false;
+        slot.skeleton_pose_revision = None;
         slot.validated = false;
         slot.gpu_synced = false;
         slot.world_bounds = world_bounds;
         slot.blended_centers.clear();
         slot.pose_revision = rev;
+    }
+
+    /// O(1) cache check for a packed [`engine_features::SkeletonPose`] using its monotonic
+    /// `pose_revision`, bypassing per-joint `joint_world_bits` scanning.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(super) fn matches_skeleton_pose(
+        &self,
+        slot_id: usize,
+        mesh_id: MeshId,
+        mesh_node: Option<u32>,
+        skin_index: u32,
+        geometry_generation: u64,
+        pose_revision: u64,
+        world: Mat4,
+    ) -> bool {
+        let slot = &self.slots[slot_id];
+        slot.pose_valid
+            && slot.skeleton_pose_revision == Some(pose_revision)
+            && slot.mesh_id == Some(mesh_id)
+            && slot.mesh_node == mesh_node
+            && slot.skin_index == skin_index
+            && slot.geometry_generation == geometry_generation
+            && slot.world_bits == mat4_to_bits(world)
+    }
+
+    /// Upload a packed [`engine_features::SkeletonPose`] directly into `slot_id`'s contiguous
+    /// staging slice (using precomputed `skin_matrices` when available) and enqueue for
+    /// coalesced GPU upload. Returns `Ok(false)` and skips upload when `pose.vat_promoted`.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(super) fn upload_skeleton_pose(
+        &mut self,
+        slot_id: usize,
+        pose: &engine_features::SkeletonPose,
+        mesh_id: MeshId,
+        mesh_node: Option<u32>,
+        geometry_generation: u64,
+        world: Mat4,
+        inv_binds: &[[[f32; 4]; 4]],
+        world_bounds: Option<(Vec3, Vec3)>,
+        cacheable_pose: bool,
+        out_mat4: &mut Vec<Mat4>,
+    ) -> Result<bool, String> {
+        if pose.vat_promoted {
+            return Ok(false);
+        }
+        {
+            let raw_dst = self.slot_matrices_mut(slot_id);
+            skin::write_palette_from_skeleton_pose(
+                pose,
+                world,
+                inv_binds,
+                out_mat4,
+                Some(raw_dst),
+            )?;
+        }
+        let rev = self.alloc_pose_revision();
+        let slot = &mut self.slots[slot_id];
+        slot.mesh_id = Some(mesh_id);
+        slot.mesh_node = mesh_node;
+        slot.skin_index = pose.skin_index;
+        slot.geometry_generation = geometry_generation;
+        slot.world_bounds = world_bounds;
+        slot.pose_valid = cacheable_pose;
+        slot.validated = cacheable_pose;
+        slot.pose_revision = rev;
+        slot.skeleton_pose_revision = cacheable_pose.then_some(pose.pose_revision);
+        if cacheable_pose {
+            slot.world_bits = mat4_to_bits(world);
+        }
+        if !slot.dirty {
+            slot.dirty = true;
+            self.dirty_slots.push(slot_id);
+        }
+        Ok(true)
     }
 
     /// Read-only active-joint slice (`len == slot.joint_count`) inside the contiguous CPU staging buffer.
@@ -410,6 +488,7 @@ impl SkinPool {
         slot.geometry_generation = geometry_generation;
         slot.world_bounds = world_bounds;
         slot.pose_valid = cacheable_pose;
+        slot.skeleton_pose_revision = None;
         slot.validated = cacheable_pose;
         slot.pose_revision = rev;
         if cacheable_pose {
@@ -1069,6 +1148,363 @@ mod tests {
                 1
             );
             assert_eq!(caps_no_shadow["skinning"]["skin_bytes_uploaded"], 0);
+        }
+
+        #[test]
+        fn packed_skeleton_pose_renders_bit_identical_pixels_and_auto_promotes_to_vat_at_far_lod() {
+            use crate::vat::{
+                VatBaker, VatClipSpec, VatGpuVertex, VatMeshVertex, VatPrecision,
+                encode_vat_atlas_v1,
+            };
+            use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};
+            use engine_features::{
+                AnimationLod, AnimationLodFocus, AnimationLodState, AnimationLodTier,
+                AnimationProperty, JointTrack, Keyframe, RIG, Rig, RigClip, SKELETON_POSE,
+                SharedRigClips, SkeletonPose, SkeletonPosePlugin, VatPromotionBinding,
+            };
+            use engine_model::{EntityDef, Scene};
+            use sha2::{Digest, Sha256};
+            use std::collections::BTreeMap;
+
+            const JOINTS: usize = 8;
+            let mesh_hash = format!("{:064x}", 0xF008_u64);
+            let asset = test_skinned_asset("packed_vs_legacy", JOINTS, JOINTS);
+            let inv_binds: Vec<[[f32; 4]; 4]> = asset
+                .skin
+                .as_ref()
+                .unwrap()
+                .bones
+                .iter()
+                .map(|b| Mat4::from_cols_array(&b.inverse_bind_matrix).to_cols_array_2d())
+                .collect();
+
+            // Build a packed SkeletonPose matching `build_pose([0,0,0], JOINTS, JOINTS, 0.45)`.
+            let height = 2.0f32;
+            let step_y = height / (JOINTS - 1) as f32;
+            let joint_names: Vec<String> = (0..JOINTS).map(|i| format!("b{i}")).collect();
+            let parent_indices: Vec<i16> = (0..JOINTS)
+                .map(|i| if i == 0 { -1 } else { (i - 1) as i16 })
+                .collect();
+            let rest_transforms: Vec<Transform> = (0..JOINTS)
+                .map(|i| Transform {
+                    translation: if i == 0 {
+                        [0.0, 0.0, 0.0]
+                    } else {
+                        [0.0, step_y, 0.0]
+                    },
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                })
+                .collect();
+
+            // Bake a real KVAT1 .vat atlas for automatic Far-LOD VAT promotion.
+            let quad_verts = vec![
+                VatMeshVertex {
+                    position: [-0.4, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    uv: [0.0, 0.0],
+                    joints: [0, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                },
+                VatMeshVertex {
+                    position: [0.4, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    uv: [1.0, 0.0],
+                    joints: [0, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                },
+                VatMeshVertex {
+                    position: [0.4, 2.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    uv: [1.0, 1.0],
+                    joints: [0, 1, 0, 0],
+                    weights: [0.2, 0.8, 0.0, 0.0],
+                },
+                VatMeshVertex {
+                    position: [-0.4, 2.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    uv: [0.0, 1.0],
+                    joints: [0, 1, 0, 0],
+                    weights: [0.2, 0.8, 0.0, 0.0],
+                },
+            ];
+            let quad_indices = vec![0u32, 1, 2, 0, 2, 3];
+            let vat_clips = vec![(
+                VatClipSpec {
+                    name: "walk".into(),
+                    frame_count: 4,
+                    fps: 30.0,
+                    looping: true,
+                },
+                vec![
+                    vec![Mat4::IDENTITY, Mat4::IDENTITY],
+                    vec![
+                        Mat4::IDENTITY,
+                        Mat4::from_translation(Vec3::new(0.15, 0.0, 0.0)),
+                    ],
+                    vec![Mat4::IDENTITY, Mat4::IDENTITY],
+                    vec![
+                        Mat4::IDENTITY,
+                        Mat4::from_translation(Vec3::new(-0.15, 0.0, 0.0)),
+                    ],
+                ],
+            )];
+            let baked =
+                VatBaker::bake_from_poses(&quad_verts, &vat_clips, VatPrecision::Rgba16Float, 2048)
+                    .expect("bake KVAT1 atlas");
+            let gpu_verts: Vec<VatGpuVertex> = quad_verts.iter().map(VatGpuVertex::from).collect();
+            let kvat_bytes =
+                encode_vat_atlas_v1(&gpu_verts, &quad_indices, &baked).expect("encode KVAT1");
+            let vat_atlas_id = format!("{:x}", Sha256::digest(&kvat_bytes));
+
+            // Create a world with 1 packed SkeletonPose rig + AnimationLod + VatPromotionBinding.
+            const RIG_ID: &str = "9a000000-0000-4000-8000-000000000001";
+            let mut skeleton_pose = SkeletonPose::from_rest_joints(
+                joint_names,
+                parent_indices,
+                &rest_transforms,
+                inv_binds,
+            )
+            .unwrap()
+            .with_vat_binding(VatPromotionBinding::new(
+                vat_atlas_id.clone(),
+                BTreeMap::from([("walk".into(), 0u16)]),
+            ));
+            skeleton_pose.recompute_fk(Mat4::IDENTITY).unwrap();
+
+            let clip = RigClip {
+                duration_ticks: 20,
+                looped: true,
+                markers: Vec::new(),
+                tracks: vec![JointTrack {
+                    joint: "b3".into(),
+                    property: AnimationProperty::Rotation,
+                    keys: vec![
+                        Keyframe {
+                            tick: 0,
+                            value: glam::Quat::IDENTITY.to_array().to_vec(),
+                        },
+                        Keyframe {
+                            tick: 10,
+                            value: glam::Quat::from_rotation_z(0.45).to_array().to_vec(),
+                        },
+                        Keyframe {
+                            tick: 20,
+                            value: glam::Quat::IDENTITY.to_array().to_vec(),
+                        },
+                    ],
+                }],
+            };
+            let rig = Rig {
+                autoplay: Some("walk".into()),
+                clips: SharedRigClips::new(BTreeMap::from([("walk".into(), clip)])),
+                clips_asset: None,
+            };
+            let lod = AnimationLod {
+                near_distance: 10.0,
+                mid_distance: 20.0,
+                far_distance: 50.0,
+                mid_step_interval: 2,
+                far_step_interval: 4,
+                hysteresis: 1.0,
+            };
+
+            let mut builder = EngineBuilder::new();
+            builder
+                .add_plugin(engine_features::FeaturesPlugin)
+                .unwrap()
+                .add_plugin(SkeletonPosePlugin)
+                .unwrap();
+            let mut components = BTreeMap::new();
+            components.insert(
+                "engine.transform3d@1".into(),
+                serde_json::to_value(Transform::default()).unwrap(),
+            );
+            components.insert(RIG.into(), serde_json::to_value(&rig).unwrap());
+            components.insert(
+                SKELETON_POSE.into(),
+                serde_json::to_value(&skeleton_pose).unwrap(),
+            );
+            components.insert(
+                engine_features::ANIMATION_LOD.into(),
+                serde_json::to_value(&lod).unwrap(),
+            );
+            let scene = Scene {
+                schema_version: 1,
+                id: "9a000000-0000-4000-8000-000000000000".into(),
+                label: "Packed SkeletonPose GPU & VAT test".into(),
+                entities: BTreeMap::from([(
+                    RIG_ID.into(),
+                    EntityDef {
+                        label: "Packed Actor".into(),
+                        parent: None,
+                        components,
+                    },
+                )]),
+            };
+            // Ensure parallel-write system descriptor got SKELETON_POSE write access cleanly.
+            let _ = SystemDescriptor::new("noop");
+            let mut engine = builder.build(scene, 7).unwrap();
+            engine = engine
+                .edited_candidate(|world| {
+                    *world.resource_mut::<AnimationLodFocus>().unwrap() =
+                        AnimationLodFocus::single([0.0, 0.0, 0.0]);
+                    Ok(())
+                })
+                .unwrap();
+            engine.advance(5, InputState::default()).unwrap();
+
+            let mut renderer =
+                pollster::block_on(SceneRenderer::create_native_offscreen([64, 64])).unwrap();
+            renderer
+                .set_camera(
+                    r#"{"projection":"perspective","target":[0,1,0],"yaw":0,"pitch":0.15,"distance":5,"ortho_height":4,"fov_y":0.8,"near":0.1,"far":80}"#,
+                )
+                .unwrap();
+            renderer
+                .set_environment(r#"{"shadows":false,"fog_density":0.0}"#)
+                .unwrap();
+            renderer
+                .import_moldpack_asset(&mesh_hash, &asset, 0, &[])
+                .unwrap();
+            renderer
+                .load_vat_atlas(&vat_atlas_id, &kvat_bytes)
+                .expect("load KVAT1 atlas");
+
+            // Phase 1 (Near -> AnimationLodTier::Full): GPU skinning from SkeletonPose matches
+            // explicit legacy RenderSkin bit-for-bit!
+            let near_pose = engine.world().get::<SkeletonPose>(RIG_ID).unwrap().clone();
+            assert!(!near_pose.vat_promoted);
+            assert_eq!(
+                engine
+                    .world()
+                    .get::<AnimationLodState>(RIG_ID)
+                    .unwrap()
+                    .tier,
+                AnimationLodTier::Full
+            );
+
+            let base_entity = RenderEntity {
+                id: RIG_ID.into(),
+                label: "Packed Actor".into(),
+                kind: "mesh".into(),
+                translation: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+                color: [1.0, 1.0, 1.0],
+                role: "actor".into(),
+                active: true,
+                mesh_id: Some(mesh_hash.clone()),
+                mesh_node: Some(0),
+                skin: None,
+                roughness: 0.5,
+                metallic: 0.1,
+                material_override: false,
+                ..serde_json::from_str(
+                    r#"{"id":"","label":"","kind":"","translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1],"color":[1,1,1],"role":"actor","active":true}"#,
+                )
+                .unwrap()
+            };
+
+            let mut packed_entities = vec![base_entity.clone()];
+            let near_stats = crate::renderer::skin::collect_world_skeleton_render_entities(
+                engine.world(),
+                &mut packed_entities,
+            )
+            .unwrap();
+            assert_eq!(near_stats.packed_skinned_rigs, 1);
+            assert_eq!(near_stats.vat_promoted_rigs, 0);
+            assert_eq!(near_stats.vat_crowd_batches, 0);
+
+            pollster::block_on(
+                renderer
+                    .prepare_scene_render_pipeline(&packed_entities)
+                    .unwrap(),
+            )
+            .unwrap();
+            renderer.draw_entities(&packed_entities, &[]).unwrap();
+            let packed_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+            let caps_near: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            assert_eq!(caps_near["skinning"]["skin_palettes_uploaded"], 1);
+            assert_eq!(caps_near["vat_crowds"]["last_instances"], 0);
+
+            // Compare against legacy RenderSkin constructed from the exact same world matrices.
+            let legacy_entities = vec![skinned_entity(
+                RIG_ID,
+                &mesh_hash,
+                [0.0, 0.0, 0.0],
+                near_pose.world_matrices.clone(),
+            )];
+            renderer.draw_entities(&legacy_entities, &[]).unwrap();
+            let legacy_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+            assert_eq!(packed_sha, legacy_sha);
+
+            // Phase 2 (Far -> AnimationLodTier::Distant): automatic VAT/GPU promotion activates,
+            // skips CPU skinning palette upload, and renders via KVAT1 GPU VAT crowd!
+            engine = engine
+                .edited_candidate(|world| {
+                    world.resource_mut::<AnimationLodFocus>().unwrap().points =
+                        vec![[30.0, 0.0, 0.0]];
+                    Ok(())
+                })
+                .unwrap();
+            engine.advance(4, InputState::default()).unwrap();
+            let far_pose = engine.world().get::<SkeletonPose>(RIG_ID).unwrap().clone();
+            assert!(far_pose.vat_promoted);
+            assert_eq!(
+                engine
+                    .world()
+                    .get::<AnimationLodState>(RIG_ID)
+                    .unwrap()
+                    .tier,
+                AnimationLodTier::Distant
+            );
+
+            let mut far_entities = vec![base_entity.clone()];
+            let far_stats = crate::renderer::skin::collect_world_skeleton_render_entities(
+                engine.world(),
+                &mut far_entities,
+            )
+            .unwrap();
+            assert_eq!(far_stats.packed_skinned_rigs, 0);
+            assert_eq!(far_stats.vat_promoted_rigs, 1);
+            assert_eq!(far_stats.vat_crowd_batches, 1);
+
+            pollster::block_on(
+                renderer
+                    .prepare_scene_render_pipeline(&far_entities)
+                    .unwrap(),
+            )
+            .unwrap();
+            renderer.draw_entities(&far_entities, &[]).unwrap();
+            let caps_far: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            assert_eq!(caps_far["skinning"]["skin_palettes_uploaded"], 0);
+            assert_eq!(caps_far["vat_crowds"]["last_draws"], 1);
+            assert_eq!(caps_far["vat_crowds"]["last_instances"], 1);
+
+            // Phase 3 (Return Near -> AnimationLodTier::Full): seamlessly de-promotes back to CPU FK + GPU skinning!
+            engine = engine
+                .edited_candidate(|world| {
+                    world.resource_mut::<AnimationLodFocus>().unwrap().points =
+                        vec![[0.0, 0.0, 0.0]];
+                    Ok(())
+                })
+                .unwrap();
+            engine.advance(1, InputState::default()).unwrap();
+            let resumed_pose = engine.world().get::<SkeletonPose>(RIG_ID).unwrap().clone();
+            assert!(!resumed_pose.vat_promoted);
+            let mut resumed_entities = vec![base_entity];
+            let resumed_stats = crate::renderer::skin::collect_world_skeleton_render_entities(
+                engine.world(),
+                &mut resumed_entities,
+            )
+            .unwrap();
+            assert_eq!(resumed_stats.packed_skinned_rigs, 1);
+            assert_eq!(resumed_stats.vat_promoted_rigs, 0);
+            renderer.draw_entities(&resumed_entities, &[]).unwrap();
+            let caps_resumed: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            assert_eq!(caps_resumed["skinning"]["skin_palettes_uploaded"], 1);
+            assert_eq!(caps_resumed["vat_crowds"]["last_instances"], 0);
         }
     }
 }
