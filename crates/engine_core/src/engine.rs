@@ -441,6 +441,14 @@ impl Engine {
                 .collect(),
         )
     }
+    #[cfg(test)]
+    pub(crate) fn parallel_wave_slab_counts(&self) -> Vec<usize> {
+        self.wave_scratch
+            .outputs
+            .iter()
+            .map(system_access::ParallelOutput::slab_count)
+            .collect()
+    }
     /// Serializable summary of this engine's tick stage schedule (waves, max width, conflicts).
     pub fn tick_stage_summary(&self) -> system_access::StagePlanSummary {
         system_access::StagePlan::from_registered(&self.systems).summary()

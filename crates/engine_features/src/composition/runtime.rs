@@ -467,18 +467,40 @@ mod trusted_barrier_tests {
             .filter_map(|entry| entry["name"].as_str())
             .collect();
         assert!(
-            trusted_names.len() <= 4,
-            "Expected <= 4 Trusted barriers in FeaturesPlugin (down from 8), got {trusted_names:?}"
+            trusted_names.len() <= 2,
+            "Expected <= 2 Trusted barriers in FeaturesPlugin (behavior + particles), got {trusted_names:?}"
         );
         for migrated in [
             "features.path_transform",
             "features.tweens",
             "features.sequence",
             "features.transform_constraints",
+            "features.ui",
+            "features.chunks",
         ] {
             assert!(
                 !trusted_names.contains(&migrated),
                 "Expected {migrated} to be migrated off Trusted, got trusted={trusted_names:?}"
+            );
+        }
+
+        // Verify opt-in PerceptionPlugin and RulesPlugin are also migrated off Trusted.
+        let mut opt_builder = EngineBuilder::new();
+        opt_builder.add_plugin(FeaturesPlugin).unwrap();
+        opt_builder.add_plugin(PerceptionPlugin).unwrap();
+        opt_builder.add_plugin(RulesPlugin).unwrap();
+        let opt_catalog = opt_builder.catalog();
+        let opt_trusted: Vec<&str> = opt_catalog["system_access"]["tick"]["systems"]
+            .as_array()
+            .expect("opt-in tick system access list")
+            .iter()
+            .filter(|entry| entry["mode"] == "trusted")
+            .filter_map(|entry| entry["name"].as_str())
+            .collect();
+        for migrated in ["features.perception", "features.rules"] {
+            assert!(
+                !opt_trusted.contains(&migrated),
+                "Expected {migrated} to be migrated off Trusted, got trusted={opt_trusted:?}"
             );
         }
 

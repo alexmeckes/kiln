@@ -313,6 +313,216 @@ pub(super) fn center(
     }
     Ok(value.map(|v| v as i32))
 }
+fn verify_chunk_source_hash_for_handle_read(
+    world: &engine_core::ReadWorld<'_>,
+    handle: EntityHandle,
+    s: &ChunkedLevelMap,
+    expected_hash: &str,
+) -> Result<bool, String> {
+    let changed_tick = world.component_last_changed_by_handle::<ChunkedLevelMap>(handle)?;
+    let current_tick = world.ecs_change_tick();
+    if let Some(changed_tick) = changed_tick
+        && changed_tick != current_tick
+    {
+        let key = ChunkSourceCacheKey {
+            world_instance_id: world.world_instance_id(),
+            world_swap_epoch: world.world_swap_epoch(),
+            topology_epoch: world.topology_epoch(),
+            handle: handle.raw(),
+            changed_tick,
+        };
+        let cache = CHUNK_OWNER_HASH_CACHE.get_or_init(|| Mutex::new(Vec::new()));
+        {
+            let entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, cached_hash)) = entries.iter().find(|(k, _)| *k == key) {
+                return Ok(cached_hash == expected_hash);
+            }
+        }
+        let hash = chunk_source_hash(s)?;
+        let matches = hash == expected_hash;
+        let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| *k == key) {
+            *slot = hash;
+        } else {
+            if entries.len() >= 64 {
+                entries.remove(0);
+            }
+            entries.push((key, hash));
+        }
+        return Ok(matches);
+    }
+    source::chunk_source_hash_matches(s, expected_hash)
+}
+
+fn expected_for_handle_read<'a>(
+    world: &engine_core::ReadWorld<'_>,
+    handle: EntityHandle,
+    s: &'a ChunkedLevelMap,
+    state: &ChunkStreamState,
+) -> Result<std::borrow::Cow<'a, ChunkedLevelMap>, String> {
+    state_valid(state)?;
+    if !verify_chunk_source_hash_for_handle_read(world, handle, s, &state.source_hash)?
+        || (state.ready
+            && source::select_chunks_validated(s, state.sampled_center, &state.previous)?
+                != state.resident)
+        || (!state.ready
+            && (!state.resident.is_empty()
+                || !state.previous.is_empty()
+                || !state.pages.is_empty()))
+    {
+        return Err("Chunk source or deterministic residency differs from saved selection; restart explicitly after source edits".into());
+    }
+    pages::resolve_chunk_pages_cow(s, &state.pages, &state.resident)
+}
+
+fn center_read(
+    world: &engine_core::ReadWorld<'_>,
+    s: &ChunkedLevelMap,
+    state: &ChunkStreamState,
+) -> Result<[i32; 2], String> {
+    let Some(focus) = &s.focus else {
+        return Ok(state.requested_center);
+    };
+    let position = world.world_transform(focus)?.translation;
+    let value = [
+        libm::floorf((position[0] - s.origin[0]) / (s.chunk_size[0] as f32 * s.cell_size[0])),
+        libm::floorf((s.origin[1] - position[1]) / (s.chunk_size[1] as f32 * s.cell_size[1])),
+    ];
+    if value
+        .iter()
+        .any(|n| !n.is_finite() || !(-32768. ..=32767.).contains(n))
+    {
+        return Err("Chunk focus outside supported coordinate domain".into());
+    }
+    Ok(value.map(|v| v as i32))
+}
+
+fn stage_install(
+    world: &engine_core::ReadWorld<'_>,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+    owner: &str,
+    s: &ChunkedLevelMap,
+    old_resident: &BTreeSet<[i32; 2]>,
+    state: ChunkStreamState,
+) -> Result<(), String> {
+    let mut additions = BTreeMap::new();
+    for c in &state.resident {
+        if !old_resident.contains(c) {
+            let id = chunk_entity_id(owner, *c)?;
+            if world.contains(&id)?
+                && world
+                    .get::<LevelChunk>(&id)?
+                    .is_none_or(|m| m.owner != owner || m.coordinate != *c)
+            {
+                return Err("Generated chunk UUID collides with an existing entity".into());
+            }
+            additions.insert(id, source::project_validated(s, owner, *c)?);
+        }
+    }
+    for c in old_resident {
+        if !state.resident.contains(c) {
+            let id = chunk_entity_id(owner, *c)?;
+            if world.contains(&id)? {
+                out.stage_despawn(id)?;
+            }
+        }
+    }
+    out.set_component(owner, state)?;
+    if !additions.is_empty() {
+        out.stage_spawn_batch(additions)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn is_active(world: &EngineWorld, _: &TickContext) -> bool {
+    world.has_component_type::<ChunkedLevelMap>()
+}
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    _: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<ChunkedLevelMap>() {
+        return Ok(());
+    }
+    let owners: Vec<(EntityHandle, String)> = world
+        .iter_handles::<ChunkedLevelMap>()?
+        .map(|(h, _)| Ok((h, world.entity_id(h)?.unwrap().to_owned())))
+        .collect::<Result<_, String>>()?;
+
+    for (handle, owner) in owners {
+        let source = world.get_by_handle::<ChunkedLevelMap>(handle)?.unwrap();
+        let existing_state = world.get_by_handle::<ChunkStreamState>(handle)?;
+        let (state_owned, already_initialized) = if let Some(state) = existing_state {
+            (std::borrow::Cow::Borrowed(state), true)
+        } else {
+            let init_state = initial(source)?;
+            let empty_old = BTreeSet::new();
+            stage_install(world, out, &owner, source, &empty_old, init_state.clone())?;
+            (std::borrow::Cow::Owned(init_state), false)
+        };
+        let state = state_owned.as_ref();
+        if already_initialized {
+            expected_for_handle_read(world, handle, source, state)?;
+        }
+        let center = center_read(world, source, state)?;
+        let selected = source::select_chunks_validated(source, center, &state.resident)?;
+        let required = pages::required(source, &selected);
+        let available = required.iter().all(|id| state.pages.contains_key(id));
+        let next_ticks = if state.playing && !source.tileset.frame_animations.is_empty() {
+            Some(
+                state
+                    .position_ticks
+                    .checked_add(1)
+                    .filter(|n| *n <= engine_core::MAX_TICK)
+                    .ok_or("Chunk animation clock exhausted")?,
+            )
+        } else {
+            None
+        };
+        let pages_unchanged = !available || state.pages.len() == required.len();
+        let residency_unchanged = !available
+            || (state.previous == state.resident
+                && state.resident == selected
+                && state.sampled_center == center
+                && state.ready
+                && pages_unchanged);
+        if residency_unchanged {
+            if let Some(ticks) = next_ticks {
+                let mut next = state.clone();
+                next.position_ticks = ticks;
+                out.set_by_handle(handle, next)?;
+            }
+            continue;
+        }
+        let old_resident = state.resident.clone();
+        let mut next_state = state.clone();
+        let geometry_unchanged = next_state.resident == selected && pages_unchanged;
+        if available {
+            next_state.previous = next_state.resident.clone();
+            next_state.resident = selected;
+            next_state.sampled_center = center;
+            next_state.ready = true;
+            if !pages_unchanged {
+                next_state.pages.retain(|id, _| required.contains(id));
+            }
+        }
+        if let Some(ticks) = next_ticks {
+            next_state.position_ticks = ticks;
+        }
+        if geometry_unchanged {
+            out.set_component(&owner, next_state)?;
+            continue;
+        }
+        let resolved =
+            pages::resolve_chunk_pages_cow(source, &next_state.pages, &next_state.resident)?;
+        stage_install(world, out, &owner, &resolved, &old_resident, next_state)?;
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
 pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
     if !world.has_component_type::<ChunkedLevelMap>() {
         return Ok(());

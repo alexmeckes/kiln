@@ -2277,9 +2277,14 @@ fn complex_colliders_perform_zero_steady_state_quickhulls_and_reject_invalid_edi
         "unchanged convex/compound colliders must perform 0 QuickHulls on steady ticks"
     );
     let (full_calls, fast_skips) = reconcile::reconcile_counters();
+    let (inc_calls, inc_bodies) = reconcile::incremental_reconcile_counters();
+    assert_eq!(
+        full_calls, 0,
+        "single-body edits on ticks 2..=6 should use O(k) incremental reconcile, not full scan"
+    );
     assert!(
-        full_calls >= 5,
-        "unrelated edits on ticks 2..=6 should exercise full reconcile loop"
+        inc_calls >= 5 && inc_bodies >= 5,
+        "edits on ticks 2..=6 should exercise O(k) incremental reconcile (got inc_calls={inc_calls}, inc_bodies={inc_bodies})"
     );
     assert!(
         fast_skips >= 4,
@@ -3682,4 +3687,170 @@ fn wave5a_joints_character_motion_character_cache_and_pair_filter_stay_warm_and_
         ARMED_3D.with(std::cell::Cell::get),
         "live_validate_armed must remain true after physics.step in steady-state world with joints + CharacterMotion"
     );
+}
+
+#[test]
+fn physics3d_epoch_skip_and_bounded_dirty_handle_reconcile_1000_bodies_bit_exact() {
+    #[derive(engine_core::Component, Clone, Debug, Default, Serialize, Deserialize)]
+    struct NonPhysMarker(u64);
+    const MARKER: &str = "test.non_phys_marker3d@1";
+
+    fn body_id(i: usize) -> String {
+        format!("b3d00000-0000-4000-8000-{i:012}")
+    }
+    let mut entities = BTreeMap::new();
+    for i in 0..1000usize {
+        let col = (i % 40) as f32 * 3.0;
+        let row = (i / 40) as f32 * 3.0;
+        let is_dynamic = i < 10;
+        entities.insert(
+            body_id(i),
+            EntityDef {
+                label: format!("Body3d {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [col, if is_dynamic { 4.0 } else { 0.0 }, row],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: if is_dynamic { "dynamic" } else { "fixed" }.into(),
+                            ..Default::default()
+                        }),
+                    ),
+                    (COLLIDER.into(), json!({"shape": "box", "sensor": false})),
+                    (MARKER.into(), json!(NonPhysMarker(i as u64))),
+                ]),
+            },
+        );
+    }
+    let scene = Scene {
+        schema_version: 1,
+        id: "b3d00000-0000-4000-8000-ffffffffffff".into(),
+        label: "Physics3D 1000-body epoch + dirty-handle reconcile".into(),
+        entities,
+    };
+
+    let build = || {
+        let mut b = EngineBuilder::new();
+        b.register_component::<NonPhysMarker>(MARKER, json!({}), |_| Ok(()))
+            .unwrap();
+        b.add_plugin(PhysicsPlugin).unwrap();
+        b.add_system(
+            SystemDescriptor::new("test.driver3d").before("physics.step"),
+            |world, ctx| {
+                match ctx.tick {
+                    // Phase A (ticks 1..=5): mutate non-physics components every tick -> O(1) skip!
+                    1..=5 => {
+                        for i in 0..50usize {
+                            world.get_mut::<NonPhysMarker>(&body_id(i)).unwrap().0 += 1;
+                        }
+                    }
+                    // Phase B (tick 6): mutate exactly 3 physics bodies out of 1,000 -> O(k=3) incremental!
+                    6 => {
+                        world.get_mut::<Transform>(&body_id(0)).unwrap().translation[1] += 1.5;
+                        world.get_mut::<RigidBody>(&body_id(1)).unwrap().velocity =
+                            [2.0, 0.5, -1.0];
+                        world
+                            .get_mut::<Transform>(&body_id(500))
+                            .unwrap()
+                            .translation[0] += 0.25;
+                    }
+                    // Phase C (tick 7): mutate >512 bodies -> dirty-log overflow falls back to full reconcile!
+                    7 => {
+                        for i in 0..600usize {
+                            world.get_mut::<Transform>(&body_id(i)).unwrap().translation[2] += 0.01;
+                        }
+                    }
+                    // Phase D (tick 8): back to steady state -> O(1) skip again!
+                    8 => {
+                        world.get_mut::<NonPhysMarker>(&body_id(0)).unwrap().0 += 7;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        b.build(scene.clone(), 91).unwrap()
+    };
+
+    let mut fast = build();
+    let mut full = build();
+
+    // Tick 0: warmup.
+    reconcile::set_force_full_reconcile(false);
+    fast.step(InputState::default()).unwrap();
+    reconcile::set_force_full_reconcile(true);
+    full.step(InputState::default()).unwrap();
+    assert_eq!(fast.state_hash().unwrap(), full.state_hash().unwrap());
+
+    // Phase A (ticks 1..=5): non-physics mutations must trigger O(1) fast-skip every tick.
+    reconcile::reset_reconcile_counters();
+    for tick in 1..=5 {
+        reconcile::set_force_full_reconcile(false);
+        fast.step(InputState::default()).unwrap();
+        reconcile::set_force_full_reconcile(true);
+        full.step(InputState::default()).unwrap();
+        assert_eq!(
+            fast.state_hash().unwrap(),
+            full.state_hash().unwrap(),
+            "phase A mismatch at tick {tick}"
+        );
+    }
+    let (full_calls, skip_calls) = reconcile::reconcile_counters();
+    let (inc_calls, inc_bodies) = reconcile::incremental_reconcile_counters();
+    assert_eq!(full_calls, 5, "only forced-full reference should run full");
+    assert_eq!(skip_calls, 5, "all 5 non-physics ticks must O(1) skip");
+    assert_eq!((inc_calls, inc_bodies), (0, 0));
+
+    // Phase B (tick 6): mutating 3 bodies in 1,000-body world reconciles ONLY those 3 bodies.
+    reconcile::reset_reconcile_counters();
+    reconcile::set_force_full_reconcile(false);
+    fast.step(InputState::default()).unwrap();
+    let (fast_full_b, fast_skip_b) = reconcile::reconcile_counters();
+    let (inc_calls_b, inc_bodies_b) = reconcile::incremental_reconcile_counters();
+    assert_eq!(fast_full_b, 0, "3-body edit must not fall back to full");
+    assert_eq!(fast_skip_b, 0);
+    assert_eq!(inc_calls_b, 1, "must take O(k) incremental reconcile path");
+    assert_eq!(inc_bodies_b, 3, "must reconcile ONLY the 3 dirty bodies");
+
+    reconcile::set_force_full_reconcile(true);
+    full.step(InputState::default()).unwrap();
+    assert_eq!(
+        fast.state_hash().unwrap(),
+        full.state_hash().unwrap(),
+        "O(k) incremental 3D reconcile must be bit-exact vs full"
+    );
+
+    // Phase C (tick 7): >512 dirty handles overflow falls back cleanly to full reconcile.
+    reconcile::reset_reconcile_counters();
+    reconcile::set_force_full_reconcile(false);
+    fast.step(InputState::default()).unwrap();
+    let (fast_full_c, _) = reconcile::reconcile_counters();
+    let (inc_calls_c, _) = reconcile::incremental_reconcile_counters();
+    assert_eq!(fast_full_c, 1, "overflow must fall back to full reconcile");
+    assert_eq!(inc_calls_c, 0);
+
+    reconcile::set_force_full_reconcile(true);
+    full.step(InputState::default()).unwrap();
+    assert_eq!(fast.state_hash().unwrap(), full.state_hash().unwrap());
+
+    // Phase D (tick 8): back to O(1) skip after overflow recovery.
+    reconcile::reset_reconcile_counters();
+    reconcile::set_force_full_reconcile(false);
+    fast.step(InputState::default()).unwrap();
+    let (fast_full_d, fast_skip_d) = reconcile::reconcile_counters();
+    assert_eq!((fast_full_d, fast_skip_d), (0, 1));
+    reconcile::set_force_full_reconcile(true);
+    full.step(InputState::default()).unwrap();
+    reconcile::set_force_full_reconcile(false);
+
+    assert_eq!(fast.state_hash().unwrap(), full.state_hash().unwrap());
+    assert_eq!(fast.checkpoint().unwrap(), full.checkpoint().unwrap());
 }

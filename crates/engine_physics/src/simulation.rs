@@ -30,6 +30,7 @@ pub(crate) struct SimulationScratch3d {
     pub(crate) reconcile_rebuilds: Vec<RebuildBody3d>,
     pub(crate) reconcile_updates: Vec<UpdateBody3d>,
     pub(crate) reconcile_removed: Vec<String>,
+    pub(crate) reconcile_dirty_links: Vec<(usize, EntityHandle)>,
     pub(crate) step_events: Vec<(&'static str, (String, String))>,
     pub(crate) step_updates: Vec<StepUpdate3d>,
     pub(crate) current_pair_indices: Vec<(u32, u32)>,

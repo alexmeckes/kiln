@@ -214,26 +214,268 @@ pub(crate) const MAX_PARALLEL_WRITES_CAP: usize = 4_096;
 pub(crate) const MAX_PARALLEL_COMMANDS_CAP: usize = 1_024;
 pub(crate) const MAX_PARALLEL_EVENTS_CAP: usize = 1_024;
 
-type StagedWrite = Box<dyn FnOnce(&mut EngineWorld) -> Result<(), String> + Send>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlabKind {
+    ComponentHandle,
+    ComponentId,
+    ComponentRemove,
+    Resource,
+}
+
+enum StructuralOp {
+    Despawn(String),
+    SpawnBatch(BTreeMap<String, EntityDef>),
+}
+
+#[derive(Clone, Copy)]
+enum SlabOp {
+    Slab { idx: u16, count: u32 },
+    Structural,
+}
+
+/// Type-erased per-component or per-resource write slab retained across ticks inside
+/// [`ParallelOutput`] so steady-state parallel waves incur zero per-write heap boxes and
+/// zero per-tick slab `Vec` allocations.
+trait TypedWriteSlab: Any + Send {
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+    fn is_empty(&self) -> bool;
+    #[cfg(test)]
+    fn capacity(&self) -> usize;
+    fn clear_and_cap(&mut self, max_cap: usize);
+    fn commit_n(&mut self, world: &mut EngineWorld, count: usize) -> Result<(), String>;
+}
+
+struct ComponentHandleSlab<T> {
+    entries: Vec<(EntityHandle, T)>,
+}
+
+impl<T: Component<Mutability = Mutable> + Serialize + 'static> TypedWriteSlab
+    for ComponentHandleSlab<T>
+{
+    #[inline]
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    #[inline]
+    fn capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+
+    fn clear_and_cap(&mut self, max_cap: usize) {
+        self.entries.clear();
+        if self.entries.capacity() > max_cap {
+            self.entries.shrink_to_fit();
+        }
+    }
+
+    fn commit_n(&mut self, world: &mut EngineWorld, count: usize) -> Result<(), String> {
+        let take = count.min(self.entries.len());
+        if take == 0 {
+            return Ok(());
+        }
+        world.commit_handle_component_slab::<T>(self.entries.drain(..take))
+    }
+}
+
+struct ComponentIdSlab<T> {
+    entries: Vec<(String, T)>,
+}
+
+impl<T: Component<Mutability = Mutable> + Serialize + 'static> TypedWriteSlab
+    for ComponentIdSlab<T>
+{
+    #[inline]
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    #[inline]
+    fn capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+
+    fn clear_and_cap(&mut self, max_cap: usize) {
+        self.entries.clear();
+        if self.entries.capacity() > max_cap {
+            self.entries.shrink_to_fit();
+        }
+    }
+
+    fn commit_n(&mut self, world: &mut EngineWorld, count: usize) -> Result<(), String> {
+        let take = count.min(self.entries.len());
+        for (entity_id, value) in self.entries.drain(..take) {
+            world.insert(&entity_id, value)?;
+        }
+        Ok(())
+    }
+}
+
+struct ComponentRemoveSlab<T> {
+    entries: Vec<String>,
+    _marker: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T: Component + 'static> TypedWriteSlab for ComponentRemoveSlab<T> {
+    #[inline]
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    #[inline]
+    fn capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+
+    fn clear_and_cap(&mut self, max_cap: usize) {
+        self.entries.clear();
+        if self.entries.capacity() > max_cap {
+            self.entries.shrink_to_fit();
+        }
+    }
+
+    fn commit_n(&mut self, world: &mut EngineWorld, count: usize) -> Result<(), String> {
+        let take = count.min(self.entries.len());
+        for entity_id in self.entries.drain(..take) {
+            world.remove_component::<T>(&entity_id)?;
+        }
+        Ok(())
+    }
+}
+
+struct ResourceWriteSlab<T> {
+    resource_name: String,
+    values: Vec<T>,
+}
+
+impl<T: Send + Sync + 'static> TypedWriteSlab for ResourceWriteSlab<T> {
+    #[inline]
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    #[cfg(test)]
+    #[inline]
+    fn capacity(&self) -> usize {
+        self.values.capacity()
+    }
+
+    fn clear_and_cap(&mut self, max_cap: usize) {
+        self.values.clear();
+        if self.values.capacity() > max_cap {
+            self.values.shrink_to_fit();
+        }
+    }
+
+    fn commit_n(&mut self, world: &mut EngineWorld, count: usize) -> Result<(), String> {
+        let take = count.min(self.values.len());
+        for value in self.values.drain(..take) {
+            let slot = world.resource_mut::<T>().ok_or_else(|| {
+                format!(
+                    "Resource {} is not initialized in world",
+                    self.resource_name
+                )
+            })?;
+            *slot = value;
+        }
+        Ok(())
+    }
+}
+
+struct RetainedSlab {
+    ty: TypeId,
+    kind: SlabKind,
+    slab: Box<dyn TypedWriteSlab>,
+}
 
 /// Owned, `'static` per-system output returned by a parallel wave worker and committed
 /// on `&mut EngineWorld` after the parallel wave joins.
+///
+/// Typed write slabs (`ComponentHandleSlab<T>`, `ComponentIdSlab<T>`, `ComponentRemoveSlab<T>`,
+/// `ResourceWriteSlab<T>`) are retained across ticks and cleared without deallocating backing
+/// `Vec` capacities, eliminating per-tick slab allocations in steady state.
 #[derive(Default)]
 pub(crate) struct ParallelOutput {
-    writes: Vec<StagedWrite>,
+    slabs: Vec<RetainedSlab>,
+    ops: Vec<SlabOp>,
+    structural: Vec<StructuralOp>,
+    staged_write_count: usize,
     commands: ParallelCommandBuffer,
 }
 
 impl ParallelOutput {
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
-        self.writes.is_empty() && self.commands.is_empty()
+        self.ops.is_empty() && self.commands.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn clear_for_run(&mut self) {
+        if !self.ops.is_empty() {
+            for entry in &mut self.slabs {
+                if !entry.slab.is_empty() {
+                    entry.slab.clear_and_cap(MAX_PARALLEL_WRITES_CAP);
+                }
+            }
+            self.ops.clear();
+            self.structural.clear();
+            self.staged_write_count = 0;
+        }
+        self.commands.commands.clear();
+        self.commands.events.clear();
     }
 
     pub(crate) fn apply_writes(&mut self, world: &mut EngineWorld) -> Result<(), String> {
-        for write in self.writes.drain(..) {
-            write(world)?;
+        if self.ops.is_empty() {
+            return Ok(());
         }
+        let mut structural_drain = self.structural.drain(..);
+        for op in self.ops.drain(..) {
+            match op {
+                SlabOp::Slab { idx, count } => {
+                    self.slabs[usize::from(idx)]
+                        .slab
+                        .commit_n(world, count as usize)?;
+                }
+                SlabOp::Structural => {
+                    if let Some(st) = structural_drain.next() {
+                        match st {
+                            StructuralOp::Despawn(id) => {
+                                world.despawn(&id)?;
+                            }
+                            StructuralOp::SpawnBatch(entities) => {
+                                world.spawn_batch(entities)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        drop(structural_drain);
+        self.staged_write_count = 0;
         Ok(())
     }
 
@@ -243,21 +485,40 @@ impl ParallelOutput {
     }
 
     pub(crate) fn clear_and_cap(&mut self) {
-        self.writes.clear();
-        if self.writes.capacity() > MAX_PARALLEL_WRITES_CAP {
-            self.writes.shrink_to_fit();
+        for entry in &mut self.slabs {
+            entry.slab.clear_and_cap(MAX_PARALLEL_WRITES_CAP);
         }
+        self.ops.clear();
+        if self.ops.capacity() > MAX_PARALLEL_WRITES_CAP {
+            self.ops.shrink_to_fit();
+        }
+        self.structural.clear();
+        if self.structural.capacity() > MAX_PARALLEL_COMMANDS_CAP {
+            self.structural.shrink_to_fit();
+        }
+        self.staged_write_count = 0;
         self.commands
             .clear_and_cap(MAX_PARALLEL_COMMANDS_CAP, MAX_PARALLEL_EVENTS_CAP);
     }
 
     #[cfg(test)]
+    pub(crate) fn reserve_test_writes(&mut self, additional: usize) {
+        self.ops.reserve(additional);
+    }
+
+    #[cfg(test)]
     pub(crate) fn capacities(&self) -> (usize, usize, usize) {
+        let slab_cap: usize = self.slabs.iter().map(|s| s.slab.capacity()).sum();
         (
-            self.writes.capacity(),
+            slab_cap.max(self.ops.capacity()),
             self.commands.commands.capacity(),
             self.commands.events.capacity(),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slab_count(&self) -> usize {
+        self.slabs.len()
     }
 }
 
@@ -265,14 +526,19 @@ impl ParallelOutput {
 ///
 /// Every staged component or resource mutation is checked immediately against the system's
 /// declared `writes` in [`SystemDescriptor`] (latching violations even if the callback ignores
-/// `Err`), requires zero `unsafe`, and is committed onto `&mut EngineWorld` in strict ascending
-/// registration order after the parallel wave joins.
+/// `Err`), requires zero `unsafe`, stages into retained typed write slabs without per-write
+/// heap boxes, and is committed onto `&mut EngineWorld` in strict ascending registration order
+/// after the parallel wave joins.
 pub struct ParallelWriteBuffer<'a> {
     registry: &'a Registry,
     descriptor: &'a SystemDescriptor,
     access: &'a AccessIndex,
-    writes: Vec<StagedWrite>,
+    slabs: Vec<RetainedSlab>,
+    ops: Vec<SlabOp>,
+    structural: Vec<StructuralOp>,
+    staged_write_count: usize,
     commands: ParallelCommandBuffer,
+    last_permitted_comp: Option<(TypeId, SlabKind, usize)>,
     violation: Option<String>,
 }
 
@@ -287,8 +553,12 @@ impl<'a> ParallelWriteBuffer<'a> {
             registry,
             descriptor,
             access,
-            writes: output.writes,
+            slabs: output.slabs,
+            ops: output.ops,
+            structural: output.structural,
+            staged_write_count: output.staged_write_count,
             commands: output.commands,
+            last_permitted_comp: None,
             violation: None,
         }
     }
@@ -327,12 +597,66 @@ impl<'a> ParallelWriteBuffer<'a> {
         }
     }
 
+    #[inline]
+    fn record_slab_op(&mut self, slab_idx: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.staged_write_count += count;
+        let idx = slab_idx as u16;
+        let add = count as u32;
+        if let Some(SlabOp::Slab {
+            idx: last_idx,
+            count: last_count,
+        }) = self.ops.last_mut()
+            && *last_idx == idx
+            && let Some(sum) = last_count.checked_add(add)
+        {
+            *last_count = sum;
+            return;
+        }
+        self.ops.push(SlabOp::Slab { idx, count: add });
+    }
+
+    #[inline]
+    fn slab_index_for_component<T: Component>(
+        &mut self,
+        kind: SlabKind,
+        make: impl FnOnce() -> Box<dyn TypedWriteSlab>,
+    ) -> Result<usize, String> {
+        let ty = TypeId::of::<T>();
+        if let Some((cached_ty, cached_kind, cached_idx)) = self.last_permitted_comp
+            && cached_ty == ty
+            && cached_kind == kind
+        {
+            return Ok(cached_idx);
+        }
+        self.permit_component_write::<T>()?;
+        let idx = if let Some(pos) = self
+            .slabs
+            .iter()
+            .position(|entry| entry.ty == ty && entry.kind == kind)
+        {
+            pos
+        } else {
+            let pos = self.slabs.len();
+            self.slabs.push(RetainedSlab {
+                ty,
+                kind,
+                slab: make(),
+            });
+            pos
+        };
+        self.last_permitted_comp = Some((ty, kind, idx));
+        Ok(idx)
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.writes.is_empty() && self.commands.is_empty()
+        self.ops.is_empty() && self.commands.is_empty()
     }
 
     pub fn write_count(&self) -> usize {
-        self.writes.len()
+        self.staged_write_count
     }
 
     pub fn command_count(&self) -> usize {
@@ -349,101 +673,182 @@ impl<'a> ParallelWriteBuffer<'a> {
         id: impl Into<String>,
         value: T,
     ) -> Result<(), String> {
-        self.permit_component_write::<T>()?;
-        let entity_id = id.into();
-        self.writes.push(Box::new(move |world: &mut EngineWorld| {
-            world.insert(&entity_id, value)
-        }));
+        let idx = self.slab_index_for_component::<T>(SlabKind::ComponentId, || {
+            Box::new(ComponentIdSlab::<T> {
+                entries: Vec::new(),
+            })
+        })?;
+        let slab = self.slabs[idx]
+            .slab
+            .as_any_mut()
+            .downcast_mut::<ComponentIdSlab<T>>()
+            .expect("matching ComponentIdSlab");
+        slab.entries.push((id.into(), value));
+        self.record_slab_op(idx, 1);
         Ok(())
     }
 
     /// Stage a fast handle-based component update/insert (enforces declared `writes` immediately).
     ///
-    /// Commits in-place via [`EngineWorld::get_mut_by_handle`] when `T` is already present
-    /// (zero UUID `String` allocation, zero UUID parse, zero `check_insert_wire` serialization;
-    /// step-end validation validates dirty writes once), falling back to
-    /// [`EngineWorld::insert_by_handle`] when absent.
+    /// Appends directly into a retained typed `ComponentHandleSlab<T>` (zero per-write heap box,
+    /// zero steady-state `Vec` allocation) and commits via [`EngineWorld::commit_handle_component_slab`]
+    /// with hoisted per-type lookups.
     pub fn set_by_handle<T: Component<Mutability = Mutable> + Serialize>(
         &mut self,
         handle: EntityHandle,
         value: T,
     ) -> Result<(), String> {
-        self.permit_component_write::<T>()?;
-        self.writes.push(Box::new(move |world: &mut EngineWorld| {
-            if let Some(slot) = world.get_mut_by_handle::<T>(handle) {
-                *slot = value;
-                Ok(())
-            } else {
-                world.insert_by_handle(handle, value)
-            }
-        }));
+        let idx = self.slab_index_for_component::<T>(SlabKind::ComponentHandle, || {
+            Box::new(ComponentHandleSlab::<T> {
+                entries: Vec::new(),
+            })
+        })?;
+        let slab = self.slabs[idx]
+            .slab
+            .as_any_mut()
+            .downcast_mut::<ComponentHandleSlab<T>>()
+            .expect("matching ComponentHandleSlab");
+        slab.entries.push((handle, value));
+        self.record_slab_op(idx, 1);
         Ok(())
     }
 
-    /// Stage a batch of typed component inserts/updates in one checked closure, avoiding
-    /// per-entity permission lookups and per-entity heap boxes on multi-entity systems.
+    /// Stage a batch of typed component inserts/updates into the retained typed slab,
+    /// avoiding per-entity permission lookups and per-entity heap boxes.
     pub fn set_components<T: Component<Mutability = Mutable> + Serialize>(
         &mut self,
         entries: Vec<(String, T)>,
     ) -> Result<(), String> {
-        self.permit_component_write::<T>()?;
+        let idx = self.slab_index_for_component::<T>(SlabKind::ComponentId, || {
+            Box::new(ComponentIdSlab::<T> {
+                entries: Vec::new(),
+            })
+        })?;
         if entries.is_empty() {
             return Ok(());
         }
-        self.writes.push(Box::new(move |world: &mut EngineWorld| {
-            for (entity_id, value) in entries {
-                world.insert(&entity_id, value)?;
-            }
-            Ok(())
-        }));
+        let added = entries.len();
+        let slab = self.slabs[idx]
+            .slab
+            .as_any_mut()
+            .downcast_mut::<ComponentIdSlab<T>>()
+            .expect("matching ComponentIdSlab");
+        slab.entries.extend(entries);
+        self.record_slab_op(idx, added);
         Ok(())
     }
 
-    /// Stage a batch of handle-based component updates/inserts in one checked closure, avoiding
-    /// per-entity permission lookups, per-entity heap boxes, UUID `String` allocations, and
-    /// `check_insert_wire` walks on existing components.
+    /// Stage a batch of handle-based component updates/inserts into the retained typed slab,
+    /// avoiding per-entity permission lookups, per-entity heap boxes, UUID `String` allocations,
+    /// and per-write `TypeId` HashMap lookups on commit.
     pub fn set_components_by_handle<T: Component<Mutability = Mutable> + Serialize>(
         &mut self,
         entries: Vec<(EntityHandle, T)>,
     ) -> Result<(), String> {
-        self.permit_component_write::<T>()?;
-        if entries.is_empty() {
-            return Ok(());
-        }
-        self.writes.push(Box::new(move |world: &mut EngineWorld| {
-            for (handle, value) in entries {
-                if let Some(slot) = world.get_mut_by_handle::<T>(handle) {
-                    *slot = value;
-                } else {
-                    world.insert_by_handle(handle, value)?;
-                }
-            }
-            Ok(())
-        }));
+        self.extend_by_handle(entries)
+    }
+
+    /// Stage an iterator of handle-based component updates/inserts directly into the retained
+    /// typed slab without allocating an intermediate `Vec`.
+    pub fn extend_by_handle<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        entries: impl IntoIterator<Item = (EntityHandle, T)>,
+    ) -> Result<(), String> {
+        let idx = self.slab_index_for_component::<T>(SlabKind::ComponentHandle, || {
+            Box::new(ComponentHandleSlab::<T> {
+                entries: Vec::new(),
+            })
+        })?;
+        let slab = self.slabs[idx]
+            .slab
+            .as_any_mut()
+            .downcast_mut::<ComponentHandleSlab<T>>()
+            .expect("matching ComponentHandleSlab");
+        let before = slab.entries.len();
+        slab.entries.extend(entries);
+        let added = slab.entries.len() - before;
+        self.record_slab_op(idx, added);
         Ok(())
     }
 
     /// Stage a typed component removal for `id` (enforces declared `writes` immediately).
     pub fn remove_component<T: Component>(&mut self, id: impl Into<String>) -> Result<(), String> {
-        self.permit_component_write::<T>()?;
-        let entity_id = id.into();
-        self.writes.push(Box::new(move |world: &mut EngineWorld| {
-            world.remove_component::<T>(&entity_id)?;
-            Ok(())
-        }));
+        let idx = self.slab_index_for_component::<T>(SlabKind::ComponentRemove, || {
+            Box::new(ComponentRemoveSlab::<T> {
+                entries: Vec::new(),
+                _marker: std::marker::PhantomData,
+            })
+        })?;
+        let slab = self.slabs[idx]
+            .slab
+            .as_any_mut()
+            .downcast_mut::<ComponentRemoveSlab<T>>()
+            .expect("matching ComponentRemoveSlab");
+        slab.entries.push(id.into());
+        self.record_slab_op(idx, 1);
         Ok(())
     }
 
     /// Stage a typed resource replacement (enforces declared `writes` immediately).
     pub fn set_resource<T: Send + Sync + 'static>(&mut self, value: T) -> Result<(), String> {
-        let resource_name = self.permit_resource_write::<T>()?;
-        self.writes.push(Box::new(move |world: &mut EngineWorld| {
-            let slot = world
-                .resource_mut::<T>()
-                .ok_or_else(|| format!("Resource {resource_name} is not initialized in world"))?;
-            *slot = value;
-            Ok(())
-        }));
+        let ty = TypeId::of::<T>();
+        let idx = if let Some(pos) = self
+            .slabs
+            .iter()
+            .position(|entry| entry.ty == ty && entry.kind == SlabKind::Resource)
+        {
+            self.permit_resource_write::<T>()?;
+            pos
+        } else {
+            let resource_name = self.permit_resource_write::<T>()?;
+            let pos = self.slabs.len();
+            self.slabs.push(RetainedSlab {
+                ty,
+                kind: SlabKind::Resource,
+                slab: Box::new(ResourceWriteSlab::<T> {
+                    resource_name,
+                    values: Vec::new(),
+                }),
+            });
+            pos
+        };
+        let slab = self.slabs[idx]
+            .slab
+            .as_any_mut()
+            .downcast_mut::<ResourceWriteSlab<T>>()
+            .expect("matching ResourceWriteSlab");
+        slab.values.push(value);
+        self.record_slab_op(idx, 1);
+        Ok(())
+    }
+
+    /// Stage an entity despawn to be committed in strict registration order at wave end.
+    /// Requires declared `$entities` read access.
+    pub fn stage_despawn(&mut self, id: impl Into<String>) -> Result<(), String> {
+        if !self.access.allows_cap(waves::CAP_ENTITIES, false) {
+            return self.denied(format!("undeclared read of {ENTITIES}"));
+        }
+        self.structural.push(StructuralOp::Despawn(id.into()));
+        self.ops.push(SlabOp::Structural);
+        self.staged_write_count += 1;
+        Ok(())
+    }
+
+    /// Stage a batch of entity spawns to be committed in strict registration order at wave end.
+    /// Requires declared `$entities` read access.
+    pub fn stage_spawn_batch(
+        &mut self,
+        entities: BTreeMap<String, EntityDef>,
+    ) -> Result<(), String> {
+        if !self.access.allows_cap(waves::CAP_ENTITIES, false) {
+            return self.denied(format!("undeclared read of {ENTITIES}"));
+        }
+        if entities.is_empty() {
+            return Ok(());
+        }
+        self.structural.push(StructuralOp::SpawnBatch(entities));
+        self.ops.push(SlabOp::Structural);
+        self.staged_write_count += 1;
         Ok(())
     }
 
@@ -494,7 +899,10 @@ impl<'a> ParallelWriteBuffer<'a> {
         (
             self.violation,
             ParallelOutput {
-                writes: self.writes,
+                slabs: self.slabs,
+                ops: self.ops,
+                structural: self.structural,
+                staged_write_count: self.staged_write_count,
                 commands: self.commands,
             },
         )

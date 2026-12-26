@@ -566,13 +566,15 @@ pub struct RulesPlugin;
 impl Plugin for RulesPlugin {
     fn build(&self, b: &mut EngineBuilder) -> Result<(), String> {
         b.add_plugin(RulesTypesPlugin)?;
-        b.add_system(
+        b.add_parallel_write_system_when(
             SystemDescriptor::new("features.rules")
+                .reads(engine_core::system_access::ENTITIES)
                 .reads(RULES)
-                .reads(ACTIVATION)
+                .writes(ACTIVATION)
                 .writes(RULES_STATE)
                 .writes(engine_model::TRANSFORM),
-            step_rules,
+            is_rules_active,
+            step_rules_parallel,
         )?;
         b.add_restore_validator(validate_rules_world);
         Ok(())
@@ -626,6 +628,351 @@ fn conditions_match(conditions: &[RuleCondition], state: &RulesState, cooldown: 
     })
 }
 
+fn is_rules_active(world: &EngineWorld, _ctx: &TickContext) -> bool {
+    if world.has_component_type::<RuleSet>() {
+        return true;
+    }
+    world.resource::<RulesState>().is_some_and(|state| {
+        !state.last_fired.is_empty()
+            || !state.signals.is_empty()
+            || !state.next_tick_signals.is_empty()
+            || !state.rule_cooldowns.is_empty()
+    })
+}
+
+fn step_idle_rules_state_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    let state_ref = world
+        .resource::<RulesState>()?
+        .ok_or("RulesState resource missing")?;
+    let needs_update = !state_ref.last_fired.is_empty()
+        || !state_ref.signals.is_empty()
+        || !state_ref.next_tick_signals.is_empty()
+        || !state_ref.rule_cooldowns.is_empty();
+    if !needs_update {
+        return Ok(());
+    }
+    let mut state = state_ref.clone();
+    if state.signals.len() + state.next_tick_signals.len() > MAX_RULE_SIGNALS {
+        return Err(format!(
+            "RulesState signals capacity ({MAX_RULE_SIGNALS}) exceeded"
+        ));
+    }
+    state.last_fired.clear();
+    state.next_tick_signals.clear();
+    state.signals.clear();
+    for cooldown in state.rule_cooldowns.values_mut() {
+        *cooldown = cooldown.saturating_sub(1);
+    }
+    state.rule_cooldowns.retain(|_, remaining| *remaining > 0);
+    validate_rules_state(&state)?;
+    out.set_resource(state)
+}
+
+fn is_entity_active_with_overlay(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+    active_overrides: &BTreeMap<String, bool>,
+) -> Result<bool, String> {
+    if active_overrides.is_empty() {
+        return world.is_entity_active(id);
+    }
+    let mut current = Some(id);
+    let mut depth = 0usize;
+    while let Some(cur) = current {
+        if let Some(&enabled) = active_overrides.get(cur) {
+            if !enabled {
+                return Ok(false);
+            }
+        } else if let Some(act) = world.get::<engine_core::activation::Activation>(cur)?
+            && !act.enabled
+        {
+            return Ok(false);
+        }
+        depth += 1;
+        if depth > 256 {
+            break;
+        }
+        current = world.parent(cur)?;
+    }
+    Ok(true)
+}
+
+fn step_rules_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    tick: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<RuleSet>() {
+        return step_idle_rules_state_parallel(world, out);
+    }
+    let mut entity_entries: Vec<(engine_core::EntityHandle, String)> = Vec::new();
+    for (h, _) in world.iter_handles::<RuleSet>()? {
+        entity_entries.push((h, world.entity_id(h)?.unwrap().to_owned()));
+    }
+    if entity_entries.is_empty() {
+        return step_idle_rules_state_parallel(world, out);
+    }
+    if entity_entries.len() > MAX_RULE_ENTITIES {
+        return Err(format!(
+            "Scene exceeds maximum of {MAX_RULE_ENTITIES} entities with {RULES}"
+        ));
+    }
+
+    let mut state = world
+        .resource::<RulesState>()?
+        .ok_or("RulesState resource missing")?
+        .clone();
+    state.last_fired.clear();
+    let promoted = std::mem::take(&mut state.next_tick_signals);
+    if state.signals.len() + promoted.len() > MAX_RULE_SIGNALS {
+        return Err(format!(
+            "RulesState signals capacity ({MAX_RULE_SIGNALS}) exceeded"
+        ));
+    }
+    let mut active_signals = std::mem::take(&mut state.signals);
+    active_signals.extend(promoted);
+
+    let mut fired_cooldown_keys_this_tick: BTreeSet<String> = BTreeSet::new();
+    let mut key_buf = String::with_capacity(64);
+    let mut active_overrides: BTreeMap<String, bool> = BTreeMap::new();
+    let mut transform_overrides: BTreeMap<engine_core::EntityHandle, Transform> = BTreeMap::new();
+    let mut despawned: BTreeSet<String> = BTreeSet::new();
+
+    for (handle, entity_id) in entity_entries {
+        if despawned.contains(&entity_id) {
+            continue;
+        }
+        if !is_entity_active_with_overlay(world, &entity_id, &active_overrides)? {
+            continue;
+        }
+        let Some(rule_set) = world.get_by_handle::<RuleSet>(handle)? else {
+            continue;
+        };
+        if !rule_set.enabled {
+            continue;
+        }
+
+        let mut despawn_self = false;
+        for rule in &rule_set.rules {
+            if !rule.enabled {
+                continue;
+            }
+            write_rule_state_key(&mut key_buf, &entity_id, &rule.id);
+            let fired_count = state
+                .rule_fired_counts
+                .get(key_buf.as_str())
+                .copied()
+                .unwrap_or(0);
+            if let Some(limit) = rule.max_fires
+                && fired_count >= limit
+            {
+                continue;
+            }
+            let remaining_cooldown = state
+                .rule_cooldowns
+                .get(key_buf.as_str())
+                .copied()
+                .unwrap_or(0);
+            if !trigger_matches(&rule.trigger, tick, &active_signals, fired_count) {
+                continue;
+            }
+            if remaining_cooldown > 0 {
+                continue;
+            }
+            if !conditions_match(&rule.conditions, &state, remaining_cooldown) {
+                continue;
+            }
+
+            let next_count = fired_count.saturating_add(1);
+            if let Some(slot) = state.rule_fired_counts.get_mut(key_buf.as_str()) {
+                *slot = next_count;
+            } else {
+                if state.rule_fired_counts.len() >= MAX_RULE_TRACKED_KEYS {
+                    return Err(format!(
+                        "RulesState rule_fired_counts capacity ({MAX_RULE_TRACKED_KEYS}) exceeded"
+                    ));
+                }
+                state.rule_fired_counts.insert(key_buf.clone(), next_count);
+            }
+            if rule.cooldown_ticks > 0 {
+                if let Some(slot) = state.rule_cooldowns.get_mut(key_buf.as_str()) {
+                    *slot = rule.cooldown_ticks;
+                } else {
+                    if state.rule_cooldowns.len() >= MAX_RULE_TRACKED_KEYS {
+                        return Err(format!(
+                            "RulesState rule_cooldowns capacity ({MAX_RULE_TRACKED_KEYS}) exceeded"
+                        ));
+                    }
+                    state
+                        .rule_cooldowns
+                        .insert(key_buf.clone(), rule.cooldown_ticks);
+                }
+                fired_cooldown_keys_this_tick.insert(key_buf.clone());
+            }
+
+            let mut emitted_events = Vec::new();
+            for action in &rule.actions {
+                match action {
+                    RuleAction::SetFlag { name, value } => {
+                        if !state.flags.contains_key(name) && state.flags.len() >= MAX_RULE_FLAGS {
+                            return Err(format!(
+                                "RulesState flags capacity ({MAX_RULE_FLAGS}) exceeded"
+                            ));
+                        }
+                        state.flags.insert(name.clone(), *value);
+                    }
+                    RuleAction::ToggleFlag { name } => {
+                        let next = !state.flags.get(name).copied().unwrap_or(false);
+                        if !state.flags.contains_key(name) && state.flags.len() >= MAX_RULE_FLAGS {
+                            return Err(format!(
+                                "RulesState flags capacity ({MAX_RULE_FLAGS}) exceeded"
+                            ));
+                        }
+                        state.flags.insert(name.clone(), next);
+                    }
+                    RuleAction::SetStat { name, value } => {
+                        if !state.stats.contains_key(name) && state.stats.len() >= MAX_RULE_STATS {
+                            return Err(format!(
+                                "RulesState stats capacity ({MAX_RULE_STATS}) exceeded"
+                            ));
+                        }
+                        state.stats.insert(name.clone(), *value);
+                    }
+                    RuleAction::AddStat { name, delta } => {
+                        let next = state
+                            .stats
+                            .get(name)
+                            .copied()
+                            .unwrap_or(0)
+                            .saturating_add(*delta);
+                        if !state.stats.contains_key(name) && state.stats.len() >= MAX_RULE_STATS {
+                            return Err(format!(
+                                "RulesState stats capacity ({MAX_RULE_STATS}) exceeded"
+                            ));
+                        }
+                        state.stats.insert(name.clone(), next);
+                    }
+                    RuleAction::EmitSignal { name } => {
+                        if state.next_tick_signals.len() >= MAX_RULE_SIGNALS {
+                            return Err(format!(
+                                "RulesState next_tick_signals capacity ({MAX_RULE_SIGNALS}) exceeded"
+                            ));
+                        }
+                        state.next_tick_signals.push(name.clone());
+                    }
+                    RuleAction::SetActive { target, active } => {
+                        let target_id = target.as_deref().unwrap_or(&entity_id);
+                        if despawned.contains(target_id) || !world.contains(target_id)? {
+                            return Err(format!(
+                                "Rule '{}' set_active target '{target_id}' does not exist",
+                                rule.id
+                            ));
+                        }
+                        active_overrides.insert(target_id.to_owned(), *active);
+                        out.set_component(
+                            target_id,
+                            engine_core::activation::Activation { enabled: *active },
+                        )?;
+                    }
+                    RuleAction::Translate { delta } => {
+                        let mut current = if let Some(t) = transform_overrides.get(&handle) {
+                            t.clone()
+                        } else {
+                            world
+                                .get_by_handle::<Transform>(handle)?
+                                .ok_or_else(|| {
+                                    format!(
+                                        "Rule '{}' translate requires {} on entity {entity_id}",
+                                        rule.id,
+                                        engine_model::TRANSFORM
+                                    )
+                                })?
+                                .clone()
+                        };
+                        for (axis, d) in current.translation.iter_mut().zip(delta) {
+                            let updated = canonical_f32(*axis + *d);
+                            if !updated.is_finite() || updated.abs() > MAX_RULE_POSITION_ABS {
+                                return Err(format!(
+                                    "Rule '{}' translate produced out-of-bounds transform",
+                                    rule.id
+                                ));
+                            }
+                            *axis = updated;
+                        }
+                        transform_overrides.insert(handle, current.clone());
+                        out.set_by_handle(handle, current)?;
+                    }
+                    RuleAction::SetTransformPosition { position } => {
+                        let mut current = if let Some(t) = transform_overrides.get(&handle) {
+                            t.clone()
+                        } else {
+                            world
+                                .get_by_handle::<Transform>(handle)?
+                                .ok_or_else(|| {
+                                    format!(
+                                        "Rule '{}' set_transform_position requires {} on entity {entity_id}",
+                                        rule.id,
+                                        engine_model::TRANSFORM
+                                    )
+                                })?
+                                .clone()
+                        };
+                        current.translation = [
+                            canonical_f32(position[0]),
+                            canonical_f32(position[1]),
+                            canonical_f32(position[2]),
+                        ];
+                        transform_overrides.insert(handle, current.clone());
+                        out.set_by_handle(handle, current)?;
+                    }
+                    RuleAction::DespawnSelf => {
+                        despawn_self = true;
+                    }
+                    RuleAction::EmitEvent { name, value } => {
+                        out.emit("rules.event", &entity_id, None, format!("{name}={value}"));
+                        emitted_events.push(RuleEvent {
+                            name: name.clone(),
+                            value: *value,
+                        });
+                    }
+                }
+            }
+
+            if state.last_fired.len() == MAX_RULE_LAST_FIRED {
+                state.last_fired.remove(0);
+            }
+            state.last_fired.push(FiredRuleReceipt {
+                tick: tick.tick,
+                entity_id: entity_id.clone(),
+                rule_id: rule.id.clone(),
+                events: emitted_events,
+            });
+
+            if despawn_self {
+                despawned.insert(entity_id.clone());
+                out.stage_despawn(&entity_id)?;
+                break;
+            }
+        }
+    }
+
+    state.rule_cooldowns.retain(|key, ticks| {
+        if fired_cooldown_keys_this_tick.contains(key) {
+            *ticks > 0
+        } else {
+            *ticks = ticks.saturating_sub(1);
+            *ticks > 0
+        }
+    });
+
+    out.set_resource(state)?;
+    Ok(())
+}
+
+#[allow(dead_code)]
 fn step_idle_rules_state(world: &mut EngineWorld) -> Result<(), String> {
     let needs_update = {
         let state = world
@@ -658,6 +1005,7 @@ fn step_idle_rules_state(world: &mut EngineWorld) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(dead_code)]
 fn step_rules(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String> {
     if !world.has_component_type::<RuleSet>() {
         return step_idle_rules_state(world);

@@ -97,6 +97,16 @@ pub mod __ui_internal {
     pub fn ui_update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
         crate::ui::update(world, ctx)
     }
+    pub fn ui_is_active(world: &EngineWorld, ctx: &TickContext) -> bool {
+        crate::ui::is_active(world, ctx)
+    }
+    pub fn ui_update_parallel(
+        world: &engine_core::ReadWorld<'_>,
+        ctx: &TickContext,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        crate::ui::update_parallel(world, ctx, out)
+    }
     pub fn ui_validate_actions(world: &EngineWorld) -> Result<(), String> {
         crate::ui::validate_actions(world)
     }

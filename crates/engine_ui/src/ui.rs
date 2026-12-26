@@ -719,6 +719,154 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     );
     Ok(())
 }
+
+pub(crate) fn is_active(world: &EngineWorld, _: &TickContext) -> bool {
+    world.has_component_type::<UiElement>()
+}
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    _: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<UiElement>() {
+        return Ok(());
+    }
+    let has_locale = world.has_component_type::<crate::UiLocalized>();
+    let mut any_ui_state_written = false;
+    struct BoundGroupParallel {
+        items: Vec<(engine_core::EntityHandle, String)>,
+        all_have_state: bool,
+        any_localized: bool,
+    }
+    let mut bound_groups = BTreeMap::<String, BoundGroupParallel>::new();
+    for (handle, element) in world.iter_handles::<UiElement>()? {
+        let id = world.entity_id(handle)?.unwrap();
+        let existing_state = world.get_by_handle::<UiState>(handle)?;
+        if let Some(binding) = &element.binding {
+            let has_state = existing_state.is_some();
+            let is_localized =
+                has_locale && world.get_by_handle::<crate::UiLocalized>(handle)?.is_some();
+            let group = bound_groups
+                .entry(binding.resource.clone())
+                .or_insert_with(|| BoundGroupParallel {
+                    items: Vec::new(),
+                    all_have_state: true,
+                    any_localized: false,
+                });
+            group.items.push((handle, id.to_owned()));
+            group.all_have_state &= has_state;
+            group.any_localized |= is_localized;
+            continue;
+        }
+        let visible = element.visible;
+        let localized =
+            if has_locale && world.get_by_handle::<crate::UiLocalized>(handle)?.is_some() {
+                crate::ui_locale::world_localization_read(world, id)?
+            } else {
+                None
+            };
+        let text: std::borrow::Cow<'_, str> = if let Some(report) = localized {
+            std::borrow::Cow::Owned(report.text)
+        } else {
+            std::borrow::Cow::Borrowed(element.text.as_str())
+        };
+        if text.len() > 8192 {
+            return Err("Resolved UI text exceeds8192 bytes".into());
+        }
+        if let Some(existing) = existing_state
+            && existing.visible == visible
+            && existing.text == text.as_ref()
+        {
+            continue;
+        }
+        let next_state = UiState {
+            text: text.into_owned(),
+            visible,
+        };
+        validate_ui_state(&next_state)?;
+        out.set_by_handle(handle, next_state)?;
+        any_ui_state_written = true;
+    }
+    if bound_groups.is_empty() {
+        return Ok(());
+    }
+    let world_instance_id = world.world_instance_id();
+    let world_swap_epoch = world.world_swap_epoch();
+    let pre_bound_ui_epoch = world.ui_component_epoch();
+    let mut clean_versions: Vec<(String, u64)> = Vec::with_capacity(bound_groups.len());
+    for (resource_name, group) in bound_groups {
+        let res_version = world.resource_version_by_name(&resource_name);
+        if !group.any_localized
+            && group.all_have_state
+            && let Some(ver) = res_version
+            && ui_bound_resource_is_clean(
+                world_instance_id,
+                world_swap_epoch,
+                pre_bound_ui_epoch,
+                &resource_name,
+                ver,
+            )
+        {
+            clean_versions.push((resource_name, ver));
+            continue;
+        }
+        let values = {
+            let mut pointers: Vec<&str> = Vec::with_capacity(group.items.len());
+            for &(handle, _) in &group.items {
+                let element = world.get_by_handle::<UiElement>(handle)?.unwrap();
+                let ptr = element.binding.as_ref().map_or("", |b| b.pointer.as_str());
+                pointers.push(ptr);
+            }
+            world.read_ui_bound_resource_pointers(&resource_name, &pointers)?
+        };
+        for ((handle, id), value) in group.items.into_iter().zip(values) {
+            let element = world.get_by_handle::<UiElement>(handle)?.unwrap();
+            let visible = element.visible;
+            let localized = if group.any_localized {
+                crate::ui_locale::world_localization_read(world, &id)?
+            } else {
+                None
+            };
+            let text: std::borrow::Cow<'_, str> = if let Some(report) = localized {
+                std::borrow::Cow::Owned(report.text)
+            } else {
+                let binding = element.binding.as_ref().unwrap();
+                std::borrow::Cow::Owned(resolve_ui_binding_value(binding, value.as_ref())?)
+            };
+            if text.len() > 8192 {
+                return Err("Resolved UI text exceeds8192 bytes".into());
+            }
+            if let Some(existing) = world.get_by_handle::<UiState>(handle)?
+                && existing.visible == visible
+                && existing.text == text.as_ref()
+            {
+                continue;
+            }
+            let next_state = UiState {
+                text: text.into_owned(),
+                visible,
+            };
+            validate_ui_state(&next_state)?;
+            out.set_by_handle(handle, next_state)?;
+            any_ui_state_written = true;
+        }
+        if !group.any_localized
+            && let Some(ver) = res_version
+        {
+            clean_versions.push((resource_name, ver));
+        }
+    }
+    if !any_ui_state_written {
+        record_ui_bound_resources_clean(
+            world_instance_id,
+            world_swap_epoch,
+            pre_bound_ui_epoch,
+            clean_versions,
+        );
+    }
+    Ok(())
+}
 pub(crate) fn validate_actions(world: &EngineWorld) -> Result<(), String> {
     for (id, element) in world.iter::<UiElement>() {
         if let Some(action) = &element.action

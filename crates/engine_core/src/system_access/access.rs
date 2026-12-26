@@ -365,6 +365,51 @@ impl ReadWorld<'_> {
         self.world.asset_ref_epoch()
     }
 
+    #[inline]
+    pub fn ui_component_epoch(&self) -> u64 {
+        self.world.ui_component_epoch()
+    }
+
+    #[inline]
+    pub fn ecs_change_tick(&self) -> u32 {
+        self.world.ecs_change_tick()
+    }
+
+    #[inline]
+    pub fn resource_version_by_name(&self, name: &str) -> Option<u64> {
+        self.world.resource_version_by_name(name)
+    }
+
+    pub fn component_last_changed_by_handle<T: Component>(
+        &self,
+        handle: EntityHandle,
+    ) -> Result<Option<u32>, String> {
+        self.component::<T>()?;
+        Ok(self.world.component_last_changed_by_handle::<T>(handle))
+    }
+
+    /// Resolve JSON pointers on a resource bound by `engine.ui@1` without allocating a full
+    /// resource JSON DOM. Requires declared read permission for `engine.ui@1`.
+    pub fn read_ui_bound_resource_pointers(
+        &self,
+        resource_name: &str,
+        pointers: &[&str],
+    ) -> Result<Vec<Option<Value>>, String> {
+        self.permit("engine.ui@1")?;
+        self.world.read_resource_pointers(resource_name, pointers)
+    }
+
+    /// Execute a read-only extension query callback after verifying declared read access to
+    /// `required_read` (for example, physics raycast occlusion extensions reading solver state).
+    pub fn query_with_read<R>(
+        &self,
+        required_read: &str,
+        f: impl FnOnce(&EngineWorld) -> Result<R, String>,
+    ) -> Result<R, String> {
+        self.permit(required_read)?;
+        f(self.world)
+    }
+
     pub fn is_entity_active(&self, id: &str) -> Result<bool, String> {
         self.permit_cap(CAP_ENTITIES, ENTITIES)?;
         Ok(self.world.is_entity_active(id))
