@@ -618,3 +618,95 @@ fn fast_snapshot_ring_steady_state_capture_is_zero_alloc_and_delta_restore_is_bi
         );
     }
 }
+
+#[test]
+fn steady_state_soa_presentation_and_write_accessor_are_zero_alloc() {
+    let mut b = EngineBuilder::new();
+    b.add_system(SystemDescriptor::new("soa.move"), |world, ctx| {
+        let phase = (ctx.tick % 60) as f32 * 0.0625;
+        let h0 = world.handles()[0];
+        let h1 = world.handles()[1];
+        world.with_component_writer::<Transform, _>(|w| {
+            if let Some(t) = w.get_mut(h0) {
+                t.translation[0] = phase;
+            }
+            if let Some(t) = w.get_mut(h1) {
+                t.translation[1] = -phase;
+            }
+        });
+        Ok(())
+    })
+    .unwrap();
+    let scene = Scene {
+        schema_version: 1,
+        id: "00000000-0000-4000-8000-000000000099".into(),
+        label: "soa-zero-alloc".into(),
+        entities: BTreeMap::from([
+            (
+                E_LIGHT.into(),
+                EntityDef {
+                    label: "a".into(),
+                    parent: None,
+                    components: BTreeMap::from([(
+                        "engine.transform3d@1".into(),
+                        json!(Transform::default()),
+                    )]),
+                },
+            ),
+            (
+                E_MAT.into(),
+                EntityDef {
+                    label: "b".into(),
+                    parent: None,
+                    components: BTreeMap::from([(
+                        "engine.transform3d@1".into(),
+                        json!(Transform::default()),
+                    )]),
+                },
+            ),
+        ]),
+    };
+    let mut engine = b.build(scene, 3).unwrap();
+    engine.set_presentation_mode(PresentationMode::Disabled);
+    engine
+        .set_validation_policy(ValidationPolicy::Periodic { every: 300 })
+        .unwrap();
+    let mut input = InputState::default();
+    for _ in 0..4 {
+        engine.step_reusing_input(&mut input).unwrap();
+    }
+    // 1. Steady-state ComponentWriteAccessor<T> stepping performs 0 heap allocations.
+    let (res, allocs, bytes) = count_thread_allocs(|| {
+        for _ in 0..16 {
+            engine.step_reusing_input(&mut input)?;
+        }
+        Ok::<(), String>(())
+    });
+    res.unwrap();
+    assert_eq!(
+        allocs, 0,
+        "steady-state ComponentWriteAccessor step must perform 0 allocs (saw {allocs} allocs, {bytes} bytes)"
+    );
+
+    // 2. Steady-state Hot/Cold SoA getters + lazy presentation_ref() materialization perform 0 allocs.
+    engine.set_presentation_mode(PresentationMode::DirtyRows);
+    for _ in 0..4 {
+        engine.step_reusing_input(&mut input).unwrap();
+        let _ = engine.presentation_ref();
+    }
+    for _ in 0..8 {
+        engine.step_reusing_input(&mut input).unwrap();
+    }
+    assert!(!engine.presentation.is_materialized());
+    let (_, mat_allocs, mat_bytes) = count_thread_allocs(|| {
+        let _ = engine.presentation_hot_world_matrices();
+        let _ = engine.presentation_hot_trs();
+        let _ = engine.presentation_hot_active();
+        let _ = engine.presentation_ref();
+    });
+    assert_eq!(
+        mat_allocs, 0,
+        "lazy Hot/Cold SoA presentation_ref() materialization must perform 0 allocs (saw {mat_allocs} allocs, {mat_bytes} bytes)"
+    );
+    assert!(engine.presentation.is_materialized());
+}

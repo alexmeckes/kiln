@@ -28,9 +28,14 @@ use crate::*;
 mod dependency_index;
 mod direct_compute;
 mod fallback_compute;
+mod hot_soa;
 mod scratch;
 
 use dependency_index::DependencyIndex;
+pub use hot_soa::HotTrs;
+use hot_soa::{
+    HotPresentationArrays, PendingHotSync, apply_structural_patch_with_hot, flatten_mat4,
+};
 use scratch::{Commit, PresentationScratch, Rows};
 
 /// How `Engine` maintains its published presentation after each step. Host configuration,
@@ -278,11 +283,22 @@ impl EngineWorld {
     }
 }
 
-/// The engine's published presentation and the dirty-row cache behind it.
-#[derive(Clone, Default)]
+/// The engine's published presentation and the hot/cold SoA dirty-row cache behind it.
+#[derive(Default)]
 pub(crate) struct OnDemandPresentation {
     mode: PresentationMode,
-    published: Vec<RenderEntity>,
+    /// Compact hot SoA arrays updated directly on transform-only ticks without touching
+    /// ~600-byte cold `RenderEntity` rows.
+    hot: HotPresentationArrays,
+    /// Cold `RenderEntity` backing storage; moved into `materialized` with zero copies
+    /// on first `published()` call after a mutation, and reclaimed on the next step.
+    cold_published: std::sync::Mutex<Vec<RenderEntity>>,
+    /// Lazily materialized `&[RenderEntity]` view synced from `hot` on demand.
+    materialized: std::sync::OnceLock<Vec<RenderEntity>>,
+    /// Rows where `hot` holds newer transforms than `cold_published`.
+    pending_hot_sync: PendingHotSync,
+    /// Rows where `hot` holds newer transforms than `rows.base` when `!base_mirrors_published`.
+    pending_base_sync: PendingHotSync,
     /// `None` under `PerTick` or before the first full build: the next dirty-row step
     /// rebuilds every row.
     rows: Option<Rows>,
@@ -301,6 +317,43 @@ pub(crate) struct OnDemandPresentation {
     pub(crate) suppress_dirty: Option<String>,
 }
 
+impl Clone for OnDemandPresentation {
+    fn clone(&self) -> Self {
+        let (cold_vec, pending_hot_sync) = if let Some(mat) = self.materialized.get() {
+            (mat.clone(), PendingHotSync::default())
+        } else {
+            (
+                self.cold_published
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+                self.pending_hot_sync.clone(),
+            )
+        };
+        Self {
+            mode: self.mode,
+            hot: self.hot.clone(),
+            cold_published: std::sync::Mutex::new(cold_vec),
+            materialized: std::sync::OnceLock::new(),
+            pending_hot_sync,
+            pending_base_sync: self.pending_base_sync.clone(),
+            rows: self.rows.clone(),
+            scratch: self.scratch.clone(),
+            dirty_rows_last_step: self.dirty_rows_last_step,
+            transform_patched_last_step: self.transform_patched_last_step,
+            full_rebuilt_last_step: self.full_rebuilt_last_step,
+            modifiers_run_last_step: self.modifiers_run_last_step,
+            full_passes: self.full_passes,
+            last_full_reason: self.last_full_reason.clone(),
+            presentation_revision: self.presentation_revision,
+            last_dirty_indices: self.last_dirty_indices.clone(),
+            last_dirty_indices_exact: self.last_dirty_indices_exact,
+            #[cfg(test)]
+            suppress_dirty: self.suppress_dirty.clone(),
+        }
+    }
+}
+
 impl OnDemandPresentation {
     pub(crate) fn with_mode(mode: PresentationMode) -> Self {
         Self {
@@ -308,9 +361,89 @@ impl OnDemandPresentation {
             ..Self::default()
         }
     }
-    pub(crate) fn published(&self) -> &[RenderEntity] {
-        &self.published
+
+    #[inline]
+    fn reclaim_materialized(&mut self) {
+        if let Some(vec) = self.materialized.take() {
+            *self
+                .cold_published
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner()) = vec;
+            self.pending_hot_sync.clear();
+        }
     }
+
+    #[inline]
+    fn flush_pending_cold_and_base(&mut self) {
+        self.reclaim_materialized();
+        if !self.pending_hot_sync.is_empty() {
+            let cold = self
+                .cold_published
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner());
+            self.pending_hot_sync.sync_into(&self.hot, cold);
+            self.pending_hot_sync.clear();
+        }
+        if !self.pending_base_sync.is_empty() {
+            if let Some(rows) = self.rows.as_mut()
+                && !rows.base_mirrors_published
+            {
+                self.pending_base_sync.sync_into(&self.hot, &mut rows.base);
+            }
+            self.pending_base_sync.clear();
+        }
+    }
+
+    /// Lazily materialize and borrow `&[RenderEntity]`, syncing any pending hot SoA
+    /// transforms into the existing `Vec<RenderEntity>` with zero heap allocations.
+    pub(crate) fn published(&self) -> &[RenderEntity] {
+        if let Some(slice) = self.materialized.get() {
+            return slice.as_slice();
+        }
+        self.materialized
+            .get_or_init(|| {
+                let mut vec = std::mem::take(
+                    &mut *self
+                        .cold_published
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()),
+                );
+                if !self.pending_hot_sync.is_empty() {
+                    self.pending_hot_sync.sync_into(&self.hot, &mut vec);
+                }
+                vec
+            })
+            .as_slice()
+    }
+
+    /// Zero-copy contiguous column-major 4×4 world matrices in canonical entity ID order.
+    #[inline]
+    pub(crate) fn hot_world_matrices(&self) -> &[[f32; 16]] {
+        &self.hot.world_matrices
+    }
+
+    /// Zero-copy contiguous hot TRS transforms in canonical entity ID order.
+    #[inline]
+    pub(crate) fn hot_trs(&self) -> &[HotTrs] {
+        &self.hot.trs
+    }
+
+    /// Zero-copy contiguous entity active flags in canonical entity ID order.
+    #[inline]
+    pub(crate) fn hot_active(&self) -> &[bool] {
+        &self.hot.active
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_materialized(&self) -> bool {
+        self.materialized.get().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_hot_sync_len(&self) -> usize {
+        self.pending_hot_sync.pending_len(self.hot.len())
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.presentation_revision
     }
@@ -330,9 +463,17 @@ impl OnDemandPresentation {
             PresentationMode::DirtyRows => {}
             PresentationMode::PerTick => {
                 self.rows = None;
+                self.pending_base_sync.clear();
             }
             PresentationMode::Disabled => {
-                self.published.clear();
+                self.reclaim_materialized();
+                self.cold_published
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                self.hot.clear();
+                self.pending_hot_sync.clear_and_cap(0);
+                self.pending_base_sync.clear_and_cap(0);
                 self.rows = None;
                 self.scratch.clear_and_cap(0);
                 self.dirty_rows_last_step = 0;
@@ -381,12 +522,18 @@ impl OnDemandPresentation {
 
     #[cfg(test)]
     pub(crate) fn direct_compute_for_test(&mut self, world: &EngineWorld) -> Result<bool, String> {
+        self.reclaim_materialized();
         let rows = self.rows.as_ref().expect("Dirty-row cache present");
         let changes = StepChanges::read(world, rows);
+        let cold = self
+            .cold_published
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner());
         let outcome = Self::try_compute_direct_flat(
             world,
             rows,
-            &self.published,
+            &self.hot,
+            cold,
             &changes,
             &mut self.scratch,
             self.suppress_dirty.is_some(),
@@ -401,7 +548,7 @@ impl OnDemandPresentation {
     pub(crate) fn receipt(&self) -> PresentationReceipt {
         PresentationReceipt {
             mode: self.mode,
-            rows: self.published.len(),
+            rows: self.hot.len(),
             dirty_rows_last_step: self.dirty_rows_last_step,
             transform_patched_last_step: self.transform_patched_last_step,
             full_rebuilt_last_step: self.full_rebuilt_last_step,
@@ -420,7 +567,7 @@ impl OnDemandPresentation {
     pub(crate) fn return_restore_positions_scratch(&mut self, mut buf: Vec<u32>) {
         buf.clear();
         let cap = self
-            .published
+            .hot
             .len()
             .saturating_mul(2)
             .clamp(256, engine_model::MAX_ENTITIES * 2);
@@ -431,8 +578,9 @@ impl OnDemandPresentation {
     }
 
     /// Refresh presentation after `Engine::fast_restore`, patching only the O(dirty)
-    /// restored rows in-place when topology, hierarchy, and modifiers allow, or reusing
-    /// existing `RenderEntity` allocations in-place on same-topology restores.
+    /// restored rows in-place into compact hot SoA arrays when topology, hierarchy, and
+    /// modifiers allow, or reusing existing `RenderEntity` allocations in-place on
+    /// same-topology restores.
     pub(crate) fn restore_from_fast_snapshot(
         &mut self,
         world: &EngineWorld,
@@ -442,11 +590,12 @@ impl OnDemandPresentation {
         if self.mode == PresentationMode::Disabled {
             return Ok(());
         }
+        self.reclaim_materialized();
         if delta.same_topology
             && self.mode == PresentationMode::DirtyRows
             && let Some(rows) = self.rows.as_ref()
             && Arc::ptr_eq(&rows.topology_token, &world.topology_token)
-            && self.published.len() == world.entities.len()
+            && self.hot.len() == world.entities.len()
         {
             let has_modifiers = !world.registry.presentation_modifiers.is_empty();
             if delta.transform_only
@@ -476,14 +625,12 @@ impl OnDemandPresentation {
                     });
                 }
                 let rows = self.rows.as_mut().expect("Dirty-row cache present");
-                if rows.base_mirrors_published {
-                    for patch in self.scratch.transforms.drain(..) {
-                        patch.apply(&mut self.published[patch.position]);
-                    }
-                } else {
-                    for patch in self.scratch.transforms.drain(..) {
-                        patch.apply(&mut rows.base[patch.position]);
-                        patch.apply(&mut self.published[patch.position]);
+                let track_base = !rows.base_mirrors_published;
+                for patch in self.scratch.transforms.drain(..) {
+                    self.hot.apply_transform_patch(&patch);
+                    self.pending_hot_sync.mark_index(patch.position);
+                    if track_base {
+                        self.pending_base_sync.mark_index(patch.position);
                     }
                 }
                 rows.reset_epoch = world.presentation_reset_epoch();
@@ -499,23 +646,48 @@ impl OnDemandPresentation {
                 self.last_dirty_indices_exact = true;
                 self.presentation_revision = self.presentation_revision.wrapping_add(1);
                 #[cfg(debug_assertions)]
-                check_divergence(
-                    world,
-                    |index| self.published.get(index).map(std::borrow::Cow::Borrowed),
-                    self.published.len(),
-                )?;
+                {
+                    let cold = self
+                        .cold_published
+                        .get_mut()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let hot = &self.hot;
+                    let pending = &self.pending_hot_sync;
+                    check_divergence(
+                        world,
+                        |index| {
+                            let row = cold.get(index)?;
+                            if pending.contains(index) {
+                                let mut synced = row.clone();
+                                hot.sync_row_into(index, &mut synced);
+                                Some(std::borrow::Cow::Owned(synced))
+                            } else {
+                                Some(std::borrow::Cow::Borrowed(row))
+                            }
+                        },
+                        cold.len(),
+                    )?;
+                }
                 return Ok(());
             }
             if !has_modifiers && !delta.skin_changed && rows.base_mirrors_published {
                 let masks = world.presentation_arch_masks();
-                for (slot, (id, meta)) in self.published.iter_mut().zip(&world.entities) {
+                let cold = self
+                    .cold_published
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner());
+                for (slot, (id, meta)) in cold.iter_mut().zip(&world.entities) {
                     world.update_presentation_row_in_place_with_masks(id, meta, slot, &masks)?;
                 }
+                self.hot.rebuild_from_rows(cold);
+                self.pending_hot_sync.clear();
+                self.pending_base_sync.clear();
+                let row_count = cold.len();
                 let rows = self.rows.as_mut().expect("Dirty-row cache present");
                 rows.reset_epoch = world.presentation_reset_epoch();
-                self.dirty_rows_last_step = self.published.len();
+                self.dirty_rows_last_step = row_count;
                 self.transform_patched_last_step = 0;
-                self.full_rebuilt_last_step = self.published.len();
+                self.full_rebuilt_last_step = row_count;
                 self.modifiers_run_last_step = 0;
                 self.full_passes += 1;
                 self.last_full_reason = Some(FullPresentationReason::Restore);
@@ -523,11 +695,17 @@ impl OnDemandPresentation {
                 self.last_dirty_indices_exact = false;
                 self.presentation_revision = self.presentation_revision.wrapping_add(1);
                 #[cfg(debug_assertions)]
-                check_divergence(
-                    world,
-                    |index| self.published.get(index).map(std::borrow::Cow::Borrowed),
-                    self.published.len(),
-                )?;
+                {
+                    let cold = self
+                        .cold_published
+                        .get_mut()
+                        .unwrap_or_else(|e| e.into_inner());
+                    check_divergence(
+                        world,
+                        |index| cold.get(index).map(std::borrow::Cow::Borrowed),
+                        cold.len(),
+                    )?;
+                }
                 return Ok(());
             }
         }
@@ -555,6 +733,7 @@ impl OnDemandPresentation {
         world: &EngineWorld,
         reason: FullPresentationReason,
     ) -> Result<(), String> {
+        self.reclaim_materialized();
         let (reason, modifiers_run) = if self.mode == PresentationMode::PerTick {
             let entity_count = world.entities.len();
             let ran = if self.scratch.per_tick_staging.len() == entity_count && entity_count > 0 {
@@ -571,12 +750,20 @@ impl OnDemandPresentation {
                 }
                 let ran = world
                     .run_presentation_modifiers(&mut self.scratch.per_tick_staging, |_, _| true)?;
-                std::mem::swap(&mut self.published, &mut self.scratch.per_tick_staging);
+                let cold = self
+                    .cold_published
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner());
+                std::mem::swap(cold, &mut self.scratch.per_tick_staging);
                 ran
             } else {
                 let mut entities = world.base_presentation_rows()?;
                 let ran = world.run_presentation_modifiers(&mut entities, |_, _| true)?;
-                let old_published = std::mem::replace(&mut self.published, entities);
+                let cold = self
+                    .cold_published
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner());
+                let old_published = std::mem::replace(cold, entities);
                 if old_published.len() == entity_count && entity_count <= engine_model::MAX_ENTITIES
                 {
                     self.scratch.per_tick_staging = old_published;
@@ -610,7 +797,10 @@ impl OnDemandPresentation {
                 let ran = world.run_presentation_modifiers(&mut published, select)?;
                 (published, base, false, ran)
             };
-            self.published = published;
+            *self
+                .cold_published
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner()) = published;
             self.rows = Some(Rows {
                 base: base_vec,
                 base_mirrors_published,
@@ -621,9 +811,17 @@ impl OnDemandPresentation {
             });
             (reason, ran)
         };
-        self.dirty_rows_last_step = self.published.len();
+        let cold = self
+            .cold_published
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner());
+        self.hot.rebuild_from_rows(cold);
+        self.pending_hot_sync.clear();
+        self.pending_base_sync.clear();
+        let row_count = cold.len();
+        self.dirty_rows_last_step = row_count;
         self.transform_patched_last_step = 0;
-        self.full_rebuilt_last_step = self.published.len();
+        self.full_rebuilt_last_step = row_count;
         self.modifiers_run_last_step = modifiers_run;
         self.full_passes += 1;
         self.last_full_reason = Some(reason);
@@ -654,39 +852,64 @@ impl OnDemandPresentation {
             let mut next = self.clone_settings();
             next.rebuild(world, reason)?;
             #[cfg(debug_assertions)]
-            check_divergence(
-                world,
-                |index| next.published.get(index).map(std::borrow::Cow::Borrowed),
-                next.published.len(),
-            )?;
+            {
+                let next_cold = next
+                    .cold_published
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner());
+                check_divergence(
+                    world,
+                    |index| next_cold.get(index).map(std::borrow::Cow::Borrowed),
+                    next_cold.len(),
+                )?;
+            }
             *self = next;
             return Ok(());
         }
         if !world.has_computed_dirty() {
             world.compute_dirty_values();
         }
-        let rows = self.rows.as_ref().expect("Dirty-row cache present");
-        let changes = StepChanges::read(world, rows);
+        self.reclaim_materialized();
+        let changes =
+            StepChanges::read(world, self.rows.as_ref().expect("Dirty-row cache present"));
         #[cfg(test)]
-        let suppress_dirty = self.suppress_dirty.as_deref();
-        let scratch = &mut self.scratch;
-        let (dirty_count, (commit, full, stats)) = match Self::try_compute_direct_flat(
-            world,
-            rows,
-            &self.published,
-            &changes,
-            scratch,
-            #[cfg(test)]
-            suppress_dirty.is_some(),
-        ) {
+        let has_suppress_dirty = self.suppress_dirty.is_some();
+        let direct_outcome = {
+            let rows = self.rows.as_ref().expect("Dirty-row cache present");
+            let cold = self
+                .cold_published
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner());
+            Self::try_compute_direct_flat(
+                world,
+                rows,
+                &self.hot,
+                cold,
+                &changes,
+                &mut self.scratch,
+                #[cfg(test)]
+                has_suppress_dirty,
+            )
+        };
+        let (dirty_count, (commit, full, stats)) = match direct_outcome {
             Some(Ok((dirty_count, computed))) => (dirty_count, computed),
             Some(Err(error)) => {
-                scratch.clear();
+                self.scratch.clear();
                 #[cfg(debug_assertions)]
                 check_failure(world, &error)?;
                 return Err(error);
             }
             None => {
+                // Fallback paths (structural edits, world/Rows modifiers) read cold rows
+                // directly, so materialize pending hot SoA deltas into cold/base first.
+                self.flush_pending_cold_and_base();
+                #[cfg(test)]
+                let suppress_dirty = self.suppress_dirty.as_deref();
+                let rows = self.rows.as_ref().expect("Dirty-row cache present");
+                let cold = self
+                    .cold_published
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner());
                 let dirty = Self::dirty_rows(
                     world,
                     rows,
@@ -695,10 +918,10 @@ impl OnDemandPresentation {
                     suppress_dirty,
                 );
                 let computed =
-                    match Self::compute(world, rows, &self.published, &changes, &dirty, scratch) {
+                    match Self::compute(world, rows, cold, &changes, &dirty, &mut self.scratch) {
                         Ok(computed) => computed,
                         Err(error) => {
-                            scratch.clear();
+                            self.scratch.clear();
                             #[cfg(debug_assertions)]
                             check_failure(world, &error)?;
                             return Err(error);
@@ -709,6 +932,10 @@ impl OnDemandPresentation {
         };
         #[cfg(debug_assertions)]
         {
+            let cold = self
+                .cold_published
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner());
             let merged_structural: Option<Vec<&RenderEntity>> = match &commit {
                 Commit::StructuralPatch {
                     removed_positions,
@@ -716,12 +943,11 @@ impl OnDemandPresentation {
                     ..
                 } => {
                     let mut out = Vec::with_capacity(
-                        self.published.len().saturating_sub(removed_positions.len())
-                            + fresh_published.len(),
+                        cold.len().saturating_sub(removed_positions.len()) + fresh_published.len(),
                     );
                     let mut rem_iter = removed_positions.iter().copied().peekable();
                     let mut fresh_iter = fresh_published.iter().peekable();
-                    for (old_idx, old_row) in self.published.iter().enumerate() {
+                    for (old_idx, old_row) in cold.iter().enumerate() {
                         if rem_iter.peek() == Some(&old_idx) {
                             rem_iter.next();
                             continue;
@@ -744,6 +970,10 @@ impl OnDemandPresentation {
                 }
                 _ => None,
             };
+            let hot = &self.hot;
+            let pending = &self.pending_hot_sync;
+            let scratch_transforms = &self.scratch.transforms;
+            let scratch_full_patches = &self.scratch.full_patches;
             let would_be = |position: usize| -> Option<std::borrow::Cow<'_, RenderEntity>> {
                 match &commit {
                     Commit::Replace { published, .. } => {
@@ -754,24 +984,22 @@ impl OnDemandPresentation {
                         .and_then(|rows| rows.get(position).copied())
                         .map(std::borrow::Cow::Borrowed),
                     Commit::PatchScratch => {
-                        if let Ok(found) = self
-                            .scratch
-                            .transforms
+                        if let Ok(found) = scratch_transforms
                             .binary_search_by_key(&position, |patch| patch.position)
                         {
-                            let mut row = self.published.get(position)?.clone();
-                            self.scratch.transforms[found].apply(&mut row);
+                            let mut row = cold.get(position)?.clone();
+                            scratch_transforms[found].apply(&mut row);
                             Some(std::borrow::Cow::Owned(row))
-                        } else if let Ok(found) = self
-                            .scratch
-                            .full_patches
+                        } else if let Ok(found) = scratch_full_patches
                             .binary_search_by_key(&position, |(index, _, _)| *index)
                         {
-                            Some(std::borrow::Cow::Borrowed(
-                                &self.scratch.full_patches[found].2,
-                            ))
+                            Some(std::borrow::Cow::Borrowed(&scratch_full_patches[found].2))
+                        } else if pending.contains(position) {
+                            let mut row = cold.get(position)?.clone();
+                            hot.sync_row_into(position, &mut row);
+                            Some(std::borrow::Cow::Owned(row))
                         } else {
-                            self.published.get(position).map(std::borrow::Cow::Borrowed)
+                            cold.get(position).map(std::borrow::Cow::Borrowed)
                         }
                     }
                 }
@@ -779,12 +1007,11 @@ impl OnDemandPresentation {
             let len = match &commit {
                 Commit::Replace { published, .. } => published.len(),
                 Commit::StructuralPatch { .. } => merged_structural.as_ref().map_or(0, Vec::len),
-                Commit::PatchScratch => self.published.len(),
+                Commit::PatchScratch => cold.len(),
             };
             check_divergence(world, would_be, len)?;
         }
-        let entity_count = self.published.len();
-        let rows = self.rows.as_mut().expect("Dirty-row cache present");
+        let entity_count = self.hot.len();
         match commit {
             Commit::Replace {
                 base,
@@ -792,10 +1019,17 @@ impl OnDemandPresentation {
                 published,
             } => {
                 let next_count = published.len();
+                let rows = self.rows.as_mut().expect("Dirty-row cache present");
                 rows.base = base;
                 rows.base_mirrors_published = base_mirrors_published;
                 rows.topology_token = Arc::clone(&world.topology_token);
-                self.published = published;
+                self.hot.rebuild_from_rows(&published);
+                *self
+                    .cold_published
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner()) = published;
+                self.pending_hot_sync.clear_and_cap(next_count);
+                self.pending_base_sync.clear_and_cap(next_count);
                 self.scratch.clear_and_cap(next_count);
                 self.last_dirty_indices.clear();
                 self.last_dirty_indices_exact = false;
@@ -807,7 +1041,18 @@ impl OnDemandPresentation {
                 fresh_base,
                 fresh_published,
             } => {
-                apply_structural_patch(&mut self.published, &removed_positions, fresh_published);
+                let cold = self
+                    .cold_published
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner());
+                apply_structural_patch_with_hot(
+                    cold,
+                    &mut self.hot,
+                    &removed_positions,
+                    fresh_published,
+                );
+                let next_count = cold.len();
+                let rows = self.rows.as_mut().expect("Dirty-row cache present");
                 if base_mirrors_published {
                     rows.base.clear();
                 } else {
@@ -815,7 +1060,8 @@ impl OnDemandPresentation {
                 }
                 rows.base_mirrors_published = base_mirrors_published;
                 rows.topology_token = Arc::clone(&world.topology_token);
-                let next_count = self.published.len();
+                self.pending_hot_sync.clear_and_cap(next_count);
+                self.pending_base_sync.clear_and_cap(next_count);
                 self.scratch.clear_and_cap(next_count);
                 self.last_dirty_indices.clear();
                 self.last_dirty_indices_exact = false;
@@ -827,67 +1073,119 @@ impl OnDemandPresentation {
                 let reuse_cap = entity_count
                     .saturating_mul(2)
                     .clamp(64, engine_model::MAX_ENTITIES * 2);
-                if rows.base_mirrors_published && stats.modifiers_run > 0 {
-                    rows.base = self.published.clone();
+                let need_base_split = self
+                    .rows
+                    .as_ref()
+                    .is_some_and(|rows| rows.base_mirrors_published && stats.modifiers_run > 0);
+                if need_base_split {
+                    self.flush_pending_cold_and_base();
+                    let cold = self
+                        .cold_published
+                        .get_mut()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let rows = self.rows.as_mut().expect("Dirty-row cache present");
+                    rows.base = cold.clone();
                     rows.base_mirrors_published = false;
                 }
-                if rows.base_mirrors_published {
-                    const PARALLEL_COMMIT_THRESHOLD: usize = 512;
-                    const PARALLEL_COMMIT_MIN_CHUNK: usize = 64;
-                    if self.scratch.transforms.len() == self.published.len()
-                        && self.published.len() >= PARALLEL_COMMIT_THRESHOLD
-                        && parallel::worker_count() > 1
-                    {
-                        exact_dirty = false;
-                        let transforms = &self.scratch.transforms;
-                        let _ = parallel::try_for_each_chunk_mut(
-                            &mut self.published,
-                            PARALLEL_COMMIT_MIN_CHUNK,
-                            |offset, slice| {
-                                let len = slice.len();
-                                for (idx, (row, patch)) in slice
-                                    .iter_mut()
-                                    .zip(&transforms[offset..offset + len])
-                                    .enumerate()
-                                {
-                                    debug_assert_eq!(patch.position, offset + idx);
-                                    patch.apply(row);
-                                }
-                                Ok::<(), ()>(())
-                            },
-                        );
-                        self.scratch.transforms.clear();
-                    } else {
-                        for patch in self.scratch.transforms.drain(..) {
-                            self.last_dirty_indices.push(patch.position);
-                            patch.apply(&mut self.published[patch.position]);
-                        }
+                let base_mirrors_published = self
+                    .rows
+                    .as_ref()
+                    .expect("Dirty-row cache present")
+                    .base_mirrors_published;
+                const PARALLEL_COMMIT_THRESHOLD: usize = 512;
+                const PARALLEL_COMMIT_MIN_CHUNK: usize = 64;
+                if self.scratch.transforms.len() == entity_count
+                    && entity_count >= PARALLEL_COMMIT_THRESHOLD
+                    && parallel::worker_count() > 1
+                {
+                    exact_dirty = false;
+                    let transforms = &self.scratch.transforms;
+                    let _ = parallel::try_for_each_chunk_mut(
+                        &mut self.hot.world_matrices,
+                        PARALLEL_COMMIT_MIN_CHUNK,
+                        |offset, slice| {
+                            let len = slice.len();
+                            for (idx, (mat, patch)) in slice
+                                .iter_mut()
+                                .zip(&transforms[offset..offset + len])
+                                .enumerate()
+                            {
+                                debug_assert_eq!(patch.position, offset + idx);
+                                *mat = flatten_mat4(patch.world_matrix);
+                            }
+                            Ok::<(), ()>(())
+                        },
+                    );
+                    let _ = parallel::try_for_each_chunk_mut(
+                        &mut self.hot.trs,
+                        PARALLEL_COMMIT_MIN_CHUNK,
+                        |offset, slice| {
+                            let len = slice.len();
+                            for (trs, patch) in
+                                slice.iter_mut().zip(&transforms[offset..offset + len])
+                            {
+                                *trs = HotTrs {
+                                    translation: patch.translation,
+                                    rotation: patch.rotation,
+                                    scale: patch.scale,
+                                };
+                            }
+                            Ok::<(), ()>(())
+                        },
+                    );
+                    self.hot.mark_all_world_matrices_present();
+                    self.pending_hot_sync.mark_all();
+                    if !base_mirrors_published {
+                        self.pending_base_sync.mark_all();
                     }
-                    for (position, _base, published) in self.scratch.full_patches.drain(..) {
-                        if exact_dirty {
-                            self.last_dirty_indices.push(position);
-                        }
-                        let old_pub = std::mem::replace(&mut self.published[position], published);
-                        if self.scratch.reuse_pool.len() < reuse_cap {
-                            self.scratch.reuse_pool.push(old_pub);
-                        }
-                    }
+                    self.scratch.transforms.clear();
                 } else {
                     for patch in self.scratch.transforms.drain(..) {
                         self.last_dirty_indices.push(patch.position);
-                        patch.apply(&mut rows.base[patch.position]);
-                        patch.apply(&mut self.published[patch.position]);
-                    }
-                    for (position, base, published) in self.scratch.full_patches.drain(..) {
-                        self.last_dirty_indices.push(position);
-                        let next_base = base.unwrap_or_else(|| published.clone());
-                        let old_base = std::mem::replace(&mut rows.base[position], next_base);
-                        if self.scratch.reuse_pool.len() < reuse_cap {
-                            self.scratch.reuse_pool.push(old_base);
+                        self.hot.apply_transform_patch(&patch);
+                        self.pending_hot_sync.mark_index(patch.position);
+                        if !base_mirrors_published {
+                            self.pending_base_sync.mark_index(patch.position);
                         }
-                        let old_pub = std::mem::replace(&mut self.published[position], published);
-                        if self.scratch.reuse_pool.len() < reuse_cap {
-                            self.scratch.reuse_pool.push(old_pub);
+                    }
+                }
+                if !self.scratch.full_patches.is_empty() {
+                    if !base_mirrors_published && !self.pending_base_sync.is_empty() {
+                        let rows = self.rows.as_mut().expect("Dirty-row cache present");
+                        self.pending_base_sync.sync_into(&self.hot, &mut rows.base);
+                        self.pending_base_sync.clear();
+                    }
+                    let cold = self
+                        .cold_published
+                        .get_mut()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if base_mirrors_published {
+                        for (position, _base, published) in self.scratch.full_patches.drain(..) {
+                            if exact_dirty {
+                                self.last_dirty_indices.push(position);
+                            }
+                            self.hot.apply_full_row(position, &published);
+                            let old_pub = std::mem::replace(&mut cold[position], published);
+                            if self.scratch.reuse_pool.len() < reuse_cap {
+                                self.scratch.reuse_pool.push(old_pub);
+                            }
+                        }
+                    } else {
+                        let rows = self.rows.as_mut().expect("Dirty-row cache present");
+                        for (position, base, published) in self.scratch.full_patches.drain(..) {
+                            if exact_dirty {
+                                self.last_dirty_indices.push(position);
+                            }
+                            self.hot.apply_full_row(position, &published);
+                            let next_base = base.unwrap_or_else(|| published.clone());
+                            let old_base = std::mem::replace(&mut rows.base[position], next_base);
+                            if self.scratch.reuse_pool.len() < reuse_cap {
+                                self.scratch.reuse_pool.push(old_base);
+                            }
+                            let old_pub = std::mem::replace(&mut cold[position], published);
+                            if self.scratch.reuse_pool.len() < reuse_cap {
+                                self.scratch.reuse_pool.push(old_pub);
+                            }
                         }
                     }
                 }
@@ -896,6 +1194,7 @@ impl OnDemandPresentation {
                 self.scratch.clear_and_cap(entity_count);
             }
         }
+        let rows = self.rows.as_mut().expect("Dirty-row cache present");
         if let Some(index) = changes.index {
             rows.index = index;
         }
@@ -915,7 +1214,11 @@ impl OnDemandPresentation {
     fn clone_settings(&self) -> Self {
         Self {
             mode: self.mode,
-            published: Vec::new(),
+            hot: HotPresentationArrays::default(),
+            cold_published: std::sync::Mutex::new(Vec::new()),
+            materialized: std::sync::OnceLock::new(),
+            pending_hot_sync: PendingHotSync::default(),
+            pending_base_sync: PendingHotSync::default(),
             rows: None,
             scratch: PresentationScratch::default(),
             dirty_rows_last_step: 0,

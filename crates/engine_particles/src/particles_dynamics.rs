@@ -56,6 +56,23 @@ pub(super) fn adapter_read(
     }
     .ok_or_else(|| "Particle collision requires the matching physics plugin".into())
 }
+pub(super) fn has_adapter_read(world: &ReadWorld<'_>, c: &ParticleCollision) -> Result<(), String> {
+    let present = match c.dimension {
+        crate::PerceptionDimension::Xy => {
+            world.extension::<ParticleQueryRead2d>().is_some()
+                || world.extension::<ParticleQuery2d>().is_some()
+        }
+        crate::PerceptionDimension::Xyz => {
+            world.extension::<ParticleQueryRead3d>().is_some()
+                || world.extension::<ParticleQuery3d>().is_some()
+        }
+    };
+    if present {
+        Ok(())
+    } else {
+        Err("Particle collision requires the matching physics plugin".into())
+    }
+}
 pub(super) fn birth_motion(
     source: &ParticleEmitter,
     serial: u32,
@@ -195,6 +212,24 @@ pub(super) fn advance_read(
         age_ticks,
         lifetime_ticks,
         motion,
-        |collision, query| adapter_read(world, collision)?(world, query),
+        |collision, query| {
+            if let Ok(cast) = adapter_read(world, collision) {
+                return cast(world, query);
+            }
+            let (physics_state, cast) = match collision.dimension {
+                crate::PerceptionDimension::Xy => (
+                    "engine.physics2d.state@1",
+                    world.extension::<ParticleQuery2d>().map(|a| a.cast),
+                ),
+                crate::PerceptionDimension::Xyz => (
+                    "engine.physics.state@1",
+                    world.extension::<ParticleQuery3d>().map(|a| a.cast),
+                ),
+            };
+            let cast = cast.ok_or_else(|| {
+                "Particle collision requires the matching physics plugin".to_owned()
+            })?;
+            world.query_with_optional_read(physics_state, PARTICLE_EMITTER, |w| cast(w, query))
+        },
     )
 }

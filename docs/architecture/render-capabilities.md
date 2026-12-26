@@ -749,3 +749,138 @@ fallback contracts:
   writes, deduplicated shared GPU material and static mega-buffer tables, and
   recycled per-frame staging containers while preserving portable WebGL2 fallback
   behavior and exact simulation determinism.
+
+### Phase 5–6 Engine & Rendering Architecture (Next-10×)
+
+Phases 5 and 6 extend the native desktop simulation, animation, particle,
+scripting, and GPU-driven rendering pipelines toward 10× higher entity and draw
+throughput while keeping fixed-tick determinism, checkpoint identity, and
+portable WebGL2 fallback behavior intact:
+
+#### Phase 5 — Compact Geometry/Instances, Hybrid Retained Rendering, GPU Particles, SIMD/VAT Animation & Parallel Subsystems
+
+- **Compact 40B static vertices, 96B GPU instances, 12B CPU mesh positions & lazy KTX2 decode**:
+  tightens static GPU vertex layout to 40 bytes, compacts per-instance GPU data
+  to 96 bytes, stores CPU picking/bounds mesh positions as compact 12-byte
+  `[f32; 3]` streams, and defers KTX2 texture decoding lazily until first GPU
+  admission.
+- **Hybrid per-entity `RetainedScene`, static-backed shadow depth copy, MSAA 4× Hi-Z, GPU compute IBL & 4-tap IGN Poisson PCF**
+  (`crates/engine_render/src/retained_scene.rs`,
+  `crates/engine_render/src/renderer_view_pass/shadows.rs`,
+  `crates/engine_render/src/hi_z.rs`,
+  `crates/engine_render/src/ibl_prefilter.wgsl`,
+  `crates/engine_render/src/renderer_ibl.rs`,
+  `crates/engine_render/src/arena.wgsl`,
+  `crates/engine_render/src/gpu_mipmaps.rs`):
+  evolves `RetainedScene` to hybrid per-entity incremental tracking, caches
+  unchanged static shadow casters in a static-backed shadow depth texture copied
+  directly into each frame's shadow pass before dynamic casters render, extends
+  Hi-Z pyramid mip0 construction to resolve `max(depth)` across MSAA 4× depth
+  samples, offloads equirectangular IBL specular roughness prefiltering onto GPU
+  compute (`ibl_prefilter.wgsl`), batches GPU mipmap generation, and replaces
+  fixed 9-tap shadow filtering with an IGN-rotated 4-tap Poisson PCF kernel for
+  smoother penumbrae at lower sample cost.
+- **Auto-offloaded GPU compute particles & 48B compact particle instances**
+  (`crates/engine_particles/src/particles_compact.rs`,
+  `crates/engine_particles/src/particles_runtime.rs`,
+  `crates/engine_render/src/renderer_gpu_particles.rs`,
+  `crates/engine_render/src/renderer_particles.rs`):
+  automatically offloads eligible non-colliding particle emitters onto GPU
+  compute simulation on compute-capable adapters, packs per-particle render
+  instances into compact 48-byte structs, and provides deterministic
+  `particles_update_parallel` execution on the CPU path.
+- **Packed `SkeletonPose`, 4-wide FMA-free SIMD pose evaluation, direct skin feed & Far-LOD VAT promotion**
+  (`crates/engine_animation/src/skeleton_pose.rs`,
+  `crates/engine_animation/src/simd_pose.rs`,
+  `crates/engine_render/src/renderer_skin_pool.rs`,
+  `crates/engine_core/src/vat_crowd.rs`,
+  `crates/engine_render/src/renderer_moldpack/entities.rs`):
+  packs joint TRS transforms into contiguous `SkeletonPose` buffers evaluated
+  with deterministic FMA-free 4-wide SIMD math, streams skin palettes directly
+  into pooled GPU buffers without intermediate clones, and promotes distant
+  skinned crowd entities to Vertex Animation Texture (`engine.vat_crowd@1`)
+  instancing at far LODs.
+- **O(K) desktop interpolation, streaming cooked assets, parallel subsystems & typed register script VM**
+  (`crates/engine_desktop/src/native/interpolation.rs`,
+  `crates/engine_core/src/system_access/mod.rs`,
+  `crates/engine_parallel/src/lib.rs`,
+  `crates/engine_physics/src/reconcile.rs`,
+  `crates/engine_physics2d/src/simulation.rs`,
+  `crates/engine_navigation/src/`,
+  `crates/engine_script/src/script_vm/eval/reg_vm.rs`,
+  `crates/engine_script/src/script_vm/dense_vars.rs`):
+  updates `DesktopVisualInterpolator` in O(K) dirty rows, eliminates physics
+  invalidation cliffs via bounded O(k) dirty-handle reconciliation, caches 2D
+  shadows and adds A* + O(1) flow-field horde steering, introduces mixed-world
+  DirectLive validation and O(k) structural deltas, upgrades `engine_parallel`
+  to `WorkerLocal` `AcqRel` pools with retained typed `ParallelWriteBuffer`
+  slabs across UI/perception/rules/chunks, and accelerates `engine_script` with
+  parallel AI crowds, zero-hash script caching, dense `entity_vars`, and a typed
+  register VM.
+
+#### Phase 6 — GPU-Driven Indirect/Meshlet Culling, 2.5D Forward+, Compute Uber-Post & Hot/Cold SoA ECS/Presentation
+
+- **GPU-driven persistent `ObjectTable` 4B `object_id` culling & 64-triangle `MegaBuffer` meshlet culling**
+  (`crates/engine_render/src/renderer_gpu_cull.rs`,
+  `crates/engine_render/src/gpu_cull.wgsl`,
+  `crates/engine_render/src/mega_buffer.rs`,
+  `crates/engine_render/src/retained_scene.rs`,
+  `crates/engine_render/src/arena.wgsl`):
+  retains static and dynamic render objects in a persistent GPU `ObjectTable` +
+  `MeshDesc` buffer updated via dirty-range uploads. A single flat compute cull
+  pass performs frustum, Hi-Z occlusion, and distance LOD culling and scatters
+  compact **4-byte `u32` `object_id`s** into `visible_object_ids` (24× less
+  bandwidth than copying 96-byte instance structs) while incrementing indirect
+  draw counts (`multi_draw_indexed_indirect_count` where supported, indirect
+  fallback otherwise); the vertex shader fetches instance data directly from
+  `ObjectTable` via `object_id`. Large static meshes (`>= 512` triangles) in
+  `MegaBuffer` are clustered into 64-triangle meshlets (`MeshletDesc` bounding
+  sphere + normal cone) and culled on GPU compute for per-meshlet frustum and
+  normal-cone backface rejection.
+- **Depth-bounded 2.5D Forward+, SPD single-pass Hi-Z, LDS compute uber-post, compute Bloom & hardware 3D LUT + fused Tone/FXAA**
+  (`crates/engine_render/src/tiled_lighting.rs`,
+  `crates/engine_render/src/light_cull.wgsl`,
+  `crates/engine_render/src/hi_z.rs`,
+  `crates/engine_render/src/hiz_downsample.wgsl`,
+  `crates/engine_render/src/renderer_post.rs`,
+  `crates/engine_render/src/renderer_lut.rs`,
+  `crates/engine_render/src/renderer_tone.rs`,
+  `crates/engine_render/src/renderer_compose.rs`):
+  runs 2.5D Forward+ light culling after the Z-prepass, computing tight
+  per-tile LDS `[tile_min_z, tile_max_z]` bounds plus a 32-bit occupied depth
+  slice bitmask (`tile_depth_mask`) to prune lights sitting in empty depth gaps
+  between foreground and background geometry; generates Hi-Z mip pyramids via
+  Single-Pass Downsampler (SPD) LDS compute (4–5 mips per dispatch, retaining
+  MSAA 4× mip0 max-depth copy); fuses SSAO, half-resolution contact shadows, and
+  bilateral blur into a single LDS compute uber-post pass using scalar
+  projection reconstruction; dispatches dual-filter Bloom downsample/upsample in
+  compute; upgrades native color-grading LUTs to hardware trilinear
+  `texture_3d<f32>` sampling; and fuses Tone Mapping + 3D LUT + FXAA into a
+  single compute pass when targeting an intermediate storage texture.
+- **Hot/Cold SoA `OnDemandPresentation`, pre-resolved `ComponentWriteAccessor<T>` & `features.particles` off `Trusted`**
+  (`crates/engine_core/src/on_demand_presentation.rs`,
+  `crates/engine_core/src/on_demand_presentation/hot_soa.rs`,
+  `crates/engine_core/src/world.rs`,
+  `crates/engine_features/src/composition/runtime.rs`):
+  splits hot presentation transform streams (`world_matrices: Vec<[f32; 16]>`,
+  `trs: Vec<HotTrs>`, `active: Vec<bool>`) out of cold ~600-byte `RenderEntity`
+  rows inside `OnDemandPresentation` so `DirtyRows` transform ticks write
+  contiguous cache-hot arrays and materialize/sync `&[RenderEntity]` lazily on
+  demand with zero steady-state allocations (exposing read-only
+  `presentation_hot_world_matrices()`, `presentation_hot_trs()`, and
+  `presentation_hot_active()` getters); introduces pre-resolved
+  `ComponentWriteAccessor<'w, T>` (`world.component_write_accessor::<T>()` /
+  `world.with_component_writer::<T, R>()`) hoisting `ComponentId`, epoch flags,
+  hierarchy/change-tracking metadata, and cached `QueryState<&mut T>` once per
+  loop to eliminate per-entity `TypeId` HashMap lookups while preserving all
+  mutation epochs and `BoundedDirtyHandleLog` tracking; and migrates
+  `features.particles` to `add_parallel_write_system_when`, reducing
+  `FeaturesPlugin` `Trusted` barriers from 8 → 4 → 2 → 1 (`features.behavior`
+  only).
+- **WebGL2 fallback parity**: on WebGL2 and constrained adapters without compute
+  shaders, storage buffers, or 3D LUT/indirect extensions, Kiln seamlessly keeps
+  `SceneBvh` + `RenderBundle` CPU frustum culling, standard whole-mesh static
+  draws, the portable 16-light UBO path, fragment Bloom/SSAO/Contact/Tone
+  passes with 2D-unwrapped LUT sampling, and deterministic CPU skinning and
+  particle simulation—producing identical simulation checkpoints and state
+  hashes across native desktop, WebGPU, and WebGL2.

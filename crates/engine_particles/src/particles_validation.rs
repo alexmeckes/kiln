@@ -581,7 +581,7 @@ pub(super) fn validate_population_read(world: &engine_core::ReadWorld<'_>) -> Re
         }
         if let Some(c) = &source.collision {
             collision_capacity += cap;
-            dynamics::adapter_read(world, c)?;
+            dynamics::has_adapter_read(world, c)?;
         }
         if !source.sub_emitters.is_empty() {
             any_sub_emitters = true;
