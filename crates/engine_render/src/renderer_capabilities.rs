@@ -2,6 +2,62 @@
 use super::*;
 
 impl SceneRenderer {
+    /// Zero-allocation snapshot of the latest frame's draw counts, indirect draws,
+    /// culled instances, meshlets drawn, and resolved GPU pass timings.
+    pub fn gpu_frame_stats(&self) -> crate::gpu_profiler::GpuFrameStats {
+        let indirect_batches = self
+            .gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::last_view_gpu_culled_batches);
+        let mdi_calls = self
+            .gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::last_view_mdi_calls);
+        let mdi_coalesced = self
+            .gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::last_view_mdi_coalesced_draws);
+        let meshlet_tasks = self
+            .gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::last_view_meshlet_tasks);
+        let meshlet_batches = self
+            .gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::last_view_meshlet_batches);
+
+        let indirect_draws = if mdi_calls > 0 {
+            mdi_calls.saturating_add(indirect_batches.saturating_sub(mdi_coalesced))
+        } else {
+            indirect_batches.saturating_add(meshlet_batches)
+        };
+
+        let effective_mesh_draws = if mdi_coalesced > mdi_calls {
+            (self.mesh_batch_count as u32).saturating_sub(mdi_coalesced - mdi_calls)
+        } else {
+            self.mesh_batch_count as u32
+        };
+        let draw_calls = effective_mesh_draws
+            .saturating_add(self.sprite_batch_count)
+            .saturating_add(self.particle_batch_count as u32)
+            .saturating_add(self.trail_batch_count as u32)
+            .saturating_add(self.vat_last_draws);
+
+        let culled_instances = self
+            .main_culled_instances
+            .saturating_add(self.lod_culled as u32)
+            .saturating_add(self.sprite_culled_quads)
+            .saturating_add(self.culled_particles);
+
+        crate::gpu_profiler::GpuFrameStats {
+            draw_calls,
+            indirect_draws,
+            culled_instances,
+            meshlets_drawn: meshlet_tasks,
+            pass_timings: self.gpu_profiler.timings(),
+        }
+    }
+
     pub fn capabilities_json(&self) -> String {
         const _: () = assert!(engine_model::MAX_DEBUG_SEGMENTS == 4096);
         const _: () = assert!(engine_model::DEBUG_CIRCLE_SEGMENTS == 32);
@@ -155,6 +211,8 @@ impl SceneRenderer {
         value["anisotropy_clamp"] = self.anisotropy_clamp.into();
         value["gpu_timings_ms"] =
             serde_json::to_value(self.gpu_profiler.timings()).expect("gpu timings");
+        value["gpu_frame_stats"] =
+            serde_json::to_value(self.gpu_frame_stats()).expect("gpu frame stats");
         value["dynamic_resolution"] = serde_json::to_value(self.dynamic_resolution.stats())
             .expect("dynamic resolution stats");
         value["culling"] = serde_json::json!({

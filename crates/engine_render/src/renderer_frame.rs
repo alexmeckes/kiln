@@ -995,4 +995,184 @@ impl SceneRenderer {
         }
         Ok(())
     }
+
+    /// Synchronously flush pending GPU timestamp readbacks (for offscreen benchmarks
+    /// and tests; never call in interactive render loops).
+    pub fn flush_gpu_profiler_blocking(&mut self) {
+        self.gpu_profiler
+            .flush_readback_blocking(&self.device, &self.queue);
+    }
+
+    /// Native offscreen renderer supporting high-resolution benchmark targets
+    /// (e.g. 1920x1080, 2560x1440, 3840x2160) up to 4096x4096 while preserving
+    /// `create_native_offscreen`'s bounded 2048px capture contract.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn create_native_offscreen_unbounded(size: [u32; 2]) -> Result<Self, RenderError> {
+        if size[0] == 0 || size[1] == 0 || size[0] > 4096 || size[1] > 4096 {
+            return Err(error(
+                "Unbounded offscreen benchmark dimensions require 1..=4096 per side",
+            ));
+        }
+        let init_size = [
+            size[0].min(capture::MAX_CAPTURE_SIDE),
+            size[1].min(capture::MAX_CAPTURE_SIDE),
+        ];
+        let mut renderer = Self::create_native_offscreen(init_size).await?;
+        if init_size != size {
+            renderer.resize_offscreen_unbounded(size[0], size[1])?;
+        }
+        Ok(renderer)
+    }
+
+    /// Resize a native offscreen renderer up to adapter limits (including 1440p and 4K)
+    /// for offscreen benchmarking.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resize_offscreen_unbounded(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<(), RenderError> {
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        if width > self.max_dimension || height > self.max_dimension {
+            return Err(error(format!(
+                "Offscreen benchmark target exceeds adapter limit {}",
+                self.max_dimension
+            )));
+        }
+        if self.config.width != width || self.config.height != height {
+            let surface = [width, height];
+            let mut cache = self.render_cache.borrow_mut();
+            let mut prepared = Vec::new();
+            for previous in &cache.prepared {
+                let resized_key = previous.key.resized(surface);
+                if post::validate_allocation(&resized_key, self.max_dimension).is_ok() {
+                    prepared.push(Rc::new(
+                        post::prepare(
+                            &self.device,
+                            &self.post_passes,
+                            resized_key,
+                            self.max_dimension,
+                        )
+                        .map_err(error)?,
+                    ));
+                }
+            }
+            for candidate in &prepared {
+                cache.note_allocation(candidate.bytes);
+            }
+            cache.prepared = prepared;
+            cache.active_key = cache.active_key.resized(surface);
+            cache.manual_key = cache.manual_key.resized(surface);
+            cache.generation = cache.generation.wrapping_add(1);
+            drop(cache);
+            self.config.width = width;
+            self.config.height = height;
+            self.surface_generation = self.surface_generation.wrapping_add(1);
+            self.opaque_bundles.invalidate();
+            self.active_view_size = self.primary_resolution().internal;
+            if self.offscreen_output.is_some() {
+                self.offscreen_output = Some(capture::target(&self.device, [width, height]));
+                self.offscreen_ready = false;
+            }
+            self.update_camera();
+        }
+        Ok(())
+    }
+
+    /// Read back the current offscreen display texture at any benchmark resolution
+    /// (1080p, 1440p, 4K) and return `(pixel_sha256, non_blank)` where `non_blank`
+    /// verifies that rendered pixels are not a uniform blank clear color.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture_offscreen_checksum_unbounded(&mut self) -> Result<(String, bool), RenderError> {
+        if let Some(message) = self.lost_message() {
+            return Err(error(message));
+        }
+        let view = self.offscreen_output.as_ref().ok_or_else(|| {
+            error("capture_offscreen_checksum_unbounded requires offscreen output")
+        })?;
+        if !self.offscreen_ready {
+            return Err(error("Draw an admitted scene before capturing checksum"));
+        }
+        let size = [self.config.width, self.config.height];
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let row_bytes = size[0] * 4;
+        let padded_row = row_bytes.div_ceil(align) * align;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Benchmark offscreen RGBA readback"),
+            size: u64::from(padded_row) * u64::from(size[1]),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Benchmark offscreen readback copy"),
+            });
+        encoder.copy_texture_to_buffer(
+            view.texture().as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row),
+                    rows_per_image: Some(size[1]),
+                },
+            },
+            wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+        );
+        let submission = self.queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .map_err(error)?;
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(error)?
+            .map_err(error)?;
+        let mapped = buffer.slice(..).get_mapped_range().map_err(error)?;
+        let mut hasher = sha2::Sha256::new();
+        let row_len = row_bytes as usize;
+        let stride = padded_row as usize;
+        let mut first_pixel: Option<[u8; 4]> = None;
+        let mut non_blank = false;
+        for row in mapped.chunks_exact(stride).take(size[1] as usize) {
+            let line = &row[..row_len];
+            use sha2::Digest as _;
+            hasher.update(line);
+            if !non_blank {
+                for &cur in line.as_chunks::<4>().0 {
+                    match first_pixel {
+                        None => first_pixel = Some(cur),
+                        Some(first) if cur != first => {
+                            non_blank = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        drop(mapped);
+        buffer.unmap();
+        if let Some(failure) = self.gpu_failure() {
+            return Err(error(failure));
+        }
+        self.gpu_profiler.poll_readback(&self.device, &self.queue);
+        use sha2::Digest as _;
+        Ok((format!("{:x}", hasher.finalize()), non_blank))
+    }
 }

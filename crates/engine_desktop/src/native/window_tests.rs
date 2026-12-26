@@ -1061,8 +1061,11 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
     let gpu_timings = engine_render::GpuPassTimings {
         supported: true,
         total_ms: 4.2,
+        cull_ms: 0.1,
+        z_prepass_ms: 0.2,
+        lighting_25d_ms: 0.1,
         shadows_ms: 1.1,
-        opaque_ms: 2.0,
+        opaque_ms: 1.6,
         sky_ms: 0.1,
         transparent_ms: 0.1,
         post_ms: 0.9,
@@ -1070,7 +1073,14 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
     };
     let full_stats = PerfHudStats {
         frame: Some(render_stats),
-        gpu_timings: Some(gpu_timings),
+        gpu_stats: Some(engine_render::gpu_profiler::GpuFrameStats {
+            draw_calls: 24,
+            indirect_draws: 4,
+            culled_instances: 128,
+            meshlets_drawn: 64,
+            pass_timings: gpu_timings,
+        }),
+        gpu_timings: None,
         drs_scale: Some(0.90),
         tick_timing: Some(tick_summary),
         async_sim: None,
@@ -1181,6 +1191,9 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
         let cur_gpu = engine_render::GpuPassTimings {
             supported: true,
             total_ms: 3.5 + (frame % 7) as f32 * 0.4,
+            cull_ms: 0.1,
+            z_prepass_ms: 0.2,
+            lighting_25d_ms: 0.05,
             shadows_ms: 0.8 + (frame % 3) as f32 * 0.2,
             opaque_ms: 1.7 + (frame % 5) as f32 * 0.2,
             sky_ms: 0.1,
@@ -1188,9 +1201,17 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
             post_ms: 0.7 + (frame % 4) as f32 * 0.1,
             samples: 16 + frame,
         };
+        let cur_gpu_stats = engine_render::gpu_profiler::GpuFrameStats {
+            draw_calls: 12 + (frame as u32 % 20),
+            indirect_draws: 3,
+            culled_instances: 64,
+            meshlets_drawn: 0,
+            pass_timings: cur_gpu,
+        };
         let hud_stats = PerfHudStats {
             frame: f_stats,
-            gpu_timings: use_optional.then_some(cur_gpu),
+            gpu_stats: use_optional.then_some(cur_gpu_stats),
+            gpu_timings: None,
             drs_scale: use_optional.then_some(0.75 + (frame % 5) as f32 * 0.05),
             tick_timing: use_optional.then_some(cur_tick),
             async_sim: None,
@@ -1745,21 +1766,35 @@ fn gpu_timing_hud_line_formats_pass_breakdown_and_drs_scale() {
 
     let timings = engine_render::GpuPassTimings {
         supported: true,
-        total_ms: 4.2,
-        shadows_ms: 1.1,
-        opaque_ms: 2.0,
-        sky_ms: 0.1,
-        transparent_ms: 0.1,
-        post_ms: 0.9,
+        total_ms: 1.4,
+        cull_ms: 0.1,
+        z_prepass_ms: 0.1,
+        lighting_25d_ms: 0.0,
+        shadows_ms: 0.3,
+        opaque_ms: 0.5,
+        sky_ms: 0.0,
+        transparent_ms: 0.0,
+        post_ms: 0.4,
         samples: 12,
     };
     assert_eq!(
         format_gpu_timing_hud_line(&timings, None).as_deref(),
-        Some("GPU 4.2ms (shd 1.1 · opq 2.0 · post 0.9)")
+        Some("GPU: 1.4ms | SHD 0.3 | OPQ 0.5 | PST 0.4 | DRW 0")
+    );
+    let gpu_stats = engine_render::gpu_profiler::GpuFrameStats {
+        draw_calls: 12,
+        indirect_draws: 3,
+        culled_instances: 42,
+        meshlets_drawn: 8,
+        pass_timings: timings,
+    };
+    assert_eq!(
+        format_gpu_frame_stats_hud_line(&gpu_stats, None).as_deref(),
+        Some("GPU: 1.4ms | SHD 0.3 | OPQ 0.5 | PST 0.4 | DRW 12")
     );
     assert_eq!(
-        format_gpu_timing_hud_line(&timings, Some(0.90)).as_deref(),
-        Some("GPU 4.2ms (shd 1.1 · opq 2.0 · post 0.9) · DRS 0.90x")
+        format_gpu_frame_stats_hud_line(&gpu_stats, Some(0.90)).as_deref(),
+        Some("GPU: 1.4ms | SHD 0.3 | OPQ 0.5 | PST 0.4 | DRW 12 | DRS 0.90x")
     );
 
     // Non-finite/negative timing fields sanitize cleanly to 0.0 without NaN text.
@@ -1773,7 +1808,7 @@ fn gpu_timing_hud_line_formats_pass_breakdown_and_drs_scale() {
     };
     assert_eq!(
         format_gpu_timing_hud_line(&bad, Some(1.0)).as_deref(),
-        Some("GPU 0.0ms (shd 0.0 · opq 0.0 · post 0.5) · DRS 1.00x")
+        Some("GPU: 0.0ms | SHD 0.0 | OPQ 0.0 | PST 0.5 | DRW 0 | DRS 1.00x")
     );
 }
 
@@ -1802,7 +1837,7 @@ fn perf_hud_includes_live_gpu_timing_and_drs_line() {
         !hud_none
             .active_lines()
             .iter()
-            .any(|line| line.starts_with("GPU ") || line.starts_with("DRS ")),
+            .any(|line| line.starts_with("GPU:") || line.starts_with("DRS ")),
         "unsupported GPU timings without DRS must omit GPU/DRS HUD line: {:?}",
         hud_none.active_lines()
     );
@@ -1810,20 +1845,47 @@ fn perf_hud_includes_live_gpu_timing_and_drs_line() {
     let timings = engine_render::GpuPassTimings {
         supported: true,
         total_ms: 4.2,
+        cull_ms: 0.1,
+        z_prepass_ms: 0.2,
+        lighting_25d_ms: 0.1,
         shadows_ms: 1.1,
-        opaque_ms: 2.0,
+        opaque_ms: 1.6,
         sky_ms: 0.1,
         transparent_ms: 0.1,
         post_ms: 0.9,
         samples: 12,
     };
-    let expected = format_gpu_timing_hud_line(&timings, Some(0.90)).unwrap();
+    let gpu_stats = engine_render::gpu_profiler::GpuFrameStats {
+        draw_calls: 12,
+        indirect_draws: 4,
+        culled_instances: 64,
+        meshlets_drawn: 16,
+        pass_timings: timings,
+    };
+    perf.observe_gpu_stats(gpu_stats);
+    let report_json = frame_time_stats_json(&perf, Some("mailbox"));
+    assert_eq!(report_json["gpu_timings"]["supported"], true);
+    assert!((report_json["gpu_timings"]["total_ms"].as_f64().unwrap() - 4.2).abs() < 1e-4);
+    assert!((report_json["gpu_timings"]["cull_ms"].as_f64().unwrap() - 0.1).abs() < 1e-4);
+    assert!((report_json["gpu_timings"]["z_prepass_ms"].as_f64().unwrap() - 0.2).abs() < 1e-4);
+    assert!(
+        (report_json["gpu_timings"]["lighting_25d_ms"]
+            .as_f64()
+            .unwrap()
+            - 0.1)
+            .abs()
+            < 1e-4
+    );
+    assert_eq!(report_json["gpu_frame_stats"]["draw_calls"], 12);
+    assert_eq!(report_json["gpu_frame_stats"]["indirect_draws"], 4);
+
+    let expected = format_gpu_frame_stats_hud_line(&gpu_stats, Some(0.90)).unwrap();
     let hud_live = PreparedPerfHud::prepare(
         size,
         &perf,
         12,
         PerfHudStats {
-            gpu_timings: Some(timings),
+            gpu_stats: Some(gpu_stats),
             drs_scale: Some(0.90),
             ..Default::default()
         },

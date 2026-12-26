@@ -1378,6 +1378,7 @@ impl CullLane {
         hiz_view_generation: u64,
         hiz_frame_generation: u64,
         counts: DispatchCounts<'_>,
+        profiler: Option<&mut crate::gpu_profiler::GpuProfiler>,
     ) {
         let (device, queue) = gpu;
         let DispatchPipelines {
@@ -1552,9 +1553,11 @@ impl CullLane {
 
         {
             let bg = &self.compute_bind_group.as_ref().unwrap().1;
+            let timestamp_writes = profiler
+                .and_then(|p| p.begin_compute_pass(crate::gpu_profiler::PassCategory::Cull));
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(pass_label),
-                timestamp_writes: None,
+                timestamp_writes,
             });
             // 1. Reset indirect args from template (1 workgroup for <= 64 buckets).
             pass.set_bind_group(0, bg, &[0]);
@@ -2475,6 +2478,7 @@ impl GpuCuller {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         input: ViewCullInput<'_>,
+        mut profiler: Option<&mut crate::gpu_profiler::GpuProfiler>,
         draw_range_for: F,
         is_mega_buffer: M,
         is_vertex_skinned: S,
@@ -2731,6 +2735,7 @@ impl GpuCuller {
                 hiz_external_view,
                 hiz_view_gen,
                 hiz_frame_gen,
+                profiler.as_deref_mut(),
             );
         }
 
@@ -2974,6 +2979,7 @@ impl GpuCuller {
                 lod_instances,
                 pass_label: "GPU flat 100%-occupancy object cull (4B object_id)",
             },
+            profiler,
         );
     }
 
@@ -3002,6 +3008,7 @@ impl GpuCuller {
         hiz_external_view: Option<&wgpu::TextureView>,
         hiz_view_gen: u64,
         hiz_frame_gen: u64,
+        profiler: Option<&mut crate::gpu_profiler::GpuProfiler>,
     ) {
         let hiz_view = hiz_external_view.unwrap_or(&self.hiz_placeholder_view);
         let group_count = pending.len() as u32;
@@ -3221,9 +3228,11 @@ impl GpuCuller {
 
         {
             let bg = &self.meshlet.bind_group.as_ref().unwrap().1;
+            let timestamp_writes = profiler
+                .and_then(|p| p.begin_compute_pass(crate::gpu_profiler::PassCategory::Cull));
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("GPU 64-tri MegaBuffer meshlet normal-cone/frustum cull"),
-                timestamp_writes: None,
+                timestamp_writes,
             });
             pass.set_pipeline(&self.meshlet_cull_pipeline);
             pass.set_bind_group(0, bg, &[]);
@@ -3252,6 +3261,7 @@ impl GpuCuller {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         input: ShadowCullInput<'_>,
+        profiler: Option<&mut crate::gpu_profiler::GpuProfiler>,
         draw_range_for: F,
         is_mega_buffer: M,
         is_vertex_skinned: S,
@@ -3657,6 +3667,7 @@ impl GpuCuller {
                 lod_instances,
                 pass_label: "GPU flat shadow object cull (4B object_id)",
             },
+            profiler,
         );
     }
 }

@@ -771,6 +771,19 @@ impl TiledLightCuller {
         depth_view: &wgpu::TextureView,
         multisampled: bool,
     ) -> bool {
+        self.dispatch_depth_25d_profiled(device, encoder, depth_view, multisampled, None)
+    }
+
+    /// Re-cull active lights after a completed Z-prepass with optional GPU compute
+    /// pass timestamp writes.
+    pub fn dispatch_depth_25d_profiled(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        depth_view: &wgpu::TextureView,
+        multisampled: bool,
+        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
+    ) -> bool {
         let Some(depth_25d) = self.depth_25d.as_ref() else {
             return false;
         };
@@ -829,7 +842,7 @@ impl TiledLightCuller {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Tiled 2.5D depth-bounded light culling"),
-                timestamp_writes: None,
+                timestamp_writes,
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bg, &[]);

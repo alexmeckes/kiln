@@ -45,8 +45,9 @@ use host_loop::*;
 use hud::{
     FrameTimePercentiles, PERF_HISTORY_LEN, PERF_SPARKLINE_GREEN, PERF_SPARKLINE_LEN,
     PERF_SPARKLINE_RED, PERF_SPARKLINE_REF_LINE, PERF_SPARKLINE_YELLOW, format_async_sim_hud_line,
-    format_coop_hud_line, format_gpu_timing_hud_line, format_tick_timing_hud_line,
-    format_udp_coop_hud_lines, present_mode_short_tag, stamp_perf_overlay,
+    format_coop_hud_line, format_gpu_frame_stats_hud_line, format_gpu_timing_hud_line,
+    format_tick_timing_hud_line, format_udp_coop_hud_lines, present_mode_short_tag,
+    stamp_perf_overlay,
 };
 use hud::{PerfHudStats, PerfOverlay, PreparedPerfHud, frame_time_stats_json};
 #[cfg(test)]

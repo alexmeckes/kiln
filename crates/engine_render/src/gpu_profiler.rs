@@ -1,10 +1,10 @@
 //! Non-blocking double-buffered GPU timestamp pass profiler.
 //!
 //! Uses `wgpu::Features::TIMESTAMP_QUERY` with `wgpu::RenderPassTimestampWrites`
-//! and a two-slot resolve/staging ring read back via `map_async` + non-blocking
-//! `device.poll(wgpu::PollType::Poll)` so profiling never stalls a frame.
-//! Gracefully degrades to a zero-overhead no-op on WebGL2 and adapters without
-//! timestamp query support.
+//! and `wgpu::ComputePassTimestampWrites`, plus a two-slot resolve/staging ring
+//! read back via `map_async` + non-blocking `device.poll(wgpu::PollType::Poll)`
+//! so profiling never stalls a frame. Gracefully degrades to a zero-overhead
+//! no-op on WebGL2 and adapters without timestamp query support.
 
 use serde::{Deserialize, Serialize};
 use std::sync::{
@@ -24,9 +24,12 @@ const MAP_PENDING: u8 = 1;
 const MAP_READY_OK: u8 = 2;
 const MAP_READY_ERR: u8 = 3;
 
-/// High-level render pass category aggregated into [`GpuPassTimings`].
+/// High-level render or compute pass category aggregated into [`GpuPassTimings`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PassCategory {
+    Cull,
+    ZPrepass,
+    Lighting25d,
     Shadows,
     Opaque,
     Sky,
@@ -41,12 +44,31 @@ pub enum PassCategory {
 pub struct GpuPassTimings {
     pub supported: bool,
     pub total_ms: f32,
+    #[serde(default)]
+    pub cull_ms: f32,
+    #[serde(default)]
+    pub z_prepass_ms: f32,
+    #[serde(default)]
+    pub lighting_25d_ms: f32,
     pub shadows_ms: f32,
     pub opaque_ms: f32,
     pub sky_ms: f32,
     pub transparent_ms: f32,
     pub post_ms: f32,
     pub samples: u64,
+}
+
+/// Zero-allocation snapshot of per-frame GPU draw counts, culling telemetry,
+/// meshlet tasks, and resolved per-pass GPU timings.
+///
+/// Presentation-only telemetry; never enters simulation state or checkpoints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GpuFrameStats {
+    pub draw_calls: u32,
+    pub indirect_draws: u32,
+    pub culled_instances: u32,
+    pub meshlets_drawn: u32,
+    pub pass_timings: GpuPassTimings,
 }
 
 impl GpuPassTimings {
@@ -67,6 +89,9 @@ impl GpuPassTimings {
             return timings;
         }
         let period_ms = f64::from(timestamp_period_ns) / 1_000_000.0;
+        let mut cull = 0.0_f64;
+        let mut z_prepass = 0.0_f64;
+        let mut lighting_25d = 0.0_f64;
         let mut shadows = 0.0_f64;
         let mut opaque = 0.0_f64;
         let mut sky = 0.0_f64;
@@ -88,6 +113,9 @@ impl GpuPassTimings {
                 continue;
             }
             match category {
+                PassCategory::Cull => cull += elapsed_ms,
+                PassCategory::ZPrepass => z_prepass += elapsed_ms,
+                PassCategory::Lighting25d => lighting_25d += elapsed_ms,
                 PassCategory::Shadows => shadows += elapsed_ms,
                 PassCategory::Opaque => opaque += elapsed_ms,
                 PassCategory::Sky => sky += elapsed_ms,
@@ -96,12 +124,16 @@ impl GpuPassTimings {
             }
         }
 
+        timings.cull_ms = cull as f32;
+        timings.z_prepass_ms = z_prepass as f32;
+        timings.lighting_25d_ms = lighting_25d as f32;
         timings.shadows_ms = shadows as f32;
         timings.opaque_ms = opaque as f32;
         timings.sky_ms = sky as f32;
         timings.transparent_ms = transparent as f32;
         timings.post_ms = post as f32;
-        timings.total_ms = (shadows + opaque + sky + transparent + post) as f32;
+        timings.total_ms =
+            (cull + z_prepass + lighting_25d + shadows + opaque + sky + transparent + post) as f32;
         timings
     }
 }
@@ -294,6 +326,26 @@ impl GpuProfiler {
         self.resolved_this_frame = false;
     }
 
+    /// Synchronously wait for any pending staging buffer readbacks to finish
+    /// (intended for offscreen benchmarks/tests, never interactive frame loops).
+    pub fn flush_readback_blocking(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !self.supported {
+            return;
+        }
+        let any_mapping = self
+            .slots
+            .iter()
+            .any(|slot| matches!(slot.state, SlotState::Mapping { .. }));
+        if !any_mapping {
+            return;
+        }
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(5)),
+        });
+        self.poll_readback(device, queue);
+    }
+
     /// Allocate a begin/end timestamp pair for one render pass in `category`.
     /// Returns `None` with zero overhead when unsupported, when all ring slots
     /// are busy, or when the per-frame pass budget is full.
@@ -309,6 +361,27 @@ impl GpuProfiler {
         let begin_index = (slot.recorded.len() * 2) as u32;
         slot.recorded.push(category);
         Some(wgpu::RenderPassTimestampWrites {
+            query_set: &slot.query_set,
+            beginning_of_pass_write_index: Some(begin_index),
+            end_of_pass_write_index: Some(begin_index + 1),
+        })
+    }
+
+    /// Allocate a begin/end timestamp pair for one compute pass in `category`.
+    /// Returns `None` with zero overhead when unsupported, when all ring slots
+    /// are busy, or when the per-frame pass budget is full.
+    pub fn begin_compute_pass(
+        &mut self,
+        category: PassCategory,
+    ) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        let idx = self.active_slot?;
+        let slot = &mut self.slots[idx];
+        if slot.recorded.len() >= MAX_PASSES_PER_FRAME {
+            return None;
+        }
+        let begin_index = (slot.recorded.len() * 2) as u32;
+        slot.recorded.push(category);
+        Some(wgpu::ComputePassTimestampWrites {
             query_set: &slot.query_set,
             beginning_of_pass_write_index: Some(begin_index),
             end_of_pass_write_index: Some(begin_index + 1),
@@ -377,6 +450,12 @@ mod tests {
         assert!(!profiler.is_supported());
         assert_eq!(profiler.timings(), GpuPassTimings::default());
         assert!(profiler.begin_pass(PassCategory::Opaque).is_none());
+        assert!(profiler.begin_compute_pass(PassCategory::Cull).is_none());
+        assert!(
+            profiler
+                .begin_compute_pass(PassCategory::Lighting25d)
+                .is_none()
+        );
         profiler.finish_frame_after_submit();
         profiler.abort_frame();
         assert_eq!(profiler.timings().samples, 0);
@@ -385,6 +464,9 @@ mod tests {
     #[test]
     fn gpu_profiler_aggregates_pass_categories_and_converts_period_ns_to_ms() {
         let categories = [
+            PassCategory::Cull,
+            PassCategory::ZPrepass,
+            PassCategory::Lighting25d,
             PassCategory::Shadows,
             PassCategory::Shadows,
             PassCategory::Opaque,
@@ -395,28 +477,46 @@ mod tests {
         ];
         // Period = 25.0 ns/tick => 40,000 ticks = 1.0 ms.
         let timestamps = [
-            1_000, 31_000, // Shadows #1: 30k ticks = 0.75 ms
-            32_000, 46_000, // Shadows #2: 14k ticks = 0.35 ms -> total shadows = 1.10 ms
-            50_000, 130_000, // Opaque: 80k ticks = 2.00 ms
-            130_000, 138_000, // Sky: 8k ticks = 0.20 ms
-            140_000, 148_000, // Transparent: 8k ticks = 0.20 ms
-            150_000, 170_000, // Post #1: 20k ticks = 0.50 ms
-            170_000, 186_000, // Post #2: 16k ticks = 0.40 ms -> total post = 0.90 ms
+            0, 6_000, // Cull: 6k ticks = 0.15 ms
+            6_000, 18_000, // ZPrepass: 12k ticks = 0.30 ms
+            18_000, 26_000, // Lighting25d: 8k ticks = 0.20 ms
+            30_000, 60_000, // Shadows #1: 30k ticks = 0.75 ms
+            62_000, 76_000, // Shadows #2: 14k ticks = 0.35 ms -> total shadows = 1.10 ms
+            80_000, 160_000, // Opaque: 80k ticks = 2.00 ms
+            160_000, 168_000, // Sky: 8k ticks = 0.20 ms
+            170_000, 178_000, // Transparent: 8k ticks = 0.20 ms
+            180_000, 200_000, // Post #1: 20k ticks = 0.50 ms
+            200_000, 216_000, // Post #2: 16k ticks = 0.40 ms -> total post = 0.90 ms
         ];
         let timings = GpuPassTimings::from_raw_timestamps(&categories, &timestamps, 25.0, 4);
         assert!(timings.supported);
         assert_eq!(timings.samples, 5);
+        assert!((timings.cull_ms - 0.15).abs() < 1e-4, "{timings:?}");
+        assert!((timings.z_prepass_ms - 0.30).abs() < 1e-4, "{timings:?}");
+        assert!((timings.lighting_25d_ms - 0.20).abs() < 1e-4, "{timings:?}");
         assert!((timings.shadows_ms - 1.10).abs() < 1e-4, "{timings:?}");
         assert!((timings.opaque_ms - 2.00).abs() < 1e-4, "{timings:?}");
         assert!((timings.sky_ms - 0.20).abs() < 1e-4, "{timings:?}");
         assert!((timings.transparent_ms - 0.20).abs() < 1e-4, "{timings:?}");
         assert!((timings.post_ms - 0.90).abs() < 1e-4, "{timings:?}");
-        assert!((timings.total_ms - 4.40).abs() < 1e-4, "{timings:?}");
+        assert!((timings.total_ms - 5.05).abs() < 1e-4, "{timings:?}");
 
-        // Round-trip serde verification.
+        // Round-trip serde verification for both GpuPassTimings and GpuFrameStats.
         let json = serde_json::to_string(&timings).expect("serialize timings");
         let parsed: GpuPassTimings = serde_json::from_str(&json).expect("deserialize timings");
         assert_eq!(parsed, timings);
+
+        let stats = GpuFrameStats {
+            draw_calls: 12,
+            indirect_draws: 4,
+            culled_instances: 256,
+            meshlets_drawn: 1024,
+            pass_timings: timings,
+        };
+        let stats_json = serde_json::to_string(&stats).expect("serialize frame stats");
+        let parsed_stats: GpuFrameStats =
+            serde_json::from_str(&stats_json).expect("deserialize frame stats");
+        assert_eq!(parsed_stats, stats);
     }
 
     #[test]
