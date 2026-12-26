@@ -7,18 +7,19 @@ use super::validation::{
 use super::{
     AnimationBlendGraph, AnimationBlendState, BlendClipState, BlendNode, MAX_LEAVES, MAX_NODES,
 };
+use crate::rig::SoaPoseBuffer;
 use crate::world_read::AnimWorldRead;
 use crate::{AnimationParameters, Rig, RigState};
 use engine_core::{EngineWorld, EntityHandle, MAX_TICK, TickContext, Transform};
 use std::collections::BTreeMap;
 
-const MAX_BLEND_SCRATCH_CAP: usize = 64;
+const MAX_BLEND_SCRATCH_CAP: usize = 256;
 const PARALLEL_BLEND_THRESHOLD: usize = 4;
 
 #[derive(Default)]
 struct BlendUpdateScratch {
     graph_handles: Vec<EntityHandle>,
-    pose_slots: Vec<Vec<Transform>>,
+    pose_slots: Vec<SoaPoseBuffer>,
     weight_slots: Vec<eval::CompactBlendWeights>,
 }
 
@@ -29,7 +30,7 @@ std::thread_local! {
         std::cell::RefCell::new(BlendUpdateScratch::default());
 }
 
-pub(super) fn take_blend_eval_scratch() -> eval::BlendEvalScratch {
+pub(crate) fn take_blend_eval_scratch() -> eval::BlendEvalScratch {
     BLEND_EVAL_SCRATCH.with(|cell| {
         cell.try_borrow_mut()
             .map(|mut s| std::mem::take(&mut *s))
@@ -37,7 +38,7 @@ pub(super) fn take_blend_eval_scratch() -> eval::BlendEvalScratch {
     })
 }
 
-pub(super) fn return_blend_eval_scratch(scratch: eval::BlendEvalScratch) {
+pub(crate) fn return_blend_eval_scratch(scratch: eval::BlendEvalScratch) {
     BLEND_EVAL_SCRATCH.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
             *slot = scratch;
@@ -66,16 +67,9 @@ impl BlendWorldFlags {
 }
 
 struct DenseBlendBuffers<'a> {
-    poses: &'a mut Vec<Transform>,
+    poses: &'a mut SoaPoseBuffer,
     weights: &'a mut eval::CompactBlendWeights,
     scratch: &'a mut eval::BlendEvalScratch,
-}
-
-struct ParallelBlendStage<'a, 'b> {
-    blend_states: &'a mut Vec<(EntityHandle, AnimationBlendState)>,
-    root_motions: &'a mut Vec<(EntityHandle, crate::RootMotionState)>,
-    transforms: &'a mut Vec<(EntityHandle, Transform)>,
-    out: &'a mut engine_core::ParallelWriteBuffer<'b>,
 }
 
 /// Pure scalar clock & parameter plan for advancing one blend graph without cloning
@@ -153,14 +147,11 @@ fn evaluate_state_dense<W: AnimWorldRead>(
     let rig = world
         .get_by_handle::<Rig>(handle)?
         .ok_or("Blend graph requires Rig")?;
-    let bindings_valid =
-        crate::rig::validate_rig_with_dense(rig, dense.joints, dense.clip_bindings)?;
+    let bindings_valid = crate::rig::validate_rig_with_dense(rig, dense)?;
     let values = world
         .get_by_handle::<AnimationParameters>(handle)?
         .ok_or("Blend graph requires AnimationParameters")?;
-    for rest in dense.rest_poses {
-        crate::rig::validate_pose(rest)?;
-    }
+    dense.rest_poses_valid.clone()?;
     validate_blend_graph(graph)?;
     let mut sampled_buf = [("", 0.0f64); 64];
     let sampled_len = validate_mapping_and_sample_params_stack(
@@ -177,7 +168,7 @@ fn evaluate_state_dense<W: AnimWorldRead>(
         leaf_ticks[leaf_len] = (k.as_str(), c.position_ticks);
         leaf_len += 1;
     }
-    eval::evaluate_dense_with_scratch(
+    eval::evaluate_dense_soa_with_scratch(
         graph,
         rig,
         dense,
@@ -385,7 +376,20 @@ pub(crate) fn update_parallel(
     context: &TickContext,
     out: &mut engine_core::ParallelWriteBuffer<'_>,
 ) -> Result<(), String> {
-    crate::animation_controller::update_parallel(world, context, out)?;
+    update_parallel_with_mode(world, context, out, true)
+}
+
+pub(crate) fn update_parallel_with_mode(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+    parallel: bool,
+) -> Result<(), String> {
+    if parallel {
+        crate::animation_controller::update_parallel(world, context, out)?;
+    } else {
+        crate::animation_controller::update_parallel_with_mode(world, context, out, false)?;
+    }
     if !world.has_component_type::<AnimationBlendGraph>() {
         return Ok(());
     }
@@ -396,15 +400,43 @@ pub(crate) fn update_parallel(
     if graph_handles.is_empty() {
         return Ok(());
     }
+
+    enum BlendJobKind<'w> {
+        InactiveClearRootMotion {
+            state: &'w AnimationBlendState,
+        },
+        Evaluate {
+            rig: &'w Rig,
+            values: &'w AnimationParameters,
+            previous_clips: Option<BTreeMap<String, BlendClipState>>,
+            root_motion: Option<(&'w crate::RootMotion, Result<&'w crate::Joint, String>)>,
+            has_ik: bool,
+        },
+    }
+
+    struct BlendParallelJob<'w, 'd> {
+        handle: EntityHandle,
+        id: &'w str,
+        graph: &'w AnimationBlendGraph,
+        dense: crate::rig::DenseRigView<'d>,
+        kind: BlendJobKind<'w>,
+    }
+
+    struct BlendParallelOutput {
+        state: Option<AnimationBlendState>,
+        poses: SoaPoseBuffer,
+        weights: eval::CompactBlendWeights,
+        root_motion: Option<crate::RootMotionState>,
+    }
+
     let flags = BlendWorldFlags::from_read(world, true);
+    let tick = world.tick();
     let dense_table = crate::rig::take_dense_rig_table_read(world)?;
-    let mut scratch = take_blend_eval_scratch();
     let result = (|| -> Result<(), String> {
-        let mut poses_buf = Vec::new();
-        let mut weights_buf = eval::CompactBlendWeights::default();
-        let mut blend_state_writes = Vec::new();
-        let mut root_motion_writes = Vec::new();
-        let mut transform_writes = Vec::new();
+        // Phase 1: gather immutable per-graph inputs and advance leaf clocks in canonical order.
+        let mut jobs = Vec::with_capacity(graph_handles.len());
+        let mut outputs = Vec::with_capacity(graph_handles.len());
+        let mut eval_count = 0usize;
 
         for handle in graph_handles {
             if world
@@ -422,43 +454,69 @@ pub(crate) fn update_parallel(
             let (mut state, freshly_initialized) =
                 match world.get_by_handle::<AnimationBlendState>(handle)? {
                     Some(existing) => (existing.clone(), false),
-                    None => (initial_state_from_graph(graph, world.tick()), true),
+                    None => (initial_state_from_graph(graph, tick), true),
                 };
 
-            let active = world.is_entity_active(id)?;
+            let active = world.is_entity_active_by_handle(handle)?;
             if !state.playing || !active {
-                if freshly_initialized {
-                    let mut buffers = DenseBlendBuffers {
-                        poses: &mut poses_buf,
-                        weights: &mut weights_buf,
-                        scratch: &mut scratch,
-                    };
-                    let mut stage = ParallelBlendStage {
-                        blend_states: &mut blend_state_writes,
-                        root_motions: &mut root_motion_writes,
-                        transforms: &mut transform_writes,
-                        out,
-                    };
-                    stage_blend_commit_parallel(
-                        world,
-                        ParallelBlendTarget {
-                            handle,
-                            id,
-                            graph,
-                            previous_clips: None,
-                            dense,
-                            flags,
-                        },
-                        state,
-                        &mut buffers,
-                        &mut stage,
-                    )?;
-                } else if flags.has_any_root_motion
-                    && let Some(output) =
-                        crate::root_motion::prepare_clear_output(world, id, &state, Some(graph))?
-                {
-                    root_motion_writes.push((handle, output));
+                if !freshly_initialized {
+                    let existing = world.get_by_handle::<AnimationBlendState>(handle)?.unwrap();
+                    jobs.push(BlendParallelJob {
+                        handle,
+                        id,
+                        graph,
+                        dense,
+                        kind: BlendJobKind::InactiveClearRootMotion { state: existing },
+                    });
+                    outputs.push(BlendParallelOutput {
+                        state: None,
+                        poses: SoaPoseBuffer::default(),
+                        weights: eval::CompactBlendWeights::default(),
+                        root_motion: None,
+                    });
+                    continue;
                 }
+                if world.get_by_handle::<RigState>(handle)?.is_some()
+                    || world
+                        .get_by_handle::<crate::AnimationMachine>(handle)?
+                        .is_some()
+                {
+                    return Err("Blend graph has conflicting playback authority".into());
+                }
+                let rig = world
+                    .get_by_handle::<Rig>(handle)?
+                    .ok_or("Blend graph requires Rig")?;
+                let values = world
+                    .get_by_handle::<AnimationParameters>(handle)?
+                    .ok_or("Blend graph requires AnimationParameters")?;
+                let root_motion = if flags.has_any_root_motion
+                    && let Some(def) = world.get_by_handle::<crate::RootMotion>(handle)?
+                {
+                    Some((def, crate::root_motion::resolve_source(world, id, def)))
+                } else {
+                    None
+                };
+                let has_ik = flags.has_any_ik && crate::ik::owns_rig_read(world, id)?;
+                eval_count += 1;
+                jobs.push(BlendParallelJob {
+                    handle,
+                    id,
+                    graph,
+                    dense,
+                    kind: BlendJobKind::Evaluate {
+                        rig,
+                        values,
+                        previous_clips: None,
+                        root_motion,
+                        has_ik,
+                    },
+                });
+                outputs.push(BlendParallelOutput {
+                    state: Some(state),
+                    poses: SoaPoseBuffer::default(),
+                    weights: eval::CompactBlendWeights::default(),
+                    root_motion: None,
+                });
                 continue;
             }
 
@@ -472,40 +530,227 @@ pub(crate) fn update_parallel(
             let rig = world
                 .get_by_handle::<Rig>(handle)?
                 .ok_or("Blend graph requires Rig")?;
+            let values = world
+                .get_by_handle::<AnimationParameters>(handle)?
+                .ok_or("Blend graph requires AnimationParameters")?;
             validate_clocks(graph, rig, &state)?;
-            let previous_clips = (flags.has_any_root_motion
-                && world.get_by_handle::<crate::RootMotion>(handle)?.is_some())
-            .then(|| state.clips.clone());
+            let root_motion = if flags.has_any_root_motion
+                && let Some(def) = world.get_by_handle::<crate::RootMotion>(handle)?
+            {
+                Some((def, crate::root_motion::resolve_source(world, id, def)))
+            } else {
+                None
+            };
+            let previous_clips = root_motion.is_some().then(|| state.clips.clone());
             for clock in state.clips.values_mut() {
                 let (pos, cyc) = advance_leaf_clock(clock, rig)?;
                 clock.position_ticks = pos;
                 clock.cycles = cyc;
             }
-            let mut buffers = DenseBlendBuffers {
-                poses: &mut poses_buf,
-                weights: &mut weights_buf,
-                scratch: &mut scratch,
-            };
-            let mut stage = ParallelBlendStage {
-                blend_states: &mut blend_state_writes,
-                root_motions: &mut root_motion_writes,
-                transforms: &mut transform_writes,
-                out,
-            };
-            stage_blend_commit_parallel(
-                world,
-                ParallelBlendTarget {
-                    handle,
-                    id,
-                    graph,
-                    previous_clips: previous_clips.as_ref(),
-                    dense,
-                    flags,
+            let has_ik = flags.has_any_ik && crate::ik::owns_rig_read(world, id)?;
+            eval_count += 1;
+            jobs.push(BlendParallelJob {
+                handle,
+                id,
+                graph,
+                dense,
+                kind: BlendJobKind::Evaluate {
+                    rig,
+                    values,
+                    previous_clips,
+                    root_motion,
+                    has_ik,
                 },
-                state,
-                &mut buffers,
-                &mut stage,
+            });
+            outputs.push(BlendParallelOutput {
+                state: Some(state),
+                poses: SoaPoseBuffer::default(),
+                weights: eval::CompactBlendWeights::default(),
+                root_motion: None,
+            });
+        }
+
+        // Phase 2: fan out flat SoA blend-graph evaluation & non-IK root motion across worker pool.
+        let eval_job = |job: &BlendParallelJob<'_, '_>,
+                        out_slot: &mut BlendParallelOutput,
+                        chunk_scratch: &mut eval::BlendEvalScratch|
+         -> Result<(), String> {
+            let BlendJobKind::Evaluate {
+                rig,
+                values,
+                previous_clips,
+                root_motion,
+                has_ik,
+            } = &job.kind
+            else {
+                return Ok(());
+            };
+            let state = out_slot.state.as_mut().unwrap();
+            let bindings_valid = crate::rig::validate_rig_with_dense(rig, job.dense)?;
+            job.dense.rest_poses_valid.clone()?;
+            validate_blend_graph(job.graph)?;
+            let mut sampled_buf = [("", 0.0f64); 64];
+            let sampled_len = validate_mapping_and_sample_params_stack(
+                job.graph,
+                rig,
+                values,
+                job.dense.joints,
+                &mut sampled_buf,
             )?;
+            validate_clocks(job.graph, rig, state)?;
+            let mut leaf_ticks = [("", 0u32); MAX_LEAVES];
+            let mut leaf_len = 0usize;
+            for (k, c) in &state.clips {
+                leaf_ticks[leaf_len] = (k.as_str(), c.position_ticks);
+                leaf_len += 1;
+            }
+            eval::evaluate_dense_soa_with_scratch(
+                job.graph,
+                rig,
+                job.dense,
+                eval::DenseEvalInput {
+                    bindings_valid,
+                    leaf_ticks: &leaf_ticks[..leaf_len],
+                    sampled_params: &sampled_buf[..sampled_len],
+                },
+                eval::DenseEvalOutput {
+                    dst_poses: &mut out_slot.poses,
+                    dst_weights: &mut out_slot.weights,
+                    scratch: chunk_scratch,
+                },
+            )?;
+            out_slot.weights.validate()?;
+            write_sampled_parameters_in_place(
+                &sampled_buf[..sampled_len],
+                &mut state.sampled_parameters,
+            );
+            out_slot.weights.write_into(job.graph, &mut state.weights);
+            state.sampled_tick = tick;
+            validate_state(state)?;
+
+            if !*has_ik && let Some((def, joint_res)) = root_motion {
+                let joint = joint_res.as_ref().map_err(Clone::clone)?;
+                let rm = crate::root_motion::prepare_sample_soa_pure(
+                    rig,
+                    job.graph,
+                    def,
+                    joint,
+                    state,
+                    previous_clips.as_ref(),
+                    tick,
+                    false,
+                    job.dense.joints,
+                    &mut out_slot.poses,
+                )?;
+                out_slot.root_motion = Some(rm);
+            }
+            Ok(())
+        };
+
+        let use_parallel = parallel
+            && eval_count >= PARALLEL_BLEND_THRESHOLD
+            && crate::parallel::worker_count() > 1;
+        if use_parallel {
+            crate::parallel::try_for_each_chunk_mut(&mut outputs, 1, |start, out_chunk| {
+                let mut chunk_scratch = take_blend_eval_scratch();
+                let chunk_res = (|| {
+                    for (offset, out_slot) in out_chunk.iter_mut().enumerate() {
+                        eval_job(&jobs[start + offset], out_slot, &mut chunk_scratch)?;
+                    }
+                    Ok::<(), String>(())
+                })();
+                return_blend_eval_scratch(chunk_scratch);
+                chunk_res
+            })?;
+        } else {
+            let mut scratch = take_blend_eval_scratch();
+            let seq_res = (|| {
+                for (job, out_slot) in jobs.iter().zip(outputs.iter_mut()) {
+                    eval_job(job, out_slot, &mut scratch)?;
+                }
+                Ok::<(), String>(())
+            })();
+            return_blend_eval_scratch(scratch);
+            seq_res?;
+        }
+
+        // Phase 3: stage IK (if present), joint transforms, states, and root motion in canonical order.
+        let mut blend_state_writes = Vec::with_capacity(jobs.len());
+        let mut root_motion_writes = Vec::new();
+        let mut transform_writes = Vec::new();
+
+        for (job, out_slot) in jobs.into_iter().zip(outputs) {
+            match job.kind {
+                BlendJobKind::InactiveClearRootMotion { state } => {
+                    if flags.has_any_root_motion
+                        && let Some(output) = crate::root_motion::prepare_clear_output(
+                            world,
+                            job.id,
+                            state,
+                            Some(job.graph),
+                        )?
+                    {
+                        root_motion_writes.push((job.handle, output));
+                    }
+                }
+                BlendJobKind::Evaluate {
+                    previous_clips,
+                    root_motion,
+                    has_ik,
+                    ..
+                } => {
+                    let state = out_slot.state.unwrap();
+                    if !has_ik {
+                        for joint in job.dense.joints {
+                            if world.get_by_handle::<Transform>(joint.handle)?.is_none() {
+                                return Err("Blend joint has no Transform".into());
+                            }
+                        }
+                        blend_state_writes.push((job.handle, state));
+                        if let Some(output) = out_slot.root_motion {
+                            root_motion_writes.push((job.handle, output));
+                        }
+                        out_slot
+                            .poses
+                            .push_transforms_by_handle(job.dense.joints, &mut transform_writes);
+                    } else {
+                        let mut pose_map: BTreeMap<String, Transform> = job
+                            .dense
+                            .joints
+                            .iter()
+                            .enumerate()
+                            .map(|(i, j)| (j.name.to_string(), out_slot.poses.to_transform(i)))
+                            .collect();
+                        let rm_out = if root_motion.is_some() {
+                            crate::root_motion::prepare_sample(
+                                world,
+                                job.id,
+                                &state,
+                                previous_clips.as_ref(),
+                                &mut pose_map,
+                            )?
+                        } else {
+                            None
+                        };
+                        let modifiers = crate::ik::prepare_sample(world, job.id, &mut pose_map)?;
+                        for joint in job.dense.joints {
+                            if world.get_by_handle::<Transform>(joint.handle)?.is_none() {
+                                return Err("Blend joint has no Transform".into());
+                            }
+                        }
+                        modifiers.commit_parallel(out)?;
+                        blend_state_writes.push((job.handle, state));
+                        if let Some(output) = rm_out {
+                            root_motion_writes.push((job.handle, output));
+                        }
+                        for joint in job.dense.joints {
+                            if let Some(pose) = pose_map.remove(joint.name.as_ref()) {
+                                transform_writes.push((joint.handle, pose));
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if !blend_state_writes.is_empty() {
@@ -519,97 +764,8 @@ pub(crate) fn update_parallel(
         }
         Ok(())
     })();
-    return_blend_eval_scratch(scratch);
     crate::rig::return_dense_rig_table(dense_table);
     result
-}
-
-#[derive(Clone, Copy)]
-struct ParallelBlendTarget<'a> {
-    handle: EntityHandle,
-    id: &'a str,
-    graph: &'a AnimationBlendGraph,
-    previous_clips: Option<&'a BTreeMap<String, BlendClipState>>,
-    dense: crate::rig::DenseRigView<'a>,
-    flags: BlendWorldFlags,
-}
-
-fn stage_blend_commit_parallel(
-    world: &engine_core::ReadWorld<'_>,
-    target: ParallelBlendTarget<'_>,
-    mut state: AnimationBlendState,
-    buffers: &mut DenseBlendBuffers<'_>,
-    stage: &mut ParallelBlendStage<'_, '_>,
-) -> Result<(), String> {
-    let ParallelBlendTarget {
-        handle,
-        id,
-        graph,
-        previous_clips,
-        dense,
-        flags,
-    } = target;
-    evaluate_state_dense(world, handle, graph, &mut state, dense, buffers)?;
-
-    let has_root_motion =
-        flags.has_any_root_motion && world.get_by_handle::<crate::RootMotion>(handle)?.is_some();
-    let has_ik = flags.has_any_ik && crate::ik::owns_rig_read(world, id)?;
-    if !has_ik {
-        let root_motion = if has_root_motion {
-            crate::root_motion::prepare_sample_slice(
-                world,
-                id,
-                &state,
-                previous_clips,
-                dense.joints,
-                buffers.poses,
-            )?
-        } else {
-            None
-        };
-        for joint in dense.joints {
-            if world.get_by_handle::<Transform>(joint.handle)?.is_none() {
-                return Err("Blend joint has no Transform".into());
-            }
-        }
-        stage.blend_states.push((handle, state));
-        if let Some(output) = root_motion {
-            stage.root_motions.push((handle, output));
-        }
-        for (joint, pose) in dense.joints.iter().zip(buffers.poses.iter()) {
-            stage.transforms.push((joint.handle, pose.clone()));
-        }
-        return Ok(());
-    }
-
-    let mut pose_map: BTreeMap<String, Transform> = dense
-        .joints
-        .iter()
-        .zip(buffers.poses.iter().cloned())
-        .map(|(j, pose)| (j.name.to_string(), pose))
-        .collect();
-    let root_motion = if has_root_motion {
-        crate::root_motion::prepare_sample(world, id, &state, previous_clips, &mut pose_map)?
-    } else {
-        None
-    };
-    let modifiers = crate::ik::prepare_sample(world, id, &mut pose_map)?;
-    for joint in dense.joints {
-        if world.get_by_handle::<Transform>(joint.handle)?.is_none() {
-            return Err("Blend joint has no Transform".into());
-        }
-    }
-    modifiers.commit_parallel(stage.out)?;
-    stage.blend_states.push((handle, state));
-    if let Some(output) = root_motion {
-        stage.root_motions.push((handle, output));
-    }
-    for joint in dense.joints {
-        if let Some(pose) = pose_map.remove(joint.name.as_ref()) {
-            stage.transforms.push((joint.handle, pose));
-        }
-    }
-    Ok(())
 }
 
 fn ensure_state_with_dense_joints(
@@ -660,20 +816,31 @@ fn commit_initial_sample_dense(
         } else {
             world.insert(id, state)?;
         }
-        for (joint, pose) in dense.joints.iter().zip(buffers.poses.iter()) {
-            *world.get_mut_by_handle::<Transform>(joint.handle).unwrap() = pose.clone();
+        for (i, joint) in dense.joints.iter().enumerate() {
+            *world.get_mut_by_handle::<Transform>(joint.handle).unwrap() =
+                buffers.poses.to_transform(i);
         }
         return Ok(());
     }
     if has_root_motion && !has_ik {
-        let root_motion = crate::root_motion::prepare_sample_slice(
-            world,
-            id,
-            &state,
-            None,
-            dense.joints,
-            buffers.poses,
-        )?;
+        let root_motion = {
+            let def = world.get_by_handle::<crate::RootMotion>(handle).unwrap();
+            let graph = crate::animation_controller::active_animation_graph_read(world, id)?;
+            let rig = world.get_by_handle::<Rig>(handle).unwrap();
+            let joint = crate::root_motion::resolve_source(world, id, def)?;
+            Some(crate::root_motion::prepare_sample_soa_pure(
+                rig,
+                graph,
+                def,
+                joint,
+                &state,
+                None,
+                world.tick(),
+                false,
+                dense.joints,
+                buffers.poses,
+            )?)
+        };
         for joint in dense.joints {
             if world.get_by_handle::<Transform>(joint.handle).is_none() {
                 return Err("Blend joint has no Transform".into());
@@ -687,16 +854,17 @@ fn commit_initial_sample_dense(
         if let Some(output) = root_motion {
             world.insert(id, output)?;
         }
-        for (joint, pose) in dense.joints.iter().zip(buffers.poses.iter()) {
-            *world.get_mut_by_handle::<Transform>(joint.handle).unwrap() = pose.clone();
+        for (i, joint) in dense.joints.iter().enumerate() {
+            *world.get_mut_by_handle::<Transform>(joint.handle).unwrap() =
+                buffers.poses.to_transform(i);
         }
         return Ok(());
     }
     let mut pose_map: BTreeMap<String, Transform> = dense
         .joints
         .iter()
-        .zip(buffers.poses.iter().cloned())
-        .map(|(j, pose)| (j.name.to_string(), pose))
+        .enumerate()
+        .map(|(i, j)| (j.name.to_string(), buffers.poses.to_transform(i)))
         .collect();
     let root_motion = crate::root_motion::prepare_sample(world, id, &state, None, &mut pose_map)?;
     let modifiers = crate::ik::prepare_sample(world, id, &mut pose_map)?;
@@ -741,11 +909,8 @@ fn evaluate_plan_dense(
         cur_state,
         dense,
     } = input;
-    let bindings_valid =
-        crate::rig::validate_rig_with_dense(rig, dense.joints, dense.clip_bindings)?;
-    for rest in dense.rest_poses {
-        crate::rig::validate_pose(rest)?;
-    }
+    let bindings_valid = crate::rig::validate_rig_with_dense(rig, dense)?;
+    dense.rest_poses_valid.clone()?;
     validate_blend_graph(graph)?;
     let mut sampled_buf = [("", 0.0f64); 64];
     let sampled_len = validate_mapping_and_sample_params_stack(
@@ -759,7 +924,7 @@ fn evaluate_plan_dense(
     for (i, (node_id, _)) in cur_state.clips.iter().enumerate() {
         leaf_ticks[i] = (node_id.as_str(), plan.next_clocks[i].0);
     }
-    eval::evaluate_dense_with_scratch(
+    eval::evaluate_dense_soa_with_scratch(
         graph,
         rig,
         dense,
@@ -780,7 +945,7 @@ fn evaluate_plan_dense(
 fn commit_plan_in_place_dense(
     world: &mut EngineWorld,
     plan: &PendingBlendPlan,
-    poses: &mut [Transform],
+    poses: &mut SoaPoseBuffer,
     compact_weights: &eval::CompactBlendWeights,
     joints: &[crate::rig::DenseJoint],
     flags: BlendWorldFlags,
@@ -991,8 +1156,8 @@ fn commit_plan_in_place_dense(
             compact_weights.write_into(&graph, &mut current.weights);
             current.sampled_tick = tick;
         }
-        for (joint, pose) in joints.iter().zip(poses.iter()) {
-            *world.get_mut_by_handle::<Transform>(joint.handle).unwrap() = pose.clone();
+        for (i, joint) in joints.iter().enumerate() {
+            *world.get_mut_by_handle::<Transform>(joint.handle).unwrap() = poses.to_transform(i);
         }
         return Ok(());
     }
@@ -1025,14 +1190,26 @@ fn commit_plan_in_place_dense(
         s
     };
     if has_root_motion && !has_ik {
-        let root_motion = crate::root_motion::prepare_sample_slice(
-            world,
-            &id,
-            &state,
-            plan.previous_clips.as_ref(),
-            joints,
-            poses,
-        )?;
+        let root_motion = {
+            let def = world
+                .get_by_handle::<crate::RootMotion>(plan.handle)
+                .unwrap();
+            let graph = crate::animation_controller::active_animation_graph_read(world, &id)?;
+            let rig = world.get_by_handle::<Rig>(plan.handle).unwrap();
+            let joint = crate::root_motion::resolve_source(world, &id, def)?;
+            Some(crate::root_motion::prepare_sample_soa_pure(
+                rig,
+                graph,
+                def,
+                joint,
+                &state,
+                plan.previous_clips.as_ref(),
+                tick,
+                false,
+                joints,
+                poses,
+            )?)
+        };
         for joint in joints {
             if world.get_by_handle::<Transform>(joint.handle).is_none() {
                 return Err("Blend joint has no Transform".into());
@@ -1044,15 +1221,15 @@ fn commit_plan_in_place_dense(
         if let Some(output) = root_motion {
             world.insert(&id, output)?;
         }
-        for (joint, pose) in joints.iter().zip(poses.iter()) {
-            *world.get_mut_by_handle::<Transform>(joint.handle).unwrap() = pose.clone();
+        for (i, joint) in joints.iter().enumerate() {
+            *world.get_mut_by_handle::<Transform>(joint.handle).unwrap() = poses.to_transform(i);
         }
         return Ok(());
     }
     let mut pose_map: BTreeMap<String, Transform> = joints
         .iter()
-        .zip(poses.iter().cloned())
-        .map(|(j, pose)| (j.name.to_string(), pose))
+        .enumerate()
+        .map(|(i, j)| (j.name.to_string(), poses.to_transform(i)))
         .collect();
     let root_motion = crate::root_motion::prepare_sample(
         world,
@@ -1166,7 +1343,7 @@ pub(super) fn update_graphs_with_mode(
     let dense_table = crate::rig::take_dense_rig_table(world);
     let mut scratch = take_blend_eval_scratch();
     if update_scratch.pose_slots.is_empty() {
-        update_scratch.pose_slots.push(Vec::new());
+        update_scratch.pose_slots.push(SoaPoseBuffer::default());
     }
     if update_scratch.weight_slots.is_empty() {
         update_scratch
@@ -1295,7 +1472,7 @@ pub(super) fn update_graphs_with_mode(
         if update_scratch.pose_slots.len() < pending.len() {
             update_scratch
                 .pose_slots
-                .resize_with(pending.len(), Vec::new);
+                .resize_with(pending.len(), SoaPoseBuffer::default);
         }
         if update_scratch.weight_slots.len() < pending.len() {
             update_scratch
@@ -1322,7 +1499,7 @@ pub(super) fn update_graphs_with_mode(
                 });
             }
             // Pair reused pose & weight buffers into disjoint per-rig slots without reallocating.
-            let mut paired: Vec<(Vec<Transform>, eval::CompactBlendWeights)> = update_scratch
+            let mut paired: Vec<(SoaPoseBuffer, eval::CompactBlendWeights)> = update_scratch
                 .pose_slots
                 .drain(..pending.len())
                 .zip(update_scratch.weight_slots.drain(..pending.len()))

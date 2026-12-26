@@ -9,7 +9,7 @@ use super::{
     JointTrack, MAX_JOINTS, MAX_RIG_CLIPS, MAX_RIG_CLIPS_ASSET_BYTES, MAX_RIG_KEYS,
     RIG_CLIPS_FORMAT, RIG_CLIPS_VERSION, RigClip, RigClipsAsset,
 };
-use crate::{AnimationMarker, AnimationProperty, Keyframe};
+use crate::{AnimationMarker, AnimationProperty, Keyframe, SoaTrack};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
@@ -813,8 +813,186 @@ impl<'a> ByteReader<'a> {
     }
 }
 
-/// Strictly bounded decoder for compact binary `.rig` v2 (`KRIG2`) clip banks.
-pub fn decode_rig_clips_v2(bytes: &[u8]) -> Result<RigClipsAsset, String> {
+/// Flat SoA joint track decoded directly from `KRIG2` with zero per-keyframe heap allocations.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoaJointTrack {
+    pub joint: String,
+    pub track: SoaTrack,
+}
+
+/// Flat SoA clip decoded directly from `KRIG2`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoaRigClip {
+    pub duration_ticks: u32,
+    pub looped: bool,
+    pub markers: Vec<AnimationMarker>,
+    pub tracks: Vec<SoaJointTrack>,
+}
+
+/// Flat SoA clip bank decoded directly from compact binary `KRIG2` without allocating
+/// per-keyframe `Vec<f32>` payloads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoaRigClipsAsset {
+    pub format: String,
+    pub version: u32,
+    pub clips: BTreeMap<String, SoaRigClip>,
+}
+
+impl SoaRigClipsAsset {
+    /// Convert into wire-compatible [`RigClipsAsset`] and [`super::SharedRigClips`] with
+    /// prebuilt compiled SoA tracks attached.
+    pub fn into_shared_rig_clips(self) -> super::SharedRigClips {
+        let mut compiled_clips = Vec::with_capacity(self.clips.len());
+        let mut wire_clips = BTreeMap::new();
+        for (name, clip) in self.clips {
+            let mut wire_tracks = Vec::with_capacity(clip.tracks.len());
+            let mut soa_tracks = Vec::with_capacity(clip.tracks.len());
+            for jt in clip.tracks {
+                let width = usize::from(jt.track.width);
+                let mut keys = Vec::with_capacity(jt.track.ticks.len());
+                for (&tick, value) in jt.track.ticks.iter().zip(jt.track.values.iter()) {
+                    keys.push(Keyframe {
+                        tick,
+                        value: value[..width].to_vec(),
+                    });
+                }
+                wire_tracks.push(JointTrack {
+                    joint: jt.joint,
+                    property: jt.track.property,
+                    keys,
+                });
+                soa_tracks.push(jt.track);
+            }
+            compiled_clips.push(super::shared_clips::CompiledSoaClip {
+                name: Box::from(name.as_str()),
+                tracks: soa_tracks,
+            });
+            wire_clips.insert(
+                name,
+                RigClip {
+                    duration_ticks: clip.duration_ticks,
+                    looped: clip.looped,
+                    markers: clip.markers,
+                    tracks: wire_tracks,
+                },
+            );
+        }
+        super::SharedRigClips::from_compiled(
+            wire_clips,
+            super::shared_clips::CompiledSoaClips {
+                clips: compiled_clips,
+            },
+        )
+    }
+}
+
+fn validate_soa_rig_clips(clips: &BTreeMap<String, SoaRigClip>) -> Result<(), String> {
+    if clips.is_empty() || clips.len() > MAX_RIG_CLIPS {
+        return Err(format!(
+            "A rig requires 1..={MAX_RIG_CLIPS} named clips (got {})",
+            clips.len()
+        ));
+    }
+    let mut total_keys = 0usize;
+    let mut indices = Vec::new();
+    for (name, clip) in clips {
+        if !valid_name(name) || clip.tracks.len() > MAX_JOINTS * 3 {
+            return Err("Invalid rig clip name or track count".into());
+        }
+        crate::animation::validate_markers(&clip.markers, clip.duration_ticks)?;
+        if clip.tracks.is_empty() {
+            return Err("Rig clips require at least one joint track".into());
+        }
+        for jt in &clip.tracks {
+            if !valid_name(&jt.joint)
+                || !matches!(
+                    jt.track.property,
+                    AnimationProperty::Translation
+                        | AnimationProperty::Rotation
+                        | AnimationProperty::Scale
+                )
+            {
+                return Err(
+                    "Rig tracks require unique joint/property targets and transform properties"
+                        .into(),
+                );
+            }
+            let keys_len = jt.track.ticks.len();
+            if clip.duration_ticks == 0
+                || clip.duration_ticks > MAX_CLIP_DURATION_TICKS
+                || keys_len == 0
+                || keys_len > MAX_TRACK_KEYS
+                || keys_len != jt.track.values.len()
+                || jt.track.ticks[0] != 0
+            {
+                return Err(
+                    "Animation tracks require duration 1..=216000 and 1..=16384 keys beginning at tick 0"
+                        .into(),
+                );
+            }
+            total_keys += keys_len;
+            if total_keys > MAX_RIG_KEYS {
+                return Err(format!(
+                    "Rig exceeds {MAX_RIG_KEYS} authored keyframes (got {total_keys})"
+                ));
+            }
+            let (width, bounds) = match jt.track.property {
+                AnimationProperty::Translation => (3usize, -100_000.0..=100_000.0),
+                AnimationProperty::Scale => (3usize, 0.001..=1000.0),
+                AnimationProperty::Rotation => (4usize, -1.0..=1.0),
+                _ => unreachable!(),
+            };
+            let mut prev = None;
+            for (&tick, val) in jt.track.ticks.iter().zip(jt.track.values.iter()) {
+                if tick > clip.duration_ticks || prev.is_some_and(|p| tick <= p) {
+                    return Err("Key ticks must be strictly increasing within clip duration".into());
+                }
+                prev = Some(tick);
+                let slice = &val[..width];
+                if !slice.iter().all(|v| bounds.contains(v)) {
+                    if slice.iter().any(|v| !v.is_finite()) {
+                        return Err(
+                            "Keyframe dimensions must match its property and be finite".into()
+                        );
+                    }
+                    return Err("Animation value exceeds property bounds".into());
+                }
+                if jt.track.property == AnimationProperty::Rotation
+                    && (slice.iter().map(|v| v * v).sum::<f32>() - 1.).abs() > 0.0001
+                {
+                    return Err("Rotation keys must be normalized XYZW quaternions".into());
+                }
+            }
+        }
+        if clip.tracks.len() > 1 {
+            indices.clear();
+            indices.extend(0..clip.tracks.len());
+            indices.sort_unstable_by(|&a, &b| {
+                let ta = &clip.tracks[a];
+                let tb = &clip.tracks[b];
+                ta.joint
+                    .as_str()
+                    .cmp(tb.joint.as_str())
+                    .then_with(|| ta.track.property.cmp(&tb.track.property))
+            });
+            if indices.windows(2).any(|w| {
+                let ta = &clip.tracks[w[0]];
+                let tb = &clip.tracks[w[1]];
+                ta.joint == tb.joint && ta.track.property == tb.track.property
+            }) {
+                return Err(
+                    "Rig tracks require unique joint/property targets and transform properties"
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Strictly bounded decoder for compact binary `.rig` v2 (`KRIG2`) clip banks directly
+/// into flat [`SoaTrack`] buffers with zero per-keyframe heap allocations.
+pub fn decode_rig_clips_v2_soa(bytes: &[u8]) -> Result<SoaRigClipsAsset, String> {
     if bytes.len() > MAX_RIG_CLIPS_ASSET_BYTES {
         return Err(format!(
             "KRIG2 rig clips asset ({} bytes) exceeds {} MiB limit",
@@ -998,16 +1176,12 @@ pub fn decode_rig_clips_v2(bytes: &[u8]) -> Result<RigClipsAsset, String> {
                 }
             }
 
-            let mut keys = Vec::with_capacity(key_count);
+            let mut values = Vec::with_capacity(key_count);
             match property {
                 AnimationProperty::Rotation => {
-                    for tick in ticks {
+                    for _ in 0..key_count {
                         let packed = reader.read_array::<6>()?;
-                        let q = unpack_quat48(packed)?;
-                        keys.push(Keyframe {
-                            tick,
-                            value: q.to_vec(),
-                        });
+                        values.push(unpack_quat48(packed)?);
                     }
                 }
                 AnimationProperty::Translation | AnimationProperty::Scale => {
@@ -1015,17 +1189,14 @@ pub fn decode_rig_clips_v2(bytes: &[u8]) -> Result<RigClipsAsset, String> {
                         let x = reader.read_f32()?;
                         let y = reader.read_f32()?;
                         let z = reader.read_f32()?;
-                        keys.push(Keyframe {
-                            tick: 0,
-                            value: vec![x, y, z],
-                        });
+                        values.push([x, y, z, 0.0]);
                     } else {
                         let min = [reader.read_f32()?, reader.read_f32()?, reader.read_f32()?];
                         let extent = [reader.read_f32()?, reader.read_f32()?, reader.read_f32()?];
                         if extent.iter().any(|&e| e < 0.0) {
                             return Err("KRIG2 track range extent must be non-negative".into());
                         }
-                        for tick in ticks {
+                        for _ in 0..key_count {
                             let qx = reader.read_u16()?;
                             let qy = reader.read_u16()?;
                             let qz = reader.read_u16()?;
@@ -1044,26 +1215,22 @@ pub fn decode_rig_clips_v2(bytes: &[u8]) -> Result<RigClipsAsset, String> {
                             } else {
                                 min[2] + (qz as f32 / 65535.0) * extent[2]
                             };
-                            keys.push(Keyframe {
-                                tick,
-                                value: vec![dx, dy, dz],
-                            });
+                            values.push([dx, dy, dz, 0.0]);
                         }
                     }
                 }
                 _ => unreachable!("tag_to_property only produces transform properties"),
             }
 
-            tracks.push(JointTrack {
+            tracks.push(SoaJointTrack {
                 joint,
-                property,
-                keys,
+                track: SoaTrack::from_raw(property, ticks, values),
             });
         }
 
         clips.insert(
             clip_name,
-            RigClip {
+            SoaRigClip {
                 duration_ticks,
                 looped,
                 markers,
@@ -1076,10 +1243,48 @@ pub fn decode_rig_clips_v2(bytes: &[u8]) -> Result<RigClipsAsset, String> {
         return Err("KRIG2 rig clips asset contains trailing bytes".into());
     }
 
-    validate_rig_clips(&clips)?;
-    Ok(RigClipsAsset {
+    validate_soa_rig_clips(&clips)?;
+    Ok(SoaRigClipsAsset {
         format: RIG_CLIPS_FORMAT.into(),
         version: u32::from(RIG_CLIPS_BINARY_VERSION),
+        clips,
+    })
+}
+
+/// Strictly bounded decoder for compact binary `.rig` v2 (`KRIG2`) clip banks.
+pub fn decode_rig_clips_v2(bytes: &[u8]) -> Result<RigClipsAsset, String> {
+    let soa = decode_rig_clips_v2_soa(bytes)?;
+    let mut clips = BTreeMap::new();
+    for (clip_name, clip) in soa.clips {
+        let mut tracks = Vec::with_capacity(clip.tracks.len());
+        for jt in clip.tracks {
+            let width = usize::from(jt.track.width);
+            let mut keys = Vec::with_capacity(jt.track.ticks.len());
+            for (&tick, val) in jt.track.ticks.iter().zip(jt.track.values.iter()) {
+                keys.push(Keyframe {
+                    tick,
+                    value: val[..width].to_vec(),
+                });
+            }
+            tracks.push(JointTrack {
+                joint: jt.joint,
+                property: jt.track.property,
+                keys,
+            });
+        }
+        clips.insert(
+            clip_name,
+            RigClip {
+                duration_ticks: clip.duration_ticks,
+                looped: clip.looped,
+                markers: clip.markers,
+                tracks,
+            },
+        );
+    }
+    Ok(RigClipsAsset {
+        format: soa.format,
+        version: soa.version,
         clips,
     })
 }

@@ -18,9 +18,11 @@ mod tests;
 
 pub use binary::{
     RIG_CLIPS_BINARY_MAGIC, RIG_CLIPS_BINARY_VERSION, RigCompressConfig, RigCompressStats,
-    compress_rig_clips_asset, decode_rig_clips_v2, encode_rig_clips_v2,
-    encode_rig_clips_v2_with_stats, pack_quat48, reduce_transform_track, unpack_quat48,
+    SoaJointTrack, SoaRigClip, SoaRigClipsAsset, compress_rig_clips_asset, decode_rig_clips_v2,
+    decode_rig_clips_v2_soa, encode_rig_clips_v2, encode_rig_clips_v2_with_stats, pack_quat48,
+    reduce_transform_track, unpack_quat48,
 };
+pub(crate) use shared_clips::CompiledSoaClip;
 pub use shared_clips::SharedRigClips;
 
 pub const RIG: &str = "engine.rig@1";
@@ -103,10 +105,10 @@ pub(crate) type RigJoints = BTreeMap<String, (String, Transform)>;
 #[cfg(test)]
 pub(crate) use dense::sample_clip_poses_from_joints;
 pub(crate) use dense::{
-    DenseClipBinding, DenseJoint, DenseRigTable, DenseRigView, apply_clip_tracks_bound,
-    apply_clip_tracks_into_slice, apply_clip_tracks_into_slice_dense, blend_pose, joints,
-    joints_by_rig, joints_by_rig_read, return_dense_rig_table, take_dense_rig_table,
-    take_dense_rig_table_read, validate_rig_with_dense,
+    DenseJoint, DenseRigTable, DenseRigView, SoaPoseBuffer, apply_clip_tracks_bound_soa,
+    apply_clip_tracks_into_soa_dense, apply_clip_tracks_into_soa_names, blend_pose, joints,
+    joints_by_rig, return_dense_rig_table, take_dense_rig_table, take_dense_rig_table_read,
+    validate_rig_with_dense, validate_soa_pose_slices,
 };
 pub(crate) use runtime::{PendingRigStart, initialize, start_parallel, update, update_parallel};
 pub use runtime::{

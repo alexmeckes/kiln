@@ -203,3 +203,187 @@ fn apply_inner<W: crate::world_read::AnimWorldRead>(
     }
     Ok(())
 }
+
+/// Immutable, `Sync` context for evaluating controller fades directly on [`crate::rig::SoaPoseBuffer`].
+#[derive(Clone, Copy)]
+pub(super) struct DenseFadeContext<'a> {
+    pub(super) controller: &'a AnimationController,
+    pub(super) rig: &'a Rig,
+    pub(super) dense: crate::rig::DenseRigView<'a>,
+    pub(super) bindings_valid: bool,
+    pub(super) root_motion: Option<(&'a RootMotion, &'a Result<&'a Joint, String>)>,
+    pub(super) tick: u64,
+}
+
+pub(super) fn prepare_dense(
+    ctx: DenseFadeContext<'_>,
+    parameters: &AnimationParameters,
+    fade: &mut Option<AnimationControllerFade>,
+    scratch: &mut crate::animation_blend::BlendEvalScratch,
+) -> Result<(), String> {
+    let Some(current) = fade else {
+        return Ok(());
+    };
+    validate_shape(current, 0)?;
+    if let Some(source) = &mut current.live {
+        let node = ctx
+            .controller
+            .states
+            .get(&source.state)
+            .ok_or("Missing outgoing state")?;
+        let graph = &ctx.controller.graphs[&node.graph];
+        source.blend.sampled_parameters = crate::animation_blend::parameters(graph, parameters)?;
+        source.blend.sampled_tick = ctx.tick;
+        let mut poses = crate::rig::SoaPoseBuffer::default();
+        let mut weights = crate::animation_blend::CompactBlendWeights::default();
+        super::runtime::evaluate_graph_dense_soa(
+            ctx.rig,
+            ctx.dense,
+            ctx.bindings_valid,
+            graph,
+            &source.blend,
+            &mut poses,
+            &mut weights,
+            scratch,
+        )?;
+        weights.write_into(graph, &mut source.blend.weights);
+        prepare_dense(ctx, parameters, &mut source.fade, scratch)?;
+    }
+    Ok(())
+}
+
+pub(super) fn apply_dense(
+    ctx: DenseFadeContext<'_>,
+    state: &AnimationControllerState,
+    poses: &mut crate::rig::SoaPoseBuffer,
+    scratch: &mut crate::animation_blend::BlendEvalScratch,
+) -> Result<(), String> {
+    if let Some(fade) = &state.fade {
+        validate_shape(fade, 0)?;
+        apply_dense_inner(ctx, &state.state, state, fade, poses, scratch)?;
+    }
+    Ok(())
+}
+
+fn apply_dense_inner(
+    ctx: DenseFadeContext<'_>,
+    selected: &str,
+    state: &AnimationControllerState,
+    fade: &AnimationControllerFade,
+    poses: &mut crate::rig::SoaPoseBuffer,
+    scratch: &mut crate::animation_blend::BlendEvalScratch,
+) -> Result<(), String> {
+    let transition = ctx
+        .controller
+        .transitions
+        .get(fade.transition as usize)
+        .ok_or("Unknown fade transition")?;
+    if transition.to != selected
+        || transition.blend_ticks == 0
+        || fade.elapsed_ticks >= transition.blend_ticks
+        || (transition.fade_mode == AnimationFadeMode::Live) != fade.live.is_some()
+    {
+        return Err("Fade source, target or progress disagrees with its transition".into());
+    }
+    let amount = fade.elapsed_ticks as f32 / transition.blend_ticks as f32;
+    if let Some(source) = &fade.live {
+        if transition.from != "*" && transition.from != source.state {
+            return Err("Live outgoing state disagrees with transition source".into());
+        }
+        let node = ctx
+            .controller
+            .states
+            .get(&source.state)
+            .ok_or("Unknown outgoing state")?;
+        let graph = &ctx.controller.graphs[&node.graph];
+        crate::animation_blend::validate_clocks(graph, ctx.rig, &source.blend)?;
+        validate_sync_clocks(node, ctx.rig, &source.blend.clips)?;
+        let mut prior = source.blend.clone();
+        prior.clips = source.previous_clips.clone();
+        crate::animation_blend::validate_clocks(graph, ctx.rig, &prior)?;
+        validate_sync_clocks(node, ctx.rig, &prior.clips)?;
+        let expected = if state.advanced {
+            advance_clocks(node, ctx.rig, &prior.clips)?
+        } else {
+            prior.clips
+        };
+        if expected != source.blend.clips
+            || !source.blend.playing
+            || source.blend.sampled_tick != state.decision.tick
+            || source.blend.sampled_parameters
+                != crate::animation_blend::parameters(graph, &state.sampled_parameters)?
+        {
+            return Err("Live outgoing clocks or sampled parameters disagree".into());
+        }
+        let mut from_soa = crate::rig::SoaPoseBuffer::default();
+        let mut weights = crate::animation_blend::CompactBlendWeights::default();
+        super::runtime::evaluate_graph_dense_soa(
+            ctx.rig,
+            ctx.dense,
+            ctx.bindings_valid,
+            graph,
+            &source.blend,
+            &mut from_soa,
+            &mut weights,
+            scratch,
+        )?;
+        if !weights.matches_map(graph, &source.blend.weights) {
+            return Err("Live outgoing graph weights disagree".into());
+        }
+        if let Some((def, joint_res)) = ctx.root_motion {
+            let joint = joint_res.as_ref().map_err(Clone::clone)?;
+            crate::root_motion::strip_pose_soa_for_joint(
+                def,
+                joint,
+                ctx.dense.joints,
+                &mut from_soa,
+            )?;
+        }
+        if let Some(nested) = &source.fade {
+            apply_dense_inner(ctx, &source.state, state, nested, &mut from_soa, scratch)?;
+        }
+        if let Some((root, joint_res)) = ctx.root_motion {
+            let joint = joint_res.as_ref().map_err(Clone::clone)?;
+            let j_idx = ctx
+                .dense
+                .joints
+                .binary_search_by(|j| j.name.as_ref().cmp(joint.name.as_str()))
+                .map_err(|_| "Fade source must contain exactly the rig joints")?;
+            let trans = from_soa.translations[j_idx].to_array();
+            for (axis, &coord) in trans.iter().enumerate() {
+                if root.axes[axis] && coord != joint.rest.translation[axis] {
+                    return Err("Fade must preserve extracted translation axes at rest".into());
+                }
+            }
+        }
+        poses.blend_from_soa(&from_soa, amount);
+        poses.validate_all()?;
+        return Ok(());
+    }
+
+    if ctx.dense.joints.len() != fade.from_pose.len()
+        || !ctx
+            .dense
+            .joints
+            .iter()
+            .map(|j| j.name.as_ref())
+            .eq(fade.from_pose.keys().map(String::as_str))
+    {
+        return Err("Fade source must contain exactly the rig joints".into());
+    }
+    if let Some((root, joint_res)) = ctx.root_motion {
+        let joint = joint_res.as_ref().map_err(Clone::clone)?;
+        let from_joint = fade
+            .from_pose
+            .get(&joint.name)
+            .ok_or("Fade source must contain exactly the rig joints")?;
+        for axis in 0..3 {
+            if root.axes[axis] && from_joint.translation[axis] != joint.rest.translation[axis] {
+                return Err("Fade must preserve extracted translation axes at rest".into());
+            }
+        }
+    }
+    poses.blend_from_transforms(fade.from_pose.values(), amount);
+    poses.validate_all()?;
+    Ok(())
+}

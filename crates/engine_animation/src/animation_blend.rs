@@ -123,8 +123,15 @@ pub(crate) fn evaluate_displacement(
     eval::evaluate_displacement(graph, parameters, joint, leaves)
 }
 
+pub(crate) use eval::{
+    BlendEvalScratch, CompactBlendWeights, DenseEvalInput, DenseEvalOutput,
+    evaluate_dense_soa_with_scratch,
+};
+#[cfg(test)]
+pub(crate) use runtime::update_parallel_with_mode;
 pub(crate) use runtime::{
-    GraphWeights, evaluate_controller_graph, initialize, update, update_parallel,
+    GraphWeights, evaluate_controller_graph, initialize, return_blend_eval_scratch,
+    take_blend_eval_scratch, update, update_parallel,
 };
 pub use runtime::{
     pause_blend_graph, reset_blend_graph, restart_blend_clip, resume_blend_graph,
@@ -133,5 +140,6 @@ pub use runtime::{
 pub use validation::validate_blend_graph;
 pub(crate) use validation::{
     blend_graph_parameters_valid, blend_state_runtime_eligible, graph_runtime_eligible, parameters,
-    register, validate_clip_map, validate_clocks, validate_mapping_with_options, validate_world,
+    register, validate_clip_map, validate_clocks, validate_mapping_and_sample_params_stack,
+    validate_mapping_with_options, validate_world,
 };

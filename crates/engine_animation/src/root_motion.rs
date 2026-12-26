@@ -591,16 +591,19 @@ fn leaf_interval(
     Ok((delta.to_array(), yaw))
 }
 
-fn displacement<W: crate::world_read::AnimWorldRead>(
-    world: &W,
-    id: &str,
-    graph: &AnimationBlendGraph,
-    definition: &RootMotion,
-    state: &AnimationBlendState,
-    previous: &BTreeMap<String, BlendClipState>,
-    advanced: bool,
+fn displacement_pure(
+    rig: &Rig,
+    joint: &Joint,
+    is_controller: bool,
+    input: DisplacementInput<'_>,
 ) -> Result<([f32; 3], f32), String> {
-    let joint = source(world, id, definition)?;
+    let DisplacementInput {
+        graph,
+        definition,
+        state,
+        previous,
+        advanced,
+    } = input;
     if previous.len() != state.clips.len() || previous.keys().ne(state.clips.keys()) {
         return Err(
             "Root-motion previous clocks must contain exactly the current graph leaves".into(),
@@ -614,8 +617,6 @@ fn displacement<W: crate::world_read::AnimWorldRead>(
         }
         return Ok(([0.; 3], 0.));
     }
-    let rig = world.get::<Rig>(id)?.unwrap();
-    let is_controller = crate::animation_controller::owns_read(world, id)?;
     let mut leaves = BTreeMap::new();
     let mut yaw_leaves = BTreeMap::new();
     for (node, clock) in &state.clips {
@@ -672,25 +673,29 @@ pub(super) struct DisplacementInput<'a> {
     pub(super) advanced: bool,
 }
 
+fn pose_displacement_pure(
+    rig: &Rig,
+    joint: &Joint,
+    is_controller: bool,
+    input: DisplacementInput<'_>,
+) -> Result<([f32; 3], f32, [f32; 4]), String> {
+    if input.definition.rotation {
+        full::displacement_pure(rig, joint, is_controller, input)
+    } else {
+        let (delta, yaw) = displacement_pure(rig, joint, is_controller, input)?;
+        Ok((delta, yaw, identity_rotation()))
+    }
+}
+
 fn pose_displacement<W: crate::world_read::AnimWorldRead>(
     world: &W,
     id: &str,
     input: DisplacementInput<'_>,
 ) -> Result<([f32; 3], f32, [f32; 4]), String> {
-    if input.definition.rotation {
-        full::displacement(world, id, input)
-    } else {
-        let (delta, yaw) = displacement(
-            world,
-            id,
-            input.graph,
-            input.definition,
-            input.state,
-            input.previous,
-            input.advanced,
-        )?;
-        Ok((delta, yaw, identity_rotation()))
-    }
+    let joint = source(world, id, input.definition)?;
+    let rig = world.get::<Rig>(id)?.unwrap();
+    let is_controller = crate::animation_controller::owns_read(world, id)?;
+    pose_displacement_pure(rig, joint, is_controller, input)
 }
 /// Quaternion-valued intent for consumers that explicitly support all three axes.
 /// Legacy planar warping remains available for yaw-mode rigs only.
@@ -734,21 +739,90 @@ pub(crate) fn strip_pose<W: crate::world_read::AnimWorldRead>(
     strip_pose_for_joint(definition, joint, poses)
 }
 
-/// Keep the selected visual channels in place directly on a dense pose slice.
-pub(crate) fn strip_pose_slice<W: crate::world_read::AnimWorldRead>(
+/// Resolve and validate the root-motion source joint for `id`.
+pub(crate) fn resolve_source<'w, W: crate::world_read::AnimWorldRead>(
+    world: &'w W,
+    id: &str,
+    definition: &RootMotion,
+) -> Result<&'w Joint, String> {
+    source(world, id, definition)
+}
+
+/// Strip extracted root-motion channels directly on a flat [`crate::rig::SoaPoseBuffer`]
+/// using pre-resolved `(definition, joint)` with zero world lookups or map allocations.
+pub(crate) fn strip_pose_soa_for_joint(
+    definition: &RootMotion,
+    joint: &Joint,
+    joints: &[crate::rig::DenseJoint],
+    poses: &mut crate::rig::SoaPoseBuffer,
+) -> Result<(), String> {
+    let idx = joints
+        .binary_search_by(|j| j.name.as_ref().cmp(joint.name.as_str()))
+        .map_err(|_| "Root-motion source is absent from sampled pose")?;
+    let mut t = poses.to_transform(idx);
+    strip_pose_transform(definition, joint, &mut t)?;
+    poses.translations[idx] = Vec3::from_array(t.translation);
+    poses.rotations[idx] = Quat::from_array(t.rotation);
+    poses.scales[idx] = Vec3::from_array(t.scale);
+    Ok(())
+}
+
+/// Pure, thread-safe root-motion preparation operating directly on a flat [`crate::rig::SoaPoseBuffer`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_sample_soa_pure(
+    rig: &Rig,
+    graph: &AnimationBlendGraph,
+    definition: &RootMotion,
+    joint: &Joint,
+    state: &AnimationBlendState,
+    previous_clips: Option<&BTreeMap<String, BlendClipState>>,
+    tick: u64,
+    is_controller: bool,
+    joints: &[crate::rig::DenseJoint],
+    poses: &mut crate::rig::SoaPoseBuffer,
+) -> Result<RootMotionState, String> {
+    let clocks = previous_clips.unwrap_or(&state.clips);
+    let (delta, delta_yaw, delta_rotation) = pose_displacement_pure(
+        rig,
+        joint,
+        is_controller,
+        DisplacementInput {
+            graph,
+            definition,
+            state,
+            previous: clocks,
+            advanced: previous_clips.is_some(),
+        },
+    )?;
+    let output = RootMotionState {
+        delta,
+        delta_yaw,
+        delta_rotation,
+        rotation: definition.rotation,
+        sampled_tick: tick,
+        advanced: previous_clips.is_some(),
+        source_joint: definition.source_joint.clone(),
+        axes: definition.axes,
+        yaw: definition.yaw,
+        previous_clips: clocks.clone(),
+    };
+    validate_state(&output)?;
+    strip_pose_soa_for_joint(definition, joint, joints, poses)?;
+    Ok(output)
+}
+
+/// Keep the selected visual channels in place directly on a flat [`crate::rig::SoaPoseBuffer`].
+pub(crate) fn strip_pose_soa<W: crate::world_read::AnimWorldRead>(
     world: &W,
     id: &str,
     joints: &[crate::rig::DenseJoint],
-    poses: &mut [Transform],
+    poses: &mut crate::rig::SoaPoseBuffer,
 ) -> Result<(), String> {
     let Some(definition) = world.get::<RootMotion>(id)? else {
         return Ok(());
     };
     let joint = source(world, id, definition)?;
-    let idx = joints
-        .binary_search_by(|j| j.name.as_ref().cmp(joint.name.as_str()))
-        .map_err(|_| "Root-motion source is absent from sampled pose")?;
-    strip_pose_transform(definition, joint, &mut poses[idx])
+    strip_pose_soa_for_joint(definition, joint, joints, poses)
 }
 
 fn strip_pose_transform(
@@ -791,28 +865,6 @@ fn strip_pose_for_joint(
         .get_mut(&joint.name)
         .ok_or("Root-motion source is absent from sampled pose")?;
     strip_pose_transform(definition, joint, pose)
-}
-
-/// Prepare without mutating the world directly against a dense pose slice.
-pub(crate) fn prepare_sample_slice<W: crate::world_read::AnimWorldRead>(
-    world: &W,
-    id: &str,
-    state: &AnimationBlendState,
-    previous_clips: Option<&BTreeMap<String, BlendClipState>>,
-    joints: &[crate::rig::DenseJoint],
-    poses: &mut [Transform],
-) -> Result<Option<RootMotionState>, String> {
-    let Some(definition) = world.get::<RootMotion>(id)? else {
-        return Ok(None);
-    };
-    let graph = crate::animation_controller::active_animation_graph_read(world, id)?;
-    let joint = source(world, id, definition)?;
-    let output = make_output(world, id, graph, definition, state, previous_clips)?;
-    let idx = joints
-        .binary_search_by(|j| j.name.as_ref().cmp(joint.name.as_str()))
-        .map_err(|_| "Root-motion source is absent from sampled pose")?;
-    strip_pose_transform(definition, joint, &mut poses[idx])?;
-    Ok(Some(output))
 }
 
 /// Prepare without mutating the world; graph sampling commits both components

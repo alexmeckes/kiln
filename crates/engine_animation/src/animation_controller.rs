@@ -16,7 +16,9 @@ mod runtime;
 #[doc(hidden)]
 pub use clock::event_leaves;
 pub(crate) use clock::{advance_clocks, advance_leaf, interval_steps, validate_sync_clocks};
-pub(crate) use runtime::{initialize, update, update_parallel, validate_world};
+pub(crate) use runtime::{
+    initialize, update, update_parallel, update_parallel_with_mode, validate_world,
+};
 pub use runtime::{
     pause_animation_controller, reset_animation_controller, resume_animation_controller,
     sample_animation_controller, seek_animation_controller,
@@ -453,6 +455,84 @@ fn validate_bindings(
     }
     Ok(())
 }
+fn validate_bindings_dense(
+    controller: &AnimationController,
+    rig: &Rig,
+    parameters: &AnimationParameters,
+    joints: &[crate::rig::DenseJoint],
+) -> Result<(), String> {
+    let mut param_buf = [("", 0.0f64); 64];
+    for graph in controller.graphs.values() {
+        crate::animation_blend::validate_mapping_and_sample_params_stack(
+            graph,
+            rig,
+            parameters,
+            joints,
+            &mut param_buf,
+        )?;
+    }
+    for node in controller.states.values() {
+        let graph = &controller.graphs[&node.graph];
+        match &node.events {
+            AnimationEventPolicy::None => {}
+            AnimationEventPolicy::Leaf { leaf: id } => {
+                leaf(graph, id, rig)?;
+            }
+            AnimationEventPolicy::Sources { sources, .. } => {
+                for source in sources {
+                    leaf(graph, &source.leaf, rig)?;
+                    if let Some(condition) = &source.condition {
+                        crate::animation_machine::compare(condition, parameters)?;
+                    }
+                }
+            }
+        }
+        for group in &node.sync_groups {
+            let leader = leaf(graph, &group.leader, rig)?;
+            if !leader.looped {
+                return Err("Synchronization groups require looped clips".into());
+            }
+            for follower in &group.followers {
+                let clip = leaf(graph, follower, rig)?;
+                if !clip.looped
+                    || clip.duration_ticks as u64
+                        > leader.duration_ticks as u64 * MAX_INTERVAL as u64
+                {
+                    return Err(
+                        "Sync followers must loop and have duration <=16 times their leader".into(),
+                    );
+                }
+            }
+        }
+    }
+    for transition in &controller.transitions {
+        for condition in &transition.conditions {
+            crate::animation_machine::compare(condition, parameters)?;
+        }
+        if let AnimationTransitionSync::Phase {
+            source_leaf,
+            target_leaf,
+        } = &transition.sync
+        {
+            let target = &controller.states[&transition.to];
+            leaf(&controller.graphs[&target.graph], target_leaf, rig)?;
+            if target
+                .sync_groups
+                .iter()
+                .any(|g| g.followers.contains(target_leaf))
+            {
+                return Err("Phase target must be an independent leaf or sync leader".into());
+            }
+            for (name, node) in &controller.states {
+                if transition.from == "*" || transition.from == *name {
+                    leaf(&controller.graphs[&node.graph], source_leaf, rig)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_state(state: &AnimationControllerState) -> Result<(), String> {
     crate::animation_machine::validate_parameters(&state.sampled_parameters)?;
     if !name(&state.state)
