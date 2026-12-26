@@ -521,50 +521,62 @@ struct BvhNode3d {
     count: u32,
 }
 
-/// Derived, host-only deterministic AABB broadphase over enabled 3D colliders.
-///
-/// Entries in `colliders` are stored in ascending UUID order so `entry_idx` is
-/// the exact canonical tie-breaking rank regardless of BVH traversal order.
-/// Never serialized into checkpoints; lazily initialized on `&PhysicsState` and
-/// invalidated on any solver or link mutation.
-pub(crate) struct QueryIndex {
-    id_arena: String,
-    colliders: Vec<IndexedCollider3d>,
-    nodes: Vec<BvhNode3d>,
-    order: Vec<u32>,
+#[inline]
+fn same_aabb_bits_3d(a: Aabb, b: Aabb) -> bool {
+    a.mins.x.to_bits() == b.mins.x.to_bits()
+        && a.mins.y.to_bits() == b.mins.y.to_bits()
+        && a.mins.z.to_bits() == b.mins.z.to_bits()
+        && a.maxs.x.to_bits() == b.maxs.x.to_bits()
+        && a.maxs.y.to_bits() == b.maxs.y.to_bits()
+        && a.maxs.z.to_bits() == b.maxs.z.to_bits()
 }
 
-impl QueryIndex {
-    pub(crate) fn build(state: &PhysicsState) -> Self {
-        let mut colliders = Vec::with_capacity(state.links.len());
-        let mut id_arena = String::with_capacity(state.links.len().saturating_mul(36));
-        for (id, link) in &state.links {
-            if !link.enabled {
-                continue;
-            }
-            let collider = &state.world.colliders[link.collider];
-            let id_start = id_arena.len() as u32;
-            id_arena.push_str(id);
-            let aabb = collider.compute_aabb();
-            let (padded_mins, padded_maxs, pad) = aabb_padded(aabb);
-            colliders.push(IndexedCollider3d {
-                id_start,
-                id_len: id.len() as u32,
-                handle: link.collider,
-                aabb,
-                padded_mins,
-                padded_maxs,
-                pad,
-                groups: collider.collision_groups(),
-                is_sensor: collider.is_sensor(),
-            });
-        }
-        let aabbs: Vec<([f32; 3], [f32; 3])> = colliders
+struct BvhTier3d {
+    /// Global canonical `entry_idx`s in ascending UUID order.
+    entries: Vec<u32>,
+    nodes: Vec<BvhNode3d>,
+    /// Leaf order containing global canonical `entry_idx`s.
+    order: Vec<u32>,
+    /// Parent node index for each node (`u32::MAX` for root); populated for dynamic tier refit.
+    parents: Vec<u32>,
+    /// Leaf node index for each local position `0..entries.len()`; populated for dynamic tier refit.
+    leaf_nodes: Vec<u32>,
+    refit_count: u32,
+}
+
+impl BvhTier3d {
+    fn build(
+        colliders: &[IndexedCollider3d],
+        entries: Vec<u32>,
+        entry_to_tier_pos: Option<&[u32]>,
+    ) -> Self {
+        let mut tier = Self {
+            entries,
+            nodes: Vec::new(),
+            order: Vec::new(),
+            parents: Vec::new(),
+            leaf_nodes: Vec::new(),
+            refit_count: 0,
+        };
+        tier.rebuild_bvh(colliders, entry_to_tier_pos);
+        tier
+    }
+
+    fn rebuild_bvh(&mut self, colliders: &[IndexedCollider3d], entry_to_tier_pos: Option<&[u32]>) {
+        let aabbs: Vec<([f32; 3], [f32; 3])> = self
+            .entries
             .iter()
-            .map(|c| (c.aabb.mins.to_array(), c.aabb.maxs.to_array()))
+            .map(|&entry_idx| {
+                let a = colliders[entry_idx as usize].aabb;
+                (a.mins.to_array(), a.maxs.to_array())
+            })
             .collect();
-        let (raw_nodes, order) = build_bvh(&aabbs);
-        let nodes = raw_nodes
+        let (raw_nodes, raw_order) = build_bvh(&aabbs);
+        self.order = raw_order
+            .into_iter()
+            .map(|local_idx| self.entries[local_idx as usize])
+            .collect();
+        self.nodes = raw_nodes
             .into_iter()
             .map(|n| {
                 let aabb = Aabb::new(Vector::from_array(n.mins), Vector::from_array(n.maxs));
@@ -579,12 +591,224 @@ impl QueryIndex {
                 }
             })
             .collect();
+        self.parents.clear();
+        self.leaf_nodes.clear();
+        self.refit_count = 0;
+        if let Some(map) = entry_to_tier_pos
+            && !self.nodes.is_empty()
+        {
+            self.parents.resize(self.nodes.len(), u32::MAX);
+            self.leaf_nodes.resize(self.entries.len(), u32::MAX);
+            for (node_idx, node) in self.nodes.iter().enumerate() {
+                if node.count == 0 {
+                    let left = node.first as usize;
+                    self.parents[left] = node_idx as u32;
+                    self.parents[left + 1] = node_idx as u32;
+                } else {
+                    let start = node.first as usize;
+                    let end = start + node.count as usize;
+                    for &entry_idx in &self.order[start..end] {
+                        let pos = map[entry_idx as usize] as usize;
+                        self.leaf_nodes[pos] = node_idx as u32;
+                    }
+                }
+            }
+        }
+    }
+
+    fn refit_dirty(
+        &mut self,
+        colliders: &[IndexedCollider3d],
+        dirty_positions: &[u32],
+        entry_to_tier_pos: &[u32],
+    ) {
+        if self.nodes.is_empty() || dirty_positions.is_empty() {
+            return;
+        }
+        if dirty_positions.len().saturating_mul(4) >= self.entries.len() || self.refit_count >= 64 {
+            self.rebuild_bvh(colliders, Some(entry_to_tier_pos));
+            return;
+        }
+        for &pos in dirty_positions {
+            let leaf_idx = self.leaf_nodes[pos as usize] as usize;
+            let leaf = self.nodes[leaf_idx];
+            let start = leaf.first as usize;
+            let end = start + leaf.count as usize;
+            let mut merged = colliders[self.order[start] as usize].aabb;
+            for &entry_idx in &self.order[start + 1..end] {
+                merged.merge(&colliders[entry_idx as usize].aabb);
+            }
+            if same_aabb_bits_3d(merged, self.nodes[leaf_idx].aabb) {
+                continue;
+            }
+            let (padded_mins, padded_maxs, pad) = aabb_padded(merged);
+            self.nodes[leaf_idx].aabb = merged;
+            self.nodes[leaf_idx].padded_mins = padded_mins;
+            self.nodes[leaf_idx].padded_maxs = padded_maxs;
+            self.nodes[leaf_idx].pad = pad;
+            let mut cur = self.parents[leaf_idx];
+            while cur != u32::MAX {
+                let ci = cur as usize;
+                let left = self.nodes[ci].first as usize;
+                let next_aabb = self.nodes[left].aabb.merged(&self.nodes[left + 1].aabb);
+                if same_aabb_bits_3d(next_aabb, self.nodes[ci].aabb) {
+                    break;
+                }
+                let (pm, px, p) = aabb_padded(next_aabb);
+                self.nodes[ci].aabb = next_aabb;
+                self.nodes[ci].padded_mins = pm;
+                self.nodes[ci].padded_maxs = px;
+                self.nodes[ci].pad = p;
+                cur = self.parents[ci];
+            }
+        }
+        self.refit_count += 1;
+    }
+}
+
+/// Derived, host-only persistent two-tier deterministic AABB broadphase over enabled 3D colliders.
+///
+/// Entries in `colliders` are stored in ascending UUID order so `entry_idx` is
+/// the exact canonical tie-breaking rank regardless of tier or BVH traversal order.
+/// Fixed colliders reside in `static_tier` (rebuilt only on structural/static edits)
+/// while dynamic/kinematic colliders reside in `dynamic_tier` (incrementally refitted
+/// for moved links after each solver step). Never serialized into checkpoints.
+pub(crate) struct QueryIndex {
+    id_arena: String,
+    colliders: Vec<IndexedCollider3d>,
+    link_to_entry: Vec<u32>,
+    entry_to_dynamic_pos: Vec<u32>,
+    static_tier: BvhTier3d,
+    dynamic_tier: BvhTier3d,
+    #[cfg(test)]
+    static_build_count: u32,
+}
+
+impl QueryIndex {
+    pub(crate) fn build(state: &PhysicsState) -> Self {
+        let mut colliders = Vec::with_capacity(state.links.len());
+        let mut id_arena = String::with_capacity(state.links.len().saturating_mul(36));
+        let mut link_to_entry = vec![u32::MAX; state.links.len()];
+        let mut entry_to_dynamic_pos = Vec::with_capacity(state.links.len());
+        let mut static_entries = Vec::new();
+        let mut dynamic_entries = Vec::new();
+        for (link_idx, entry) in state.links.entries().iter().enumerate() {
+            let link = &entry.value;
+            if !link.enabled {
+                continue;
+            }
+            let collider = &state.world.colliders[link.collider];
+            let id = entry.id.as_str();
+            let id_start = id_arena.len() as u32;
+            id_arena.push_str(id);
+            let aabb = collider.compute_aabb();
+            let (padded_mins, padded_maxs, pad) = aabb_padded(aabb);
+            let entry_idx = colliders.len() as u32;
+            link_to_entry[link_idx] = entry_idx;
+            if link.config.kind == "fixed" {
+                static_entries.push(entry_idx);
+                entry_to_dynamic_pos.push(u32::MAX);
+            } else {
+                let dyn_pos = dynamic_entries.len() as u32;
+                dynamic_entries.push(entry_idx);
+                entry_to_dynamic_pos.push(dyn_pos);
+            }
+            colliders.push(IndexedCollider3d {
+                id_start,
+                id_len: id.len() as u32,
+                handle: link.collider,
+                aabb,
+                padded_mins,
+                padded_maxs,
+                pad,
+                groups: collider.collision_groups(),
+                is_sensor: collider.is_sensor(),
+            });
+        }
+        let static_tier = BvhTier3d::build(&colliders, static_entries, None);
+        let dynamic_tier =
+            BvhTier3d::build(&colliders, dynamic_entries, Some(&entry_to_dynamic_pos));
         Self {
             id_arena,
             colliders,
-            nodes,
-            order,
+            link_to_entry,
+            entry_to_dynamic_pos,
+            static_tier,
+            dynamic_tier,
+            #[cfg(test)]
+            static_build_count: 1,
         }
+    }
+
+    /// Incrementally update dynamic collider AABBs and refit `dynamic_tier` without
+    /// rebuilding `static_tier`. Returns `false` if a static entry moved or link count
+    /// drifted, signaling the caller to drop and rebuild the index on next query.
+    pub(crate) fn update_dynamic_links(
+        &mut self,
+        colliders: &ColliderSet,
+        link_count: usize,
+        link_indices: Option<&[u32]>,
+    ) -> bool {
+        if self.link_to_entry.len() != link_count {
+            return false;
+        }
+        let mut dirty_positions = Vec::new();
+        match link_indices {
+            Some(indices) => {
+                for &link_idx in indices {
+                    let Some(&entry_idx) = self.link_to_entry.get(link_idx as usize) else {
+                        return false;
+                    };
+                    if entry_idx == u32::MAX {
+                        continue;
+                    }
+                    let entry = &mut self.colliders[entry_idx as usize];
+                    let Some(collider) = colliders.get(entry.handle) else {
+                        return false;
+                    };
+                    let next_aabb = collider.compute_aabb();
+                    if same_aabb_bits_3d(next_aabb, entry.aabb) {
+                        continue;
+                    }
+                    let dyn_pos = self.entry_to_dynamic_pos[entry_idx as usize];
+                    if dyn_pos == u32::MAX {
+                        return false;
+                    }
+                    let (padded_mins, padded_maxs, pad) = aabb_padded(next_aabb);
+                    entry.aabb = next_aabb;
+                    entry.padded_mins = padded_mins;
+                    entry.padded_maxs = padded_maxs;
+                    entry.pad = pad;
+                    dirty_positions.push(dyn_pos);
+                }
+            }
+            None => {
+                for (dyn_pos, &entry_idx) in self.dynamic_tier.entries.iter().enumerate() {
+                    let entry = &mut self.colliders[entry_idx as usize];
+                    let Some(collider) = colliders.get(entry.handle) else {
+                        return false;
+                    };
+                    let next_aabb = collider.compute_aabb();
+                    if same_aabb_bits_3d(next_aabb, entry.aabb) {
+                        continue;
+                    }
+                    let (padded_mins, padded_maxs, pad) = aabb_padded(next_aabb);
+                    entry.aabb = next_aabb;
+                    entry.padded_mins = padded_mins;
+                    entry.padded_maxs = padded_maxs;
+                    entry.pad = pad;
+                    dirty_positions.push(dyn_pos as u32);
+                }
+            }
+        }
+        if !dirty_positions.is_empty() {
+            self.dynamic_tier.refit_dirty(
+                &self.colliders,
+                &dirty_positions,
+                &self.entry_to_dynamic_pos,
+            );
+        }
+        true
     }
 
     #[inline]
@@ -734,7 +958,7 @@ impl<'a> QueryScene<'a> {
             return Ok(None);
         }
         let ray = prepared.ray;
-        let mut best_toi = query.max_distance;
+        let best_toi = query.max_distance;
         let mut nearest: Option<(u32, rapier3d::parry::query::RayIntersection)> = None;
 
         let test_entry =
@@ -769,37 +993,50 @@ impl<'a> QueryScene<'a> {
                 }
             };
 
-        if self.index.nodes.is_empty() {
-            for entry_idx in 0..entries.len() as u32 {
-                test_entry(entry_idx, &mut best_toi, &mut nearest);
-                if best_toi == 0.0 && nearest.is_some() {
-                    break;
-                }
+        let mut state = (best_toi, nearest);
+        for tier in [&self.index.static_tier, &self.index.dynamic_tier] {
+            if tier.entries.is_empty()
+                || (state.0 == 0.0 && state.1.as_ref().is_some_and(|(idx, _)| *idx == 0))
+            {
+                continue;
             }
-        } else {
-            let mut state = (best_toi, nearest);
-            let _ = traverse_bvh_ordered::<_, _, (), _, _, _, _, _, _>(
-                &self.index.nodes,
-                &self.index.order,
-                &mut state,
-                BvhOrderedVisitor {
-                    node_meta: |n: &BvhNode3d| (n.first, n.count),
-                    node_tmin: |n: &BvhNode3d, toi| {
-                        ray_aabb_tmin_padded(&prepared, n.padded_mins, n.padded_maxs, n.pad, toi)
+            if tier.nodes.is_empty() {
+                for &entry_idx in &tier.entries {
+                    if state.0 == 0.0 && state.1.as_ref().is_some_and(|(idx, _)| *idx < entry_idx) {
+                        break;
+                    }
+                    test_entry(entry_idx, &mut state.0, &mut state.1);
+                }
+            } else {
+                let _ = traverse_bvh_ordered::<_, _, (), _, _, _, _, _, _>(
+                    &tier.nodes,
+                    &tier.order,
+                    &mut state,
+                    BvhOrderedVisitor {
+                        node_meta: |n: &BvhNode3d| (n.first, n.count),
+                        node_tmin: |n: &BvhNode3d, toi| {
+                            ray_aabb_tmin_padded(
+                                &prepared,
+                                n.padded_mins,
+                                n.padded_maxs,
+                                n.pad,
+                                toi,
+                            )
+                        },
+                        node_filter: |_: &BvhNode3d, _: &(f32, _)| true,
+                        best_toi: |s: &(f32, _)| s.0,
+                        stop_after_leaf: |s: &(f32, Option<(u32, _)>)| {
+                            s.0 == 0.0 && s.1.as_ref().is_some_and(|(idx, _)| *idx == 0)
+                        },
+                        visit_entry: |entry_idx, s: &mut (f32, _)| {
+                            test_entry(entry_idx, &mut s.0, &mut s.1);
+                            Ok(())
+                        },
                     },
-                    node_filter: |_: &BvhNode3d, _: &(f32, _)| true,
-                    best_toi: |s: &(f32, _)| s.0,
-                    stop_after_leaf: |s: &(f32, Option<(u32, _)>)| {
-                        s.0 == 0.0 && s.1.as_ref().is_some_and(|(idx, _)| *idx == 0)
-                    },
-                    visit_entry: |entry_idx, s: &mut (f32, _)| {
-                        test_entry(entry_idx, &mut s.0, &mut s.1);
-                        Ok(())
-                    },
-                },
-            );
-            nearest = state.1;
+                );
+            }
         }
+        nearest = state.1;
 
         Ok(nearest.map(|(entry_idx, hit)| RayHit3d {
             entity_id: self.index.id_of(&entries[entry_idx as usize]).to_owned(),
@@ -838,16 +1075,34 @@ impl<'a> QueryScene<'a> {
                 .is_some()
         };
 
-        if self.index.nodes.is_empty() {
-            return Ok((0..entries.len() as u32).any(hits_entry));
+        for tier in [&self.index.static_tier, &self.index.dynamic_tier] {
+            if tier.entries.is_empty() {
+                continue;
+            }
+            let hit = if tier.nodes.is_empty() {
+                tier.entries.iter().copied().any(hits_entry)
+            } else {
+                traverse_bvh_any(
+                    &tier.nodes,
+                    &tier.order,
+                    |n| (n.first, n.count),
+                    |n| {
+                        ray_aabb_tmin_padded(
+                            &prepared,
+                            n.padded_mins,
+                            n.padded_maxs,
+                            n.pad,
+                            max_toi,
+                        )
+                    },
+                    hits_entry,
+                )
+            };
+            if hit {
+                return Ok(true);
+            }
         }
-        Ok(traverse_bvh_any(
-            &self.index.nodes,
-            &self.index.order,
-            |n| (n.first, n.count),
-            |n| ray_aabb_tmin_padded(&prepared, n.padded_mins, n.padded_maxs, n.pad, max_toi),
-            hits_entry,
-        ))
+        Ok(false)
     }
 
     fn shape_cast_unchecked(&self, query: &ShapeCastQuery3d) -> Result<Option<ShapeHit3d>, String> {
@@ -881,9 +1136,9 @@ impl<'a> QueryScene<'a> {
         let start_center = (start_bounds.mins + start_bounds.maxs) * 0.5;
         let half_extents = (start_bounds.maxs - start_bounds.mins) * 0.5 + Vector::splat(1e-4);
         let sweep_ray = PreparedRay::new(start_center, direction);
-        let mut best_toi = query.max_distance;
+        let best_toi = query.max_distance;
         let delta0 = direction * best_toi;
-        let mut swept_bounds = Aabb::new(
+        let swept_bounds = Aabb::new(
             start_bounds.mins + delta0.min(Vector::ZERO) - Vector::splat(1e-4),
             start_bounds.maxs + delta0.max(Vector::ZERO) + Vector::splat(1e-4),
         );
@@ -983,40 +1238,46 @@ impl<'a> QueryScene<'a> {
             Ok(())
         };
 
-        if self.index.nodes.is_empty() {
-            for entry_idx in 0..entries.len() as u32 {
-                test_entry(entry_idx, &mut best_toi, &mut swept_bounds, &mut nearest)?;
-                if best_toi == 0.0 && nearest.is_some() {
-                    break;
-                }
+        let expanded = |aabb: Aabb| Aabb::new(aabb.mins - half_extents, aabb.maxs + half_extents);
+        let mut state = (best_toi, swept_bounds, nearest);
+        for tier in [&self.index.static_tier, &self.index.dynamic_tier] {
+            if tier.entries.is_empty()
+                || (state.0 == 0.0 && state.2.as_ref().is_some_and(|h| h.entry_idx == 0))
+            {
+                continue;
             }
-        } else {
-            let expanded =
-                |aabb: Aabb| Aabb::new(aabb.mins - half_extents, aabb.maxs + half_extents);
-            let mut state = (best_toi, swept_bounds, nearest);
-            traverse_bvh_ordered::<_, _, String, _, _, _, _, _, _>(
-                &self.index.nodes,
-                &self.index.order,
-                &mut state,
-                BvhOrderedVisitor {
-                    node_meta: |n: &BvhNode3d| (n.first, n.count),
-                    node_tmin: |n: &BvhNode3d, toi| {
-                        ray_aabb_tmin(&sweep_ray, expanded(n.aabb), toi)
+            if tier.nodes.is_empty() {
+                for &entry_idx in &tier.entries {
+                    if state.0 == 0.0 && state.2.as_ref().is_some_and(|h| h.entry_idx < entry_idx) {
+                        break;
+                    }
+                    test_entry(entry_idx, &mut state.0, &mut state.1, &mut state.2)?;
+                }
+            } else {
+                traverse_bvh_ordered::<_, _, String, _, _, _, _, _, _>(
+                    &tier.nodes,
+                    &tier.order,
+                    &mut state,
+                    BvhOrderedVisitor {
+                        node_meta: |n: &BvhNode3d| (n.first, n.count),
+                        node_tmin: |n: &BvhNode3d, toi| {
+                            ray_aabb_tmin(&sweep_ray, expanded(n.aabb), toi)
+                        },
+                        node_filter: |n: &BvhNode3d, s: &(f32, Aabb, Option<BorrowedHit>)| {
+                            s.1.intersects(&n.aabb)
+                        },
+                        best_toi: |s: &(f32, Aabb, Option<BorrowedHit>)| s.0,
+                        stop_after_leaf: |s: &(f32, Aabb, Option<BorrowedHit>)| {
+                            s.0 == 0.0 && s.2.as_ref().is_some_and(|h| h.entry_idx == 0)
+                        },
+                        visit_entry: |entry_idx, s: &mut (f32, Aabb, Option<BorrowedHit>)| {
+                            test_entry(entry_idx, &mut s.0, &mut s.1, &mut s.2)
+                        },
                     },
-                    node_filter: |n: &BvhNode3d, s: &(f32, Aabb, Option<BorrowedHit>)| {
-                        s.1.intersects(&n.aabb)
-                    },
-                    best_toi: |s: &(f32, Aabb, Option<BorrowedHit>)| s.0,
-                    stop_after_leaf: |s: &(f32, Aabb, Option<BorrowedHit>)| {
-                        s.0 == 0.0 && s.2.as_ref().is_some_and(|h| h.entry_idx == 0)
-                    },
-                    visit_entry: |entry_idx, s: &mut (f32, Aabb, Option<BorrowedHit>)| {
-                        test_entry(entry_idx, &mut s.0, &mut s.1, &mut s.2)
-                    },
-                },
-            )?;
-            nearest = state.2;
+                )?;
+            }
         }
+        nearest = state.2;
 
         Ok(nearest.map(|hit| ShapeHit3d {
             entity_id: self
@@ -1076,19 +1337,27 @@ impl<'a> QueryScene<'a> {
             Ok(())
         };
 
-        let needs_sort = !self.index.nodes.is_empty();
-        if !needs_sort {
-            for entry_idx in 0..entries.len() as u32 {
-                test_entry(entry_idx)?;
+        let needs_sort = !self.index.static_tier.nodes.is_empty()
+            || !self.index.dynamic_tier.nodes.is_empty()
+            || (!self.index.static_tier.entries.is_empty()
+                && !self.index.dynamic_tier.entries.is_empty());
+        for tier in [&self.index.static_tier, &self.index.dynamic_tier] {
+            if tier.entries.is_empty() {
+                continue;
             }
-        } else {
-            traverse_bvh_overlap(
-                &self.index.nodes,
-                &self.index.order,
-                |n| (n.first, n.count),
-                |n| query_bounds.intersects(&n.aabb),
-                test_entry,
-            )?;
+            if tier.nodes.is_empty() {
+                for &entry_idx in &tier.entries {
+                    test_entry(entry_idx)?;
+                }
+            } else {
+                traverse_bvh_overlap(
+                    &tier.nodes,
+                    &tier.order,
+                    |n| (n.first, n.count),
+                    |n| query_bounds.intersects(&n.aabb),
+                    &mut test_entry,
+                )?;
+            }
         }
 
         let matched_slice: &[u32] = if overflow_matches.is_empty() {
@@ -1543,14 +1812,31 @@ mod tests {
         let mut engine = builder.build(scene, 7).unwrap();
         let world = engine.world();
         let bvh_scene = QueryScene::from_world(world).unwrap();
-        assert!(!bvh_scene.index.nodes.is_empty());
+        assert!(!bvh_scene.index.static_tier.nodes.is_empty());
 
         // Construct an equivalent un-indexed linear QueryIndex for direct oracle comparison.
         let linear_index = QueryIndex {
             id_arena: bvh_scene.index.id_arena.clone(),
             colliders: bvh_scene.index.colliders.clone(),
-            nodes: Vec::new(),
-            order: Vec::new(),
+            link_to_entry: bvh_scene.index.link_to_entry.clone(),
+            entry_to_dynamic_pos: bvh_scene.index.entry_to_dynamic_pos.clone(),
+            static_tier: BvhTier3d {
+                entries: (0..bvh_scene.index.colliders.len() as u32).collect(),
+                nodes: Vec::new(),
+                order: Vec::new(),
+                parents: Vec::new(),
+                leaf_nodes: Vec::new(),
+                refit_count: 0,
+            },
+            dynamic_tier: BvhTier3d {
+                entries: Vec::new(),
+                nodes: Vec::new(),
+                order: Vec::new(),
+                parents: Vec::new(),
+                leaf_nodes: Vec::new(),
+                refit_count: 0,
+            },
+            static_build_count: 1,
         };
         let linear_scene = QueryScene {
             colliders: bvh_scene.colliders,
@@ -1730,5 +2016,205 @@ mod tests {
             },
         );
         assert!(invalid.is_err());
+    }
+
+    #[test]
+    fn two_tier_persistent_query_index_matches_fresh_monolithic_across_motion_and_static_edits() {
+        let mut entities = BTreeMap::new();
+        let mut fixed_ids = Vec::new();
+        let mut dyn_ids = Vec::new();
+
+        // 36 fixed boxes (including sensors and a static+dynamic coincident tie cluster).
+        for i in 0..36usize {
+            let id = format!("f0000000-0000-4000-8000-{i:012}");
+            let x = (i % 6) as f32 * 3.0;
+            let z = (i / 6) as f32 * 3.0;
+            let mut def = box_entity([x, 0., z], [0., 0., 0., 1.], [1.4, 1.4, 1.4]);
+            if i % 9 == 0 {
+                def.components.insert(
+                    COLLIDER.into(),
+                    json!(AuthorCollider {
+                        shape: "box".into(),
+                        sensor: true,
+                    }),
+                );
+            }
+            entities.insert(id.clone(), def);
+            fixed_ids.push(id);
+        }
+        // Coincident fixed & dynamic boxes at (50, 0, 50) for mixed-tier tie-breaking.
+        let tie_fixed = "f1000000-0000-4000-8000-000000000002".to_string();
+        let tie_dyn_low = "f1000000-0000-4000-8000-000000000001".to_string();
+        let tie_dyn_high = "f1000000-0000-4000-8000-000000000003".to_string();
+        entities.insert(
+            tie_fixed.clone(),
+            box_entity([50., 0., 50.], [0., 0., 0., 1.], [2., 2., 2.]),
+        );
+        for id in [&tie_dyn_low, &tie_dyn_high] {
+            let mut def = box_entity([50., 0., 50.], [0., 0., 0., 1.], [2., 2., 2.]);
+            def.components.insert(
+                RIGID_BODY.into(),
+                json!(RigidBody {
+                    kind: "dynamic".into(),
+                    gravity_scale: 0.,
+                    ..Default::default()
+                }),
+            );
+            entities.insert(id.clone(), def);
+        }
+        // 24 moving dynamic boxes above the grid.
+        for i in 0..24usize {
+            let id = format!("f2000000-0000-4000-8000-{i:012}");
+            let x = (i % 6) as f32 * 3.0 + 0.5;
+            let z = (i / 6) as f32 * 3.0 + 0.5;
+            let mut def = box_entity([x, 5.0 + (i % 3) as f32, z], [0., 0., 0., 1.], [1., 1., 1.]);
+            def.components.insert(
+                RIGID_BODY.into(),
+                json!(RigidBody {
+                    kind: "dynamic".into(),
+                    velocity: [0.4, -0.5, -0.3],
+                    ..Default::default()
+                }),
+            );
+            entities.insert(id.clone(), def);
+            dyn_ids.push(id);
+        }
+
+        let scene = Scene {
+            schema_version: 1,
+            id: "f0000000-0000-4000-9000-000000000000".into(),
+            label: "Two-tier persistent 3D QueryIndex parity".into(),
+            entities,
+        };
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        let mut engine = builder.build(scene, 99).unwrap();
+
+        // Warm QueryIndex at tick 0 and capture the static BVH buffer pointer.
+        let (static_ptr, build_count) = {
+            let s = QueryScene::from_world(engine.world()).unwrap();
+            assert!(!s.index.static_tier.nodes.is_empty());
+            assert!(!s.index.dynamic_tier.nodes.is_empty());
+            (
+                s.index.static_tier.nodes.as_ptr() as usize,
+                s.index.static_build_count,
+            )
+        };
+        assert_eq!(build_count, 1);
+
+        let verify_against_fresh = |world: &EngineWorld| {
+            let persistent = QueryScene::from_world(world).unwrap();
+            let state = world.resource::<PhysicsState>().unwrap();
+            let fresh_index = QueryIndex::build(state);
+            let fresh = QueryScene {
+                colliders: &state.world.colliders,
+                index: &fresh_index,
+            };
+            // Mixed static+dynamic equal-distance ray tie & t==0 tie.
+            for origin in [[50., 8., 50.], [50., 0., 50.]] {
+                let q = RayQuery3d {
+                    origin,
+                    direction: [0., -1., 0.],
+                    max_distance: 20.,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    persistent.filtered_ray_cast_unchecked(&q).unwrap(),
+                    fresh.filtered_ray_cast_unchecked(&q).unwrap()
+                );
+                let q_ex = RayQuery3d {
+                    excluded_entities: vec![tie_dyn_low.clone()],
+                    ..q
+                };
+                assert_eq!(
+                    persistent.filtered_ray_cast_unchecked(&q_ex).unwrap(),
+                    fresh.filtered_ray_cast_unchecked(&q_ex).unwrap()
+                );
+            }
+            // Sweep grid rays, shape casts, and truncated overlaps.
+            for i in 0..32usize {
+                let x = (i % 8) as f32 * 2.2 - 1.0;
+                let z = (i / 8) as f32 * 2.2 - 1.0;
+                let rq = RayQuery3d {
+                    origin: [x, 12.0, z],
+                    direction: [0.15, -0.95, 0.2],
+                    max_distance: 35.0,
+                    include_sensors: i % 3 == 0,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    persistent.filtered_ray_cast_unchecked(&rq).unwrap(),
+                    fresh.filtered_ray_cast_unchecked(&rq).unwrap()
+                );
+                assert_eq!(
+                    persistent.ray_intersects_unchecked(&rq).unwrap(),
+                    fresh.ray_intersects_unchecked(&rq).unwrap()
+                );
+                let sq = ShapeCastQuery3d {
+                    query: ShapeQuery3d {
+                        shape: ConvexShape3d::Sphere { radius: 0.4 },
+                        position: [x, 10.0, z],
+                        ..Default::default()
+                    },
+                    direction: [0.1, -1.0, -0.1],
+                    max_distance: 25.0,
+                };
+                assert_eq!(
+                    persistent.shape_cast_unchecked(&sq).unwrap(),
+                    fresh.shape_cast_unchecked(&sq).unwrap()
+                );
+                let oq = OverlapQuery3d {
+                    query: ShapeQuery3d {
+                        shape: ConvexShape3d::Sphere { radius: 2.2 },
+                        position: if i == 0 { [50., 0., 50.] } else { [x, 1.0, z] },
+                        ..Default::default()
+                    },
+                    limit: 2,
+                };
+                assert_eq!(
+                    persistent.overlap_unchecked(&oq).unwrap(),
+                    fresh.overlap_unchecked(&oq).unwrap()
+                );
+            }
+        };
+
+        // Step 15 ticks of dynamic motion: static BVH MUST remain persistent (same pointer!).
+        for _ in 0..15 {
+            engine.step(engine_core::InputState::default()).unwrap();
+            let cur_ptr = QueryScene::from_world(engine.world())
+                .unwrap()
+                .index
+                .static_tier
+                .nodes
+                .as_ptr() as usize;
+            assert_eq!(
+                cur_ptr, static_ptr,
+                "static BVH must persist without rebuild across dynamic ticks"
+            );
+            verify_against_fresh(engine.world());
+        }
+
+        // Static edit (move a fixed collider) + structural edit (despawn a fixed collider).
+        engine = engine
+            .edited_candidate(|w| {
+                w.get_mut::<Transform>(&fixed_ids[1]).unwrap().translation = [80., 0., 80.];
+                w.despawn(&fixed_ids[2])?;
+                Ok(())
+            })
+            .unwrap();
+        engine.step(engine_core::InputState::default()).unwrap();
+        verify_against_fresh(engine.world());
+        let moved_hit = filtered_ray_cast(
+            engine.world(),
+            &RayQuery3d {
+                origin: [80., 5., 80.],
+                direction: [0., -1., 0.],
+                max_distance: 10.,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(moved_hit.entity_id, fixed_ids[1]);
     }
 }

@@ -417,10 +417,74 @@ pub(crate) fn finish(state: &mut crate::PhysicsState, plan: &mut Option<StepComm
     }
 }
 
+/// Lightweight `EventHandler` that records collider pairs whose contact or
+/// sensor intersection state transitioned during `step_solver`.
+pub(crate) struct StepEventCollector3d {
+    contact_pairs: std::sync::Mutex<Vec<(ColliderHandle, ColliderHandle)>>,
+    sensor_pairs: std::sync::Mutex<Vec<(ColliderHandle, ColliderHandle)>>,
+}
+
+pub(crate) type ColliderHandlePairs = Vec<(ColliderHandle, ColliderHandle)>;
+
+impl StepEventCollector3d {
+    pub(crate) fn new(
+        contact_pairs: ColliderHandlePairs,
+        sensor_pairs: ColliderHandlePairs,
+    ) -> Self {
+        Self {
+            contact_pairs: std::sync::Mutex::new(contact_pairs),
+            sensor_pairs: std::sync::Mutex::new(sensor_pairs),
+        }
+    }
+
+    pub(crate) fn into_inner(self) -> (ColliderHandlePairs, ColliderHandlePairs) {
+        (
+            self.contact_pairs.into_inner().unwrap_or_default(),
+            self.sensor_pairs.into_inner().unwrap_or_default(),
+        )
+    }
+}
+
+impl EventHandler for StepEventCollector3d {
+    fn handle_collision_event(
+        &self,
+        _bodies: &RigidBodySet,
+        _colliders: &ColliderSet,
+        event: CollisionEvent,
+        _contact_pair: Option<&ContactPair>,
+    ) {
+        let pair = (event.collider1(), event.collider2());
+        if event.sensor() {
+            if let Ok(mut list) = self.sensor_pairs.lock() {
+                list.push(pair);
+            }
+        } else if let Ok(mut list) = self.contact_pairs.lock() {
+            list.push(pair);
+        }
+    }
+
+    fn handle_contact_force_event(
+        &self,
+        _dt: Real,
+        _bodies: &RigidBodySet,
+        _colliders: &ColliderSet,
+        _contact_pair: &ContactPair,
+        _total_force_magnitude: Real,
+    ) {
+    }
+
+    fn handle_soft_body_tear_event(&self, _soft_bodies: &SoftBodySet, _event: &SoftBodyTearEvent) {}
+}
+
 /// A turn subdivides this dimensional solver tick. Preserve every other
 /// position-based body's original COM trajectory; do not make it reach its target
 /// on the first subdivision. Game callbacks and tick-end events still run once.
-pub(crate) fn step_solver(state: &mut crate::PhysicsState, plan: &Option<StepCommands>, dt: f32) {
+pub(crate) fn step_solver(
+    state: &mut crate::PhysicsState,
+    plan: &Option<StepCommands>,
+    dt: f32,
+    events: &StepEventCollector3d,
+) {
     crate::parallel::ensure_rapier_thread_pool(&mut state.world);
     let rotating = plan.as_ref().is_some_and(|p| {
         p.batches.active()
@@ -430,7 +494,7 @@ pub(crate) fn step_solver(state: &mut crate::PhysicsState, plan: &Option<StepCom
     });
     let filter = crate::collision_exceptions::PairFilter::new(state);
     if !rotating {
-        state.world.step_with_events(&filter, &());
+        state.world.step_with_events(&filter, events);
         return;
     }
     let steps = plan
@@ -481,7 +545,7 @@ pub(crate) fn step_solver(state: &mut crate::PhysicsState, plan: &Option<StepCom
                 }
             }
         }
-        state.world.step_with_events(&filter, &());
+        state.world.step_with_events(&filter, events);
     }
     // The saved integration contract remains the fixed tick, not its last slice.
     state.world.integration_parameters.dt = dt;

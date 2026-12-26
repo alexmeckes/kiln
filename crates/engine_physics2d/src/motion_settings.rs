@@ -161,11 +161,13 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
             updates.push((handle, link.config.clone()));
             link.motion_settings = settings;
             state.mark_body_dirty(body_handle);
+            state.invalidate_character_cache();
             state.invalidate_live_validation();
             continue;
         }
         if link.motion_settings != settings {
             link.motion_settings = settings;
+            state.invalidate_character_cache();
             state.invalidate_live_validation();
         }
     }

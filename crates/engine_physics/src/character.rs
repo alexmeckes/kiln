@@ -300,29 +300,43 @@ fn same_character_motor_bits(a: &CharacterMotor, b: &CharacterMotor) -> bool {
         && same_float_bits(a.applied_carry, b.applied_carry)
 }
 
+/// Tiny pose override for a moving platform or tilting rider between tick-start
+/// and tick-end query frames, avoiding full `ColliderSet` cloning and `Bvh` rebuilds.
+#[derive(Clone, Copy)]
+struct PoseOverride3d {
+    handle: ColliderHandle,
+    start_pose: Pose,
+    end_pose: Pose,
+    start_aabb: Aabb,
+    end_aabb: Aabb,
+}
+
 /// Non-serialized per-world cache for swept character queries.
 ///
 /// Retains the cloned `ColliderSet`, `RigidBodySet` (with character and platform
-/// bodies switched to `Fixed`), precomputed enabled-collider AABBs in ascending
-/// UUID order, and the compact list of non-fixed links that may move between ticks.
+/// bodies switched to `Fixed`), persistent Parry `Bvh` over enabled colliders,
+/// and the compact list of non-fixed links that may move between ticks.
+/// Only moved bodies are refitted incrementally via `Bvh::refit_partial`.
 /// Invalidated on any structural, config, activation, material, or exception edit
 /// and dropped on `Clone`/`Deserialize` so checkpoints remain 100% pure.
 pub(crate) struct CharacterQueryCache {
     colliders: ColliderSet,
     bodies: RigidBodySet,
-    enabled_aabbs: Vec<(usize, Aabb)>,
-    slot_to_aabb_pos: Vec<u32>,
+    bvh: Bvh,
     mutable_links: Vec<(RigidBodyHandle, ColliderHandle, bool)>,
     platform_count: usize,
+    changed_slots: Vec<u32>,
 }
 
 impl CharacterQueryCache {
     fn build(physics: &PhysicsState, platforms: &[String]) -> Self {
         let colliders = physics.world.colliders.clone();
         let mut bodies = physics.world.bodies.clone();
-        let mut enabled_aabbs = Vec::with_capacity(physics.links.len());
-        let mut slot_to_aabb_pos = Vec::new();
+        let mut static_aabbs = Vec::with_capacity(physics.links.len());
+        let mut char_aabbs = Vec::new();
+        let mut other_mutable_aabbs = Vec::new();
         let mut mutable_links = Vec::new();
+        let mut static_min_x = 0.0f32;
         for (id, link) in &physics.links {
             let is_char_or_plat = link.character
                 || platforms
@@ -331,40 +345,98 @@ impl CharacterQueryCache {
             if is_char_or_plat {
                 bodies[link.body].set_body_type(RigidBodyType::Fixed, false);
             }
+            let is_mutable = is_char_or_plat || link.config.kind != "fixed";
             if link.enabled {
-                let slot = link.collider.into_raw_parts().0 as usize;
-                if slot_to_aabb_pos.len() <= slot {
-                    slot_to_aabb_pos.resize(slot + 1, u32::MAX);
-                }
-                let pos = enabled_aabbs.len() as u32;
+                let slot = link.collider.into_raw_parts().0;
                 let aabb = colliders[link.collider].compute_aabb();
-                enabled_aabbs.push((slot, aabb));
-                slot_to_aabb_pos[slot] = pos;
+                if link.character {
+                    char_aabbs.push((slot, aabb));
+                } else if is_mutable {
+                    other_mutable_aabbs.push((slot, aabb));
+                } else {
+                    static_min_x = static_min_x.min(aabb.mins.x);
+                    static_aabbs.push((slot as usize, aabb));
+                }
             }
-            if is_char_or_plat || link.config.kind != "fixed" {
+            if is_mutable {
                 mutable_links.push((link.body, link.collider, is_char_or_plat));
             }
         }
+        let mutable_len = char_aabbs.len() + other_mutable_aabbs.len();
+        let total = static_aabbs.len() + mutable_len;
+        let bvh = if total <= 2 {
+            let mut bvh = Bvh::new();
+            for (slot, aabb) in char_aabbs.into_iter().chain(other_mutable_aabbs) {
+                bvh.insert(aabb, slot);
+            }
+            for (slot, aabb) in static_aabbs {
+                bvh.insert(aabb, slot as u32);
+            }
+            bvh
+        } else {
+            // Keep BVH tree topology 100% invariant across warm refits vs cold checkpoint
+            // restores: static leaves use their real (unchanging) AABBs while mutable
+            // leaves use canonical index-derived placeholders strictly below `static_min_x`
+            // in ascending priority order (characters < platforms/dynamics < static world)
+            // so platforms and fixed walls always take precedence over character-character
+            // separation during depenetration, then receive exact live AABBs via `refit_partial`.
+            let base_x = static_min_x - 1000.0 - mutable_len as f32;
+            let mut build_aabbs = Vec::with_capacity(total);
+            build_aabbs.extend(static_aabbs);
+            for (m, &(slot, _)) in char_aabbs
+                .iter()
+                .chain(other_mutable_aabbs.iter())
+                .enumerate()
+            {
+                let p = Vector::new(base_x + m as f32, 0.0, 0.0);
+                build_aabbs.push((slot as usize, Aabb::new(p, p)));
+            }
+            let mut bvh = Bvh::from_iter(BvhBuildStrategy::Binned, build_aabbs);
+            if mutable_len > 0 {
+                let mut changed = Vec::with_capacity(mutable_len);
+                for (slot, real_aabb) in char_aabbs.into_iter().chain(other_mutable_aabbs) {
+                    if bvh
+                        .update_partially_if_present(real_aabb, slot, 0.0)
+                        .is_some()
+                    {
+                        changed.push(slot);
+                    }
+                }
+                if !changed.is_empty() {
+                    bvh.refit_partial(&[], &changed);
+                }
+            }
+            bvh
+        };
         Self {
             colliders,
             bodies,
-            enabled_aabbs,
-            slot_to_aabb_pos,
+            bvh,
             mutable_links,
             platform_count: platforms.len(),
+            changed_slots: Vec::new(),
         }
     }
 
     fn sync_from(&mut self, physics: &PhysicsState) {
+        self.changed_slots.clear();
+        let use_partial = self.bvh.leaf_count() > 2;
         for &(body_h, coll_h, is_char_or_plat) in &self.mutable_links {
             let live_pos = *physics.world.colliders[coll_h].position();
             if *self.colliders[coll_h].position() != live_pos {
                 self.colliders[coll_h].set_position(live_pos);
-                let slot = coll_h.into_raw_parts().0 as usize;
-                if let Some(&pos) = self.slot_to_aabb_pos.get(slot)
-                    && pos != u32::MAX
-                {
-                    self.enabled_aabbs[pos as usize].1 = self.colliders[coll_h].compute_aabb();
+                let aabb = self.colliders[coll_h].compute_aabb();
+                let slot = coll_h.into_raw_parts().0;
+                if use_partial {
+                    if self
+                        .bvh
+                        .update_partially_if_present(aabb, slot, 0.0)
+                        .is_some()
+                    {
+                        self.changed_slots.push(slot);
+                    }
+                } else if self.bvh.leaf_node(slot).is_some() {
+                    self.bvh.insert(aabb, slot);
                 }
             }
             if !is_char_or_plat {
@@ -380,19 +452,79 @@ impl CharacterQueryCache {
                 }
             }
         }
+        if use_partial && !self.changed_slots.is_empty() {
+            self.bvh.refit_partial(&[], &self.changed_slots);
+        }
+    }
+
+    fn apply_pose_overrides(&mut self, overrides: &[PoseOverride3d]) {
+        if overrides.is_empty() {
+            return;
+        }
+        self.changed_slots.clear();
+        let use_partial = self.bvh.leaf_count() > 2;
+        for ov in overrides {
+            self.colliders[ov.handle].set_position(ov.end_pose);
+            let slot = ov.handle.into_raw_parts().0;
+            if use_partial {
+                if self
+                    .bvh
+                    .update_partially_if_present(ov.end_aabb, slot, 0.0)
+                    .is_some()
+                {
+                    self.changed_slots.push(slot);
+                }
+            } else if self.bvh.leaf_node(slot).is_some() {
+                self.bvh.insert(ov.end_aabb, slot);
+            }
+        }
+        if use_partial && !self.changed_slots.is_empty() {
+            self.bvh.refit_partial(&[], &self.changed_slots);
+        }
+    }
+
+    fn restore_pose_overrides(&mut self, overrides: &[PoseOverride3d]) {
+        if overrides.is_empty() {
+            return;
+        }
+        self.changed_slots.clear();
+        let use_partial = self.bvh.leaf_count() > 2;
+        for ov in overrides {
+            self.colliders[ov.handle].set_position(ov.start_pose);
+            let slot = ov.handle.into_raw_parts().0;
+            if use_partial {
+                if self
+                    .bvh
+                    .update_partially_if_present(ov.start_aabb, slot, 0.0)
+                    .is_some()
+                {
+                    self.changed_slots.push(slot);
+                }
+            } else if self.bvh.leaf_node(slot).is_some() {
+                self.bvh.insert(ov.start_aabb, slot);
+            }
+        }
+        if use_partial && !self.changed_slots.is_empty() {
+            self.bvh.refit_partial(&[], &self.changed_slots);
+        }
     }
 
     #[inline]
-    fn update_collider_pose(&mut self, handle: ColliderHandle, pose: Pose) -> (Aabb, u32) {
+    fn update_collider_pose(&mut self, handle: ColliderHandle, pose: Pose) {
         self.colliders[handle].set_position(pose);
         let aabb = self.colliders[handle].compute_aabb();
         let slot = handle.into_raw_parts().0;
-        if let Some(&pos) = self.slot_to_aabb_pos.get(slot as usize)
-            && pos != u32::MAX
-        {
-            self.enabled_aabbs[pos as usize].1 = aabb;
+        if self.bvh.leaf_count() > 2 {
+            if self
+                .bvh
+                .update_partially_if_present(aabb, slot, 0.0)
+                .is_some()
+            {
+                self.bvh.refit_partial(&[], &[slot]);
+            }
+        } else if self.bvh.leaf_node(slot).is_some() {
+            self.bvh.insert(aabb, slot);
         }
-        (aabb, slot)
     }
 }
 
@@ -526,7 +658,6 @@ struct CharacterSweepContext<'a> {
     query_bvh: &'a Bvh,
     cache_bodies: &'a RigidBodySet,
     cache_colliders: &'a ColliderSet,
-    end_geometry: Option<&'a (ColliderSet, Bvh)>,
     platforms: &'a [String],
     platform_generations: &'a [u64],
     /// Colliders of platforms that move on this tick, sorted; filled only for rides.
@@ -1053,23 +1184,228 @@ fn start_character_sweep(
     })
 }
 
-fn evaluate_character_sweep(
+/// Intermediate character state after tick-start geometry queries (phase 1)
+/// and before tick-end geometry queries (phase 2).
+struct CharacterPreEndSweep {
+    motor: CharacterMotor,
+    ride: Option<CharacterRide>,
+    phase: RidePhase,
+    excluded: Option<ColliderHandle>,
+    unpenetrated: Vector,
+    position: Pose,
+    support: Option<ColliderHandle>,
+    jumped: bool,
+    desired_translation: Vector,
+    carry: Vector,
+    carry_request_len: f32,
+    shared_support: Option<ColliderHandle>,
+    pair_exclusions: BTreeSet<(u32, u32)>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_commanded_push(
     ctx: &CharacterSweepContext<'_>,
+    id: &str,
+    handle: RigidBodyHandle,
+    collider_handle: ColliderHandle,
+    shape: &dyn Shape,
+    config: &CharacterController,
+    controller: KinematicCharacterController,
+    pre: &mut CharacterPreEndSweep,
+) -> Result<(), String> {
+    let CharacterSweepContext {
+        physics,
+        query_bvh,
+        cache_bodies,
+        cache_colliders,
+        tilting_riders,
+        dt,
+        ..
+    } = *ctx;
+    let has_pair_exclusions = !pre.pair_exclusions.is_empty();
+    let shared_support = pre.shared_support;
+    let co_rider = move |h: ColliderHandle| {
+        shared_support.is_some() && tilting_support(tilting_riders, h) == shared_support
+    };
+    let mut push_excluded = pre.pair_exclusions.clone();
+    if let Some(h) = pre.excluded {
+        push_excluded.insert(h.into_raw_parts());
+    }
+    if (!pre.jumped || pre.phase == RidePhase::Leaving)
+        && let Some(h) = pre.support
+    {
+        push_excluded.insert(h.into_raw_parts());
+    }
+    // Retained velocity is real motion relative to every platform, including
+    // the one it came from.
+    let (push_from, push_motion) = if pre.phase == RidePhase::Airborne {
+        (
+            Pose::from_translation(-pre.carry) * pre.position,
+            pre.carry + pre.desired_translation,
+        )
+    } else {
+        (pre.position, pre.desired_translation)
+    };
+    if let Some((platform_id, requested)) = crate::platform_motion::swept_push(
+        physics,
+        id,
+        &push_from,
+        push_motion / dt,
+        dt,
+        &push_excluded,
+        config.skin_width,
+    )? {
+        pre.carry_request_len += requested.length();
+        let pushing = physics.links[&platform_id].collider;
+        let excluded_handle = pre.excluded;
+        let pair_exclusions = &pre.pair_exclusions;
+        let not_push = |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
+            h != pushing
+                && Some(h) != excluded_handle
+                && !co_rider(h)
+                && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
+        };
+        let filter = QueryFilter::default()
+            .groups(physics.world.colliders[collider_handle].collision_groups())
+            .exclude_rigid_body(handle)
+            .exclude_sensors();
+        let push_queries = QueryPipeline {
+            dispatcher: physics.world.narrow_phase.query_dispatcher(),
+            bvh: query_bvh,
+            bodies: cache_bodies,
+            colliders: cache_colliders,
+            filter: filter.predicate(&not_push),
+        };
+        let mut push_control = controller;
+        push_control.snap_to_ground = None;
+        push_control.autostep = None;
+        let applied = push_control
+            .move_shape(dt, &push_queries, shape, &pre.position, requested, |_| {})
+            .translation;
+        pre.motor.pushed_by = Some(platform_id.clone());
+        pre.motor.requested_carry =
+            (Vector::from_array(pre.motor.requested_carry) + requested).to_array();
+        pre.motor.applied_carry =
+            (Vector::from_array(pre.motor.applied_carry) + applied).to_array();
+        pre.motor.carry_blocked = (Vector::from_array(pre.motor.requested_carry)
+            - Vector::from_array(pre.motor.applied_carry))
+        .length()
+            > 0.001;
+        if (requested - applied).length() > 0.001 && !is_tilting(physics, pushing) {
+            pre.motor.blocked_platform = Some(platform_id.clone());
+            pre.excluded = Some(pushing);
+        }
+        pre.position = Pose::from_translation(applied) * pre.position;
+        pre.carry += applied;
+        if pre.phase == RidePhase::Airborne
+            && let Some(ride) = &mut pre.ride
+            && let Some(normal) = requested.try_normalize()
+        {
+            let body = &physics.world.bodies[physics.links[&platform_id].body];
+            let surface = body.velocity_at_point(pre.position.translation);
+            character_ride::clip(&mut ride.velocity, normal, surface);
+        }
+    }
+    Ok(())
+}
+
+/// Phase 1: evaluate tick-start queries (initial depenetration, support, carry, and
+/// non-tilting commanded-platform swept push) against start-of-tick geometry.
+fn prepare_character_end_sweep(
+    start_ctx: &CharacterSweepContext<'_>,
     input: &CharacterStepInput,
+) -> Result<CharacterPreEndSweep, String> {
+    let CharacterSweepContext {
+        physics,
+        commanded_platforms,
+        tilting_riders,
+        ride_starts,
+        has_collision_exceptions,
+        ..
+    } = *start_ctx;
+    let id = input.id.as_str();
+    let config = &input.config;
+    let link = physics
+        .links
+        .get_by_handle_checked(input.handle, id)
+        .expect("character physics link");
+    let shape = physics.world.colliders[link.collider].shape();
+    let handle = link.body;
+    let up = input
+        .frame
+        .as_ref()
+        .map_or(Vector::Y, |frame| Vector::from_array(frame.up().to_array()));
+    let controller = controller(config, link.last_transform.scale[0], up);
+    let shared = tilting_rider(tilting_riders, link.collider);
+    let shared_support = shared.map(|i| tilting_riders[i].support);
+    let CharacterSweepStart {
+        motor,
+        ride,
+        phase,
+        excluded,
+        unpenetrated,
+        position,
+        support,
+        jumped,
+        desired_translation,
+        carry,
+        carry_request_len,
+    } = match shared.and_then(|i| ride_starts.get(i)) {
+        Some(start) => start.clone(),
+        None => start_character_sweep(start_ctx, input)?,
+    };
+    let pair_exclusions = if has_collision_exceptions {
+        crate::collision_exceptions::excluded_colliders(physics, id)
+    } else {
+        BTreeSet::new()
+    };
+    let mut pre = CharacterPreEndSweep {
+        motor,
+        ride,
+        phase,
+        excluded,
+        unpenetrated,
+        position,
+        support,
+        jumped,
+        desired_translation,
+        carry,
+        carry_request_len,
+        shared_support,
+        pair_exclusions,
+    };
+    // Non-tilting characters test commanded-platform swept push in the start frame.
+    if commanded_platforms && shared_support.is_none() {
+        apply_commanded_push(
+            start_ctx,
+            id,
+            handle,
+            link.collider,
+            shape,
+            config,
+            controller,
+            &mut pre,
+        )?;
+    }
+    Ok(pre)
+}
+
+/// Phase 2: evaluate tick-end queries (tilting-rider swept push, settle, main movement,
+/// final support, and ride completion) against end-of-tick geometry.
+fn finish_character_end_sweep(
+    end_ctx: &CharacterSweepContext<'_>,
+    input: &CharacterStepInput,
+    mut pre: CharacterPreEndSweep,
 ) -> Result<CharacterSweepOutcome, String> {
     let CharacterSweepContext {
         physics,
         query_bvh,
         cache_bodies,
         cache_colliders,
-        end_geometry,
         commanded_platforms,
-        tilting_riders,
-        ride_starts,
-        has_collision_exceptions,
         dt,
         ..
-    } = *ctx;
+    } = *end_ctx;
     let entity_handle = input.handle;
     let id = input.id.as_str();
     let config = &input.config;
@@ -1088,134 +1424,51 @@ fn evaluate_character_sweep(
         .map_or(Vector::Y, |frame| Vector::from_array(frame.up().to_array()));
     let min_slope_cos = angle_cos(config.max_slope_angle);
     let mut controller = controller(config, link.last_transform.scale[0], up);
-    let shared = tilting_rider(tilting_riders, link.collider);
-    let shared_support = shared.map(|i| tilting_riders[i].support);
-    let CharacterSweepStart {
+    // A carried tilting rider already stands in the end frame, so its swept push runs here.
+    if commanded_platforms && pre.shared_support.is_some() {
+        apply_commanded_push(
+            end_ctx,
+            id,
+            handle,
+            link.collider,
+            shape,
+            config,
+            controller,
+            &mut pre,
+        )?;
+    }
+    let CharacterPreEndSweep {
         mut motor,
         mut ride,
         phase,
-        mut excluded,
+        excluded,
         unpenetrated,
         mut position,
-        support,
-        jumped,
         desired_translation,
-        mut carry,
-        mut carry_request_len,
-    } = match shared.and_then(|i| ride_starts.get(i)) {
-        Some(start) => start.clone(),
-        None => start_character_sweep(ctx, input)?,
-    };
-    let pair_exclusions = if has_collision_exceptions {
-        crate::collision_exceptions::excluded_colliders(physics, id)
-    } else {
-        BTreeSet::new()
-    };
-    let pair_exclusions = &pair_exclusions;
+        carry,
+        carry_request_len,
+        shared_support,
+        pair_exclusions,
+        jumped,
+        ..
+    } = pre;
     let has_pair_exclusions = !pair_exclusions.is_empty();
-    let co_rider = move |h: ColliderHandle| {
-        shared_support.is_some() && tilting_support(tilting_riders, h) == shared_support
-    };
     let mut push_collisions = Vec::new();
     let mut push_velocity = Vector::ZERO;
     let (translation, normal, ceiling, mid_position, sweep_pad) = {
-        let end_bvh = end_geometry.map_or(query_bvh, |(_, bvh)| bvh);
-        let end_colliders = end_geometry.map_or(cache_colliders, |(colliders, _)| colliders);
         let filter = QueryFilter::default()
             .groups(physics.world.colliders[link.collider].collision_groups())
             .exclude_rigid_body(handle)
             .exclude_sensors();
-        if commanded_platforms {
-            let mut push_excluded = pair_exclusions.clone();
-            if let Some(h) = excluded {
-                push_excluded.insert(h.into_raw_parts());
-            }
-            if (!jumped || phase == RidePhase::Leaving)
-                && let Some(h) = support
-            {
-                push_excluded.insert(h.into_raw_parts());
-            }
-            // Retained velocity is real motion relative to every platform, including
-            // the one it came from.
-            let (push_from, push_motion) = if phase == RidePhase::Airborne {
-                (
-                    Pose::from_translation(-carry) * position,
-                    carry + desired_translation,
-                )
-            } else {
-                (position, desired_translation)
-            };
-            if let Some((platform_id, requested)) = crate::platform_motion::swept_push(
-                physics,
-                id,
-                &push_from,
-                push_motion / dt,
-                dt,
-                &push_excluded,
-                config.skin_width,
-            )? {
-                carry_request_len += requested.length();
-                let pushing = physics.links[&platform_id].collider;
-                let not_push = |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
-                    h != pushing
-                        && Some(h) != excluded
-                        && !co_rider(h)
-                        && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
-                };
-                // A carried rider already stands in the end frame, so its own deck
-                // and rails must be tested there too.
-                let (bvh, colliders) = if shared_support.is_some() {
-                    (end_bvh, end_colliders)
-                } else {
-                    (query_bvh, cache_colliders)
-                };
-                let push_queries = QueryPipeline {
-                    dispatcher: physics.world.narrow_phase.query_dispatcher(),
-                    bvh,
-                    bodies: cache_bodies,
-                    colliders,
-                    filter: filter.predicate(&not_push),
-                };
-                let mut push_control = controller;
-                push_control.snap_to_ground = None;
-                push_control.autostep = None;
-                let applied = push_control
-                    .move_shape(dt, &push_queries, shape, &position, requested, |_| {})
-                    .translation;
-                motor.pushed_by = Some(platform_id.clone());
-                motor.requested_carry =
-                    (Vector::from_array(motor.requested_carry) + requested).to_array();
-                motor.applied_carry =
-                    (Vector::from_array(motor.applied_carry) + applied).to_array();
-                motor.carry_blocked = (Vector::from_array(motor.requested_carry)
-                    - Vector::from_array(motor.applied_carry))
-                .length()
-                    > 0.001;
-                if (requested - applied).length() > 0.001 && !is_tilting(physics, pushing) {
-                    motor.blocked_platform = Some(platform_id.clone());
-                    excluded = Some(pushing);
-                }
-                position = Pose::from_translation(applied) * position;
-                carry += applied;
-                if phase == RidePhase::Airborne
-                    && let Some(ride) = &mut ride
-                    && let Some(normal) = requested.try_normalize()
-                {
-                    let body = &physics.world.bodies[physics.links[&platform_id].body];
-                    let surface = body.velocity_at_point(position.translation);
-                    character_ride::clip(&mut ride.velocity, normal, surface);
-                }
-            }
-        }
         let not_blocked_end = |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
             Some(h) != excluded
                 && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
         };
         let queries = QueryPipeline {
             dispatcher: physics.world.narrow_phase.query_dispatcher(),
-            bvh: end_bvh,
+            bvh: query_bvh,
             bodies: cache_bodies,
-            colliders: end_colliders,
+            colliders: cache_colliders,
             filter: filter.predicate(&not_blocked_end),
         };
         // Penetration is only corrected by a motionless sweep. Separate a walking
@@ -1238,7 +1491,8 @@ fn evaluate_character_sweep(
             .filter(|_| phase == RidePhase::Airborne)
             .and_then(|ride| ride.attachment.as_ref())
             .map_or(0., |a| {
-                ctx.platform_velocity(&a.platform.entity_id, position.translation)
+                end_ctx
+                    .platform_velocity(&a.platform.entity_id, position.translation)
                     .y
                     .min(0.)
             });
@@ -1272,7 +1526,7 @@ fn evaluate_character_sweep(
         } else {
             support_normal(&queries, shape, &end, config, up, min_slope_cos).filter(|(h, _)| {
                 !landing
-                    || motor.vertical_velocity <= ctx.platform_climb(input, *h, end.translation)
+                    || motor.vertical_velocity <= end_ctx.platform_climb(input, *h, end.translation)
             })
         };
         let sweep_pad = desired_translation.length()
@@ -1323,7 +1577,15 @@ fn evaluate_character_sweep(
         }
     });
     if let Some(ride) = &mut ride {
-        finish_ride(ctx, id, ride, &mut motor, phase, &start, &mut destination);
+        finish_ride(
+            end_ctx,
+            id,
+            ride,
+            &mut motor,
+            phase,
+            &start,
+            &mut destination,
+        );
     }
     let end_aabb = shape.compute_aabb(&destination);
     let mid_aabb = shape.compute_aabb(&mid_position);
@@ -1481,7 +1743,6 @@ fn step_with_scratch(
     let mut motion_receipts = Vec::new();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
-        physics.invalidate_query_cache();
         physics.ensure_collider_index();
         physics.world.integration_parameters.dt = context.dt;
         // Reconciliation may add/remove/teleport colliders. A separate derived query
@@ -1524,10 +1785,6 @@ fn step_with_scratch(
             .tilting_riders
             .sort_unstable_by_key(|r| r.collider.into_raw_parts());
         let tilting_riders = scratch.tilting_riders.as_slice();
-        let mut query_bvh = Bvh::from_iter(
-            BvhBuildStrategy::Binned,
-            cache.enabled_aabbs.iter().copied(),
-        );
         let commanded_platforms = !platforms.is_empty()
             && platforms.iter().any(|id| {
                 physics.world.bodies[physics.links[id].body].body_type()
@@ -1554,10 +1811,9 @@ fn step_with_scratch(
             let inputs = scratch.inputs.as_slice();
             let start_ctx = CharacterSweepContext {
                 physics: &*physics,
-                query_bvh: &query_bvh,
+                query_bvh: &cache.bvh,
                 cache_bodies: &cache.bodies,
                 cache_colliders: &cache.colliders,
-                end_geometry: None,
                 platforms,
                 platform_generations,
                 moving_platforms: &moving_platforms,
@@ -1581,67 +1837,111 @@ fn step_with_scratch(
             }
         };
         let ride_starts = ride_starts.as_slice();
-        // Without moving platforms, both sweeps see the same geometry. Reuse
-        // the ordered character updates instead of copying all colliders and
-        // building an identical second BVH. Platform scenes retain their distinct
-        // predicted end frame and the same sweep ordering as before.
-        let mut end_geometry = if platforms.is_empty() {
-            None
-        } else {
-            let mut end_colliders = cache.colliders.clone();
-            let mut end_aabbs = cache.enabled_aabbs.clone();
-            let mut place = |handle: ColliderHandle, end: Pose| {
-                end_colliders[handle].set_position(end);
-                let slot = handle.into_raw_parts().0 as usize;
-                if let Some(&pos) = cache.slot_to_aabb_pos.get(slot)
-                    && pos != u32::MAX
-                {
-                    end_aabbs[pos as usize].1 = end_colliders[handle].compute_aabb();
-                }
-            };
+        // Represent moving platforms and predicted tilting-rider poses via a tiny
+        // override list applied in-place on the persistent cache instead of cloning
+        // the entire ColliderSet and rebuilding a second full-world Bvh.
+        let mut end_overrides: Vec<PoseOverride3d> = Vec::new();
+        if !platforms.is_empty() {
             for id in platforms {
                 let link = &physics.links[id];
-                let end = platform_end_pose(physics, id, context.dt);
-                place(link.collider, end);
+                if !link.enabled {
+                    continue;
+                }
+                let start_pose = *cache.colliders[link.collider].position();
+                let end_pose = platform_end_pose(physics, id, context.dt);
+                if end_pose != start_pose {
+                    let start_aabb = cache.colliders[link.collider].compute_aabb();
+                    let end_aabb = cache.colliders[link.collider]
+                        .shape()
+                        .compute_aabb(&end_pose);
+                    end_overrides.push(PoseOverride3d {
+                        handle: link.collider,
+                        start_pose,
+                        end_pose,
+                        start_aabb,
+                        end_aabb,
+                    });
+                }
             }
             // Each committed sweep replaces its prediction before later riders test
             // against it.
             for (rider, start) in tilting_riders.iter().zip(ride_starts) {
-                place(rider.collider, start.position);
+                let start_pose = *cache.colliders[rider.collider].position();
+                let end_pose = start.position;
+                if end_pose != start_pose {
+                    let start_aabb = cache.colliders[rider.collider].compute_aabb();
+                    let end_aabb = cache.colliders[rider.collider]
+                        .shape()
+                        .compute_aabb(&end_pose);
+                    end_overrides.push(PoseOverride3d {
+                        handle: rider.collider,
+                        start_pose,
+                        end_pose,
+                        start_aabb,
+                        end_aabb,
+                    });
+                }
             }
-            let end_bvh = Bvh::from_iter(BvhBuildStrategy::Binned, end_aabbs);
-            Some((end_colliders, end_bvh))
-        };
+        }
         // When enough active characters are present, evaluate their read-only sweeps in
-        // parallel against the tick-start query BVH, then commit in canonical EntityHandle /
-        // UUID order, transparently re-evaluating any character whose conservative query
-        // envelope overlaps an earlier moved character so character-character blocking
-        // remains 100% bit-identical to pure sequential order.
+        // two parallel phases (start geometry -> apply tiny pose overrides -> end geometry ->
+        // restore), then commit in canonical EntityHandle / UUID order, re-evaluating any
+        // character whose conservative query envelope overlaps an earlier moved character.
         let use_parallel = !force_sequential_character_sweeps()
             && scratch.inputs.len() >= PARALLEL_CHARACTER_THRESHOLD3D;
         let mut speculative = if use_parallel {
             let inputs_ref = scratch.inputs.as_slice();
-            let sweep_ctx = CharacterSweepContext {
-                physics: &*physics,
-                query_bvh: &query_bvh,
-                cache_bodies: &cache.bodies,
-                cache_colliders: &cache.colliders,
-                end_geometry: end_geometry.as_ref(),
-                platforms,
-                platform_generations,
-                moving_platforms: &moving_platforms,
-                commanded_platforms,
-                tilting_riders,
-                ride_starts,
-                has_collision_exceptions,
-                dt: context.dt,
-            };
             let min_chunk = (inputs_ref.len() / crate::parallel::worker_count()).max(2);
-            Some(crate::parallel::try_map_indexed(
-                inputs_ref.len(),
-                min_chunk,
-                |idx| evaluate_character_sweep(&sweep_ctx, &inputs_ref[idx]),
-            )?)
+            let pre_results = {
+                let start_ctx = CharacterSweepContext {
+                    physics: &*physics,
+                    query_bvh: &cache.bvh,
+                    cache_bodies: &cache.bodies,
+                    cache_colliders: &cache.colliders,
+                    platforms,
+                    platform_generations,
+                    moving_platforms: &moving_platforms,
+                    commanded_platforms,
+                    tilting_riders,
+                    ride_starts,
+                    has_collision_exceptions,
+                    dt: context.dt,
+                };
+                crate::parallel::try_map_indexed(inputs_ref.len(), min_chunk, |idx| {
+                    prepare_character_end_sweep(&start_ctx, &inputs_ref[idx])
+                })?
+            };
+            cache.apply_pose_overrides(&end_overrides);
+            let mut pre_slots: Vec<Option<CharacterPreEndSweep>> =
+                pre_results.into_iter().map(Some).collect();
+            let post_res = {
+                let end_ctx = CharacterSweepContext {
+                    physics: &*physics,
+                    query_bvh: &cache.bvh,
+                    cache_bodies: &cache.bodies,
+                    cache_colliders: &cache.colliders,
+                    platforms,
+                    platform_generations,
+                    moving_platforms: &moving_platforms,
+                    commanded_platforms,
+                    tilting_riders,
+                    ride_starts,
+                    has_collision_exceptions,
+                    dt: context.dt,
+                };
+                let pre_mutex_free: Vec<std::sync::Mutex<Option<CharacterPreEndSweep>>> =
+                    pre_slots.drain(..).map(std::sync::Mutex::new).collect();
+                crate::parallel::try_map_indexed(inputs_ref.len(), min_chunk, |idx| {
+                    let pre = pre_mutex_free[idx]
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .expect("character pre-end state");
+                    finish_character_end_sweep(&end_ctx, &inputs_ref[idx], pre)
+                })
+            };
+            cache.restore_pose_overrides(&end_overrides);
+            Some(post_res?)
         } else {
             None
         };
@@ -1674,12 +1974,53 @@ fn step_with_scratch(
                         || candidate.query_envelope.intersects(prev_end)
                 });
                 if has_conflict {
-                    let sweep_ctx = CharacterSweepContext {
+                    let pre = {
+                        let start_ctx = CharacterSweepContext {
+                            physics,
+                            query_bvh: &cache.bvh,
+                            cache_bodies: &cache.bodies,
+                            cache_colliders: &cache.colliders,
+                            platforms,
+                            platform_generations,
+                            moving_platforms: &moving_platforms,
+                            commanded_platforms,
+                            tilting_riders,
+                            ride_starts,
+                            has_collision_exceptions,
+                            dt: context.dt,
+                        };
+                        prepare_character_end_sweep(&start_ctx, &input)?
+                    };
+                    cache.apply_pose_overrides(&end_overrides);
+                    let res = {
+                        let end_ctx = CharacterSweepContext {
+                            physics,
+                            query_bvh: &cache.bvh,
+                            cache_bodies: &cache.bodies,
+                            cache_colliders: &cache.colliders,
+                            platforms,
+                            platform_generations,
+                            moving_platforms: &moving_platforms,
+                            commanded_platforms,
+                            tilting_riders,
+                            ride_starts,
+                            has_collision_exceptions,
+                            dt: context.dt,
+                        };
+                        finish_character_end_sweep(&end_ctx, &input, pre)
+                    };
+                    cache.restore_pose_overrides(&end_overrides);
+                    res?
+                } else {
+                    candidate
+                }
+            } else {
+                let pre = {
+                    let start_ctx = CharacterSweepContext {
                         physics,
-                        query_bvh: &query_bvh,
+                        query_bvh: &cache.bvh,
                         cache_bodies: &cache.bodies,
                         cache_colliders: &cache.colliders,
-                        end_geometry: end_geometry.as_ref(),
                         platforms,
                         platform_generations,
                         moving_platforms: &moving_platforms,
@@ -1689,27 +2030,28 @@ fn step_with_scratch(
                         has_collision_exceptions,
                         dt: context.dt,
                     };
-                    evaluate_character_sweep(&sweep_ctx, &input)?
-                } else {
-                    candidate
-                }
-            } else {
-                let sweep_ctx = CharacterSweepContext {
-                    physics,
-                    query_bvh: &query_bvh,
-                    cache_bodies: &cache.bodies,
-                    cache_colliders: &cache.colliders,
-                    end_geometry: end_geometry.as_ref(),
-                    platforms,
-                    platform_generations,
-                    moving_platforms: &moving_platforms,
-                    commanded_platforms,
-                    tilting_riders,
-                    ride_starts,
-                    has_collision_exceptions,
-                    dt: context.dt,
+                    prepare_character_end_sweep(&start_ctx, &input)?
                 };
-                evaluate_character_sweep(&sweep_ctx, &input)?
+                cache.apply_pose_overrides(&end_overrides);
+                let res = {
+                    let end_ctx = CharacterSweepContext {
+                        physics,
+                        query_bvh: &cache.bvh,
+                        cache_bodies: &cache.bodies,
+                        cache_colliders: &cache.colliders,
+                        platforms,
+                        platform_generations,
+                        moving_platforms: &moving_platforms,
+                        commanded_platforms,
+                        tilting_riders,
+                        ride_starts,
+                        has_collision_exceptions,
+                        dt: context.dt,
+                    };
+                    finish_character_end_sweep(&end_ctx, &input, pre)
+                };
+                cache.restore_pose_overrides(&end_overrides);
+                res?
             };
             let link = physics
                 .links
@@ -1722,24 +2064,22 @@ fn step_with_scratch(
             }
             physics.world.bodies[handle].set_next_kinematic_position(outcome.destination);
             physics.mark_body_dirty(handle);
+            // Parallel candidates saw the predicted rider pose. Cover it as well as
+            // the endpoints so replacing it invalidates every affected candidate.
+            let predicted_aabb =
+                if use_parallel && tilting_support(tilting_riders, collider_handle).is_some() {
+                    end_overrides
+                        .iter()
+                        .find(|ov| ov.handle == collider_handle)
+                        .map(|ov| ov.end_aabb)
+                } else {
+                    None
+                };
             // Stable entity-ID order gives later characters the already-resolved poses
             // of earlier characters. Two simultaneous sweeps must not cross through
             // each other by both treating the other's old position as stationary.
-            let (next_aabb, slot) =
-                cache.update_collider_pose(collider_handle, outcome.destination);
-            query_bvh.insert(next_aabb, slot);
-            // Parallel candidates saw the predicted rider pose. Cover it as well as
-            // the endpoints so replacing it invalidates every affected candidate.
-            let predicted_aabb = end_geometry
-                .as_ref()
-                .filter(|_| {
-                    use_parallel && tilting_support(tilting_riders, collider_handle).is_some()
-                })
-                .map(|(colliders, _)| colliders[collider_handle].compute_aabb());
-            if let Some((colliders, bvh)) = &mut end_geometry {
-                colliders[collider_handle].set_position(outcome.destination);
-                bvh.insert(colliders[collider_handle].compute_aabb(), slot);
-            }
+            cache.update_collider_pose(collider_handle, outcome.destination);
+            end_overrides.retain(|ov| ov.handle != collider_handle);
             if use_parallel && (outcome.moved || predicted_aabb.is_some()) {
                 let start = predicted_aabb.map_or(outcome.start_aabb, |predicted| {
                     outcome.start_aabb.merged(&predicted)

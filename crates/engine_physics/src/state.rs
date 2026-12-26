@@ -11,7 +11,8 @@ use crate::{
 use engine_core::{EngineWorld, Terrain, Transform};
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+
+pub(crate) type IdPair = (String, String);
 
 fn default_enabled() -> bool {
     true
@@ -301,73 +302,185 @@ pub(crate) struct BodyLink {
     pub(crate) local_matches_world: bool,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct PhysicsState {
     pub(crate) collision_exceptions: Vec<engine_core::collision_exceptions::CollisionException>,
     pub(crate) backend: String,
-    #[serde(with = "world_bytes")]
     pub(crate) world: PhysicsWorld,
     pub(crate) links: LinkMap<BodyLink>,
     pub(crate) joints: LinkMap<joints_backend::JointLink>,
-    pub(crate) contacts: BTreeSet<(String, String)>,
-    pub(crate) sensors: BTreeSet<(String, String)>,
-    #[serde(skip)]
+    /// Sorted, deduplicated active contact pairs as `(link_idx_a, link_idx_b)` with `a < b`.
+    /// Because `LinkMap` is strictly sorted by ascending UUID, integer order is 100% isomorphic
+    /// to `(uuid_a, uuid_b)` order. Serialized identically to `BTreeSet<(String, String)>`.
+    pub(crate) contacts: Vec<(u32, u32)>,
+    /// Sorted, deduplicated active sensor pairs as `(link_idx_a, link_idx_b)` with `a < b`.
+    pub(crate) sensors: Vec<(u32, u32)>,
+    pub(crate) invalid_deserialized_pairs: bool,
+    pub(crate) pending_removed_contacts: Vec<(String, String)>,
+    pub(crate) pending_removed_sensors: Vec<(String, String)>,
     pub(crate) clean_no_motion_settings: bool,
-    #[serde(skip)]
     pub(crate) clean_no_mass_properties: bool,
-    #[serde(skip)]
     pub(crate) clean_no_physics_material: bool,
-    #[serde(skip)]
     pub(crate) physics_material_link_count: usize,
-    #[serde(skip)]
     pub(crate) material_links_valid: bool,
-    #[serde(skip)]
     pub(crate) cached_world_vertices: usize,
-    #[serde(skip)]
     pub(crate) cached_world_triangles: usize,
-    #[serde(skip)]
     pub(crate) cached_world_points: usize,
-    #[serde(skip)]
     pub(crate) geom_totals_valid: bool,
-    #[serde(skip)]
     pub(crate) reconcile_stamp: std::sync::Mutex<ReconcileStampCache>,
-    #[serde(skip)]
-    pub(crate) collider_to_entity: Vec<Option<(u32, String)>>,
-    #[serde(skip)]
+    pub(crate) collider_to_link: Vec<Option<(u32, u32)>>,
     pub(crate) collider_index_valid: bool,
-    #[serde(skip)]
     pub(crate) body_to_link: Vec<Option<(u32, u32)>>,
-    #[serde(skip)]
     pub(crate) body_index_valid: bool,
-    #[serde(skip)]
     pub(crate) dirty_writeback_bodies: Vec<RigidBodyHandle>,
-    #[serde(skip)]
     pub(crate) writeback_synced: bool,
-    #[serde(skip)]
     pub(crate) reconcile_presentation_epoch: u64,
-    #[serde(skip)]
     pub(crate) reconcile_reset_epoch: u64,
-    #[serde(skip)]
     pub(crate) reconcile_epoch_valid: bool,
-    #[serde(skip)]
     pub(crate) full_validated_once: std::sync::atomic::AtomicBool,
-    #[serde(skip)]
     pub(crate) live_validate_armed: std::sync::atomic::AtomicBool,
-    #[serde(skip)]
     pub(crate) live_dirty_links: Vec<u32>,
-    #[serde(skip)]
     pub(crate) contacts_synced_live: bool,
-    #[serde(skip)]
     pub(crate) contacts_dirty: bool,
-    #[serde(skip)]
     pub(crate) all_links_enabled: bool,
-    #[serde(skip)]
     pub(crate) clean_no_motion_receipts: bool,
-    #[serde(skip)]
     pub(crate) query_cache: std::sync::OnceLock<queries::QueryIndex>,
-    #[serde(skip)]
     pub(crate) character_cache: Option<character::CharacterQueryCache>,
+}
+
+struct ContactPairsRef<'a> {
+    links: &'a LinkMap<BodyLink>,
+    pairs: &'a [(u32, u32)],
+}
+
+impl Serialize for ContactPairsRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let entries = self.links.entries();
+        let mut seq = serializer.serialize_seq(Some(self.pairs.len()))?;
+        for &(a, b) in self.pairs {
+            let ida = &entries[a as usize].id;
+            let idb = &entries[b as usize].id;
+            seq.serialize_element(&(ida.as_str(), idb.as_str()))?;
+        }
+        seq.end()
+    }
+}
+
+#[derive(Serialize)]
+struct PhysicsStateWireSer<'a> {
+    collision_exceptions: &'a [engine_core::collision_exceptions::CollisionException],
+    backend: &'a str,
+    #[serde(with = "world_bytes")]
+    world: &'a PhysicsWorld,
+    links: &'a LinkMap<BodyLink>,
+    joints: &'a LinkMap<joints_backend::JointLink>,
+    contacts: ContactPairsRef<'a>,
+    sensors: ContactPairsRef<'a>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhysicsStateWireDe {
+    collision_exceptions: Vec<engine_core::collision_exceptions::CollisionException>,
+    backend: String,
+    #[serde(with = "world_bytes")]
+    world: PhysicsWorld,
+    links: LinkMap<BodyLink>,
+    joints: LinkMap<joints_backend::JointLink>,
+    contacts: Vec<(String, String)>,
+    sensors: Vec<(String, String)>,
+}
+
+fn decode_pair_set(
+    links: &LinkMap<BodyLink>,
+    raw: Vec<(String, String)>,
+    invalid: &mut bool,
+) -> Vec<(u32, u32)> {
+    let mut out = Vec::with_capacity(raw.len());
+    for (a, b) in raw {
+        if a >= b {
+            *invalid = true;
+            continue;
+        }
+        if let (Some(ia), Some(ib)) = (links.position(&a), links.position(&b)) {
+            out.push((ia as u32, ib as u32));
+        } else {
+            *invalid = true;
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+impl Serialize for PhysicsState {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        PhysicsStateWireSer {
+            collision_exceptions: &self.collision_exceptions,
+            backend: &self.backend,
+            world: &self.world,
+            links: &self.links,
+            joints: &self.joints,
+            contacts: ContactPairsRef {
+                links: &self.links,
+                pairs: &self.contacts,
+            },
+            sensors: ContactPairsRef {
+                links: &self.links,
+                pairs: &self.sensors,
+            },
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PhysicsState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = PhysicsStateWireDe::deserialize(deserializer)?;
+        let mut invalid_deserialized_pairs = false;
+        let contacts = decode_pair_set(&wire.links, wire.contacts, &mut invalid_deserialized_pairs);
+        let sensors = decode_pair_set(&wire.links, wire.sensors, &mut invalid_deserialized_pairs);
+        Ok(Self {
+            collision_exceptions: wire.collision_exceptions,
+            backend: wire.backend,
+            world: wire.world,
+            links: wire.links,
+            joints: wire.joints,
+            contacts,
+            sensors,
+            invalid_deserialized_pairs,
+            pending_removed_contacts: Vec::new(),
+            pending_removed_sensors: Vec::new(),
+            clean_no_motion_settings: false,
+            clean_no_mass_properties: false,
+            clean_no_physics_material: false,
+            physics_material_link_count: 0,
+            material_links_valid: false,
+            cached_world_vertices: 0,
+            cached_world_triangles: 0,
+            cached_world_points: 0,
+            geom_totals_valid: false,
+            reconcile_stamp: std::sync::Mutex::new(ReconcileStampCache::default()),
+            collider_to_link: Vec::new(),
+            collider_index_valid: false,
+            body_to_link: Vec::new(),
+            body_index_valid: false,
+            dirty_writeback_bodies: Vec::new(),
+            writeback_synced: false,
+            reconcile_presentation_epoch: 0,
+            reconcile_reset_epoch: 0,
+            reconcile_epoch_valid: false,
+            full_validated_once: std::sync::atomic::AtomicBool::new(false),
+            live_validate_armed: std::sync::atomic::AtomicBool::new(false),
+            live_dirty_links: Vec::new(),
+            contacts_synced_live: false,
+            contacts_dirty: false,
+            all_links_enabled: false,
+            clean_no_motion_receipts: false,
+            query_cache: std::sync::OnceLock::new(),
+            character_cache: None,
+        })
+    }
 }
 
 impl Default for PhysicsState {
@@ -378,8 +491,11 @@ impl Default for PhysicsState {
             world: PhysicsWorld::default(),
             links: LinkMap::new(),
             joints: LinkMap::new(),
-            contacts: BTreeSet::new(),
-            sensors: BTreeSet::new(),
+            contacts: Vec::new(),
+            sensors: Vec::new(),
+            invalid_deserialized_pairs: false,
+            pending_removed_contacts: Vec::new(),
+            pending_removed_sensors: Vec::new(),
             clean_no_motion_settings: true,
             clean_no_mass_properties: true,
             clean_no_physics_material: true,
@@ -390,7 +506,7 @@ impl Default for PhysicsState {
             cached_world_points: 0,
             geom_totals_valid: true,
             reconcile_stamp: std::sync::Mutex::new(ReconcileStampCache::default()),
-            collider_to_entity: Vec::new(),
+            collider_to_link: Vec::new(),
             collider_index_valid: true,
             body_to_link: Vec::new(),
             body_index_valid: true,
@@ -425,6 +541,9 @@ impl Clone for PhysicsState {
             joints: self.joints.clone(),
             contacts: self.contacts.clone(),
             sensors: self.sensors.clone(),
+            invalid_deserialized_pairs: self.invalid_deserialized_pairs,
+            pending_removed_contacts: Vec::new(),
+            pending_removed_sensors: Vec::new(),
             clean_no_motion_settings: false,
             clean_no_mass_properties: false,
             clean_no_physics_material: false,
@@ -435,7 +554,7 @@ impl Clone for PhysicsState {
             cached_world_points: 0,
             geom_totals_valid: empty,
             reconcile_stamp: std::sync::Mutex::new(ReconcileStampCache::default()),
-            collider_to_entity: Vec::new(),
+            collider_to_link: Vec::new(),
             collider_index_valid: empty,
             body_to_link: Vec::new(),
             body_index_valid: empty,
@@ -556,6 +675,17 @@ impl PhysicsState {
         }
     }
 
+    /// Incrementally update dynamic colliders in an existing persistent `QueryIndex`
+    /// without dropping or rebuilding the static BVH. Drops the index only if a static
+    /// collider moved or link topology changed.
+    pub(crate) fn update_query_cache_dynamic(&mut self, link_indices: Option<&[u32]>) {
+        if let Some(index) = self.query_cache.get_mut()
+            && !index.update_dynamic_links(&self.world.colliders, self.links.len(), link_indices)
+        {
+            let _ = self.query_cache.take();
+        }
+    }
+
     pub(crate) fn invalidate_character_cache(&mut self) {
         self.character_cache = None;
     }
@@ -563,7 +693,6 @@ impl PhysicsState {
     #[inline]
     pub(crate) fn mark_body_dirty(&mut self, handle: RigidBodyHandle) {
         self.dirty_writeback_bodies.push(handle);
-        self.contacts_synced_live = false;
     }
 
     #[inline]
@@ -577,9 +706,69 @@ impl PhysicsState {
     #[inline]
     pub(crate) fn invalidate_body_index(&mut self) {
         self.body_index_valid = false;
+        self.collider_index_valid = false;
         self.writeback_synced = false;
         self.contacts_synced_live = false;
         self.invalidate_live_validation();
+    }
+
+    pub(crate) fn snapshot_contact_ids(&self) -> (Vec<IdPair>, Vec<IdPair>) {
+        let entries = self.links.entries();
+        let contacts = self
+            .contacts
+            .iter()
+            .map(|&(a, b)| {
+                (
+                    entries[a as usize].id.clone(),
+                    entries[b as usize].id.clone(),
+                )
+            })
+            .collect();
+        let sensors = self
+            .sensors
+            .iter()
+            .map(|&(a, b)| {
+                (
+                    entries[a as usize].id.clone(),
+                    entries[b as usize].id.clone(),
+                )
+            })
+            .collect();
+        (contacts, sensors)
+    }
+
+    pub(crate) fn restore_contact_ids(
+        &mut self,
+        contacts: Vec<(String, String)>,
+        sensors: Vec<(String, String)>,
+        dropped: &impl Fn(&str) -> bool,
+    ) {
+        self.contacts.clear();
+        self.sensors.clear();
+        for (a, b) in contacts {
+            if dropped(&a) || dropped(&b) {
+                continue;
+            }
+            if let (Some(ia), Some(ib)) = (self.links.position(&a), self.links.position(&b)) {
+                self.contacts.push((ia as u32, ib as u32));
+            } else {
+                self.pending_removed_contacts.push((a, b));
+            }
+        }
+        self.contacts.sort_unstable();
+        self.contacts.dedup();
+        for (a, b) in sensors {
+            if dropped(&a) || dropped(&b) {
+                continue;
+            }
+            if let (Some(ia), Some(ib)) = (self.links.position(&a), self.links.position(&b)) {
+                self.sensors.push((ia as u32, ib as u32));
+            } else {
+                self.pending_removed_sensors.push((a, b));
+            }
+        }
+        self.sensors.sort_unstable();
+        self.sensors.dedup();
     }
 
     pub(crate) fn ensure_body_index(&mut self) {
@@ -611,45 +800,32 @@ impl PhysicsState {
         if self.collider_index_valid {
             return;
         }
-        self.collider_to_entity.clear();
-        for (id, link) in &self.links {
-            let (idx, generation) = link.collider.into_raw_parts();
+        self.collider_to_link.clear();
+        for (link_idx, entry) in self.links.entries().iter().enumerate() {
+            let (idx, generation) = entry.value.collider.into_raw_parts();
             let idx = idx as usize;
-            if self.collider_to_entity.len() <= idx {
-                self.collider_to_entity.resize(idx + 1, None);
+            if self.collider_to_link.len() <= idx {
+                self.collider_to_link.resize(idx + 1, None);
             }
-            self.collider_to_entity[idx] = Some((generation, id.clone()));
+            self.collider_to_link[idx] = Some((generation, link_idx as u32));
         }
         self.collider_index_valid = true;
     }
 
-    pub(crate) fn index_collider(&mut self, handle: ColliderHandle, id: &str) {
-        if !self.collider_index_valid {
-            return;
-        }
+    #[inline]
+    pub(crate) fn link_index_of_collider(&self, handle: ColliderHandle) -> Option<u32> {
         let (idx, generation) = handle.into_raw_parts();
-        let idx = idx as usize;
-        if self.collider_to_entity.len() <= idx {
-            self.collider_to_entity.resize(idx + 1, None);
-        }
-        self.collider_to_entity[idx] = Some((generation, id.to_owned()));
-    }
-
-    pub(crate) fn unindex_collider(&mut self, handle: ColliderHandle) {
-        if !self.collider_index_valid {
-            return;
-        }
-        let (idx, generation) = handle.into_raw_parts();
-        if let Some(slot) = self.collider_to_entity.get_mut(idx as usize)
-            && slot.as_ref().is_some_and(|(g, _)| *g == generation)
-        {
-            *slot = None;
-        }
+        self.collider_to_link
+            .get(idx as usize)
+            .and_then(|slot| *slot)
+            .and_then(|(g, link_idx)| (g == generation).then_some(link_idx))
     }
 
     pub(crate) fn collider_entity(&self, handle: ColliderHandle) -> Option<&str> {
         if self.collider_index_valid {
-            collider_entity_from_index(&self.collider_to_entity, handle)
+            self.link_index_of_collider(handle)
+                .and_then(|idx| self.links.entries().get(idx as usize))
+                .map(|entry| entry.id.as_str())
         } else {
             self.links
                 .iter()
@@ -657,18 +833,6 @@ impl PhysicsState {
                 .map(|(id, _)| id.as_str())
         }
     }
-}
-
-#[inline]
-fn collider_entity_from_index(
-    index: &[Option<(u32, String)>],
-    handle: ColliderHandle,
-) -> Option<&str> {
-    let (idx, generation) = handle.into_raw_parts();
-    index
-        .get(idx as usize)
-        .and_then(|slot| slot.as_ref())
-        .and_then(|(g, id)| (*g == generation).then_some(id.as_str()))
 }
 
 mod world_bytes {
@@ -811,6 +975,7 @@ fn validate_single_link(
         ActiveHooks::empty()
     };
     if collider.active_hooks() != expected_hooks
+        || collider.active_events() != ActiveEvents::COLLISION_EVENTS
         || body.is_enabled() != link.enabled
         || collider.is_enabled() != link.enabled
         || collider.parent() != Some(link.body)
@@ -935,8 +1100,22 @@ pub(crate) fn validate_state(value: &PhysicsState) -> Result<(), String> {
     {
         return Err("Physics checkpoint backend or entity count mismatch".into());
     }
+    if value.invalid_deserialized_pairs {
+        return Err("Physics checkpoint contains an invalid contact pair".into());
+    }
     let has_collision_exceptions = !value.collision_exceptions.is_empty();
     let default_groups = CollisionGroups::default().backend();
+    let validate_pair_slice = |pairs: &[(u32, u32)]| -> Result<(), String> {
+        let len = value.links.len() as u32;
+        let mut prev: Option<(u32, u32)> = None;
+        for &(a, b) in pairs {
+            if a >= b || b >= len || prev.is_some_and(|p| p >= (a, b)) {
+                return Err("Physics checkpoint contains an invalid contact pair".into());
+            }
+            prev = Some((a, b));
+        }
+        Ok(())
+    };
     // Steady-state live ticks arm a one-shot incremental check over the exact
     // O(awake + dirty) subset tracked in `live_dirty_links`. Consuming the arm
     // ensures any subsequent `validate_state` (checkpoint, edit, or tampered state)
@@ -963,11 +1142,8 @@ pub(crate) fn validate_state(value: &PhysicsState) -> Result<(), String> {
             )?;
         }
         if value.contacts_dirty {
-            for (a, b) in value.contacts.iter().chain(&value.sensors) {
-                if a >= b || !value.links.contains_key(a) || !value.links.contains_key(b) {
-                    return Err("Physics checkpoint contains an invalid contact pair".into());
-                }
-            }
+            validate_pair_slice(&value.contacts)?;
+            validate_pair_slice(&value.sensors)?;
         }
         joints_backend::validate_backend(value)?;
         return Ok(());
@@ -998,11 +1174,8 @@ pub(crate) fn validate_state(value: &PhysicsState) -> Result<(), String> {
         }
         Ok(())
     })?;
-    for (a, b) in value.contacts.iter().chain(&value.sensors) {
-        if a >= b || !value.links.contains_key(a) || !value.links.contains_key(b) {
-            return Err("Physics checkpoint contains an invalid contact pair".into());
-        }
-    }
+    validate_pair_slice(&value.contacts)?;
+    validate_pair_slice(&value.sensors)?;
     joints_backend::validate_backend(value)?;
     value
         .full_validated_once

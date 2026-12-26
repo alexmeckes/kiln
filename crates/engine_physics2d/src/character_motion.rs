@@ -3,12 +3,13 @@
 //! friction is disabled in scratch queries so only explicit carry moves riders.
 use super::{
     CharacterController2d, CharacterMotor2d, TileSupport2d, controller,
-    queries::{QueryScene, Support},
+    queries::{CharacterQueryCache2d, PlatformPoseOverride2d, Support},
 };
 use crate::state::PhysicsState;
 use engine_core::{EngineWorld, TickContext};
 use rapier2d::prelude::*;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 #[cfg(test)]
 thread_local! {
@@ -34,6 +35,7 @@ fn force_sequential_character_sweeps() -> bool {
 struct CharacterStepScratch {
     inputs: Vec<(String, CharacterController2d, CharacterMotor2d)>,
     updates: Vec<(String, CharacterMotor2d, bool, bool, bool)>,
+    platform_overrides: Vec<PlatformPoseOverride2d>,
 }
 
 impl CharacterStepScratch {
@@ -41,6 +43,7 @@ impl CharacterStepScratch {
         Self {
             inputs: Vec::new(),
             updates: Vec::new(),
+            platform_overrides: Vec::new(),
         }
     }
 
@@ -52,6 +55,10 @@ impl CharacterStepScratch {
         self.updates.clear();
         if self.updates.capacity() > crate::MAX_CHARACTERS2D {
             self.updates.shrink_to(crate::MAX_CHARACTERS2D);
+        }
+        self.platform_overrides.clear();
+        if self.platform_overrides.capacity() > crate::MAX_CHARACTERS2D {
+            self.platform_overrides.shrink_to(crate::MAX_CHARACTERS2D);
         }
     }
 }
@@ -117,7 +124,7 @@ struct PlatformSweep<'a> {
 fn swept_push(
     physics: &PhysicsState,
     sweep: PlatformSweep<'_>,
-    excluded: &std::collections::BTreeSet<(u32, u32)>,
+    excluded: &BTreeSet<(u32, u32)>,
     carrier: Option<ColliderHandle>,
     has_moving_platforms: bool,
 ) -> Result<Option<(String, Vector)>, String> {
@@ -210,31 +217,33 @@ struct Movement {
     dropped: bool,
 }
 
-struct MoveCharacterContext<'a> {
-    physics: &'a PhysicsState,
-    before: &'a QueryScene,
-    after: &'a QueryScene,
-    dt: f32,
-    has_moving_platforms: bool,
+/// Intermediate character state after tick-start geometry queries (phase 1)
+/// and before tick-end geometry queries (phase 2).
+struct CharacterBeforeState {
+    motor: CharacterMotor2d,
+    excluded: BTreeSet<(u32, u32)>,
+    unpenetrated_translation: Vector,
+    carry: Vector,
+    carried: Pose,
+    jumped: bool,
+    dropped: bool,
 }
 
-fn move_character(
-    ctx: &MoveCharacterContext<'_>,
+/// Phase 1: run depenetration, initial support, carry, and swept platform push
+/// against tick-start geometry (`cache` at start poses).
+fn move_character_before(
+    physics: &PhysicsState,
+    before: &CharacterQueryCache2d,
+    dt: f32,
+    has_moving_platforms: bool,
     id: &str,
     config: &CharacterController2d,
-    motor: &mut CharacterMotor2d,
-) -> Result<Movement, String> {
-    let MoveCharacterContext {
-        physics,
-        before,
-        after,
-        dt,
-        has_moving_platforms,
-    } = *ctx;
+    mut motor: CharacterMotor2d,
+) -> Result<CharacterBeforeState, String> {
     let link = &physics.links[id];
     let shape = physics.world.colliders[link.collider].shape();
     let start = physics.world.bodies[link.body].position();
-    let mut control = controller(config, link.world_template.scale[0]);
+    let control = controller(config, link.world_template.scale[0]);
     motor.ignored_platform = retained_ignore(physics, &motor.ignored_platform, shape, start);
     motor.ignored_tile = before.retained_tile_ignore(&motor.ignored_tile, shape, start);
     motor.blocked_platform = retained_blocked(
@@ -245,7 +254,7 @@ fn move_character(
         config.skin_width,
     );
     let old_rising = motor.vertical_velocity > 0.;
-    let mut initial_excluded = before.exclusions(shape, start, config, motor);
+    let mut initial_excluded = before.exclusions(physics, shape, start, config, &motor);
     if !physics.collision_exceptions.is_empty() {
         initial_excluded.extend(before.exception_handles(physics, id));
     }
@@ -287,14 +296,13 @@ fn move_character(
     let mut excluded = if !dropped && old_rising == new_rising {
         initial_excluded
     } else {
-        let mut rebuilt = before.exclusions(shape, start, config, motor);
+        let mut rebuilt = before.exclusions(physics, shape, start, config, &motor);
         if !physics.collision_exceptions.is_empty() {
             rebuilt.extend(before.exception_handles(physics, id));
         }
         rebuilt
     };
     if !physics.collision_exceptions.is_empty() {
-        excluded.extend(after.exception_handles(physics, id));
         excluded.extend(crate::collision_exceptions::excluded_colliders(physics, id));
     }
 
@@ -416,6 +424,39 @@ fn move_character(
         }
     }
     let carried = Pose::from_translation(carry) * position;
+    Ok(CharacterBeforeState {
+        motor,
+        excluded,
+        unpenetrated_translation: unpenetrated.translation,
+        carry,
+        carried,
+        jumped,
+        dropped,
+    })
+}
+
+/// Phase 2: run player locomotion sweep and final support query against
+/// end-of-tick geometry (`cache` with advancing platform pose overrides applied).
+fn move_character_after(
+    physics: &PhysicsState,
+    after: &CharacterQueryCache2d,
+    dt: f32,
+    id: &str,
+    config: &CharacterController2d,
+    before_state: CharacterBeforeState,
+) -> (CharacterMotor2d, Movement) {
+    let CharacterBeforeState {
+        mut motor,
+        excluded,
+        unpenetrated_translation,
+        carry,
+        carried,
+        jumped,
+        dropped,
+    } = before_state;
+    let link = &physics.links[id];
+    let shape = physics.world.colliders[link.collider].shape();
+    let mut control = controller(config, link.world_template.scale[0]);
     let motion_filter =
         |handle: ColliderHandle, _: &Collider| !excluded.contains(&handle.into_raw_parts());
     let motion_queries = after.queries(physics, id, &motion_filter);
@@ -448,12 +489,15 @@ fn move_character(
     if ground.is_some() || (ceiling && motor.vertical_velocity > 0.) {
         motor.vertical_velocity = 0.;
     }
-    Ok(Movement {
-        translation: unpenetrated.translation + carry + moved.translation,
-        support: ground,
-        jumped,
-        dropped,
-    })
+    (
+        motor,
+        Movement {
+            translation: unpenetrated_translation + carry + moved.translation,
+            support: ground,
+            jumped,
+            dropped,
+        },
+    )
 }
 
 fn same_character_motor_bits(a: &CharacterMotor2d, b: &CharacterMotor2d) -> bool {
@@ -483,6 +527,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     let result = (|| -> Result<(), String> {
         scratch.inputs.clear();
         scratch.updates.clear();
+        scratch.platform_overrides.clear();
         for (view, config) in world.iter_views_with::<CharacterController2d>() {
             if has_activation && !view.is_active() {
                 continue;
@@ -497,34 +542,23 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         }
         {
             let physics = world.resource_mut::<PhysicsState>().unwrap();
-            physics.invalidate_query_cache();
             physics
                 .world
                 .bodies
                 .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
-            let mut has_moving_platforms = false;
-            let mut has_advancing_platforms = false;
-            for link in physics.links.values() {
-                if link.platform.is_some() {
-                    let body = &physics.world.bodies[link.body];
-                    if body.is_kinematic() && (body.linvel() != Vector::ZERO || body.angvel() != 0.)
-                    {
-                        has_moving_platforms = true;
-                    }
-                    if link.enabled
-                        && body.predict_position_using_velocity(context.dt)
-                            != *physics.world.colliders[link.collider].position()
-                    {
-                        has_advancing_platforms = true;
-                    }
+            let mut cache = match physics.character_cache.take() {
+                Some(mut cached) => {
+                    cached.sync_from(physics);
+                    cached
                 }
-            }
-            let mut before = QueryScene::new(physics, None)?;
-            let mut after = if has_advancing_platforms {
-                Some(QueryScene::new(physics, Some(context.dt))?)
-            } else {
-                None
+                None => CharacterQueryCache2d::build(physics)?,
             };
+            let has_moving_platforms = cache.collect_advancing_platforms(
+                physics,
+                context.dt,
+                &mut scratch.platform_overrides,
+            );
+            let overrides = scratch.platform_overrides.as_slice();
             let use_parallel = !force_sequential_character_sweeps()
                 && scratch.inputs.len() >= super::PARALLEL_CHARACTER_THRESHOLD2D;
             struct ParallelCharOutcome {
@@ -538,53 +572,78 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             let mut speculative = if use_parallel {
                 let inputs_ref = scratch.inputs.as_slice();
                 let physics_ref = &*physics;
-                let before_ref = &before;
-                let after_ref = after.as_ref().unwrap_or(&before);
                 let dt = context.dt;
                 let min_chunk = (inputs_ref.len() / crate::parallel::worker_count()).max(2);
-                Some(crate::parallel::try_map_indexed(
-                    inputs_ref.len(),
-                    min_chunk,
-                    |idx| -> Result<ParallelCharOutcome, String> {
+                let before_states = {
+                    let cache_ref = &cache;
+                    crate::parallel::try_map_indexed(inputs_ref.len(), min_chunk, |idx| {
                         let (id, config, motor) = &inputs_ref[idx];
-                        let mut motor = motor.clone();
-                        let link = &physics_ref.links[id.as_str()];
-                        let shape = physics_ref.world.colliders[link.collider].shape();
-                        let start = *physics_ref.world.bodies[link.body].position();
-                        let start_aabb = shape.compute_aabb(&start);
-                        let movement = move_character(
-                            &MoveCharacterContext {
-                                physics: physics_ref,
-                                before: before_ref,
-                                after: after_ref,
-                                dt,
-                                has_moving_platforms,
-                            },
+                        move_character_before(
+                            physics_ref,
+                            cache_ref,
+                            dt,
+                            has_moving_platforms,
                             id,
                             config,
-                            &mut motor,
-                        )?;
-                        let destination = Pose::from_translation(movement.translation) * start;
-                        let end_aabb = shape.compute_aabb(&destination);
-                        let carry_len = Vector::from_array(motor.requested_carry).length();
-                        let pad = (config.max_speed + config.max_fall_speed.max(config.jump_speed))
-                            * dt
-                            + carry_len
-                            + config.step_height
-                            + config.ground_snap
-                            + config.skin_width
-                            + 0.1;
-                        let query_envelope = start_aabb.merged(&end_aabb).loosened(pad);
-                        Ok(ParallelCharOutcome {
-                            motor,
-                            movement,
-                            start_aabb,
-                            end_aabb,
-                            query_envelope,
-                            moved: destination != start,
-                        })
-                    },
-                )?)
+                            motor.clone(),
+                        )
+                    })?
+                };
+                cache.apply_platform_overrides(overrides);
+                let before_slots: Vec<std::sync::Mutex<Option<CharacterBeforeState>>> =
+                    before_states
+                        .into_iter()
+                        .map(|s| std::sync::Mutex::new(Some(s)))
+                        .collect();
+                let outcomes = {
+                    let cache_ref = &cache;
+                    crate::parallel::try_map_indexed(
+                        inputs_ref.len(),
+                        min_chunk,
+                        |idx| -> Result<ParallelCharOutcome, String> {
+                            let (id, config, _) = &inputs_ref[idx];
+                            let before_state = before_slots[idx]
+                                .lock()
+                                .unwrap()
+                                .take()
+                                .expect("2D character before-phase state");
+                            let link = &physics_ref.links[id.as_str()];
+                            let shape = physics_ref.world.colliders[link.collider].shape();
+                            let start = *physics_ref.world.bodies[link.body].position();
+                            let start_aabb = shape.compute_aabb(&start);
+                            let (motor, movement) = move_character_after(
+                                physics_ref,
+                                cache_ref,
+                                dt,
+                                id,
+                                config,
+                                before_state,
+                            );
+                            let destination = Pose::from_translation(movement.translation) * start;
+                            let end_aabb = shape.compute_aabb(&destination);
+                            let carry_len = Vector::from_array(motor.requested_carry).length();
+                            let pad = (config.max_speed
+                                + config.max_fall_speed.max(config.jump_speed))
+                                * dt
+                                + carry_len
+                                + config.step_height
+                                + config.ground_snap
+                                + config.skin_width
+                                + 0.1;
+                            let query_envelope = start_aabb.merged(&end_aabb).loosened(pad);
+                            Ok(ParallelCharOutcome {
+                                motor,
+                                movement,
+                                start_aabb,
+                                end_aabb,
+                                query_envelope,
+                                moved: destination != start,
+                            })
+                        },
+                    )
+                };
+                cache.restore_platform_overrides(overrides);
+                Some(outcomes?)
             } else {
                 None
             };
@@ -593,8 +652,8 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             } else {
                 Vec::new()
             };
-            for (idx, (id, config, mut motor)) in scratch.inputs.drain(..).enumerate() {
-                let (movement, start_aabb, end_aabb, moved) =
+            for (idx, (id, config, motor)) in scratch.inputs.drain(..).enumerate() {
+                let (mut motor, movement, start_aabb, end_aabb, moved) =
                     if let Some(ref mut results) = speculative {
                         let candidate = std::mem::replace(
                             &mut results[idx],
@@ -621,28 +680,36 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                             let shape = physics.world.colliders[link.collider].shape();
                             let start = *physics.world.bodies[link.body].position();
                             let start_aabb = shape.compute_aabb(&start);
-                            let movement = move_character(
-                                &MoveCharacterContext {
-                                    physics,
-                                    before: &before,
-                                    after: after.as_ref().unwrap_or(&before),
-                                    dt: context.dt,
-                                    has_moving_platforms,
-                                },
+                            let before_state = move_character_before(
+                                physics,
+                                &cache,
+                                context.dt,
+                                has_moving_platforms,
                                 &id,
                                 &config,
-                                &mut motor,
+                                motor,
                             )?;
+                            cache.apply_platform_overrides(overrides);
+                            let (next_motor, movement) = move_character_after(
+                                physics,
+                                &cache,
+                                context.dt,
+                                &id,
+                                &config,
+                                before_state,
+                            );
+                            cache.restore_platform_overrides(overrides);
                             let dest = Pose::from_translation(movement.translation) * start;
                             (
+                                next_motor,
                                 movement,
                                 start_aabb,
                                 shape.compute_aabb(&dest),
                                 dest != start,
                             )
                         } else {
-                            motor = candidate.motor;
                             (
+                                candidate.motor,
                                 candidate.movement,
                                 candidate.start_aabb,
                                 candidate.end_aabb,
@@ -650,19 +717,32 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                             )
                         }
                     } else {
-                        let movement = move_character(
-                            &MoveCharacterContext {
-                                physics,
-                                before: &before,
-                                after: after.as_ref().unwrap_or(&before),
-                                dt: context.dt,
-                                has_moving_platforms,
-                            },
+                        let before_state = move_character_before(
+                            physics,
+                            &cache,
+                            context.dt,
+                            has_moving_platforms,
                             &id,
                             &config,
-                            &mut motor,
+                            motor,
                         )?;
-                        (movement, Aabb::new_invalid(), Aabb::new_invalid(), false)
+                        cache.apply_platform_overrides(overrides);
+                        let (next_motor, movement) = move_character_after(
+                            physics,
+                            &cache,
+                            context.dt,
+                            &id,
+                            &config,
+                            before_state,
+                        );
+                        cache.restore_platform_overrides(overrides);
+                        (
+                            next_motor,
+                            movement,
+                            Aabb::new_invalid(),
+                            Aabb::new_invalid(),
+                            false,
+                        )
                     };
                 let landed = !motor.grounded && movement.support.is_some();
                 motor.jump = false;
@@ -683,10 +763,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                 physics.world.bodies[body_handle].set_next_kinematic_position(destination);
                 physics.mark_body_dirty(body_handle);
                 // Later UUIDs see earlier resolved characters in both query frames.
-                before.move_character(collider_handle, destination);
-                if let Some(after_scene) = &mut after {
-                    after_scene.move_character(collider_handle, destination);
-                }
+                cache.move_character(collider_handle, destination);
                 if use_parallel && moved {
                     moved_aabbs.push((start_aabb, end_aabb));
                 }
@@ -694,6 +771,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                     .updates
                     .push((id, motor, movement.jumped, movement.dropped, landed));
             }
+            physics.character_cache = Some(cache);
         }
         for (id, motor, jumped, dropped, landed) in scratch.updates.drain(..) {
             super::validate_motor(&motor)?;

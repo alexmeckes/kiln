@@ -559,18 +559,18 @@ mod tests {
             original.step(InputState::default()).unwrap();
             restored.step(InputState::default()).unwrap();
             assert_eq!(original.snapshot().unwrap(), restored.snapshot().unwrap());
-            contact_seen |= original
-                .world()
-                .resource::<PhysicsState>()
-                .unwrap()
-                .contacts
-                .iter()
-                .any(|pair| {
-                    (pair.0 == "a8100000-0000-4000-8000-000000000002"
-                        && pair.1 == "a8100000-0000-4000-8000-000000000003")
-                        || (pair.1 == "a8100000-0000-4000-8000-000000000002"
-                            && pair.0 == "a8100000-0000-4000-8000-000000000003")
-                });
+            contact_seen |= {
+                let physics = original.world().resource::<PhysicsState>().unwrap();
+                let entries = physics.links.entries();
+                physics.contacts.iter().any(|&(ia, ib)| {
+                    let a = entries[ia as usize].id.as_str();
+                    let b = entries[ib as usize].id.as_str();
+                    (a == "a8100000-0000-4000-8000-000000000002"
+                        && b == "a8100000-0000-4000-8000-000000000003")
+                        || (b == "a8100000-0000-4000-8000-000000000002"
+                            && a == "a8100000-0000-4000-8000-000000000003")
+                })
+            };
             if tick == 60 {
                 let checkpoint = serde_json::to_string(&original.checkpoint().unwrap()).unwrap();
                 restored
