@@ -401,33 +401,62 @@ impl SceneRenderer {
                 "HDR environment exceeds this adapter's maximum texture dimension",
             ));
         }
-        let prefiltered = ibl::prefilter_ggx_equirect(&hdr);
-        let mip_levels = prefiltered.levels.len();
-        let max_mip = prefiltered.max_mip();
-        let (view, gpu_bytes, rgbm_range, format_label) = if self.hdr_filterable {
-            let mips = prefiltered.to_rgba16f_mips();
-            let gpu_bytes: usize = mips.iter().map(|(_, _, data)| data.len()).sum();
-            self.check_texture_budget(gpu_bytes, 3, Some(id))?;
-            let view = texture_gpu::upload_rgba16f_mips(&self.device, &self.queue, &mips);
-            (view, gpu_bytes, 0.0f32, "Rgba16Float GGX prefiltered HDR")
-        } else {
-            let range = prefiltered.peak_radiance().clamp(1.0, 1024.0);
-            let mips = prefiltered.to_rgbm_rgba8_mips(range);
-            let gpu_bytes: usize = mips.iter().map(|(_, _, data)| data.len()).sum();
-            self.check_texture_budget(gpu_bytes, 3, Some(id))?;
-            let view = texture_gpu::upload_rgba8_mips(
-                &self.device,
-                &self.queue,
-                &mips,
-                "Prefiltered HDR equirectangular environment (RGBM fallback)",
-            );
-            (
-                view,
-                gpu_bytes,
-                range,
-                "Rgba8Unorm RGBM GGX prefiltered HDR fallback",
-            )
-        };
+        let (view, mip_levels, max_mip, gpu_bytes, rgbm_range, format_label) =
+            if self.gpu_ibl.is_supported() && self.hdr_filterable {
+                let (_mip_count, est_bytes) =
+                    ibl::GpuIblPrefilterer::rgba16f_mip_chain_bytes(hdr.width, hdr.height);
+                self.check_texture_budget(est_bytes, 3, Some(id))?;
+                let (view, mip_count, gpu_bytes) =
+                    self.gpu_ibl.prefilter_hdr(&self.device, &self.queue, &hdr);
+                self.ibl_prefilters_executed += 1;
+                self.gpu_ibl_prefilters += 1;
+                (
+                    view,
+                    mip_count as usize,
+                    mip_count.saturating_sub(1) as f32,
+                    gpu_bytes,
+                    0.0f32,
+                    "Rgba16Float GPU compute GGX prefiltered HDR",
+                )
+            } else {
+                let prefiltered = ibl::prefilter_ggx_equirect(&hdr);
+                let mip_levels = prefiltered.levels.len();
+                let max_mip = prefiltered.max_mip();
+                let (view, gpu_bytes, rgbm_range, format_label) = if self.hdr_filterable {
+                    let mips = prefiltered.to_rgba16f_mips();
+                    let gpu_bytes: usize = mips.iter().map(|(_, _, data)| data.len()).sum();
+                    self.check_texture_budget(gpu_bytes, 3, Some(id))?;
+                    let view = texture_gpu::upload_rgba16f_mips(&self.device, &self.queue, &mips);
+                    (view, gpu_bytes, 0.0f32, "Rgba16Float GGX prefiltered HDR")
+                } else {
+                    let range = prefiltered.peak_radiance().clamp(1.0, 1024.0);
+                    let mips = prefiltered.to_rgbm_rgba8_mips(range);
+                    let gpu_bytes: usize = mips.iter().map(|(_, _, data)| data.len()).sum();
+                    self.check_texture_budget(gpu_bytes, 3, Some(id))?;
+                    let view = texture_gpu::upload_rgba8_mips(
+                        &self.device,
+                        &self.queue,
+                        &mips,
+                        "Prefiltered HDR equirectangular environment (RGBM fallback)",
+                    );
+                    (
+                        view,
+                        gpu_bytes,
+                        range,
+                        "Rgba8Unorm RGBM GGX prefiltered HDR fallback",
+                    )
+                };
+                self.ibl_prefilters_executed += 1;
+                self.cpu_ibl_prefilters += 1;
+                (
+                    view,
+                    mip_levels,
+                    max_mip,
+                    gpu_bytes,
+                    rgbm_range,
+                    format_label,
+                )
+            };
         let env = environment::analyze_hdr(&hdr, max_mip, rgbm_range);
         let sprite_nearest = texture_gpu::bind(
             &self.device,
@@ -458,6 +487,7 @@ impl SceneRenderer {
                 ),
             },
             prefiltered_env: None,
+            lazy_ldr_cpu_fallback: None,
             #[cfg(not(target_arch = "wasm32"))]
             default_sampler: false,
             sprite_nearest,
@@ -589,6 +619,7 @@ impl SceneRenderer {
             )));
         }
         let metadata = serde_json::json!({"asset_id":asset_id,"width":width,"height":height,"mip_levels":mip_levels,"gpu_bytes":gpu_bytes,"color_space":color_space,"has_alpha":has_alpha,"compressed":prepared.is_compressed(),"warnings":[]}).to_string();
+        let retain_cpu_ldr_fallback = !self.gpu_ibl.is_supported() || cfg!(target_arch = "wasm32");
         self.pending_upload = Some(
             upload::PendingUpload::texture(
                 asset_id,
@@ -597,9 +628,162 @@ impl SceneRenderer {
                 self.view_formats_supported,
                 self.bc_textures_supported,
                 self.etc2_textures_supported,
+                retain_cpu_ldr_fallback,
             )
             .map_err(error)?,
         );
+        Ok(())
+    }
+
+    /// Lazily prefilter a 2:1 LDR equirectangular texture ONLY when bound to
+    /// `environment_lighting` or `reflection_probe`. Non-IBL 2:1 textures (UI banners,
+    /// sprite sheets, trim sheets) never pay GGX prefiltering or SH integration costs.
+    pub(super) fn ensure_ldr_environment_ready(
+        &mut self,
+        texture_id: &str,
+    ) -> Result<(), RenderError> {
+        let Some(tex_handle) = self.textures.get_id(texture_id) else {
+            return Ok(());
+        };
+        {
+            let asset = self.textures.by_id(tex_handle);
+            if !asset.environment.equirectangular
+                || asset.environment.prefiltered_ggx
+                || asset.prefiltered_env.is_some()
+            {
+                return Ok(());
+            }
+        }
+        if self.gpu_ibl.is_supported() {
+            let (src_srgb, size, cpu_fallback) = {
+                let asset = self.textures.by_id_mut(tex_handle);
+                (
+                    asset.maps.srgb.clone(),
+                    asset.size,
+                    asset.lazy_ldr_cpu_fallback.take(),
+                )
+            };
+            let (view, max_mip, gpu_sh) =
+                self.gpu_ibl
+                    .prefilter_ldr_from_view(&self.device, &self.queue, &src_srgb, size);
+            let coeffs = if let Some(coeffs) = gpu_sh {
+                coeffs
+            } else if let Some(fallback) = cpu_fallback {
+                let (width, height, rgba) = match fallback {
+                    LazyLdrEnvSource::Rgba {
+                        width,
+                        height,
+                        rgba,
+                    } => (width, height, rgba),
+                    LazyLdrEnvSource::Ktx2 { format, mip0 } => (
+                        mip0.width,
+                        mip0.height,
+                        engine_assets::moldpack::decode_ktx2_mip_to_rgba8(format, &mip0)
+                            .map_err(error)?,
+                    ),
+                };
+                let env_img = texture::Image {
+                    levels: vec![texture::Mip {
+                        width,
+                        height,
+                        rgba,
+                    }],
+                    mip_count: 1,
+                    has_alpha: false,
+                };
+                environment::analyze(&env_img).coefficients
+            } else {
+                [[0.0; 4]; 9]
+            };
+            let asset = self.textures.by_id_mut(tex_handle);
+            asset.environment.coefficients = coeffs;
+            asset.prefiltered_env = Some((view, max_mip));
+            self.ibl_prefilters_executed += 1;
+            self.gpu_ibl_prefilters += 1;
+            self.invalidate_materials_for_texture(tex_handle);
+        } else {
+            let Some(fallback) = self
+                .textures
+                .by_id_mut(tex_handle)
+                .lazy_ldr_cpu_fallback
+                .take()
+            else {
+                return Ok(());
+            };
+            let (width, height, rgba) = match fallback {
+                LazyLdrEnvSource::Rgba {
+                    width,
+                    height,
+                    rgba,
+                } => (width, height, rgba),
+                LazyLdrEnvSource::Ktx2 { format, mip0 } => (
+                    mip0.width,
+                    mip0.height,
+                    engine_assets::moldpack::decode_ktx2_mip_to_rgba8(format, &mip0)
+                        .map_err(error)?,
+                ),
+            };
+            let env_img = texture::Image {
+                levels: vec![texture::Mip {
+                    width,
+                    height,
+                    rgba,
+                }],
+                mip_count: 1,
+                has_alpha: false,
+            };
+            let analyzed = environment::analyze(&env_img);
+            let prefiltered =
+                ibl::prefilter_ggx_equirect_rgba8(width, height, &env_img.levels[0].rgba)
+                    .map_err(error)?;
+            let mips = prefiltered.to_srgb_rgba8_mips();
+            let max_mip = mips.len().saturating_sub(1) as f32;
+            let view = texture_gpu::upload_srgb_rgba8_mips(
+                &self.device,
+                &self.queue,
+                &mips,
+                "Prefiltered LDR equirectangular environment",
+            );
+            let asset = self.textures.by_id_mut(tex_handle);
+            asset.environment.coefficients = analyzed.coefficients;
+            asset.prefiltered_env = Some((view, max_mip));
+            self.ibl_prefilters_executed += 1;
+            self.cpu_ibl_prefilters += 1;
+            self.invalidate_materials_for_texture(tex_handle);
+        }
+        Ok(())
+    }
+
+    pub(super) fn ensure_scene_environments_ready(
+        &mut self,
+        entities: &[RenderEntity],
+    ) -> Result<(), RenderError> {
+        let mut pending: Vec<String> = Vec::new();
+        for entity in entities {
+            if let Some(env) = &entity.environment_lighting {
+                let needs = self.textures.get(&env.texture).is_some_and(|a| {
+                    a.environment.equirectangular
+                        && !a.environment.prefiltered_ggx
+                        && a.prefiltered_env.is_none()
+                });
+                if needs && !pending.iter().any(|id| id == &env.texture) {
+                    pending.push(env.texture.clone());
+                }
+            }
+            if let Some(probe) = &entity.reflection_probe {
+                let needs = self.textures.get(&probe.texture).is_some_and(|a| {
+                    a.environment.equirectangular
+                        && !a.environment.prefiltered_ggx
+                        && a.prefiltered_env.is_none()
+                });
+                if needs && !pending.iter().any(|id| id == &probe.texture) {
+                    pending.push(probe.texture.clone());
+                }
+            }
+        }
+        for id in pending {
+            self.ensure_ldr_environment_ready(&id)?;
+        }
         Ok(())
     }
     /// Typed reference sets for native hosts to avoid JSON serialize/parse
@@ -1743,6 +1927,21 @@ impl SceneRenderer {
         &mut self,
         used: &FastSet<MaterialKey>,
     ) -> Result<(), RenderError> {
+        self.admit_materials_inner(used, true)
+    }
+
+    pub(super) fn admit_materials_preserving_live(
+        &mut self,
+        used: &FastSet<MaterialKey>,
+    ) -> Result<(), RenderError> {
+        self.admit_materials_inner(used, false)
+    }
+
+    fn admit_materials_inner(
+        &mut self,
+        used: &FastSet<MaterialKey>,
+        retire_unused: bool,
+    ) -> Result<(), RenderError> {
         let max_bindings = self.resource_limits.max_material_bindings as usize;
         if used.len() > max_bindings {
             return Err(error("Draw exceeds 2,048 distinct material bindings"));
@@ -1756,7 +1955,9 @@ impl SceneRenderer {
         // can donate a slot: live materials must never alias mutable uniforms.
         // Leftovers are dropped before returning so historical keys are never retained.
         let mut retired = std::mem::take(&mut self.retired_materials);
-        retired.retire_unused(&mut self.materials, used);
+        if retire_unused {
+            retired.retire_unused(&mut self.materials, used);
+        }
         for &key in used {
             if self.materials.contains_key(&key) {
                 continue;

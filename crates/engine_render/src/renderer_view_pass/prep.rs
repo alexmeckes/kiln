@@ -48,7 +48,13 @@ pub(super) struct TransparentBuildBuffers<'a, 'b> {
 
 pub(super) struct MaterialResolveBuffers<'a, 'b> {
     pub(super) batches: &'a mut [Batch],
+    /// Additional live opaque batches (e.g. retained static/dynamic tiers) whose material
+    /// keys must remain admitted and must not be retired during this view's resolution.
+    pub(super) preserved_batches: &'a [Batch],
     pub(super) instances: &'a mut [Instance],
+    /// Base GPU instance index corresponding to `instances[0]` (`0` in immediate mode,
+    /// `overlay_range_start` when resolving overlay + transparent batches in retained mode).
+    pub(super) instance_index_offset: usize,
     pub(super) xy_draws: &'a [trails::XyDraw<'b>],
     pub(super) cutout_batches: &'a [sprites::QuadBatch<'b>],
     pub(super) transparent_draws: &'a [TransparentDraw<'b>],
@@ -1688,6 +1694,9 @@ impl SceneRenderer {
             };
             buffers.transparent_materials.push(idx);
         }
+        for batch in buffers.preserved_batches {
+            buffers.material_keys.insert(batch.material);
+        }
         for idx in 0..buffers.batches.len() {
             if idx == 0 || buffers.batches[idx].material != buffers.batches[idx - 1].material {
                 buffers.material_keys.insert(buffers.batches[idx].material);
@@ -1741,11 +1750,15 @@ impl SceneRenderer {
                 } else {
                     buffers.batches[idx].bindless_material_slot = table_slot;
                     if let Some(mat_idx) = table_slot {
-                        let start = buffers.batches[idx].start as usize;
-                        let end = buffers.batches[idx].end as usize;
+                        let start = (buffers.batches[idx].start as usize)
+                            .saturating_sub(buffers.instance_index_offset);
+                        let end = (buffers.batches[idx].end as usize)
+                            .saturating_sub(buffers.instance_index_offset);
                         let encoded = mat_idx as f32;
-                        for inst in &mut buffers.instances[start..end] {
-                            inst.meta[2] = encoded;
+                        if end <= buffers.instances.len() && start <= end {
+                            for inst in &mut buffers.instances[start..end] {
+                                inst.meta[2] = encoded;
+                            }
                         }
                     }
                 }

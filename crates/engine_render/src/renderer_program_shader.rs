@@ -567,10 +567,9 @@ fn _engine_finish_bindless(input: _engine_VertexOutput, prep: _engine_BindlessPr
     let needs_shadow = nl > 0.0
         || translucency_code != 0u
         || (prep.inst_flags & 24u) != 0u
-        || _engine_camera.env_fx.w > 0.0
         || _engine_surface.transforms[4].rotation_set.w > 0.0;
     if _engine_camera.settings.z >= 0.5 && needs_shadow && input.no_shadows <= 0.5 {
-        shadow = _engine_shadow_visibility(input.shadow_position, input.world, nl);
+        shadow = _engine_shadow_visibility(input.shadow_position, input.world, nl, input.clip.xy);
     }
     return _engine_shade_surface(
         input, prep.effect, prep.texel, prep.base_uv, prep.n, prep.normal_variance,

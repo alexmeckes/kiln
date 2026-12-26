@@ -457,11 +457,28 @@ impl MaterialKey {
             || matches(self.toon_palette)
     }
 }
+/// Deferred CPU source for lazy 2:1 LDR equirectangular IBL prefiltering on adapters
+/// lacking GPU compute IBL support (e.g. WebGL2) or wasm32 SH analysis.
+pub(super) enum LazyLdrEnvSource {
+    Rgba {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    Ktx2 {
+        format: engine_assets::moldpack::CompressedTextureFormat,
+        mip0: engine_assets::moldpack::Ktx2MipLevel,
+    },
+}
+
 pub(super) struct TextureAsset {
     pub(super) size: [u32; 2],
     pub(super) maps: GpuTexture,
-    /// GGX-prefiltered sRGB roughness mip view + `max_mip` for LDR 2:1 equirectangular textures.
+    /// GGX-prefiltered roughness mip view + `max_mip` for LDR 2:1 equirectangular textures
+    /// (populated strictly lazily when bound to `environment_lighting` or `reflection_probe`).
     pub(super) prefiltered_env: Option<(wgpu::TextureView, f32)>,
+    /// Deferred CPU source retained ONLY on adapters that need CPU fallback for lazy LDR IBL.
+    pub(super) lazy_ldr_cpu_fallback: Option<LazyLdrEnvSource>,
     /// True when `maps.sampler` uses the default repeat/trilinear sampler compatible with the
     /// shared bindless texture sampler.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1150,6 +1167,23 @@ pub(super) struct ShadowTileKey {
     pub(super) gpu_cull_active: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct StaticShadowTileKey {
+    pub(super) projection_bits: [[u32; 4]; 4],
+    pub(super) static_signature: ShadowStaticSignature,
+    pub(super) target_generation: u64,
+    pub(super) target_dims: [u32; 2],
+    pub(super) cascade_count: u32,
+    pub(super) gpu_cull_active: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CachedStaticShadowTile {
+    pub(super) key: StaticShadowTileKey,
+    pub(super) culled_draws: u32,
+    pub(super) culled_instances: u32,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct CachedShadowTile {
     pub(super) key: ShadowTileKey,
@@ -1160,15 +1194,24 @@ pub(super) struct CachedShadowTile {
 
 /// Persistent cross-frame and cross-view cache for directional shadow cascades and
 /// local shadow-atlas faces. Clean tiles skip uniform uploads, BVH/GPU cull work,
-/// and GPU rasterization passes while retaining exact depth contents in VRAM.
+/// and GPU rasterization passes while retaining exact depth contents in VRAM; tiles
+/// whose static casters are unchanged while dynamic actors move reuse a lazily-backed
+/// static depth texture via `copy_texture_to_texture` and rasterize only dynamic casters.
 pub(super) struct ShadowMapCache {
     pub(super) enabled: bool,
+    pub(super) static_copy_supported: bool,
     pub(super) directional_initialized: bool,
     pub(super) local_initialized: bool,
     pub(super) directional_target_generation: u64,
     pub(super) local_target_generation: u64,
     pub(super) directional_cascades: [Option<CachedShadowTile>; 2],
     pub(super) local_faces: [Option<CachedShadowTile>; local_shadows::MAX_FACES],
+    pub(super) static_directional_texture: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2])>,
+    pub(super) static_directional_initialized: bool,
+    pub(super) static_directional_cascades: [Option<CachedStaticShadowTile>; 2],
+    pub(super) static_local_texture: Option<(wgpu::Texture, wgpu::TextureView, u32)>,
+    pub(super) static_local_initialized: bool,
+    pub(super) static_local_faces: [Option<CachedStaticShadowTile>; local_shadows::MAX_FACES],
     pub(super) static_caster_revision: u64,
     pub(super) cached_static_batches: Vec<ShadowCasterBatchDesc>,
     pub(super) cached_static_programs: Vec<ShadowProgramCasterDesc>,
@@ -1182,20 +1225,35 @@ pub(super) struct ShadowMapCache {
     pub(super) local_shadow_faces_rendered: u64,
     pub(super) local_shadow_faces_skipped_cached: u64,
     pub(super) static_shadow_faces_preserved: u64,
+    pub(super) static_shadow_copy_reuses: u64,
+    pub(super) static_shadow_bakes: u64,
     pub(super) shadow_uniform_uploads: u64,
     pub(super) shadow_uniform_uploads_skipped: u64,
 }
 
 impl Default for ShadowMapCache {
     fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl ShadowMapCache {
+    pub(super) fn new(static_copy_supported: bool) -> Self {
         Self {
             enabled: true,
+            static_copy_supported,
             directional_initialized: false,
             local_initialized: false,
             directional_target_generation: 0,
             local_target_generation: 0,
             directional_cascades: [None; 2],
             local_faces: [None; local_shadows::MAX_FACES],
+            static_directional_texture: None,
+            static_directional_initialized: false,
+            static_directional_cascades: [None; 2],
+            static_local_texture: None,
+            static_local_initialized: false,
+            static_local_faces: [None; local_shadows::MAX_FACES],
             static_caster_revision: 0,
             cached_static_batches: Vec::new(),
             cached_static_programs: Vec::new(),
@@ -1209,16 +1267,18 @@ impl Default for ShadowMapCache {
             local_shadow_faces_rendered: 0,
             local_shadow_faces_skipped_cached: 0,
             static_shadow_faces_preserved: 0,
+            static_shadow_copy_reuses: 0,
+            static_shadow_bakes: 0,
             shadow_uniform_uploads: 0,
             shadow_uniform_uploads_skipped: 0,
         }
     }
-}
 
-impl ShadowMapCache {
     pub(super) fn invalidate_all(&mut self) {
         self.directional_cascades = [None; 2];
         self.local_faces = [None; local_shadows::MAX_FACES];
+        self.static_directional_cascades = [None; 2];
+        self.static_local_faces = [None; local_shadows::MAX_FACES];
         self.cached_static_batches.clear();
         self.cached_static_programs.clear();
         self.static_caster_revision = self.static_caster_revision.wrapping_add(1);
@@ -1226,16 +1286,22 @@ impl ShadowMapCache {
 
     pub(super) fn invalidate_directional(&mut self, reallocated: bool) {
         self.directional_cascades = [None; 2];
+        self.static_directional_cascades = [None; 2];
         if reallocated {
             self.directional_initialized = false;
+            self.static_directional_texture = None;
+            self.static_directional_initialized = false;
             self.directional_target_generation = self.directional_target_generation.wrapping_add(1);
         }
     }
 
     pub(super) fn invalidate_local(&mut self, reallocated: bool) {
         self.local_faces = [None; local_shadows::MAX_FACES];
+        self.static_local_faces = [None; local_shadows::MAX_FACES];
         if reallocated {
             self.local_initialized = false;
+            self.static_local_texture = None;
+            self.static_local_initialized = false;
             self.local_target_generation = self.local_target_generation.wrapping_add(1);
         }
     }

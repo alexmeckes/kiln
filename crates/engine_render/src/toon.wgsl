@@ -54,7 +54,7 @@ fn _engine_toon_intensity(input: _engine_VertexOutput, n: vec3<f32>, l: vec3<f32
                 let cone=select(1.0,clamp((cosine-light.direction_outer.w)/max(width,0.00001),0.,1.),width>0.00001);
                 attenuation*=cone*cone;
             }
-            let local_shadow=select(_engine_local_shadow_visibility(emitter,input.world,ndotl),1.,input.no_shadows > 0.5);
+            let local_shadow=select(_engine_local_shadow_visibility(emitter,input.world,ndotl,input.clip.xy),1.,input.no_shadows > 0.5);
             local += light_scale * attenuation * ndotl * local_shadow;
         }
     }

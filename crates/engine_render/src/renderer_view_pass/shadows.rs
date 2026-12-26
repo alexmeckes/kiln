@@ -31,9 +31,10 @@ pub(super) struct ShadowSceneData<'a> {
     pub(super) batches: &'a [Batch],
     pub(super) instances: &'a [Instance],
     /// When `RetainedScene` is active, opaque instances reside in `(static_slice, dynamic_slice)`
-    /// without copying static instances into `instances`.
-    pub(super) retained_instances: Option<(&'a [Instance], &'a [Instance])>,
+    /// while any hybrid overlay opaque instances reside in `instances` starting at `overlay_instance_offset`.
+    pub(super) retained_instances: Option<(&'a [Instance], &'a [Instance], usize)>,
     pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
+    pub(super) dirty_aabb_slots: Option<&'a [u32]>,
     /// Pre-extracted directional + local shadow frustum planes when already computed
     /// for skin visibility culling (layout: `[dir_0, (dir_1 if cascade_count==2), local_0..]`).
     pub(super) precomputed_frustums: &'a [gpu_bounds::FrustumPlanes],
@@ -66,7 +67,7 @@ fn mix_shadow_bytes(state: &mut [u64; 2], bytes: &[u8]) {
 struct DynamicTileSignatureInput<'a> {
     batches: &'a [Batch],
     instances: &'a [Instance],
-    retained_instances: Option<(&'a [Instance], &'a [Instance])>,
+    retained_instances: Option<(&'a [Instance], &'a [Instance], usize)>,
     instance_world_bounds: &'a [(Vec3, Vec3)],
     camera_eye_bits: [u32; 3],
     presentation_time_bits: u32,
@@ -75,14 +76,18 @@ struct DynamicTileSignatureInput<'a> {
 #[inline]
 fn lookup_shadow_instance<'a>(
     instances: &'a [Instance],
-    retained: Option<(&'a [Instance], &'a [Instance])>,
+    retained: Option<(&'a [Instance], &'a [Instance], usize)>,
     idx: usize,
 ) -> Option<&'a Instance> {
-    if let Some((stat, dyn_)) = retained {
+    if let Some((stat, dyn_, overlay_offset)) = retained {
         if idx < stat.len() {
             stat.get(idx)
-        } else {
+        } else if idx - stat.len() < dyn_.len() {
             dyn_.get(idx - stat.len())
+        } else if idx >= overlay_offset {
+            instances.get(idx - overlay_offset)
+        } else {
+            None
         }
     } else {
         instances.get(idx)
@@ -94,6 +99,11 @@ struct DirtyShadowTilePlan {
     static_work_idx: Option<usize>,
     dynamic_work_idx: Option<usize>,
     key: ShadowTileKey,
+    static_key: StaticShadowTileKey,
+    static_copy_reuse: bool,
+    static_bake_needed: bool,
+    cached_static_culled_draws: u32,
+    cached_static_culled_instances: u32,
     empty_bvh_culled_draws: u32,
     empty_bvh_culled_instances: u32,
 }
@@ -757,6 +767,7 @@ impl SceneRenderer {
             instances,
             retained_instances,
             instance_world_bounds,
+            dirty_aabb_slots,
             precomputed_frustums,
             promoted_old_aabbs,
             static_promotion_only,
@@ -790,8 +801,12 @@ impl SceneRenderer {
         }
         if plan.cascade_count < 2 {
             self.shadow_cache.directional_cascades[1] = None;
+            self.shadow_cache.static_directional_cascades[1] = None;
         }
         for slot in &mut self.shadow_cache.local_faces[self.local_shadow_faces..] {
+            *slot = None;
+        }
+        for slot in &mut self.shadow_cache.static_local_faces[self.local_shadow_faces..] {
             *slot = None;
         }
 
@@ -893,6 +908,43 @@ impl SceneRenderer {
             false
         };
 
+        let static_tile_matches = |cached: &mut CachedStaticShadowTile,
+                                   candidate: &StaticShadowTileKey,
+                                   frustum: &gpu_bounds::FrustumPlanes|
+         -> bool {
+            if cached.key == *candidate {
+                return true;
+            }
+            if static_promotion_only
+                && !promoted_old_aabbs.is_empty()
+                && cached.key.projection_bits == candidate.projection_bits
+                && cached.key.target_generation == candidate.target_generation
+                && cached.key.target_dims == candidate.target_dims
+                && cached.key.cascade_count == candidate.cascade_count
+                && cached.key.gpu_cull_active == candidate.gpu_cull_active
+                && cached.key.static_signature.static_opaque_instance_revision
+                    == candidate.static_signature.static_opaque_instance_revision
+                && cached.key.static_signature.instance_buffer_generation
+                    == candidate.static_signature.instance_buffer_generation
+                && cached.key.static_signature.geometry_generation
+                    == candidate.static_signature.geometry_generation
+                && cached.key.static_signature.material_alpha_test_generation
+                    == candidate.static_signature.material_alpha_test_generation
+                && cached.key.static_signature.instance_set_generation
+                    == candidate.static_signature.instance_set_generation
+                && cached.key.static_signature.programs_epoch
+                    == candidate.static_signature.programs_epoch
+                && promoted_old_aabbs
+                    .iter()
+                    .all(|&(lo, hi)| !frustum.intersects_aabb(lo, hi))
+            {
+                cached.key.static_signature.static_caster_revision =
+                    candidate.static_signature.static_caster_revision;
+                return true;
+            }
+            false
+        };
+
         // Resolve per-cascade and per-face cache hits BEFORE querying static BVH, uploading
         // uniforms, or dispatching shadow GPU compute culling. Clean tiles do zero static work!
         shadow_frustum_visible.clear();
@@ -915,23 +967,48 @@ impl SceneRenderer {
             presentation_time_bits,
         };
 
+        let mut dir_whole_copy_backing = false;
+        let mut local_whole_copy_backing = false;
+
         if plan.casters {
+            let active_dir = plan.cascade_count as usize;
+            let static_dir_ready = cache_active
+                && self.shadow_cache.static_copy_supported
+                && self.shadow_cache.static_directional_initialized
+                && self
+                    .shadow_cache
+                    .static_directional_texture
+                    .as_ref()
+                    .is_some_and(|(_, _, dims)| *dims == [plan.directional_w, plan.directional_h]);
             let dir_projections = [plan.light_projection, plan.light_projection_far];
             let dir_slots = [
                 render_bundle::ShadowBundleSlot::DirectionalCascade0,
                 render_bundle::ShadowBundleSlot::DirectionalCascade1,
             ];
-            for c in 0..plan.cascade_count as usize {
+            let mut dir_frustums_tmp = [gpu_bounds::FrustumPlanes::new(Mat4::IDENTITY); 2];
+            let mut dir_candidates = [base_dir_key; 2];
+            let mut dir_dyn_bvh = [(0u32, 0u32); 2];
+            let mut dir_dyn_vis: [Vec<(usize, bool)>; 2] = [Vec::new(), Vec::new()];
+            let mut dir_any_miss = false;
+            let mut dir_any_dynamic = has_vat_shadow_casters;
+            for c in 0..active_dir {
                 let projection = dir_projections[c];
                 let frustum = precomputed_frustums
                     .get(c)
                     .copied()
                     .unwrap_or_else(|| gpu_bounds::FrustumPlanes::new(projection));
+                dir_frustums_tmp[c] = frustum;
                 let (dyn_sig, dyn_bvh_cd, dyn_bvh_ci) =
                     self.compute_dynamic_tile_signature(&frustum, &dyn_sig_input);
+                dir_dyn_bvh[c] = (dyn_bvh_cd, dyn_bvh_ci);
+                if !self.shadow_cache.scratch_dynamic_visible.is_empty() {
+                    dir_any_dynamic = true;
+                    dir_dyn_vis[c].extend_from_slice(&self.shadow_cache.scratch_dynamic_visible);
+                }
                 let mut candidate = base_dir_key;
                 candidate.projection_bits = mat4_to_bits(&projection.to_cols_array_2d());
                 candidate.dynamic_signature = dyn_sig;
+                dir_candidates[c] = candidate;
                 if cache_active
                     && self.shadow_cache.directional_initialized
                     && let Some(cached) = self.shadow_cache.directional_cascades[c].as_mut()
@@ -945,221 +1022,464 @@ impl SceneRenderer {
                             .saturating_add(1);
                     }
                     dir_hit[c] = Some((cached.culled_draws, cached.culled_instances));
-                    continue;
-                }
-                let (stat_bvh_cd, stat_bvh_ci) =
-                    self.scene_bvh
-                        .query_static_shadow_batches(&frustum, batches, visible_shadow);
-                if visible_shadow.len() > 1 {
-                    visible_shadow.sort_unstable_by_key(|&(idx, _)| {
-                        (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
-                    });
-                }
-                let static_work_idx = if !visible_shadow.is_empty() {
-                    let visible_start = shadow_frustum_visible.len();
-                    shadow_frustum_visible.extend_from_slice(visible_shadow);
-                    let visible_end = shadow_frustum_visible.len();
-                    let frustum_idx = shadow_frustums.len();
-                    shadow_frustums.push(ShadowFrustumWork {
-                        slot: dir_slots[c],
-                        projection,
-                        frustum,
-                        visible_start,
-                        visible_end,
-                        bvh_culled_draws: stat_bvh_cd,
-                        bvh_culled_instances: stat_bvh_ci,
-                    });
-                    shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
-                        frustum,
-                        visible_start,
-                        visible_end,
-                    });
-                    Some(frustum_idx)
                 } else {
-                    None
-                };
-
-                let dynamic_work_idx = if !self.shadow_cache.scratch_dynamic_visible.is_empty() {
-                    if self.shadow_cache.scratch_dynamic_visible.len() > 1 {
-                        self.shadow_cache
-                            .scratch_dynamic_visible
-                            .sort_unstable_by_key(|&(idx, _)| {
+                    dir_any_miss = true;
+                }
+            }
+            if dir_any_miss {
+                // WebGPU requires whole-texture `copy_texture_to_texture` for `Depth32Float`.
+                // Enable static depth backing across all active cascades whenever any cascade
+                // has dynamic casters (or static backing is already populated for this layout).
+                let want_dir_backing = cache_active
+                    && self.shadow_cache.static_copy_supported
+                    && (dir_any_dynamic || static_dir_ready);
+                let mut dir_static_reuse = [false; 2];
+                let mut dir_static_culled = [(0u32, 0u32); 2];
+                let mut dir_static_work = [None; 2];
+                let mut dir_static_bvh = [(0u32, 0u32); 2];
+                let mut dir_any_static = false;
+                for c in 0..active_dir {
+                    let candidate = dir_candidates[c];
+                    let frustum = dir_frustums_tmp[c];
+                    let static_key = StaticShadowTileKey {
+                        projection_bits: candidate.projection_bits,
+                        static_signature: candidate.static_signature,
+                        target_generation: candidate.target_generation,
+                        target_dims: candidate.target_dims,
+                        cascade_count: candidate.cascade_count,
+                        gpu_cull_active: candidate.gpu_cull_active,
+                    };
+                    if want_dir_backing
+                        && static_dir_ready
+                        && let Some(cached_static) =
+                            self.shadow_cache.static_directional_cascades[c].as_mut()
+                        && static_tile_matches(cached_static, &static_key, &frustum)
+                    {
+                        dir_static_reuse[c] = true;
+                        dir_static_culled[c] =
+                            (cached_static.culled_draws, cached_static.culled_instances);
+                        dir_any_static = true;
+                        continue;
+                    }
+                    if dir_hit[c].is_some() && !want_dir_backing {
+                        continue;
+                    }
+                    let (stat_bvh_cd, stat_bvh_ci) = self.scene_bvh.query_static_shadow_batches(
+                        &frustum,
+                        batches,
+                        visible_shadow,
+                    );
+                    dir_static_bvh[c] = (stat_bvh_cd, stat_bvh_ci);
+                    if !visible_shadow.is_empty() {
+                        dir_any_static = true;
+                        if visible_shadow.len() > 1 {
+                            visible_shadow.sort_unstable_by_key(|&(idx, _)| {
                                 (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
                             });
+                        }
+                        let visible_start = shadow_frustum_visible.len();
+                        shadow_frustum_visible.extend_from_slice(visible_shadow);
+                        let visible_end = shadow_frustum_visible.len();
+                        let frustum_idx = shadow_frustums.len();
+                        shadow_frustums.push(ShadowFrustumWork {
+                            slot: dir_slots[c],
+                            projection: dir_projections[c],
+                            frustum,
+                            visible_start,
+                            visible_end,
+                            bvh_culled_draws: stat_bvh_cd,
+                            bvh_culled_instances: stat_bvh_ci,
+                        });
+                        shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
+                            frustum,
+                            visible_start,
+                            visible_end,
+                        });
+                        dir_static_work[c] = Some(frustum_idx);
                     }
-                    let visible_start = shadow_frustum_visible.len();
-                    shadow_frustum_visible
-                        .extend_from_slice(&self.shadow_cache.scratch_dynamic_visible);
-                    let visible_end = shadow_frustum_visible.len();
-                    let frustum_idx = shadow_frustums.len();
-                    shadow_frustums.push(ShadowFrustumWork {
-                        slot: dir_slots[c],
-                        projection,
-                        frustum,
-                        visible_start,
-                        visible_end,
-                        bvh_culled_draws: dyn_bvh_cd,
-                        bvh_culled_instances: dyn_bvh_ci,
-                    });
-                    shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
-                        frustum,
-                        visible_start,
-                        visible_end,
-                    });
-                    Some(frustum_idx)
-                } else {
-                    None
-                };
-
-                let empty_cd = if static_work_idx.is_none() {
-                    stat_bvh_cd
-                } else {
-                    0
                 }
-                .saturating_add(if dynamic_work_idx.is_none() {
-                    dyn_bvh_cd
-                } else {
-                    0
-                });
-                let empty_ci = if static_work_idx.is_none() {
-                    stat_bvh_ci
-                } else {
-                    0
+                dir_whole_copy_backing = want_dir_backing && dir_any_static;
+                for c in 0..active_dir {
+                    // When copying the whole static atlas to live depth, any clean cascade that
+                    // also contained stationary dynamic casters must re-rasterize ONLY its dynamic
+                    // casters on top of the copied static depth so they are never wiped.
+                    let clean_needs_dynamic_overlay = dir_whole_copy_backing
+                        && dir_hit[c].is_some()
+                        && (dir_candidates[c].dynamic_signature
+                            != ShadowDynamicTileSignature::EMPTY
+                            || has_vat_shadow_casters);
+                    if dir_hit[c].is_some() && !clean_needs_dynamic_overlay {
+                        if dir_whole_copy_backing && !dir_static_reuse[c] {
+                            // Bake this clean static-only cascade into the backing texture too
+                            // so the full-texture copy preserves it identically!
+                            let candidate = dir_candidates[c];
+                            let static_key = StaticShadowTileKey {
+                                projection_bits: candidate.projection_bits,
+                                static_signature: candidate.static_signature,
+                                target_generation: candidate.target_generation,
+                                target_dims: candidate.target_dims,
+                                cascade_count: candidate.cascade_count,
+                                gpu_cull_active: candidate.gpu_cull_active,
+                            };
+                            dir_miss[c] = Some(DirtyShadowTilePlan {
+                                static_work_idx: dir_static_work[c],
+                                dynamic_work_idx: None,
+                                key: candidate,
+                                static_key,
+                                static_copy_reuse: false,
+                                static_bake_needed: true,
+                                cached_static_culled_draws: 0,
+                                cached_static_culled_instances: 0,
+                                empty_bvh_culled_draws: if dir_static_work[c].is_none() {
+                                    dir_static_bvh[c].0
+                                } else {
+                                    0
+                                },
+                                empty_bvh_culled_instances: if dir_static_work[c].is_none() {
+                                    dir_static_bvh[c].1
+                                } else {
+                                    0
+                                },
+                            });
+                            dir_hit[c] = None;
+                        }
+                        continue;
+                    }
+                    if clean_needs_dynamic_overlay {
+                        dir_hit[c] = None;
+                    }
+                    let candidate = dir_candidates[c];
+                    let frustum = dir_frustums_tmp[c];
+                    let static_key = StaticShadowTileKey {
+                        projection_bits: candidate.projection_bits,
+                        static_signature: candidate.static_signature,
+                        target_generation: candidate.target_generation,
+                        target_dims: candidate.target_dims,
+                        cascade_count: candidate.cascade_count,
+                        gpu_cull_active: candidate.gpu_cull_active,
+                    };
+                    let (dyn_bvh_cd, dyn_bvh_ci) = dir_dyn_bvh[c];
+                    let dynamic_work_idx = if !dir_dyn_vis[c].is_empty() {
+                        if dir_dyn_vis[c].len() > 1 {
+                            dir_dyn_vis[c].sort_unstable_by_key(|&(idx, _)| {
+                                (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
+                            });
+                        }
+                        let visible_start = shadow_frustum_visible.len();
+                        shadow_frustum_visible.extend_from_slice(&dir_dyn_vis[c]);
+                        let visible_end = shadow_frustum_visible.len();
+                        let frustum_idx = shadow_frustums.len();
+                        shadow_frustums.push(ShadowFrustumWork {
+                            slot: dir_slots[c],
+                            projection: dir_projections[c],
+                            frustum,
+                            visible_start,
+                            visible_end,
+                            bvh_culled_draws: dyn_bvh_cd,
+                            bvh_culled_instances: dyn_bvh_ci,
+                        });
+                        shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
+                            frustum,
+                            visible_start,
+                            visible_end,
+                        });
+                        Some(frustum_idx)
+                    } else {
+                        None
+                    };
+                    let static_copy_reuse = dir_whole_copy_backing && dir_static_reuse[c];
+                    let static_bake_needed = dir_whole_copy_backing && !dir_static_reuse[c];
+                    let static_work_idx = if static_copy_reuse {
+                        None
+                    } else {
+                        dir_static_work[c]
+                    };
+                    let empty_cd = if static_work_idx.is_none() && !static_copy_reuse {
+                        dir_static_bvh[c].0
+                    } else {
+                        0
+                    }
+                    .saturating_add(if dynamic_work_idx.is_none() {
+                        dyn_bvh_cd
+                    } else {
+                        0
+                    });
+                    let empty_ci = if static_work_idx.is_none() && !static_copy_reuse {
+                        dir_static_bvh[c].1
+                    } else {
+                        0
+                    }
+                    .saturating_add(if dynamic_work_idx.is_none() {
+                        dyn_bvh_ci
+                    } else {
+                        0
+                    });
+                    dir_miss[c] = Some(DirtyShadowTilePlan {
+                        static_work_idx,
+                        dynamic_work_idx,
+                        key: candidate,
+                        static_key,
+                        static_copy_reuse,
+                        static_bake_needed,
+                        cached_static_culled_draws: dir_static_culled[c].0,
+                        cached_static_culled_instances: dir_static_culled[c].1,
+                        empty_bvh_culled_draws: empty_cd,
+                        empty_bvh_culled_instances: empty_ci,
+                    });
                 }
-                .saturating_add(if dynamic_work_idx.is_none() {
-                    dyn_bvh_ci
-                } else {
-                    0
-                });
-
-                dir_miss[c] = Some(DirtyShadowTilePlan {
-                    static_work_idx,
-                    dynamic_work_idx,
-                    key: candidate,
-                    empty_bvh_culled_draws: empty_cd,
-                    empty_bvh_culled_instances: empty_ci,
-                });
             }
 
-            for index in 0..self.local_shadow_faces {
-                let raw_proj = plan.local_plan.projections[index];
-                let projection = Mat4::from_cols_array_2d(&raw_proj);
-                let frustum = precomputed_frustums
-                    .get(plan.cascade_count as usize + index)
-                    .copied()
-                    .unwrap_or_else(|| gpu_bounds::FrustumPlanes::new(projection));
-                let (dyn_sig, dyn_bvh_cd, dyn_bvh_ci) =
-                    self.compute_dynamic_tile_signature(&frustum, &dyn_sig_input);
-                let mut candidate = base_local_key;
-                candidate.projection_bits = mat4_to_bits(&raw_proj);
-                candidate.dynamic_signature = dyn_sig;
-                if cache_active
-                    && self.shadow_cache.local_initialized
-                    && let Some(cached) = self.shadow_cache.local_faces[index].as_mut()
-                    && tile_matches(cached, &candidate, &frustum)
-                {
-                    if cached.last_dynamic_revision != current_dynamic_rev {
-                        cached.last_dynamic_revision = current_dynamic_rev;
-                        self.shadow_cache.static_shadow_faces_preserved = self
-                            .shadow_cache
-                            .static_shadow_faces_preserved
-                            .saturating_add(1);
+            let faces = self.local_shadow_faces;
+            if faces > 0 {
+                let static_local_ready = cache_active
+                    && self.shadow_cache.static_copy_supported
+                    && self.shadow_cache.static_local_initialized
+                    && self
+                        .shadow_cache
+                        .static_local_texture
+                        .as_ref()
+                        .is_some_and(|(_, _, size)| *size == self.shadow_size);
+                let mut local_frustums_tmp =
+                    [gpu_bounds::FrustumPlanes::new(Mat4::IDENTITY); local_shadows::MAX_FACES];
+                let mut local_projs_tmp = [Mat4::IDENTITY; local_shadows::MAX_FACES];
+                let mut local_candidates = [base_local_key; local_shadows::MAX_FACES];
+                let mut local_dyn_bvh = [(0u32, 0u32); local_shadows::MAX_FACES];
+                let mut local_dyn_vis: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces];
+                let mut local_any_miss = false;
+                let mut local_any_dynamic = false;
+                for index in 0..faces {
+                    let raw_proj = plan.local_plan.projections[index];
+                    let projection = Mat4::from_cols_array_2d(&raw_proj);
+                    local_projs_tmp[index] = projection;
+                    let frustum = precomputed_frustums
+                        .get(plan.cascade_count as usize + index)
+                        .copied()
+                        .unwrap_or_else(|| gpu_bounds::FrustumPlanes::new(projection));
+                    local_frustums_tmp[index] = frustum;
+                    let (dyn_sig, dyn_bvh_cd, dyn_bvh_ci) =
+                        self.compute_dynamic_tile_signature(&frustum, &dyn_sig_input);
+                    local_dyn_bvh[index] = (dyn_bvh_cd, dyn_bvh_ci);
+                    if !self.shadow_cache.scratch_dynamic_visible.is_empty() {
+                        local_any_dynamic = true;
+                        local_dyn_vis[index]
+                            .extend_from_slice(&self.shadow_cache.scratch_dynamic_visible);
                     }
-                    local_hit[index] = Some((cached.culled_draws, cached.culled_instances));
-                    continue;
+                    let mut candidate = base_local_key;
+                    candidate.projection_bits = mat4_to_bits(&raw_proj);
+                    candidate.dynamic_signature = dyn_sig;
+                    local_candidates[index] = candidate;
+                    if cache_active
+                        && self.shadow_cache.local_initialized
+                        && let Some(cached) = self.shadow_cache.local_faces[index].as_mut()
+                        && tile_matches(cached, &candidate, &frustum)
+                    {
+                        if cached.last_dynamic_revision != current_dynamic_rev {
+                            cached.last_dynamic_revision = current_dynamic_rev;
+                            self.shadow_cache.static_shadow_faces_preserved = self
+                                .shadow_cache
+                                .static_shadow_faces_preserved
+                                .saturating_add(1);
+                        }
+                        local_hit[index] = Some((cached.culled_draws, cached.culled_instances));
+                    } else {
+                        local_any_miss = true;
+                    }
                 }
-                let (stat_bvh_cd, stat_bvh_ci) =
-                    self.scene_bvh
-                        .query_static_shadow_batches(&frustum, batches, visible_shadow);
-                if visible_shadow.len() > 1 {
-                    visible_shadow.sort_unstable_by_key(|&(idx, _)| {
-                        (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
-                    });
-                }
-                let static_work_idx = if !visible_shadow.is_empty() {
-                    let visible_start = shadow_frustum_visible.len();
-                    shadow_frustum_visible.extend_from_slice(visible_shadow);
-                    let visible_end = shadow_frustum_visible.len();
-                    let frustum_idx = shadow_frustums.len();
-                    shadow_frustums.push(ShadowFrustumWork {
-                        slot: render_bundle::ShadowBundleSlot::LocalFace(index as u8),
-                        projection,
-                        frustum,
-                        visible_start,
-                        visible_end,
-                        bvh_culled_draws: stat_bvh_cd,
-                        bvh_culled_instances: stat_bvh_ci,
-                    });
-                    shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
-                        frustum,
-                        visible_start,
-                        visible_end,
-                    });
-                    Some(frustum_idx)
-                } else {
-                    None
-                };
-
-                let dynamic_work_idx = if !self.shadow_cache.scratch_dynamic_visible.is_empty() {
-                    if self.shadow_cache.scratch_dynamic_visible.len() > 1 {
-                        self.shadow_cache
-                            .scratch_dynamic_visible
-                            .sort_unstable_by_key(|&(idx, _)| {
-                                (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
+                if local_any_miss {
+                    let want_local_backing = cache_active
+                        && self.shadow_cache.static_copy_supported
+                        && (local_any_dynamic || static_local_ready);
+                    let mut local_static_reuse = [false; local_shadows::MAX_FACES];
+                    let mut local_static_culled = [(0u32, 0u32); local_shadows::MAX_FACES];
+                    let mut local_static_work = [None; local_shadows::MAX_FACES];
+                    let mut local_static_bvh = [(0u32, 0u32); local_shadows::MAX_FACES];
+                    let mut local_any_static = false;
+                    for index in 0..faces {
+                        let candidate = local_candidates[index];
+                        let frustum = local_frustums_tmp[index];
+                        let static_key = StaticShadowTileKey {
+                            projection_bits: candidate.projection_bits,
+                            static_signature: candidate.static_signature,
+                            target_generation: candidate.target_generation,
+                            target_dims: candidate.target_dims,
+                            cascade_count: candidate.cascade_count,
+                            gpu_cull_active: candidate.gpu_cull_active,
+                        };
+                        if want_local_backing
+                            && static_local_ready
+                            && let Some(cached_static) =
+                                self.shadow_cache.static_local_faces[index].as_mut()
+                            && static_tile_matches(cached_static, &static_key, &frustum)
+                        {
+                            local_static_reuse[index] = true;
+                            local_static_culled[index] =
+                                (cached_static.culled_draws, cached_static.culled_instances);
+                            local_any_static = true;
+                            continue;
+                        }
+                        if local_hit[index].is_some() && !want_local_backing {
+                            continue;
+                        }
+                        let (stat_bvh_cd, stat_bvh_ci) = self
+                            .scene_bvh
+                            .query_static_shadow_batches(&frustum, batches, visible_shadow);
+                        local_static_bvh[index] = (stat_bvh_cd, stat_bvh_ci);
+                        if !visible_shadow.is_empty() {
+                            local_any_static = true;
+                            if visible_shadow.len() > 1 {
+                                visible_shadow.sort_unstable_by_key(|&(idx, _)| {
+                                    (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
+                                });
+                            }
+                            let visible_start = shadow_frustum_visible.len();
+                            shadow_frustum_visible.extend_from_slice(visible_shadow);
+                            let visible_end = shadow_frustum_visible.len();
+                            let frustum_idx = shadow_frustums.len();
+                            shadow_frustums.push(ShadowFrustumWork {
+                                slot: render_bundle::ShadowBundleSlot::LocalFace(index as u8),
+                                projection: local_projs_tmp[index],
+                                frustum,
+                                visible_start,
+                                visible_end,
+                                bvh_culled_draws: stat_bvh_cd,
+                                bvh_culled_instances: stat_bvh_ci,
                             });
+                            shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
+                                frustum,
+                                visible_start,
+                                visible_end,
+                            });
+                            local_static_work[index] = Some(frustum_idx);
+                        }
                     }
-                    let visible_start = shadow_frustum_visible.len();
-                    shadow_frustum_visible
-                        .extend_from_slice(&self.shadow_cache.scratch_dynamic_visible);
-                    let visible_end = shadow_frustum_visible.len();
-                    let frustum_idx = shadow_frustums.len();
-                    shadow_frustums.push(ShadowFrustumWork {
-                        slot: render_bundle::ShadowBundleSlot::LocalFace(index as u8),
-                        projection,
-                        frustum,
-                        visible_start,
-                        visible_end,
-                        bvh_culled_draws: dyn_bvh_cd,
-                        bvh_culled_instances: dyn_bvh_ci,
-                    });
-                    shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
-                        frustum,
-                        visible_start,
-                        visible_end,
-                    });
-                    Some(frustum_idx)
-                } else {
-                    None
-                };
-
-                let empty_cd = if static_work_idx.is_none() {
-                    stat_bvh_cd
-                } else {
-                    0
+                    local_whole_copy_backing = want_local_backing && local_any_static;
+                    for index in 0..faces {
+                        let clean_needs_dynamic_overlay = local_whole_copy_backing
+                            && local_hit[index].is_some()
+                            && local_candidates[index].dynamic_signature
+                                != ShadowDynamicTileSignature::EMPTY;
+                        if local_hit[index].is_some() && !clean_needs_dynamic_overlay {
+                            if local_whole_copy_backing && !local_static_reuse[index] {
+                                let candidate = local_candidates[index];
+                                let static_key = StaticShadowTileKey {
+                                    projection_bits: candidate.projection_bits,
+                                    static_signature: candidate.static_signature,
+                                    target_generation: candidate.target_generation,
+                                    target_dims: candidate.target_dims,
+                                    cascade_count: candidate.cascade_count,
+                                    gpu_cull_active: candidate.gpu_cull_active,
+                                };
+                                local_miss[index] = Some(DirtyShadowTilePlan {
+                                    static_work_idx: local_static_work[index],
+                                    dynamic_work_idx: None,
+                                    key: candidate,
+                                    static_key,
+                                    static_copy_reuse: false,
+                                    static_bake_needed: true,
+                                    cached_static_culled_draws: 0,
+                                    cached_static_culled_instances: 0,
+                                    empty_bvh_culled_draws: if local_static_work[index].is_none() {
+                                        local_static_bvh[index].0
+                                    } else {
+                                        0
+                                    },
+                                    empty_bvh_culled_instances: if local_static_work[index]
+                                        .is_none()
+                                    {
+                                        local_static_bvh[index].1
+                                    } else {
+                                        0
+                                    },
+                                });
+                                local_hit[index] = None;
+                            }
+                            continue;
+                        }
+                        if clean_needs_dynamic_overlay {
+                            local_hit[index] = None;
+                        }
+                        let candidate = local_candidates[index];
+                        let frustum = local_frustums_tmp[index];
+                        let static_key = StaticShadowTileKey {
+                            projection_bits: candidate.projection_bits,
+                            static_signature: candidate.static_signature,
+                            target_generation: candidate.target_generation,
+                            target_dims: candidate.target_dims,
+                            cascade_count: candidate.cascade_count,
+                            gpu_cull_active: candidate.gpu_cull_active,
+                        };
+                        let (dyn_bvh_cd, dyn_bvh_ci) = local_dyn_bvh[index];
+                        let dynamic_work_idx = if !local_dyn_vis[index].is_empty() {
+                            if local_dyn_vis[index].len() > 1 {
+                                local_dyn_vis[index].sort_unstable_by_key(|&(idx, _)| {
+                                    (!super::is_depth_only_shadow_batch(&batches[idx]), idx)
+                                });
+                            }
+                            let visible_start = shadow_frustum_visible.len();
+                            shadow_frustum_visible.extend_from_slice(&local_dyn_vis[index]);
+                            let visible_end = shadow_frustum_visible.len();
+                            let frustum_idx = shadow_frustums.len();
+                            shadow_frustums.push(ShadowFrustumWork {
+                                slot: render_bundle::ShadowBundleSlot::LocalFace(index as u8),
+                                projection: local_projs_tmp[index],
+                                frustum,
+                                visible_start,
+                                visible_end,
+                                bvh_culled_draws: dyn_bvh_cd,
+                                bvh_culled_instances: dyn_bvh_ci,
+                            });
+                            shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
+                                frustum,
+                                visible_start,
+                                visible_end,
+                            });
+                            Some(frustum_idx)
+                        } else {
+                            None
+                        };
+                        let static_copy_reuse =
+                            local_whole_copy_backing && local_static_reuse[index];
+                        let static_bake_needed =
+                            local_whole_copy_backing && !local_static_reuse[index];
+                        let static_work_idx = if static_copy_reuse {
+                            None
+                        } else {
+                            local_static_work[index]
+                        };
+                        let empty_cd = if static_work_idx.is_none() && !static_copy_reuse {
+                            local_static_bvh[index].0
+                        } else {
+                            0
+                        }
+                        .saturating_add(if dynamic_work_idx.is_none() {
+                            dyn_bvh_cd
+                        } else {
+                            0
+                        });
+                        let empty_ci = if static_work_idx.is_none() && !static_copy_reuse {
+                            local_static_bvh[index].1
+                        } else {
+                            0
+                        }
+                        .saturating_add(if dynamic_work_idx.is_none() {
+                            dyn_bvh_ci
+                        } else {
+                            0
+                        });
+                        local_miss[index] = Some(DirtyShadowTilePlan {
+                            static_work_idx,
+                            dynamic_work_idx,
+                            key: candidate,
+                            static_key,
+                            static_copy_reuse,
+                            static_bake_needed,
+                            cached_static_culled_draws: local_static_culled[index].0,
+                            cached_static_culled_instances: local_static_culled[index].1,
+                            empty_bvh_culled_draws: empty_cd,
+                            empty_bvh_culled_instances: empty_ci,
+                        });
+                    }
                 }
-                .saturating_add(if dynamic_work_idx.is_none() {
-                    dyn_bvh_cd
-                } else {
-                    0
-                });
-                let empty_ci = if static_work_idx.is_none() {
-                    stat_bvh_ci
-                } else {
-                    0
-                }
-                .saturating_add(if dynamic_work_idx.is_none() {
-                    dyn_bvh_ci
-                } else {
-                    0
-                });
-
-                local_miss[index] = Some(DirtyShadowTilePlan {
-                    static_work_idx,
-                    dynamic_work_idx,
-                    key: candidate,
-                    empty_bvh_culled_draws: empty_cd,
-                    empty_bvh_culled_instances: empty_ci,
-                });
             }
         }
 
@@ -1343,6 +1663,7 @@ impl SceneRenderer {
                 shadow_cull_frustums,
                 shadow_frustum_visible,
                 instance_world_bounds,
+                dirty_aabb_slots,
                 camera_eye,
             },
         );
@@ -1399,70 +1720,95 @@ impl SceneRenderer {
                         }
                     }
                 }
-                let full_clear = !self.shadow_cache.directional_initialized || clean_cascades == 0;
-                let encoder = open_encoder.get_or_insert_with(|| {
-                    self.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Scene frame"),
-                        })
-                });
-                let timestamp_writes = self
-                    .gpu_profiler
-                    .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Directional shadow depth"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.shadow_depth,
-                        depth_ops: Some(wgpu::Operations {
-                            load: if full_clear {
-                                wgpu::LoadOp::Clear(1.)
-                            } else {
-                                wgpu::LoadOp::Load
-                            },
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes,
-                    ..Default::default()
-                });
-                let mut culled_draws = 0u32;
-                let mut culled_instances = 0u32;
                 let tile = plan.directional_size as f32;
-                for c in 0..active {
-                    if let Some((cd, ci)) = dir_hit[c] {
-                        culled_draws = culled_draws.saturating_add(cd);
-                        culled_instances = culled_instances.saturating_add(ci);
-                        self.shadow_cache.directional_cascades_skipped_cached = self
-                            .shadow_cache
-                            .directional_cascades_skipped_cached
-                            .saturating_add(1);
-                        continue;
+                let baking_count = dir_miss[..active]
+                    .iter()
+                    .filter(|m| m.is_some_and(|p| p.static_bake_needed))
+                    .count();
+                let mut baked_static_culled = [(0u32, 0u32); 2];
+
+                // Step A: Lazily bake static-only shadow depth into `static_directional_texture`
+                // for cascades where static and dynamic casters coexist.
+                if baking_count > 0 {
+                    let target_dims = [plan.directional_w, plan.directional_h];
+                    let needs_alloc = self
+                        .shadow_cache
+                        .static_directional_texture
+                        .as_ref()
+                        .is_none_or(|(_, _, dims)| *dims != target_dims);
+                    if needs_alloc {
+                        let (tex, view) = shadow_depth_texture_and_view(
+                            &self.device,
+                            plan.directional_w,
+                            plan.directional_h,
+                            false,
+                            true,
+                            "Static directional shadow backing",
+                        );
+                        self.shadow_cache.static_directional_texture =
+                            Some((tex, view, target_dims));
+                        self.shadow_cache.static_directional_initialized = false;
+                        self.shadow_cache.static_directional_cascades = [None; 2];
                     }
-                    if let Some(dirty_plan) = dir_miss[c] {
+                    let static_view = self
+                        .shadow_cache
+                        .static_directional_texture
+                        .as_ref()
+                        .expect("static directional backing allocated")
+                        .1
+                        .clone();
+                    let bake_full_clear =
+                        !self.shadow_cache.static_directional_initialized || baking_count == active;
+                    let encoder = open_encoder.get_or_insert_with(|| {
+                        self.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("Scene frame"),
+                            })
+                    });
+                    let mut bake_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Static directional shadow depth bake"),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &static_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: if bake_full_clear {
+                                    wgpu::LoadOp::Clear(1.)
+                                } else {
+                                    wgpu::LoadOp::Load
+                                },
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        ..Default::default()
+                    });
+                    for (c, maybe_plan) in dir_miss[..active].iter().enumerate() {
+                        let Some(dirty_plan) = maybe_plan else {
+                            continue;
+                        };
+                        if !dirty_plan.static_bake_needed {
+                            continue;
+                        }
                         if plan.cascade_count == 2 {
                             let x_u = (c as u32) * plan.directional_size;
-                            pass.set_viewport(x_u as f32, 0., tile, tile, 0., 1.);
-                            pass.set_scissor_rect(
+                            bake_pass.set_viewport(x_u as f32, 0., tile, tile, 0., 1.);
+                            bake_pass.set_scissor_rect(
                                 x_u,
                                 0,
                                 plan.directional_size,
                                 plan.directional_size,
                             );
                         }
-                        if !full_clear {
-                            pass.set_pipeline(&self.shadow_clear_pipeline);
-                            pass.draw(0..3, 0..1);
+                        if !bake_full_clear {
+                            bake_pass.set_pipeline(&self.shadow_clear_pipeline);
+                            bake_pass.draw(0..3, 0..1);
                         }
-                        let mut cd = dirty_plan.empty_bvh_culled_draws;
-                        let mut ci = dirty_plan.empty_bvh_culled_instances;
-                        for frustum_idx in [dirty_plan.static_work_idx, dirty_plan.dynamic_work_idx]
-                            .into_iter()
-                            .flatten()
-                        {
+                        let mut stat_cd = 0u32;
+                        let mut stat_ci = 0u32;
+                        if let Some(frustum_idx) = dirty_plan.static_work_idx {
                             let (sub_cd, sub_ci) = self.draw_shadow_frustum_with_bundle(
-                                &mut pass,
+                                &mut bake_pass,
                                 super::batches::ShadowFrustumBundleData {
                                     frustum_idx,
                                     work: &shadow_frustums[frustum_idx],
@@ -1477,49 +1823,252 @@ impl SceneRenderer {
                                     bundle_op_batches,
                                 },
                             );
-                            cd = cd.saturating_add(sub_cd);
-                            ci = ci.saturating_add(sub_ci);
+                            stat_cd = stat_cd.saturating_add(sub_cd);
+                            stat_ci = stat_ci.saturating_add(sub_ci);
                         }
-                        culled_draws = culled_draws.saturating_add(cd);
-                        culled_instances = culled_instances.saturating_add(ci);
-                        if has_vat_shadow_casters
-                            && let Some(vat_pipeline) = self.vat_pipeline.as_ref()
-                        {
-                            for draw in &self.vat_prepared_draws {
-                                if !draw.cast_shadows || draw.instance_count == 0 {
-                                    continue;
-                                }
-                                if let Some(loaded) = self.vat_atlases.get(&draw.atlas_id) {
-                                    vat_pipeline.draw_shadow(
-                                        &mut pass,
-                                        &loaded.shadow_bind_groups[c],
-                                        &loaded.gpu_mesh,
-                                        &self.vat_instance_pool[draw.pool_slot],
-                                        draw.instance_count,
-                                    );
-                                    self.vat_last_shadow_draws =
-                                        self.vat_last_shadow_draws.saturating_add(1);
-                                    self.vat_last_shadow_instances = self
-                                        .vat_last_shadow_instances
-                                        .saturating_add(draw.instance_count);
-                                }
-                            }
-                        }
-                        if cache_active {
-                            self.shadow_cache.directional_cascades[c] = Some(CachedShadowTile {
-                                key: dirty_plan.key,
-                                culled_draws: cd,
-                                culled_instances: ci,
-                                last_dynamic_revision: current_dynamic_rev,
+                        baked_static_culled[c] = (stat_cd, stat_ci);
+                        self.shadow_cache.static_directional_cascades[c] =
+                            Some(CachedStaticShadowTile {
+                                key: dirty_plan.static_key,
+                                culled_draws: stat_cd,
+                                culled_instances: stat_ci,
                             });
+                        self.shadow_cache.static_shadow_bakes =
+                            self.shadow_cache.static_shadow_bakes.saturating_add(1);
+                    }
+                    drop(bake_pass);
+                    self.shadow_cache.static_directional_initialized = true;
+                }
+
+                // Step B: Whole-texture DMA copy (~0.08 ms) from backed static shadow depth
+                // into live directional shadow depth (WebGPU requires full-subresource copy for Depth32Float).
+                let any_static_copied = dir_whole_copy_backing;
+                if any_static_copied {
+                    let encoder = open_encoder.get_or_insert_with(|| {
+                        self.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("Scene frame"),
+                            })
+                    });
+                    let static_tex = &self
+                        .shadow_cache
+                        .static_directional_texture
+                        .as_ref()
+                        .expect("static directional backing exists for copy")
+                        .0;
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: static_tex,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &self.shadow_depth_texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d {
+                            width: plan.directional_w,
+                            height: plan.directional_h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    for maybe_plan in &dir_miss[..active] {
+                        if maybe_plan.is_some_and(|p| p.static_copy_reuse) {
+                            self.shadow_cache.static_shadow_copy_reuses = self
+                                .shadow_cache
+                                .static_shadow_copy_reuses
+                                .saturating_add(1);
                         }
-                        self.shadow_cache.directional_cascades_rendered = self
-                            .shadow_cache
-                            .directional_cascades_rendered
-                            .saturating_add(1);
                     }
                 }
-                drop(pass);
+
+                // Step C: Live directional shadow pass — rasterize ONLY dynamic casters on
+                // static-backed cascades (`LoadOp::Load`), or full static+dynamic otherwise.
+                let needs_live_pass = dir_miss[..active].iter().any(|m| {
+                    m.is_some_and(|p| {
+                        (!p.static_copy_reuse && !p.static_bake_needed)
+                            || p.dynamic_work_idx.is_some()
+                            || has_vat_shadow_casters
+                    })
+                });
+                let full_clear = !any_static_copied
+                    && (!self.shadow_cache.directional_initialized || clean_cascades == 0);
+                let mut culled_draws = 0u32;
+                let mut culled_instances = 0u32;
+                if needs_live_pass {
+                    let encoder = open_encoder.get_or_insert_with(|| {
+                        self.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("Scene frame"),
+                            })
+                    });
+                    let timestamp_writes = self
+                        .gpu_profiler
+                        .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Directional shadow depth"),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &self.shadow_depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: if full_clear {
+                                    wgpu::LoadOp::Clear(1.)
+                                } else {
+                                    wgpu::LoadOp::Load
+                                },
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes,
+                        ..Default::default()
+                    });
+                    for c in 0..active {
+                        if let Some((cd, ci)) = dir_hit[c] {
+                            culled_draws = culled_draws.saturating_add(cd);
+                            culled_instances = culled_instances.saturating_add(ci);
+                            self.shadow_cache.directional_cascades_skipped_cached = self
+                                .shadow_cache
+                                .directional_cascades_skipped_cached
+                                .saturating_add(1);
+                            continue;
+                        }
+                        if let Some(dirty_plan) = dir_miss[c] {
+                            let used_static_backing =
+                                dirty_plan.static_copy_reuse || dirty_plan.static_bake_needed;
+                            if plan.cascade_count == 2 {
+                                let x_u = (c as u32) * plan.directional_size;
+                                pass.set_viewport(x_u as f32, 0., tile, tile, 0., 1.);
+                                pass.set_scissor_rect(
+                                    x_u,
+                                    0,
+                                    plan.directional_size,
+                                    plan.directional_size,
+                                );
+                            }
+                            if !full_clear && !used_static_backing {
+                                pass.set_pipeline(&self.shadow_clear_pipeline);
+                                pass.draw(0..3, 0..1);
+                            }
+                            let (base_stat_cd, base_stat_ci) = if dirty_plan.static_copy_reuse {
+                                (
+                                    dirty_plan.cached_static_culled_draws,
+                                    dirty_plan.cached_static_culled_instances,
+                                )
+                            } else if dirty_plan.static_bake_needed {
+                                baked_static_culled[c]
+                            } else {
+                                (0, 0)
+                            };
+                            let mut cd = dirty_plan
+                                .empty_bvh_culled_draws
+                                .saturating_add(base_stat_cd);
+                            let mut ci = dirty_plan
+                                .empty_bvh_culled_instances
+                                .saturating_add(base_stat_ci);
+                            let draw_frustums = if used_static_backing {
+                                [None, dirty_plan.dynamic_work_idx]
+                            } else {
+                                [dirty_plan.static_work_idx, dirty_plan.dynamic_work_idx]
+                            };
+                            for frustum_idx in draw_frustums.into_iter().flatten() {
+                                let (sub_cd, sub_ci) = self.draw_shadow_frustum_with_bundle(
+                                    &mut pass,
+                                    super::batches::ShadowFrustumBundleData {
+                                        frustum_idx,
+                                        work: &shadow_frustums[frustum_idx],
+                                        visible_shadow: shadow_frustum_visible,
+                                        batches,
+                                        instances,
+                                        instance_world_bounds,
+                                    },
+                                    super::batches::ShadowBundleScratch {
+                                        visible_instances,
+                                        bundle_ops,
+                                        bundle_op_batches,
+                                    },
+                                );
+                                cd = cd.saturating_add(sub_cd);
+                                ci = ci.saturating_add(sub_ci);
+                            }
+                            culled_draws = culled_draws.saturating_add(cd);
+                            culled_instances = culled_instances.saturating_add(ci);
+                            if has_vat_shadow_casters
+                                && let Some(vat_pipeline) = self.vat_pipeline.as_ref()
+                            {
+                                for draw in &self.vat_prepared_draws {
+                                    if !draw.cast_shadows || draw.instance_count == 0 {
+                                        continue;
+                                    }
+                                    if let Some(loaded) = self.vat_atlases.get(&draw.atlas_id) {
+                                        vat_pipeline.draw_shadow(
+                                            &mut pass,
+                                            &loaded.shadow_bind_groups[c],
+                                            &loaded.gpu_mesh,
+                                            &self.vat_instance_pool[draw.pool_slot],
+                                            draw.instance_count,
+                                        );
+                                        self.vat_last_shadow_draws =
+                                            self.vat_last_shadow_draws.saturating_add(1);
+                                        self.vat_last_shadow_instances = self
+                                            .vat_last_shadow_instances
+                                            .saturating_add(draw.instance_count);
+                                    }
+                                }
+                            }
+                            if cache_active {
+                                self.shadow_cache.directional_cascades[c] =
+                                    Some(CachedShadowTile {
+                                        key: dirty_plan.key,
+                                        culled_draws: cd,
+                                        culled_instances: ci,
+                                        last_dynamic_revision: current_dynamic_rev,
+                                    });
+                            }
+                            self.shadow_cache.directional_cascades_rendered = self
+                                .shadow_cache
+                                .directional_cascades_rendered
+                                .saturating_add(1);
+                        }
+                    }
+                    drop(pass);
+                } else {
+                    for c in 0..active {
+                        if let Some((cd, ci)) = dir_hit[c] {
+                            culled_draws = culled_draws.saturating_add(cd);
+                            culled_instances = culled_instances.saturating_add(ci);
+                            self.shadow_cache.directional_cascades_skipped_cached = self
+                                .shadow_cache
+                                .directional_cascades_skipped_cached
+                                .saturating_add(1);
+                        } else if let Some(dirty_plan) = dir_miss[c] {
+                            let cd = dirty_plan
+                                .empty_bvh_culled_draws
+                                .saturating_add(dirty_plan.cached_static_culled_draws);
+                            let ci = dirty_plan
+                                .empty_bvh_culled_instances
+                                .saturating_add(dirty_plan.cached_static_culled_instances);
+                            culled_draws = culled_draws.saturating_add(cd);
+                            culled_instances = culled_instances.saturating_add(ci);
+                            if cache_active {
+                                self.shadow_cache.directional_cascades[c] =
+                                    Some(CachedShadowTile {
+                                        key: dirty_plan.key,
+                                        culled_draws: cd,
+                                        culled_instances: ci,
+                                        last_dynamic_revision: current_dynamic_rev,
+                                    });
+                            }
+                            self.shadow_cache.directional_cascades_rendered = self
+                                .shadow_cache
+                                .directional_cascades_rendered
+                                .saturating_add(1);
+                        }
+                    }
+                }
                 self.shadow_cache.directional_initialized = true;
                 self.shadow_cache.shadow_passes_rendered =
                     self.shadow_cache.shadow_passes_rendered.saturating_add(1);
@@ -1581,66 +2130,98 @@ impl SceneRenderer {
                         .local_shadow_faces_skipped_cached
                         .saturating_add(faces as u64);
                 } else {
-                    let full_clear = !self.shadow_cache.local_initialized || clean_faces == 0;
-                    let encoder = open_encoder.get_or_insert_with(|| {
-                        self.device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("Scene frame"),
-                            })
-                    });
-                    let timestamp_writes = self
-                        .gpu_profiler
-                        .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Point, spot and rectangular shadow atlas"),
-                        color_attachments: &[],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: &self.local_shadow_depth,
-                            depth_ops: Some(wgpu::Operations {
-                                load: if full_clear {
-                                    wgpu::LoadOp::Clear(1.)
-                                } else {
-                                    wgpu::LoadOp::Load
-                                },
-                                store: wgpu::StoreOp::Store,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes,
-                        ..Default::default()
-                    });
-                    let mut local_culled_draws = 0u32;
-                    let mut local_culled_instances = 0u32;
                     let tile_u = self.shadow_size / local_shadows::ATLAS_COLUMNS;
                     let size = tile_u as f32;
-                    for index in 0..faces {
-                        if let Some((cd, ci)) = local_hit[index] {
-                            local_culled_draws = local_culled_draws.saturating_add(cd);
-                            local_culled_instances = local_culled_instances.saturating_add(ci);
-                            self.shadow_cache.local_shadow_faces_skipped_cached = self
-                                .shadow_cache
-                                .local_shadow_faces_skipped_cached
-                                .saturating_add(1);
-                            continue;
+                    let baking_faces = local_miss[..faces]
+                        .iter()
+                        .filter(|m| m.is_some_and(|p| p.static_bake_needed))
+                        .count();
+                    let mut baked_local_static_culled = [(0u32, 0u32); local_shadows::MAX_FACES];
+
+                    // Step A: Lazily bake static-only local face shadow depth into `static_local_texture`.
+                    if baking_faces > 0 {
+                        let needs_alloc = self
+                            .shadow_cache
+                            .static_local_texture
+                            .as_ref()
+                            .is_none_or(|(_, _, s)| *s != self.shadow_size);
+                        if needs_alloc {
+                            let (tex, view) = shadow_depth_texture_and_view(
+                                &self.device,
+                                self.shadow_size,
+                                self.shadow_size,
+                                false,
+                                true,
+                                "Static local shadow atlas backing",
+                            );
+                            self.shadow_cache.static_local_texture =
+                                Some((tex, view, self.shadow_size));
+                            self.shadow_cache.static_local_initialized = false;
+                            self.shadow_cache.static_local_faces = [None; local_shadows::MAX_FACES];
                         }
-                        if let Some(dirty_plan) = local_miss[index] {
+                        let static_view = self
+                            .shadow_cache
+                            .static_local_texture
+                            .as_ref()
+                            .expect("static local atlas backing allocated")
+                            .1
+                            .clone();
+                        let bake_full_clear =
+                            !self.shadow_cache.static_local_initialized || baking_faces == faces;
+                        let encoder = open_encoder.get_or_insert_with(|| {
+                            self.device
+                                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                    label: Some("Scene frame"),
+                                })
+                        });
+                        let mut bake_pass =
+                            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("Static local shadow atlas depth bake"),
+                                color_attachments: &[],
+                                depth_stencil_attachment: Some(
+                                    wgpu::RenderPassDepthStencilAttachment {
+                                        view: &static_view,
+                                        depth_ops: Some(wgpu::Operations {
+                                            load: if bake_full_clear {
+                                                wgpu::LoadOp::Clear(1.)
+                                            } else {
+                                                wgpu::LoadOp::Load
+                                            },
+                                            store: wgpu::StoreOp::Store,
+                                        }),
+                                        stencil_ops: None,
+                                    },
+                                ),
+                                timestamp_writes: None,
+                                ..Default::default()
+                            });
+                        for (index, maybe_plan) in local_miss[..faces].iter().enumerate() {
+                            let Some(dirty_plan) = maybe_plan else {
+                                continue;
+                            };
+                            if !dirty_plan.static_bake_needed {
+                                continue;
+                            }
                             let tile_x = (index as u32 % local_shadows::ATLAS_COLUMNS) * tile_u;
                             let tile_y = (index as u32 / local_shadows::ATLAS_COLUMNS) * tile_u;
-                            pass.set_viewport(tile_x as f32, tile_y as f32, size, size, 0., 1.);
-                            pass.set_scissor_rect(tile_x, tile_y, tile_u, tile_u);
-                            if !full_clear {
-                                pass.set_pipeline(&self.shadow_clear_pipeline);
-                                pass.draw(0..3, 0..1);
+                            bake_pass.set_viewport(
+                                tile_x as f32,
+                                tile_y as f32,
+                                size,
+                                size,
+                                0.,
+                                1.,
+                            );
+                            bake_pass.set_scissor_rect(tile_x, tile_y, tile_u, tile_u);
+                            if !bake_full_clear {
+                                bake_pass.set_pipeline(&self.shadow_clear_pipeline);
+                                bake_pass.draw(0..3, 0..1);
                             }
-                            let mut cd = dirty_plan.empty_bvh_culled_draws;
-                            let mut ci = dirty_plan.empty_bvh_culled_instances;
-                            for frustum_idx in
-                                [dirty_plan.static_work_idx, dirty_plan.dynamic_work_idx]
-                                    .into_iter()
-                                    .flatten()
-                            {
+                            let mut stat_cd = 0u32;
+                            let mut stat_ci = 0u32;
+                            if let Some(frustum_idx) = dirty_plan.static_work_idx {
                                 let (sub_cd, sub_ci) = self.draw_shadow_frustum_with_bundle(
-                                    &mut pass,
+                                    &mut bake_pass,
                                     super::batches::ShadowFrustumBundleData {
                                         frustum_idx,
                                         work: &shadow_frustums[frustum_idx],
@@ -1655,26 +2236,220 @@ impl SceneRenderer {
                                         bundle_op_batches,
                                     },
                                 );
-                                cd = cd.saturating_add(sub_cd);
-                                ci = ci.saturating_add(sub_ci);
+                                stat_cd = stat_cd.saturating_add(sub_cd);
+                                stat_ci = stat_ci.saturating_add(sub_ci);
                             }
-                            local_culled_draws = local_culled_draws.saturating_add(cd);
-                            local_culled_instances = local_culled_instances.saturating_add(ci);
-                            if cache_active {
-                                self.shadow_cache.local_faces[index] = Some(CachedShadowTile {
-                                    key: dirty_plan.key,
-                                    culled_draws: cd,
-                                    culled_instances: ci,
-                                    last_dynamic_revision: current_dynamic_rev,
+                            baked_local_static_culled[index] = (stat_cd, stat_ci);
+                            self.shadow_cache.static_local_faces[index] =
+                                Some(CachedStaticShadowTile {
+                                    key: dirty_plan.static_key,
+                                    culled_draws: stat_cd,
+                                    culled_instances: stat_ci,
                                 });
+                            self.shadow_cache.static_shadow_bakes =
+                                self.shadow_cache.static_shadow_bakes.saturating_add(1);
+                        }
+                        drop(bake_pass);
+                        self.shadow_cache.static_local_initialized = true;
+                    }
+
+                    // Step B: Whole-atlas DMA copy from backed static local shadow atlas into live atlas.
+                    let any_local_static_copied = local_whole_copy_backing;
+                    if any_local_static_copied {
+                        let encoder = open_encoder.get_or_insert_with(|| {
+                            self.device
+                                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                    label: Some("Scene frame"),
+                                })
+                        });
+                        let static_tex = &self
+                            .shadow_cache
+                            .static_local_texture
+                            .as_ref()
+                            .expect("static local atlas backing exists for copy")
+                            .0;
+                        encoder.copy_texture_to_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: static_tex,
+                                mip_level: 0,
+                                origin: wgpu::Origin3d::ZERO,
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &self.local_shadow_depth_texture,
+                                mip_level: 0,
+                                origin: wgpu::Origin3d::ZERO,
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            wgpu::Extent3d {
+                                width: self.shadow_size,
+                                height: self.shadow_size,
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                        for maybe_plan in &local_miss[..faces] {
+                            if maybe_plan.is_some_and(|p| p.static_copy_reuse) {
+                                self.shadow_cache.static_shadow_copy_reuses = self
+                                    .shadow_cache
+                                    .static_shadow_copy_reuses
+                                    .saturating_add(1);
                             }
-                            self.shadow_cache.local_shadow_faces_rendered = self
-                                .shadow_cache
-                                .local_shadow_faces_rendered
-                                .saturating_add(1);
                         }
                     }
-                    drop(pass);
+
+                    // Step C: Live local shadow atlas pass — dynamic-only on static-backed faces.
+                    let needs_local_live_pass = local_miss[..faces].iter().any(|m| {
+                        m.is_some_and(|p| {
+                            (!p.static_copy_reuse && !p.static_bake_needed)
+                                || p.dynamic_work_idx.is_some()
+                        })
+                    });
+                    let full_clear = !any_local_static_copied
+                        && (!self.shadow_cache.local_initialized || clean_faces == 0);
+                    let mut local_culled_draws = 0u32;
+                    let mut local_culled_instances = 0u32;
+                    if needs_local_live_pass {
+                        let encoder = open_encoder.get_or_insert_with(|| {
+                            self.device
+                                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                    label: Some("Scene frame"),
+                                })
+                        });
+                        let timestamp_writes = self
+                            .gpu_profiler
+                            .begin_pass(crate::gpu_profiler::PassCategory::Shadows);
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Point, spot and rectangular shadow atlas"),
+                            color_attachments: &[],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: &self.local_shadow_depth,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: if full_clear {
+                                            wgpu::LoadOp::Clear(1.)
+                                        } else {
+                                            wgpu::LoadOp::Load
+                                        },
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            timestamp_writes,
+                            ..Default::default()
+                        });
+                        for index in 0..faces {
+                            if let Some((cd, ci)) = local_hit[index] {
+                                local_culled_draws = local_culled_draws.saturating_add(cd);
+                                local_culled_instances = local_culled_instances.saturating_add(ci);
+                                self.shadow_cache.local_shadow_faces_skipped_cached = self
+                                    .shadow_cache
+                                    .local_shadow_faces_skipped_cached
+                                    .saturating_add(1);
+                                continue;
+                            }
+                            if let Some(dirty_plan) = local_miss[index] {
+                                let used_static_backing =
+                                    dirty_plan.static_copy_reuse || dirty_plan.static_bake_needed;
+                                let tile_x = (index as u32 % local_shadows::ATLAS_COLUMNS) * tile_u;
+                                let tile_y = (index as u32 / local_shadows::ATLAS_COLUMNS) * tile_u;
+                                pass.set_viewport(tile_x as f32, tile_y as f32, size, size, 0., 1.);
+                                pass.set_scissor_rect(tile_x, tile_y, tile_u, tile_u);
+                                if !full_clear && !used_static_backing {
+                                    pass.set_pipeline(&self.shadow_clear_pipeline);
+                                    pass.draw(0..3, 0..1);
+                                }
+                                let (base_stat_cd, base_stat_ci) = if dirty_plan.static_copy_reuse {
+                                    (
+                                        dirty_plan.cached_static_culled_draws,
+                                        dirty_plan.cached_static_culled_instances,
+                                    )
+                                } else if dirty_plan.static_bake_needed {
+                                    baked_local_static_culled[index]
+                                } else {
+                                    (0, 0)
+                                };
+                                let mut cd = dirty_plan
+                                    .empty_bvh_culled_draws
+                                    .saturating_add(base_stat_cd);
+                                let mut ci = dirty_plan
+                                    .empty_bvh_culled_instances
+                                    .saturating_add(base_stat_ci);
+                                let draw_frustums = if used_static_backing {
+                                    [None, dirty_plan.dynamic_work_idx]
+                                } else {
+                                    [dirty_plan.static_work_idx, dirty_plan.dynamic_work_idx]
+                                };
+                                for frustum_idx in draw_frustums.into_iter().flatten() {
+                                    let (sub_cd, sub_ci) = self.draw_shadow_frustum_with_bundle(
+                                        &mut pass,
+                                        super::batches::ShadowFrustumBundleData {
+                                            frustum_idx,
+                                            work: &shadow_frustums[frustum_idx],
+                                            visible_shadow: shadow_frustum_visible,
+                                            batches,
+                                            instances,
+                                            instance_world_bounds,
+                                        },
+                                        super::batches::ShadowBundleScratch {
+                                            visible_instances,
+                                            bundle_ops,
+                                            bundle_op_batches,
+                                        },
+                                    );
+                                    cd = cd.saturating_add(sub_cd);
+                                    ci = ci.saturating_add(sub_ci);
+                                }
+                                local_culled_draws = local_culled_draws.saturating_add(cd);
+                                local_culled_instances = local_culled_instances.saturating_add(ci);
+                                if cache_active {
+                                    self.shadow_cache.local_faces[index] = Some(CachedShadowTile {
+                                        key: dirty_plan.key,
+                                        culled_draws: cd,
+                                        culled_instances: ci,
+                                        last_dynamic_revision: current_dynamic_rev,
+                                    });
+                                }
+                                self.shadow_cache.local_shadow_faces_rendered = self
+                                    .shadow_cache
+                                    .local_shadow_faces_rendered
+                                    .saturating_add(1);
+                            }
+                        }
+                        drop(pass);
+                    } else {
+                        for index in 0..faces {
+                            if let Some((cd, ci)) = local_hit[index] {
+                                local_culled_draws = local_culled_draws.saturating_add(cd);
+                                local_culled_instances = local_culled_instances.saturating_add(ci);
+                                self.shadow_cache.local_shadow_faces_skipped_cached = self
+                                    .shadow_cache
+                                    .local_shadow_faces_skipped_cached
+                                    .saturating_add(1);
+                            } else if let Some(dirty_plan) = local_miss[index] {
+                                let cd = dirty_plan
+                                    .empty_bvh_culled_draws
+                                    .saturating_add(dirty_plan.cached_static_culled_draws);
+                                let ci = dirty_plan
+                                    .empty_bvh_culled_instances
+                                    .saturating_add(dirty_plan.cached_static_culled_instances);
+                                local_culled_draws = local_culled_draws.saturating_add(cd);
+                                local_culled_instances = local_culled_instances.saturating_add(ci);
+                                if cache_active {
+                                    self.shadow_cache.local_faces[index] = Some(CachedShadowTile {
+                                        key: dirty_plan.key,
+                                        culled_draws: cd,
+                                        culled_instances: ci,
+                                        last_dynamic_revision: current_dynamic_rev,
+                                    });
+                                }
+                                self.shadow_cache.local_shadow_faces_rendered = self
+                                    .shadow_cache
+                                    .local_shadow_faces_rendered
+                                    .saturating_add(1);
+                            }
+                        }
+                    }
                     self.shadow_cache.local_initialized = true;
                     self.shadow_cache.shadow_passes_rendered =
                         self.shadow_cache.shadow_passes_rendered.saturating_add(1);

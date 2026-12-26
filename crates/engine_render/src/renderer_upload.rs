@@ -53,7 +53,7 @@ enum Output {
     Texture {
         size: [u32; 2],
         environment: environment::ImageLighting,
-        prefiltered_ldr_mips: Option<Vec<(u32, u32, Vec<u8>)>>,
+        lazy_ldr_cpu_fallback: Option<LazyLdrEnvSource>,
         bytes: usize,
     },
 }
@@ -62,6 +62,7 @@ pub(super) struct PendingUpload {
     metadata: String,
     work: VecDeque<Work>,
     views: BTreeMap<(usize, bool), wgpu::TextureView>,
+    pending_mips: Vec<(wgpu::Texture, u32, bool)>,
     output: Output,
 }
 pub(super) struct MeshUploadMeta {
@@ -112,9 +113,33 @@ impl PendingUpload {
         aliased: bool,
         bc_textures_supported: bool,
         etc2_textures_supported: bool,
+        retain_cpu_ldr_fallback: bool,
     ) -> Result<Self, String> {
         let (width, height) = prepared.texture.dimensions();
         let size = [width, height];
+        let lazy_ldr_cpu_fallback =
+            if retain_cpu_ldr_fallback && prepared.environment.equirectangular {
+                match &prepared.texture {
+                    texture::DecodedTexture::Compressed(ktx2) => Some(LazyLdrEnvSource::Ktx2 {
+                        format: ktx2.format,
+                        mip0: ktx2.levels[0].clone(),
+                    }),
+                    texture::DecodedTexture::Rgba(img) => {
+                        let chosen = img
+                            .levels
+                            .iter()
+                            .find(|m| m.width <= 256 && m.height <= 128)
+                            .unwrap_or(&img.levels[0]);
+                        Some(LazyLdrEnvSource::Rgba {
+                            width: chosen.width,
+                            height: chosen.height,
+                            rgba: chosen.rgba.clone(),
+                        })
+                    }
+                }
+            } else {
+                None
+            };
         let (bytes, work) = match prepared.texture {
             texture::DecodedTexture::Compressed(ktx2)
                 if ktx2
@@ -158,10 +183,11 @@ impl PendingUpload {
             metadata,
             work,
             views: BTreeMap::new(),
+            pending_mips: Vec::new(),
             output: Output::Texture {
                 size,
                 environment: prepared.environment,
-                prefiltered_ldr_mips: prepared.prefiltered_ldr_mips,
+                lazy_ldr_cpu_fallback,
                 bytes,
             },
         })
@@ -242,6 +268,7 @@ impl PendingUpload {
             metadata,
             work,
             views: BTreeMap::new(),
+            pending_mips: Vec::new(),
             output: Output::Mesh {
                 descriptors: parsed.textures,
                 asset: Asset {
@@ -284,8 +311,6 @@ impl PendingUpload {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        gpu_mipmaps: &mut crate::gpu_mipmaps::GpuMipmapGenerator,
-        shader_cache: &mut crate::shader_cache::ShaderModuleCache,
         mega_buffer: &mut crate::mega_buffer::GeometryMegaBuffer,
         budget: usize,
     ) -> usize {
@@ -298,21 +323,6 @@ impl PendingUpload {
             match self.work.pop_front().unwrap() {
                 Work::Image(work) => {
                     let tex = work.texture.unwrap();
-                    if work.needs_gpu_mips {
-                        let mut encoder =
-                            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("Staged GPU mipmap generation"),
-                            });
-                        gpu_mipmaps.generate(
-                            device,
-                            shader_cache,
-                            &mut encoder,
-                            &tex,
-                            work.mip_count,
-                            work.srgb,
-                        );
-                        queue.submit([encoder.finish()]);
-                    }
                     if work.aliased {
                         self.views
                             .insert((work.key, true), tex.create_view(&Default::default()));
@@ -326,6 +336,9 @@ impl PendingUpload {
                     } else {
                         self.views
                             .insert((work.key, work.srgb), tex.create_view(&Default::default()));
+                    }
+                    if work.needs_gpu_mips {
+                        self.pending_mips.push((tex, work.mip_count, work.srgb));
                     }
                 }
                 Work::CompressedImage(work) => {
@@ -354,7 +367,33 @@ impl PendingUpload {
         }
         bytes
     }
+    fn flush_pending_mips(
+        pending_mips: Vec<(wgpu::Texture, u32, bool)>,
+        renderer: &mut SceneRenderer,
+    ) {
+        if pending_mips.is_empty() {
+            return;
+        }
+        let mut encoder = renderer
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Batched staged GPU mipmap generation"),
+            });
+        for (tex, mip_count, srgb) in &pending_mips {
+            renderer.gpu_mipmaps.generate(
+                &renderer.device,
+                &mut renderer.shader_cache,
+                &mut encoder,
+                tex,
+                *mip_count,
+                *srgb,
+            );
+        }
+        renderer.queue.submit([encoder.finish()]);
+        renderer.gpu_mipmaps.record_batched_submit();
+    }
     fn publish(self, renderer: &mut SceneRenderer) -> Result<String, RenderError> {
+        let pending_mips = self.pending_mips;
         match self.output {
             Output::Mesh {
                 mut asset,
@@ -385,6 +424,7 @@ impl PendingUpload {
                     renderer.free_asset_mega_allocations(&mut asset);
                     return Err(error("Mesh cache changed during staged admission"));
                 }
+                Self::flush_pending_mips(pending_mips, renderer);
                 #[cfg(not(target_arch = "wasm32"))]
                 let mut embedded_default_sampler = BTreeSet::new();
                 #[cfg(not(target_arch = "wasm32"))]
@@ -481,25 +521,16 @@ impl PendingUpload {
             Output::Texture {
                 size,
                 environment,
-                prefiltered_ldr_mips,
+                lazy_ldr_cpu_fallback,
                 bytes,
             } => {
                 renderer.check_texture_budget(bytes, 3, Some(&self.id))?;
+                Self::flush_pending_mips(pending_mips, renderer);
                 let mut views = self.views;
                 let srgb_view = views.remove(&(0, true)).expect("staged sRGB texture view");
                 let linear_view = views
                     .remove(&(0, false))
                     .expect("staged linear texture view");
-                let prefiltered_env = prefiltered_ldr_mips.map(|mips| {
-                    let max_mip = mips.len().saturating_sub(1) as f32;
-                    let view = texture_gpu::upload_srgb_rgba8_mips(
-                        &renderer.device,
-                        &renderer.queue,
-                        &mips,
-                        "Prefiltered LDR equirectangular environment",
-                    );
-                    (view, max_mip)
-                });
                 let sprite_nearest = texture_gpu::bind(
                     &renderer.device,
                     &renderer.texture_layout,
@@ -525,7 +556,8 @@ impl PendingUpload {
                             renderer.anisotropy_clamp,
                         ),
                     },
-                    prefiltered_env,
+                    prefiltered_env: None,
+                    lazy_ldr_cpu_fallback,
                     #[cfg(not(target_arch = "wasm32"))]
                     default_sampler: true,
                     sprite_nearest,
@@ -905,8 +937,6 @@ impl SceneRenderer {
         let bytes = pending.step(
             &self.device,
             &self.queue,
-            &mut self.gpu_mipmaps,
-            &mut self.shader_cache,
             &mut self.mega_buffer,
             byte_budget,
         );
