@@ -2,25 +2,23 @@ name: Desktop game exports
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 7 * * *'
   push:
     branches: [main]
-    paths:
-      - 'crates/**'
-      - 'web/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - '.cargo/**'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'examples/arena.scene.json'
-      - 'scripts/build-web.sh'
-      - 'scripts/verify/check-desktop*'
-      - 'scripts/host/check-desktop*'
-      - '.github/workflows/desktop.yml'
   pull_request:
     paths:
-      - 'crates/**'
+      - 'crates/engine_desktop/**'
+      - 'crates/engine_desktop_audio/**'
+      - 'crates/engine_desktop_ui/**'
+      - 'crates/engine_render/**'
+      - 'crates/engine_web/**'
+      - 'crates/engine_cli/**'
+      - 'crates/engine_cli_export/**'
+      - 'crates/engine_cli_package/**'
+      - 'crates/engine_cli_core/**'
+      - 'crates/engine_platform/**'
+      - 'crates/engine_platform_host/**'
       - 'web/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -33,13 +31,15 @@ on:
       - 'scripts/verify/check-desktop*'
       - 'scripts/host/check-desktop*'
       - '.github/workflows/desktop.yml'
+      - '.github/actions/setup-rust/**'
+      - '.github/actions/setup-web/**'
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.ref }}
-  cancel-in-progress: true
+  group: desktop-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: '0'
@@ -62,38 +62,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Install pinned Rust toolchain
-        run: rustup show
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: |
-            cargo-downloads-v3-${{ runner.os }}-
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .tools/bin/wasm-bindgen
-          key: tools-wasm-bindgen-v1-${{ runner.os }}-0.2.129
-      - name: Configure sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-      - name: Configure fast Linux linker (lld)
-        run: |
-          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
-            sudo apt-get update -qq && sudo apt-get install -y -qq clang lld >/dev/null 2>&1 || true
-          fi
-          if command -v clang >/dev/null 2>&1 && clang -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            echo "Enabled clang + lld for x86_64-unknown-linux-gnu links"
-          elif command -v cc >/dev/null 2>&1 && cc -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            echo "Enabled cc + lld for x86_64-unknown-linux-gnu links"
-          else
-            echo "lld unavailable; falling back to default linker"
-          fi
-      - name: Fetch Cargo dependencies
-        run: cargo fetch --locked
+          with-wasm-bindgen: 'true'
       - name: Build shared web/pkg Wasm bundle
         run: ./scripts/build-web.sh
       - name: Upload shared web/pkg bundle
@@ -121,23 +92,12 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: ./.github/actions/setup-rust
         with:
-          node-version: '24'
-          cache: npm
-      - name: Install pinned Rust toolchain
-        run: rustup show
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+          fetch: 'false'
+      - uses: ./.github/actions/setup-web
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: |
-            cargo-downloads-v3-${{ runner.os }}-
-      - name: Configure sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-      - run: npm ci
+          with-playwright: 'false'
       - run: node scripts/host/check-desktop-storage.mjs
       - name: Package, request and persistence contracts
         run: cargo test -p engine_desktop --locked
@@ -147,7 +107,7 @@ jobs:
         run: |
           cargo test -p engine_cli --lib export --locked
           cargo test -p engine_cli --test project_service export --locked
-      - run: cargo build -p engine_cli --locked
+          cargo build -p engine_cli --locked
       - name: Download shared web/pkg bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
