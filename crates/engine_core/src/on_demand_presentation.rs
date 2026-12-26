@@ -709,11 +709,50 @@ impl OnDemandPresentation {
         };
         #[cfg(debug_assertions)]
         {
+            let merged_structural: Option<Vec<&RenderEntity>> = match &commit {
+                Commit::StructuralPatch {
+                    removed_positions,
+                    fresh_published,
+                    ..
+                } => {
+                    let mut out = Vec::with_capacity(
+                        self.published.len().saturating_sub(removed_positions.len())
+                            + fresh_published.len(),
+                    );
+                    let mut rem_iter = removed_positions.iter().copied().peekable();
+                    let mut fresh_iter = fresh_published.iter().peekable();
+                    for (old_idx, old_row) in self.published.iter().enumerate() {
+                        if rem_iter.peek() == Some(&old_idx) {
+                            rem_iter.next();
+                            continue;
+                        }
+                        while let Some(&next_fresh) = fresh_iter.peek() {
+                            if next_fresh.id < old_row.id {
+                                out.push(fresh_iter.next().unwrap());
+                            } else {
+                                break;
+                            }
+                        }
+                        if fresh_iter.peek().is_some_and(|next| next.id == old_row.id) {
+                            out.push(fresh_iter.next().unwrap());
+                        } else {
+                            out.push(old_row);
+                        }
+                    }
+                    out.extend(fresh_iter);
+                    Some(out)
+                }
+                _ => None,
+            };
             let would_be = |position: usize| -> Option<std::borrow::Cow<'_, RenderEntity>> {
                 match &commit {
                     Commit::Replace { published, .. } => {
                         published.get(position).map(std::borrow::Cow::Borrowed)
                     }
+                    Commit::StructuralPatch { .. } => merged_structural
+                        .as_deref()
+                        .and_then(|rows| rows.get(position).copied())
+                        .map(std::borrow::Cow::Borrowed),
                     Commit::PatchScratch => {
                         if let Ok(found) = self
                             .scratch
@@ -739,6 +778,7 @@ impl OnDemandPresentation {
             };
             let len = match &commit {
                 Commit::Replace { published, .. } => published.len(),
+                Commit::StructuralPatch { .. } => merged_structural.as_ref().map_or(0, Vec::len),
                 Commit::PatchScratch => self.published.len(),
             };
             check_divergence(world, would_be, len)?;
@@ -756,6 +796,26 @@ impl OnDemandPresentation {
                 rows.base_mirrors_published = base_mirrors_published;
                 rows.topology_token = Arc::clone(&world.topology_token);
                 self.published = published;
+                self.scratch.clear_and_cap(next_count);
+                self.last_dirty_indices.clear();
+                self.last_dirty_indices_exact = false;
+                self.presentation_revision = self.presentation_revision.wrapping_add(1);
+            }
+            Commit::StructuralPatch {
+                removed_positions,
+                base_mirrors_published,
+                fresh_base,
+                fresh_published,
+            } => {
+                apply_structural_patch(&mut self.published, &removed_positions, fresh_published);
+                if base_mirrors_published {
+                    rows.base.clear();
+                } else {
+                    apply_structural_patch(&mut rows.base, &removed_positions, fresh_base);
+                }
+                rows.base_mirrors_published = base_mirrors_published;
+                rows.topology_token = Arc::clone(&world.topology_token);
+                let next_count = self.published.len();
                 self.scratch.clear_and_cap(next_count);
                 self.last_dirty_indices.clear();
                 self.last_dirty_indices_exact = false;
@@ -939,6 +999,52 @@ impl<'w> StepChanges<'w> {
         }
         None
     }
+}
+
+/// Patch a sorted `Vec<RenderEntity>` in-place for a structural delta (removed indices
+/// and sorted fresh spawned/modified rows) with zero deep clones of unchanged rows.
+fn apply_structural_patch(
+    rows: &mut Vec<RenderEntity>,
+    removed_positions: &[usize],
+    fresh: Vec<RenderEntity>,
+) {
+    if removed_positions.len() + fresh.len() <= 8 {
+        for &pos in removed_positions.iter().rev() {
+            rows.remove(pos);
+        }
+        for row in fresh {
+            match rows.binary_search_by(|existing| existing.id.cmp(&row.id)) {
+                Ok(pos) => rows[pos] = row,
+                Err(pos) => rows.insert(pos, row),
+            }
+        }
+        return;
+    }
+    let old = std::mem::take(rows);
+    let mut out =
+        Vec::with_capacity(old.len().saturating_sub(removed_positions.len()) + fresh.len());
+    let mut rem_iter = removed_positions.iter().copied().peekable();
+    let mut fresh_iter = fresh.into_iter().peekable();
+    for (old_idx, old_row) in old.into_iter().enumerate() {
+        if rem_iter.peek() == Some(&old_idx) {
+            rem_iter.next();
+            continue;
+        }
+        while let Some(next_fresh) = fresh_iter.peek() {
+            if next_fresh.id < old_row.id {
+                out.push(fresh_iter.next().unwrap());
+            } else {
+                break;
+            }
+        }
+        if fresh_iter.peek().is_some_and(|next| next.id == old_row.id) {
+            out.push(fresh_iter.next().unwrap());
+        } else {
+            out.push(old_row);
+        }
+    }
+    out.extend(fresh_iter);
+    *rows = out;
 }
 
 /// Advance a monotonic cursor in a sorted `RenderEntity` slice to `id` via O(1)

@@ -389,8 +389,12 @@ pub(crate) fn resolve_ui_binding(
 ) -> Result<String, String> {
     let value = resource
         .ok_or("UI binding resource is missing")?
-        .pointer(&binding.pointer)
-        .ok_or("UI binding JSON pointer is missing")?;
+        .pointer(&binding.pointer);
+    resolve_ui_binding_value(binding, value)
+}
+
+fn resolve_ui_binding_value(binding: &UiBinding, value: Option<&Value>) -> Result<String, String> {
+    let value = value.ok_or("UI binding JSON pointer is missing")?;
     let tokens = binding_tokens(&binding.format)?;
     let mut result = String::new();
     let mut offset = 0;
@@ -480,20 +484,97 @@ pub(crate) fn anchored_rect(element: &UiElement, viewport: [f32; 2], size: [f32;
     }
     [x, y, w, h]
 }
+struct UiBoundResourceCacheEntry {
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    ui_component_epoch: u64,
+    resource_versions: Vec<(String, u64)>,
+}
+
+static UI_BOUND_RESOURCE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Vec<UiBoundResourceCacheEntry>>,
+> = std::sync::OnceLock::new();
+
+fn ui_bound_resource_is_clean(
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    ui_component_epoch: u64,
+    resource_name: &str,
+    version: u64,
+) -> bool {
+    let cache = UI_BOUND_RESOURCE_CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    let entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+    entries.iter().any(|entry| {
+        entry.world_instance_id == world_instance_id
+            && entry.world_swap_epoch == world_swap_epoch
+            && entry.ui_component_epoch == ui_component_epoch
+            && entry
+                .resource_versions
+                .iter()
+                .any(|(name, ver)| name == resource_name && *ver == version)
+    })
+}
+
+fn record_ui_bound_resources_clean(
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    ui_component_epoch: u64,
+    resource_versions: Vec<(String, u64)>,
+) {
+    if resource_versions.is_empty() {
+        return;
+    }
+    let cache = UI_BOUND_RESOURCE_CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = entries
+        .iter_mut()
+        .find(|e| e.world_instance_id == world_instance_id)
+    {
+        entry.world_swap_epoch = world_swap_epoch;
+        entry.ui_component_epoch = ui_component_epoch;
+        entry.resource_versions = resource_versions;
+        return;
+    }
+    if entries.len() >= 32 {
+        entries.remove(0);
+    }
+    entries.push(UiBoundResourceCacheEntry {
+        world_instance_id,
+        world_swap_epoch,
+        ui_component_epoch,
+        resource_versions,
+    });
+}
+
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     if !world.has_component_type::<UiElement>() {
         return Ok(());
     }
     let has_locale = world.has_component_type::<crate::UiLocalized>();
     let mut unbound_updates: Vec<(String, bool, UiState)> = Vec::new();
-    let mut bound_groups = BTreeMap::<String, Vec<String>>::new();
+    // Group bound UI elements by resource name, tracking whether every member already
+    // has a `UiState` and whether any member uses `UiLocalized`.
+    struct BoundGroup {
+        ids: Vec<String>,
+        all_have_state: bool,
+        any_localized: bool,
+    }
+    let mut bound_groups = BTreeMap::<String, BoundGroup>::new();
     for (view, element) in world.iter_views_with::<UiElement>() {
         let id = view.id();
         if let Some(binding) = &element.binding {
-            bound_groups
+            let has_state = view.get::<UiState>().is_some();
+            let is_localized = has_locale && view.get::<crate::UiLocalized>().is_some();
+            let group = bound_groups
                 .entry(binding.resource.clone())
-                .or_default()
-                .push(id.into());
+                .or_insert_with(|| BoundGroup {
+                    ids: Vec::new(),
+                    all_have_state: true,
+                    any_localized: false,
+                });
+            group.ids.push(id.into());
+            group.all_have_state &= has_state;
+            group.any_localized |= is_localized;
             continue;
         }
         let visible = element.visible;
@@ -541,15 +622,45 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             world.insert(&id, state)?;
         }
     }
-    // Project each shared resource once, retaining only one projected resource
-    // at a time. UI writes do not mutate the resources or locale catalogs read here.
-    for (resource_name, ids) in bound_groups {
-        let resource = world.resource_json(&resource_name)?;
-        for id in ids {
+    if bound_groups.is_empty() {
+        return Ok(());
+    }
+    let world_instance_id = world.world_instance_id();
+    let world_swap_epoch = world.world_swap_epoch();
+    let pre_bound_ui_epoch = world.ui_component_epoch();
+    let mut clean_versions: Vec<(String, u64)> = Vec::with_capacity(bound_groups.len());
+    // Resolve each shared resource via `resource_version_by_name` dirty skip when unchanged,
+    // and zero-DOM streaming `read_resource_pointers` when dirty (avoiding full-resource JSON DOM).
+    for (resource_name, group) in bound_groups {
+        let res_version = world.resource_version_by_name(&resource_name);
+        if !group.any_localized
+            && group.all_have_state
+            && let Some(ver) = res_version
+            && ui_bound_resource_is_clean(
+                world_instance_id,
+                world_swap_epoch,
+                pre_bound_ui_epoch,
+                &resource_name,
+                ver,
+            )
+        {
+            clean_versions.push((resource_name, ver));
+            continue;
+        }
+        let values = {
+            let mut pointers: Vec<&str> = Vec::with_capacity(group.ids.len());
+            for id in &group.ids {
+                let element = world.get::<UiElement>(id).unwrap();
+                let ptr = element.binding.as_ref().map_or("", |b| b.pointer.as_str());
+                pointers.push(ptr);
+            }
+            world.read_resource_pointers(&resource_name, &pointers)?
+        };
+        for (id, value) in group.ids.into_iter().zip(values) {
             let next = {
                 let element = world.get::<UiElement>(&id).unwrap();
                 let visible = element.visible;
-                let localized = if has_locale {
+                let localized = if group.any_localized {
                     crate::ui_locale::world_localization(world, &id)?
                 } else {
                     None
@@ -557,7 +668,8 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
                 let text: std::borrow::Cow<'_, str> = if let Some(report) = localized {
                     std::borrow::Cow::Owned(report.text)
                 } else {
-                    std::borrow::Cow::Owned(resolve_ui_text(element, Some(&resource))?)
+                    let binding = element.binding.as_ref().unwrap();
+                    std::borrow::Cow::Owned(resolve_ui_binding_value(binding, value.as_ref())?)
                 };
                 if text.len() > 8192 {
                     return Err("Resolved UI text exceeds8192 bytes".into());
@@ -592,7 +704,19 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
                 }
             }
         }
+        if !group.any_localized
+            && let Some(ver) = res_version
+        {
+            clean_versions.push((resource_name, ver));
+        }
     }
+    let post_bound_ui_epoch = world.ui_component_epoch();
+    record_ui_bound_resources_clean(
+        world_instance_id,
+        world_swap_epoch,
+        post_bound_ui_epoch,
+        clean_versions,
+    );
     Ok(())
 }
 pub(crate) fn validate_actions(world: &EngineWorld) -> Result<(), String> {
@@ -606,4 +730,142 @@ pub(crate) fn validate_actions(world: &EngineWorld) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};
+    use engine_model::{EntityDef, Scene};
+    use serde_json::json;
+
+    #[derive(Clone, Default, Serialize, Deserialize)]
+    struct TestHudRes {
+        score: u32,
+        health: f32,
+        unrelated_counter: u64,
+    }
+
+    #[test]
+    fn bound_ui_update_resolves_via_zero_dom_pointers_and_skips_unchanged_resources() {
+        let mut b = EngineBuilder::new();
+        b.register_component::<UiElement>(crate::UI, json!({}), validate_ui)
+            .unwrap();
+        b.register_component::<UiState>(crate::UI_STATE, json!({}), validate_ui_state)
+            .unwrap();
+        b.register_resource("test.hud@1", TestHudRes::default(), |_| Ok(()))
+            .unwrap();
+        const ID1: &str = "ab100000-0000-4000-8000-000000000001";
+        const ID2: &str = "ab100000-0000-4000-8000-000000000002";
+        b.add_system(
+            SystemDescriptor::new("test.hud.driver").before("ui.update"),
+            |world, ctx| {
+                match ctx.tick {
+                    2 => {
+                        let hud = world.resource_mut::<TestHudRes>().unwrap();
+                        hud.score = 42;
+                        hud.health = 87.5;
+                    }
+                    3 => {
+                        world
+                            .resource_mut::<TestHudRes>()
+                            .unwrap()
+                            .unrelated_counter = 999;
+                    }
+                    4 => {
+                        world
+                            .get_mut::<UiElement>(ID1)
+                            .unwrap()
+                            .binding
+                            .as_mut()
+                            .unwrap()
+                            .pointer = "/does_not_exist".into();
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        b.add_system(SystemDescriptor::new("ui.update"), update)
+            .unwrap();
+
+        let scene = Scene {
+            schema_version: 1,
+            id: "ab100000-0000-4000-8000-ffffffffffff".into(),
+            label: "UiBoundTest".into(),
+            entities: BTreeMap::from([
+                (
+                    ID1.into(),
+                    EntityDef {
+                        label: "Score".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            (
+                                crate::UI.into(),
+                                json!(UiElement {
+                                    binding: Some(UiBinding {
+                                        resource: "test.hud@1".into(),
+                                        pointer: "/score".into(),
+                                        format: "SCORE {value}".into(),
+                                    }),
+                                    ..Default::default()
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+                (
+                    ID2.into(),
+                    EntityDef {
+                        label: "Health".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            (
+                                crate::UI.into(),
+                                json!(UiElement {
+                                    binding: Some(UiBinding {
+                                        resource: "test.hud@1".into(),
+                                        pointer: "/health".into(),
+                                        format: "HP {value:.1}".into(),
+                                    }),
+                                    ..Default::default()
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+            ]),
+        };
+
+        let mut engine = b.build(scene, 1).unwrap();
+        // Tick 0: initial UiState population.
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(engine.world().get::<UiState>(ID1).unwrap().text, "SCORE 0");
+        assert_eq!(engine.world().get::<UiState>(ID2).unwrap().text, "HP 0.0");
+
+        // Tick 1: unchanged resource hits resource_version dirty skip.
+        let ui_epoch_before = engine.world().ui_component_epoch();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(engine.world().ui_component_epoch(), ui_epoch_before);
+
+        // Tick 2: mutating bound fields updates UiState via zero-DOM read_resource_pointers.
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(engine.world().get::<UiState>(ID1).unwrap().text, "SCORE 42");
+        assert_eq!(engine.world().get::<UiState>(ID2).unwrap().text, "HP 87.5");
+
+        // Tick 3: mutating only unrelated sibling field leaves UiState untouched (zero writes).
+        let ui_epoch_mid = engine.world().ui_component_epoch();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(engine.world().ui_component_epoch(), ui_epoch_mid);
+
+        // Tick 4: missing pointer still fails explicitly with exact error.
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert!(
+            err.contains("UI binding JSON pointer is missing"),
+            "got {err}"
+        );
+    }
 }

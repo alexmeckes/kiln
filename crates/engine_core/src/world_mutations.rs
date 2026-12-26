@@ -54,6 +54,8 @@ impl EngineWorld {
             Some(self.next_generation()?)
         };
         let mut inserted: Vec<String> = Vec::with_capacity(entities.len());
+        let mut inserted_handles: Vec<crate::EntityHandle> = Vec::with_capacity(entities.len());
+        let mut touched_components: Vec<bevy_ecs::component::ComponentId> = Vec::new();
         for (id, definition) in entities {
             if let Err(error) = self.insert_entity(&id, definition) {
                 for id in inserted {
@@ -63,10 +65,21 @@ impl EngineWorld {
                 }
                 return Err(error);
             }
+            if let Some((handle, entity)) = self.entities.lookup(&id) {
+                inserted_handles.push(handle);
+                for &comp_id in self.ecs.entity(entity).archetype().components() {
+                    if !touched_components.contains(&comp_id) {
+                        touched_components.push(comp_id);
+                    }
+                }
+            }
             inserted.push(id);
         }
         if let Some(generation) = generation {
-            self.bump_topology_token();
+            self.bump_topology_for_components(&touched_components);
+            for handle in inserted_handles {
+                self.tick_dirty.record_spawned_handle(handle);
+            }
             self.attach_hierarchy(inserted.iter().cloned());
             self.record_spawn(&inserted, generation);
             for id in &inserted {
@@ -239,11 +252,20 @@ impl EngineWorld {
         }
         self.detach_hierarchy(removed.iter().cloned());
         self.record_despawn(removed);
+        let mut touched_components: Vec<bevy_ecs::component::ComponentId> = Vec::new();
         for id in removed {
+            if let Some((handle, entity)) = self.entities.lookup(id) {
+                self.tick_dirty.record_despawned_handle(handle);
+                for &comp_id in self.ecs.entity(entity).archetype().components() {
+                    if !touched_components.contains(&comp_id) {
+                        touched_components.push(comp_id);
+                    }
+                }
+            }
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
         }
-        self.bump_topology_token();
+        self.bump_topology_for_components(&touched_components);
         self.commit_relationship_deletion(relationship_deletion);
         self.mark_presentation_structure_change(removed.iter().cloned());
         Ok(true)
@@ -319,9 +341,15 @@ impl EngineWorld {
             self.record_entity_removed(id);
             self.detach_hierarchy_one(id);
             self.record_despawn_one(id);
+            let mut touched_components: Vec<bevy_ecs::component::ComponentId> = Vec::new();
+            if let Some((handle, entity)) = self.entities.lookup(id) {
+                self.tick_dirty.record_despawned_handle(handle);
+                touched_components
+                    .extend_from_slice(self.ecs.entity(entity).archetype().components());
+            }
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
-            self.bump_topology_token();
+            self.bump_topology_for_components(&touched_components);
             self.commit_relationship_deletion(relationship_deletion);
             let owned = id.to_owned();
             self.mark_presentation_structure_change([owned.clone()]);
@@ -334,11 +362,20 @@ impl EngineWorld {
         }
         self.detach_hierarchy(removed.iter().cloned());
         self.record_despawn(&removed);
+        let mut touched_components: Vec<bevy_ecs::component::ComponentId> = Vec::new();
         for id in &removed {
+            if let Some((handle, entity)) = self.entities.lookup(id) {
+                self.tick_dirty.record_despawned_handle(handle);
+                for &comp_id in self.ecs.entity(entity).archetype().components() {
+                    if !touched_components.contains(&comp_id) {
+                        touched_components.push(comp_id);
+                    }
+                }
+            }
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
         }
-        self.bump_topology_token();
+        self.bump_topology_for_components(&touched_components);
         self.commit_relationship_deletion(relationship_deletion);
         // Presentation versions only cover live ids; the dirty set also keeps despawned ids.
         self.mark_presentation_structure_change(removed.iter().cloned());
@@ -388,9 +425,15 @@ impl EngineWorld {
             }
         }
         if self.parent(id) != parent {
+            let handle = self.entities.handle(id);
             self.detach_hierarchy_one(id);
             self.entities.get_mut(id).unwrap().parent = parent.map(str::to_owned);
-            self.bump_topology_token();
+            // Reparenting does not add or remove any ECS component; preserve all cached
+            // component order slices in `ArchetypeOrderIndex`.
+            self.bump_topology_for_components(&[]);
+            if let Some(handle) = handle {
+                self.tick_dirty.record_structural_modified_handle(handle);
+            }
             self.attach_hierarchy([id.to_owned()]);
             self.record_entity_change(id, change_tracking::ChangeKind::ParentChanged);
             self.invalidate_world_transform(id);

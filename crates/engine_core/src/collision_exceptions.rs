@@ -103,7 +103,7 @@ pub fn register_collision_exceptions<const D: u8>(b: &mut EngineBuilder) -> Resu
         "affects":["solver_contacts","ccd","sensor_intersections","character_sweeps_and_support"],
         "queries":"geometric_queries_unchanged","removal":"explicit_or_endpoint_expiry","duplicates":"idempotent"
     });
-    b.add_restore_validator(validate_world::<D>);
+    b.add_resource_gated_restore_validator::<CollisionExceptions<D>>(validate_world::<D>);
     Ok(())
 }
 /// Adapter entry point; callers must also check dimensional body membership.

@@ -285,7 +285,7 @@ pub fn register_contact_observations<const D: u8>(
     if notifications {
         builder.register_message::<ContactEvent<D>>()?;
     }
-    builder.add_restore_validator(validate_world::<D>);
+    builder.add_resource_gated_restore_validator::<ContactState<D>>(validate_world::<D>);
     Ok(())
 }
 

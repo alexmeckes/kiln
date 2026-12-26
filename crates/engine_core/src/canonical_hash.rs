@@ -1,4 +1,5 @@
 //! Zero-DOM streaming canonical hash and wire-number check serializers.
+pub(super) mod pointer_extract;
 pub(super) mod state;
 
 use serde::ser::{

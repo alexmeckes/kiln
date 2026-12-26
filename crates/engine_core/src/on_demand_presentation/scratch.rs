@@ -214,7 +214,7 @@ pub(super) struct ComputeStats {
 
 /// What a successful dirty-row step commits.
 pub(super) enum Commit {
-    /// New base and published lists (a structural change or a full modifier pass).
+    /// New base and published lists (a full modifier pass or base/published split).
     Replace {
         base: Vec<RenderEntity>,
         base_mirrors_published: bool,
@@ -223,6 +223,14 @@ pub(super) enum Commit {
     /// Incremental row patches staged in `OnDemandPresentation::scratch` (`transforms` and
     /// `full_patches`), each sorted in ascending row index order.
     PatchScratch,
+    /// Fail-atomic incremental structural patch (for structural changes with no full pass):
+    /// moves unchanged `RenderEntity` rows in-place with zero deep clones.
+    StructuralPatch {
+        removed_positions: Vec<usize>,
+        base_mirrors_published: bool,
+        fresh_base: Vec<RenderEntity>,
+        fresh_published: Vec<RenderEntity>,
+    },
 }
 
 pub(super) type DirectFlatOutcome = (

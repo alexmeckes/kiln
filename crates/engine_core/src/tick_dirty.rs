@@ -42,6 +42,7 @@ struct ArchetypeCodecCache {
     entity_count: usize,
     total_present_count: usize,
     handle_to_pos: Vec<u32>,
+    handle_to_pos_valid: bool,
     codecs: Vec<CachedCodec>,
     by_archetype: Vec<Vec<usize>>,
     populated: Vec<bool>,
@@ -57,6 +58,7 @@ struct DirtyEntry {
 const MAX_TICK_DIRTY_SCRATCH_CAP: usize = engine_model::MAX_ENTITIES * 4;
 const MAX_RESOURCE_NAME_POOL_LEN: usize = 64;
 const MAX_RESOURCE_NAME_STRING_CAP: usize = 256;
+const MAX_STRUCTURAL_DELTA_HANDLES: usize = 64;
 
 pub(crate) struct TickDirty {
     boundary: Tick,
@@ -84,6 +86,15 @@ pub(crate) struct TickDirty {
     curr_hash_dirty_handles: Vec<u32>,
     curr_hash_dirty_bits: Vec<u64>,
     curr_hash_needs_ecs_scan: bool,
+    // Compact per-tick structural delta logs for O(k) 1-spawn / 1-despawn handling.
+    curr_spawned_handles: Vec<EntityHandle>,
+    curr_despawned_handles: Vec<EntityHandle>,
+    curr_structural_modified_handles: Vec<EntityHandle>,
+    curr_structural_delta_overflow: bool,
+    prev_spawned_handles: Vec<EntityHandle>,
+    prev_despawned_handles: Vec<EntityHandle>,
+    prev_structural_modified_handles: Vec<EntityHandle>,
+    prev_structural_delta_overflow: bool,
 }
 
 impl TickDirty {
@@ -114,6 +125,14 @@ impl TickDirty {
             curr_hash_dirty_handles: Vec::new(),
             curr_hash_dirty_bits: Vec::new(),
             curr_hash_needs_ecs_scan: false,
+            curr_spawned_handles: Vec::new(),
+            curr_despawned_handles: Vec::new(),
+            curr_structural_modified_handles: Vec::new(),
+            curr_structural_delta_overflow: false,
+            prev_spawned_handles: Vec::new(),
+            prev_despawned_handles: Vec::new(),
+            prev_structural_modified_handles: Vec::new(),
+            prev_structural_delta_overflow: false,
         }
     }
     pub(crate) fn mark_world_swapped(&mut self) {
@@ -124,6 +143,96 @@ impl TickDirty {
         self.scan_mark_seq = self.scan_mark_seq.wrapping_add(1);
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
         self.curr_hash_needs_ecs_scan = true;
+        self.curr_structural_delta_overflow = true;
+    }
+    #[inline]
+    pub(crate) fn record_spawned_handle(&mut self, handle: EntityHandle) {
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
+        if self.curr_structural_delta_overflow {
+            return;
+        }
+        if self.curr_spawned_handles.len()
+            + self.curr_despawned_handles.len()
+            + self.curr_structural_modified_handles.len()
+            >= MAX_STRUCTURAL_DELTA_HANDLES
+        {
+            self.curr_structural_delta_overflow = true;
+            self.curr_spawned_handles.clear();
+            self.curr_despawned_handles.clear();
+            self.curr_structural_modified_handles.clear();
+        } else {
+            self.curr_spawned_handles.push(handle);
+        }
+    }
+    #[inline]
+    pub(crate) fn record_despawned_handle(&mut self, handle: EntityHandle) {
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
+        if self.curr_structural_delta_overflow {
+            return;
+        }
+        if self.curr_spawned_handles.len()
+            + self.curr_despawned_handles.len()
+            + self.curr_structural_modified_handles.len()
+            >= MAX_STRUCTURAL_DELTA_HANDLES
+        {
+            self.curr_structural_delta_overflow = true;
+            self.curr_spawned_handles.clear();
+            self.curr_despawned_handles.clear();
+            self.curr_structural_modified_handles.clear();
+        } else {
+            self.curr_despawned_handles.push(handle);
+        }
+    }
+    #[inline]
+    pub(crate) fn record_structural_modified_handle(&mut self, handle: EntityHandle) {
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
+        if self.curr_structural_delta_overflow {
+            return;
+        }
+        if self.curr_spawned_handles.len()
+            + self.curr_despawned_handles.len()
+            + self.curr_structural_modified_handles.len()
+            >= MAX_STRUCTURAL_DELTA_HANDLES
+        {
+            self.curr_structural_delta_overflow = true;
+            self.curr_spawned_handles.clear();
+            self.curr_despawned_handles.clear();
+            self.curr_structural_modified_handles.clear();
+        } else {
+            self.curr_structural_modified_handles.push(handle);
+        }
+    }
+    #[inline]
+    pub(crate) fn curr_spawned_handles(&self) -> &[EntityHandle] {
+        &self.curr_spawned_handles
+    }
+    #[inline]
+    pub(crate) fn curr_despawned_handles(&self) -> &[EntityHandle] {
+        &self.curr_despawned_handles
+    }
+    #[inline]
+    pub(crate) fn curr_structural_modified_handles(&self) -> &[EntityHandle] {
+        &self.curr_structural_modified_handles
+    }
+    #[inline]
+    pub(crate) fn curr_structural_delta_overflow(&self) -> bool {
+        self.curr_structural_delta_overflow
+    }
+    #[inline]
+    pub(crate) fn prev_spawned_handles(&self) -> &[EntityHandle] {
+        &self.prev_spawned_handles
+    }
+    #[inline]
+    pub(crate) fn prev_despawned_handles(&self) -> &[EntityHandle] {
+        &self.prev_despawned_handles
+    }
+    #[inline]
+    pub(crate) fn prev_structural_modified_handles(&self) -> &[EntityHandle] {
+        &self.prev_structural_modified_handles
+    }
+    #[inline]
+    pub(crate) fn prev_structural_delta_overflow(&self) -> bool {
+        self.prev_structural_delta_overflow
     }
     pub(crate) fn mark_structural(&mut self, ids: impl IntoIterator<Item = String>) {
         self.structural.extend(ids);
@@ -350,8 +459,26 @@ impl EngineWorld {
         }
         dirty.prev_hash_needs_ecs_scan = dirty.curr_hash_needs_ecs_scan;
         dirty.curr_hash_needs_ecs_scan = false;
+        std::mem::swap(
+            &mut dirty.prev_spawned_handles,
+            &mut dirty.curr_spawned_handles,
+        );
+        dirty.curr_spawned_handles.clear();
+        std::mem::swap(
+            &mut dirty.prev_despawned_handles,
+            &mut dirty.curr_despawned_handles,
+        );
+        dirty.curr_despawned_handles.clear();
+        std::mem::swap(
+            &mut dirty.prev_structural_modified_handles,
+            &mut dirty.curr_structural_modified_handles,
+        );
+        dirty.curr_structural_modified_handles.clear();
+        dirty.prev_structural_delta_overflow = dirty.curr_structural_delta_overflow;
+        dirty.curr_structural_delta_overflow = false;
         dirty.prev_mutation_seq = dirty.mutation_seq;
         dirty.hash_step_seq = dirty.hash_step_seq.wrapping_add(1);
+        self.finish_physics_dirty_logs();
     }
 
     pub(crate) fn has_computed_dirty(&self) -> bool {
@@ -381,7 +508,48 @@ impl EngineWorld {
             && cache.archetype_count == archetype_count
             && cache.component_count == component_count
             && cache.entity_count == entity_count;
-        if !cache_fresh {
+        // Small structural delta fast path: when only a few entities spawned/despawned/changed
+        // components and no new Bevy component type appeared, keep `cache.codecs` and existing
+        // archetype membership entries intact and resolve ONLY the O(k) dirty/spawned/modified
+        // handles in O(k log N) instead of wiping caches and scanning all N entities!
+        let small_structural_delta = !cache_fresh
+            && cache.valid
+            && !all
+            && !self.tick_dirty.curr_hash_needs_ecs_scan
+            && !self.tick_dirty.curr_structural_delta_overflow
+            && cache.component_count == component_count;
+        if small_structural_delta {
+            if cache.by_archetype.len() < archetype_count {
+                cache.by_archetype.resize_with(archetype_count, Vec::new);
+            }
+            if cache.populated.len() < archetype_count {
+                cache.populated.resize(archetype_count, false);
+            }
+            cache.topology_token = Some(Arc::clone(&self.topology_token));
+            cache.archetype_count = archetype_count;
+            cache.entity_count = entity_count;
+            cache.handle_to_pos_valid = false;
+            // Recompute exact total registered component value count in O(archetypes).
+            let mut present = 0usize;
+            for archetype in self.ecs.archetypes().iter() {
+                if archetype.is_empty() {
+                    continue;
+                }
+                let arch_idx = archetype.id().index();
+                if !cache.populated[arch_idx] {
+                    let members = &mut cache.by_archetype[arch_idx];
+                    members.clear();
+                    for (codec_idx, codec) in cache.codecs.iter().enumerate() {
+                        if archetype.contains(codec.component_id) {
+                            members.push(codec_idx);
+                        }
+                    }
+                    cache.populated[arch_idx] = true;
+                }
+                present += (archetype.len() as usize) * cache.by_archetype[arch_idx].len();
+            }
+            cache.total_present_count = present;
+        } else if !cache_fresh {
             cache.codecs.clear();
             for (name, binding) in &self.registry.components {
                 if let Some(component_id) = self.ecs.components().get_id(binding.ty) {
@@ -426,6 +594,7 @@ impl EngineWorld {
             for (pos, &handle) in self.entities.ordered_handles().iter().enumerate() {
                 cache.handle_to_pos[handle.index()] = pos as u32;
             }
+            cache.handle_to_pos_valid = true;
             cache.topology_token = Some(Arc::clone(&self.topology_token));
             cache.archetype_count = archetype_count;
             cache.component_count = component_count;
@@ -439,23 +608,43 @@ impl EngineWorld {
         let dirty_codecs = &mut self.tick_dirty.dirty_codecs;
         dirty_codecs.clear();
         dirty_codecs.resize(cache.codecs.len(), false);
-        let can_use_dirty_log = cache_fresh
+        let can_use_dirty_log = (cache_fresh || small_structural_delta)
             && !all
             && !self.tick_dirty.curr_hash_needs_ecs_scan
-            && self.tick_dirty.structural.is_empty();
+            && (small_structural_delta || self.tick_dirty.structural.is_empty());
         if can_use_dirty_log {
             let pos_buf = &mut self.tick_dirty.dirty_pos_scratch;
             pos_buf.clear();
-            for &raw in &self.tick_dirty.curr_hash_dirty_handles {
-                if let Some(&pos) = cache.handle_to_pos.get(raw as usize)
-                    && pos != u32::MAX
+            if cache.handle_to_pos_valid && !small_structural_delta {
+                for &raw in &self.tick_dirty.curr_hash_dirty_handles {
+                    if let Some(&pos) = cache.handle_to_pos.get(raw as usize)
+                        && pos != u32::MAX
+                    {
+                        let pos_usize = pos as usize;
+                        pos_buf.push((pos_usize, ordered_entities[pos_usize]));
+                    }
+                }
+            } else {
+                for &raw in &self.tick_dirty.curr_hash_dirty_handles {
+                    let handle = EntityHandle(raw);
+                    if let Some(pos_usize) = self.entities.position_of_handle(handle) {
+                        pos_buf.push((pos_usize, ordered_entities[pos_usize]));
+                    }
+                }
+                for &handle in self
+                    .tick_dirty
+                    .curr_spawned_handles
+                    .iter()
+                    .chain(&self.tick_dirty.curr_structural_modified_handles)
                 {
-                    let pos_usize = pos as usize;
-                    pos_buf.push((pos_usize, ordered_entities[pos_usize]));
+                    if let Some(pos_usize) = self.entities.position_of_handle(handle) {
+                        pos_buf.push((pos_usize, ordered_entities[pos_usize]));
+                    }
                 }
             }
             if pos_buf.len() > 1 {
                 pos_buf.sort_unstable_by_key(|&(pos, _)| pos);
+                pos_buf.dedup_by_key(|entry| entry.0);
             }
             let mut dirty_entities = 0usize;
             for &(entity_pos, ent) in pos_buf.iter() {

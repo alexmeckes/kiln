@@ -35,9 +35,17 @@ struct CachedDirectLive {
     has_live_assets: bool,
 }
 
+struct CachedDirectNonLive {
+    name: String,
+    encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
+    can_validate_typed: bool,
+    validate_typed_streaming: registry::ValidateTypedStreamingFn,
+}
+
 struct CachedDirectCodec {
     comp_id: bevy_ecs::component::ComponentId,
     live: Option<CachedDirectLive>,
+    non_live: Option<CachedDirectNonLive>,
     has_any_assets: bool,
 }
 
@@ -60,7 +68,7 @@ struct CachedShellCodec {
     read_ref:
         for<'world> fn(bevy_ecs::world::EntityRef<'world>) -> Option<&'world (dyn Any + Sync)>,
     encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
-    eligible: RuntimeComponentEligibility,
+    eligible: Option<RuntimeComponentEligibility>,
     asset_refs: bool,
 }
 
@@ -156,6 +164,7 @@ impl WorldValidationCache {
         this_run: bevy_ecs::change_detection::Tick,
     ) -> bool {
         self.valid
+            && !world.world_swapped()
             && self.ecs_id == Some(world.ecs.id())
             && self
                 .topology_token
@@ -650,7 +659,11 @@ impl EngineWorld {
         })?;
         let (present_codecs, present) = self.present_codecs_and_names();
         let live_names = self.registry.model.runtime_validation_components(&present);
-        let direct_codecs_opt = self.direct_live_codecs(&present_codecs, &present, &live_names);
+        let direct_codecs_opt = if matches!(output, ValidationOutput::Restore(_)) {
+            None
+        } else {
+            self.direct_live_codecs(&present_codecs, &present, &live_names)
+        };
         let live_components = (!live_names.is_empty()).then_some(&live_names);
         let projected = observe_world_stage(&mut profiler, "projection", || {
             if direct_codecs_opt.is_some() {
@@ -697,10 +710,7 @@ impl EngineWorld {
                 if need_scene {
                     return Ok(Some((scene, had_live)));
                 }
-                if discard_output
-                    && !present_codecs.is_empty()
-                    && live_names.len() >= present_codecs.len()
-                {
+                if discard_output && !present_codecs.is_empty() {
                     let live_slot_count = live.slots().count();
                     cache_shell_candidate = Some((scene, live_slot_count));
                 }

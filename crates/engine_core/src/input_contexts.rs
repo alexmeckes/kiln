@@ -141,7 +141,17 @@ impl Plugin for InputContextsPlugin {
             },
             validate_state,
         )?;
-        b.add_restore_validator(validate_world);
+        b.add_epoch_gated_restore_validator(
+            |w| {
+                w.topology_epoch().wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    ^ w.input_map_epoch().rotate_left(11)
+                    ^ w.resource_mutation_version::<ContextState>()
+                        .rotate_left(23)
+                    ^ w.resource_mutation_version::<entity_lifecycle::EntityLifecycle>()
+                        .rotate_left(41)
+            },
+            validate_world,
+        );
         Ok(())
     }
 }

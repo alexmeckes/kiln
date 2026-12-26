@@ -1709,4 +1709,385 @@ mod watched_scene_validator_tests {
         );
         assert_eq!(Err(err), legacy_validate(&engine.world));
     }
+
+    #[derive(Component, Clone, Debug, Serialize, Deserialize)]
+    struct MixedNonLiveTag {
+        label: String,
+        value: f32,
+    }
+
+    fn validate_mixed_non_live(v: &MixedNonLiveTag) -> Result<(), String> {
+        if !v.value.is_finite() || v.value < 0.0 || v.label.len() > 32 {
+            Err("Invalid mixed non-live component".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn mixed_world_direct_live_caches_and_catches_invalid_edits_identically() {
+        let watched_calls = Arc::new(AtomicUsize::new(0));
+        let watched_calls_ref = Arc::clone(&watched_calls);
+
+        let mut b = EngineBuilder::new();
+        // Deliberately DO NOT call enable_runtime_component_validation on MixedNonLiveTag!
+        b.register_component::<MixedNonLiveTag>(
+            "test.mixed_non_live@1",
+            json!({"fields": {"label": {"type": "string"}, "value": {"type": "number"}}}),
+            validate_mixed_non_live,
+        )
+        .unwrap();
+        b.model_registry_mut()
+            .register_watched_context_scene_validator(
+                "test.mixed_watched@1",
+                engine_model::SceneValidatorWatch::new(&["test.mixed_non_live@1"]),
+                move |ctx| {
+                    watched_calls_ref.fetch_add(1, Ordering::Relaxed);
+                    let mut diags = Vec::new();
+                    for (id, e) in &ctx.scene().entities {
+                        if let Some(v) = e.components.get("test.mixed_non_live@1")
+                            && v.get("value")
+                                .and_then(Value::as_f64)
+                                .is_some_and(|n| n > 500.0)
+                        {
+                            diags.push(engine_model::Diagnostic::new(
+                                "mixed_value_cap",
+                                format!("/entities/{id}/components/test.mixed_non_live@1"),
+                                "mixed value exceeds 500",
+                            ));
+                        }
+                    }
+                    diags
+                },
+            )
+            .unwrap();
+        b.add_system(SystemDescriptor::new("mixed_driver"), |world, ctx| {
+            // Every tick mutates live Transform.
+            world.get_mut::<Transform>(&uuid(1)).unwrap().translation[0] = ctx.tick as f32;
+            match ctx.tick {
+                3 => {
+                    // Valid non-live mutation -> triggers watched validator, succeeds!
+                    world.get_mut::<MixedNonLiveTag>(&uuid(1)).unwrap().value = 42.0;
+                }
+                5 => {
+                    // Invalid non-live semantic mutation -> caught identically!
+                    world.get_mut::<MixedNonLiveTag>(&uuid(1)).unwrap().value = -5.0;
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let scene = Scene {
+            schema_version: 1,
+            id: "c1000000-0000-4000-8000-ffffffffffff".into(),
+            label: "MixedDirectLive".into(),
+            entities: BTreeMap::from([(
+                uuid(1),
+                EntityDef {
+                    label: "Mixed".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        ("engine.transform3d@1".into(), json!(Transform::default())),
+                        (
+                            "test.mixed_non_live@1".into(),
+                            json!(MixedNonLiveTag {
+                                label: "ok".into(),
+                                value: 10.0,
+                            }),
+                        ),
+                    ]),
+                },
+            )]),
+        };
+
+        let mut engine = b.build(scene.clone(), 91).unwrap();
+        engine
+            .set_validation_policy(ValidationPolicy::Full)
+            .unwrap();
+        // Tick 0 warms DirectLive mixed cache.
+        engine.step(InputState::default()).unwrap();
+        let after_t0 = watched_calls.load(Ordering::Relaxed);
+        {
+            let cache = engine.world.validation_cache.lock().unwrap();
+            assert!(
+                matches!(cache.mode, ValidationCacheMode::DirectLive(_)),
+                "mixed world with watched validator must cache DirectLive instead of bailing out"
+            );
+        }
+
+        // Ticks 1 & 2: only live Transform mutates -> watched validator skipped in O(dirty)!
+        engine.step(InputState::default()).unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(watched_calls.load(Ordering::Relaxed), after_t0);
+
+        // Tick 3: valid non-live edit -> watched validator runs once and passes.
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(watched_calls.load(Ordering::Relaxed), after_t0 + 1);
+
+        // Tick 4: only Transform mutates -> watched validator skipped again!
+        let snap = engine.fast_snapshot().unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(watched_calls.load(Ordering::Relaxed), after_t0 + 1);
+
+        // Tick 5: invalid non-live semantic edit -> caught with bit-identical diagnostics!
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert_eq!(Err(err), legacy_validate(&engine.world));
+
+        // Restore and test watched scene validator error (> 500) + NaN wire error!
+        engine.fast_restore(&snap).unwrap();
+        engine
+            .world
+            .get_mut::<MixedNonLiveTag>(&uuid(1))
+            .unwrap()
+            .value = 999.0;
+        let err_watched = engine.world.validate().unwrap_err();
+        assert!(err_watched.contains("mixed_value_cap"));
+        assert_eq!(Err(err_watched), legacy_validate(&engine.world));
+
+        engine.fast_restore(&snap).unwrap();
+        engine
+            .world
+            .get_mut::<MixedNonLiveTag>(&uuid(1))
+            .unwrap()
+            .value = f32::NAN;
+        let err_nan = engine.world.validate().unwrap_err();
+        assert_eq!(Err(err_nan), legacy_validate(&engine.world));
+
+        // Also test mixed world WITHOUT any watched scene validators (pure mixed DirectLive).
+        let mut b_plain = EngineBuilder::new();
+        b_plain
+            .register_component::<MixedNonLiveTag>(
+                "test.mixed_non_live@1",
+                json!({}),
+                validate_mixed_non_live,
+            )
+            .unwrap();
+        let mut eng_plain = b_plain.build(scene, 92).unwrap();
+        eng_plain
+            .set_validation_policy(ValidationPolicy::Full)
+            .unwrap();
+        eng_plain.step(InputState::default()).unwrap();
+        assert!(matches!(
+            eng_plain.world.validation_cache.lock().unwrap().mode,
+            ValidationCacheMode::DirectLive(_)
+        ));
+        eng_plain.step(InputState::default()).unwrap();
+        eng_plain
+            .world
+            .get_mut::<MixedNonLiveTag>(&uuid(1))
+            .unwrap()
+            .label = "x".repeat(40);
+        let err_plain = eng_plain.step(InputState::default()).unwrap_err();
+        assert_eq!(Err(err_plain), legacy_validate(&eng_plain.world));
+    }
+
+    #[derive(Clone, Default, Serialize, Deserialize)]
+    struct GatedTestRes {
+        counter: u32,
+    }
+
+    #[test]
+    fn epoch_gated_restore_validators_skip_clean_ticks_and_rerun_on_change_or_forced_check() {
+        static GATED_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static UNGATED_CALLS: AtomicUsize = AtomicUsize::new(0);
+        GATED_CALLS.store(0, Ordering::Relaxed);
+        UNGATED_CALLS.store(0, Ordering::Relaxed);
+
+        let mut b = EngineBuilder::new();
+        b.register_resource("test.gated_res@1", GatedTestRes::default(), |_| Ok(()))
+            .unwrap();
+        b.add_resource_gated_restore_validator::<GatedTestRes>(|w| {
+            GATED_CALLS.fetch_add(1, Ordering::Relaxed);
+            if w.resource::<GatedTestRes>().unwrap().counter == 99 {
+                Err("gated failure 99".into())
+            } else {
+                Ok(())
+            }
+        });
+        b.add_restore_validator(|_| {
+            UNGATED_CALLS.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        });
+        b.add_system(SystemDescriptor::new("gated_driver"), |world, ctx| {
+            if ctx.tick == 3 {
+                world.resource_mut::<GatedTestRes>().unwrap().counter = 5;
+            } else if ctx.tick == 5 {
+                world.resource_mut::<GatedTestRes>().unwrap().counter = 99;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let scene = Scene {
+            schema_version: 1,
+            id: "c1000000-0000-4000-8000-ffffffffffff".into(),
+            label: "EpochGatedRestore".into(),
+            entities: BTreeMap::from([(
+                uuid(1),
+                EntityDef {
+                    label: "A".into(),
+                    parent: None,
+                    components: BTreeMap::from([(
+                        "engine.transform3d@1".into(),
+                        json!(Transform::default()),
+                    )]),
+                },
+            )]),
+        };
+        let mut engine = b.build(scene, 5).unwrap();
+        engine
+            .set_validation_policy(ValidationPolicy::Full)
+            .unwrap();
+        // Tick 0 establishes stamps.
+        engine.step(InputState::default()).unwrap();
+        let gated_t0 = GATED_CALLS.load(Ordering::Relaxed);
+        let ungated_t0 = UNGATED_CALLS.load(Ordering::Relaxed);
+
+        // Ticks 1 & 2: resource & topology unchanged -> gated skipped, ungated runs!
+        engine.step(InputState::default()).unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(GATED_CALLS.load(Ordering::Relaxed), gated_t0);
+        assert_eq!(UNGATED_CALLS.load(Ordering::Relaxed), ungated_t0 + 2);
+
+        // Tick 3: watched resource mutates -> gated runs once!
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(GATED_CALLS.load(Ordering::Relaxed), gated_t0 + 1);
+
+        // Tick 4: clean again -> gated skipped; explicit validate_full ALWAYS runs it.
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(GATED_CALLS.load(Ordering::Relaxed), gated_t0 + 1);
+        engine.validate_full().unwrap();
+        assert_eq!(GATED_CALLS.load(Ordering::Relaxed), gated_t0 + 2);
+
+        // Tick 5: invalid watched resource -> caught immediately!
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert_eq!(err, "gated failure 99");
+    }
+
+    #[derive(Component, Clone, Debug, Default, Serialize, Deserialize)]
+    struct MockRigidBody3d {
+        mass: f32,
+    }
+
+    #[derive(Component, Clone, Debug, Default, Serialize, Deserialize)]
+    struct MockRigidBody2d {
+        mass: f32,
+    }
+
+    #[derive(Component, Clone, Debug, Default, Serialize, Deserialize)]
+    struct MockUnrelated {
+        v: u32,
+    }
+
+    #[test]
+    fn physics_epoch_flags_and_bounded_dirty_handle_log_track_writes_and_overflow() {
+        let mut b = EngineBuilder::new();
+        b.register_component::<MockRigidBody3d>("engine.rigid_body@1", json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<MockRigidBody2d>("engine.rigid_body2d@1", json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<MockUnrelated>("test.unrelated@1", json!({}), |_| Ok(()))
+            .unwrap();
+
+        let mut entities = BTreeMap::new();
+        for i in 1..=600 {
+            entities.insert(
+                uuid(i),
+                EntityDef {
+                    label: format!("E{i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        ("engine.transform3d@1".into(), json!(Transform::default())),
+                        (
+                            "engine.rigid_body@1".into(),
+                            json!(MockRigidBody3d { mass: 1.0 }),
+                        ),
+                        (
+                            "engine.rigid_body2d@1".into(),
+                            json!(MockRigidBody2d { mass: 1.0 }),
+                        ),
+                        ("test.unrelated@1".into(), json!(MockUnrelated { v: 0 })),
+                    ]),
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "c1000000-0000-4000-8000-ffffffffffff".into(),
+            label: "PhysicsEpochs".into(),
+            entities,
+        };
+        let mut engine = b.build(scene, 11).unwrap();
+        engine.step(InputState::default()).unwrap();
+
+        let e3_0 = engine.world.physics3d_mutation_epoch();
+        let e2_0 = engine.world.physics2d_mutation_epoch();
+
+        // Unrelated mutation does NOT bump physics3d or physics2d epochs.
+        engine.world.get_mut::<MockUnrelated>(&uuid(1)).unwrap().v = 7;
+        assert_eq!(engine.world.physics3d_mutation_epoch(), e3_0);
+        assert_eq!(engine.world.physics2d_mutation_epoch(), e2_0);
+        assert_eq!(
+            engine.world.physics3d_dirty_handles_since(e3_0),
+            Some(&[][..])
+        );
+
+        // Mutating RigidBody3d bumps ONLY physics3d epoch and logs exact handle.
+        let h1 = engine.world.entity_handle(&uuid(1)).unwrap();
+        let h2 = engine.world.entity_handle(&uuid(2)).unwrap();
+        engine
+            .world
+            .get_mut_by_handle::<MockRigidBody3d>(h1)
+            .unwrap()
+            .mass = 2.0;
+        let e3_1 = engine.world.physics3d_mutation_epoch();
+        assert!(e3_1 > e3_0);
+        assert_eq!(engine.world.physics2d_mutation_epoch(), e2_0);
+        let log3 = engine.world.physics3d_dirty_handles_since(e3_0).unwrap();
+        assert_eq!(log3.len(), 1);
+        assert_eq!(log3[0].1, h1);
+
+        // Mutating Transform bumps BOTH physics3d and physics2d and logs handle to both.
+        engine
+            .world
+            .get_mut::<Transform>(&uuid(2))
+            .unwrap()
+            .translation[0] = 3.0;
+        let log3 = engine.world.physics3d_dirty_handles_since(e3_0).unwrap();
+        let log2 = engine.world.physics2d_dirty_handles_since(e2_0).unwrap();
+        assert_eq!(log3.len(), 2);
+        assert_eq!(log3[1].1, h2);
+        assert_eq!(log2.len(), 1);
+        assert_eq!(log2[0].1, h2);
+
+        // Overflowing > 512 distinct handles sets overflow flag and returns None cleanly.
+        let before_overflow = engine.world.physics3d_mutation_epoch();
+        for i in 1..=520 {
+            let h = engine.world.entity_handle(&uuid(i)).unwrap();
+            engine
+                .world
+                .get_mut_by_handle::<MockRigidBody3d>(h)
+                .unwrap()
+                .mass += 1.0;
+        }
+        assert_eq!(
+            engine.world.physics3d_dirty_handles_since(before_overflow),
+            None
+        );
+        // After the overflow epoch, new writes still track cleanly!
+        let after_overflow = engine.world.physics3d_mutation_epoch();
+        engine
+            .world
+            .get_mut_by_handle::<MockRigidBody3d>(h1)
+            .unwrap()
+            .mass += 1.0;
+        let recent = engine
+            .world
+            .physics3d_dirty_handles_since(after_overflow)
+            .unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].1, h1);
+    }
 }

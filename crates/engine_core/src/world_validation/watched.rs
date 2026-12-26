@@ -1,8 +1,9 @@
 //! Mode 1 (`DirectLive`) dirty-scoped watched scene validators and Mode 2 (`SceneShell`) cache.
+use super::live_validators::{DirectCodecKind, DirectLiveCodecEntry};
 use super::{
-    CachedDirectCodec, CachedDirectLive, CachedLiveGuard, CachedSceneShell, CachedShellCodec,
-    CachedWatchedValidator, DirectLiveArchRange, DirectLiveState, MAX_SAFE_VALIDATION_TICK_DELTA,
-    ValidationCacheMode,
+    CachedDirectCodec, CachedDirectLive, CachedDirectNonLive, CachedLiveGuard, CachedSceneShell,
+    CachedShellCodec, CachedWatchedValidator, DirectLiveArchRange, DirectLiveState,
+    MAX_SAFE_VALIDATION_TICK_DELTA, ValidationCacheMode,
 };
 use crate::*;
 
@@ -140,7 +141,7 @@ impl EngineWorld {
             },
             |handle, ent, _id| {
                 let entity = self.ecs.entity(ent);
-                let Some((start, end, has_live_assets, has_non_live_assets)) =
+                let Some((start, end, has_live_assets, has_multi_non_live_assets)) =
                     arch_ranges[entity.archetype().id().index()]
                 else {
                     return false;
@@ -163,12 +164,39 @@ impl EngineWorld {
                     {
                         any_dirty_ancestor_transform = true;
                     }
-                    let Some(live) = codec.live.as_ref() else {
-                        return false;
-                    };
                     if codec.has_any_assets {
                         entity_dirty_assets = true;
                     }
+                    let Some(live) = codec.live.as_ref() else {
+                        let Some(non_live) = codec.non_live.as_ref() else {
+                            return false;
+                        };
+                        if non_live.can_validate_typed && !codec.has_any_assets {
+                            match (non_live.validate_typed_streaming)(
+                                &self.ecs,
+                                ent,
+                                &self.registry.model,
+                                &non_live.name,
+                            ) {
+                                Ok(Some(diags)) if diags.is_empty() => continue,
+                                _ => return false,
+                            }
+                        }
+                        let Ok(Some(encoded)) =
+                            (non_live.encode_checked)(&self.ecs, ent, &non_live.name)
+                        else {
+                            return false;
+                        };
+                        if !self
+                            .registry
+                            .model
+                            .validate_component(&non_live.name, &encoded)
+                            .is_empty()
+                        {
+                            return false;
+                        }
+                        continue;
+                    };
                     match live.fast_kind {
                         FastLiveKind::BuiltinTransform => {
                             if let Some(t) = entity.get::<Transform>()
@@ -242,7 +270,7 @@ impl EngineWorld {
                     }
                 }
                 if entity_dirty_assets {
-                    if has_non_live_assets {
+                    if has_multi_non_live_assets {
                         return false;
                     }
                     if has_live_assets {
@@ -414,33 +442,49 @@ impl EngineWorld {
 
     pub(super) fn build_direct_live_cache(
         &self,
-        direct_codecs: &[(
-            bevy_ecs::component::ComponentId,
-            &String,
-            &ComponentBinding,
-            &RuntimeComponentBinding,
-        )],
+        direct_codecs: &[DirectLiveCodecEntry<'_>],
     ) -> Option<ValidationCacheMode> {
         let mut codecs = Vec::with_capacity(direct_codecs.len());
         let mut transform_codec_idx = None;
-        for (idx, &(comp_id, name, binding, adapter)) in direct_codecs.iter().enumerate() {
-            let validator = self.registry.model.live_component_validator(name)?.clone();
-            let has_live_assets = validator.has_live_asset_refs();
+        for (idx, &(comp_id, name, binding, ref kind)) in direct_codecs.iter().enumerate() {
             let has_any_assets = self.registry.model.component_has_asset_references(name);
             if name.as_str() == engine_model::TRANSFORM {
                 transform_codec_idx = Some(idx);
             }
-            codecs.push(CachedDirectCodec {
-                comp_id,
-                live: Some(CachedDirectLive {
-                    read_ref: binding.read_ref,
-                    eligible: Arc::clone(&adapter.eligible),
-                    fast_kind: adapter.fast_kind,
-                    validator,
-                    has_live_assets,
-                }),
-                has_any_assets,
-            });
+            match kind {
+                DirectCodecKind::Live(adapter) => {
+                    let validator = self.registry.model.live_component_validator(name)?.clone();
+                    let has_live_assets = validator.has_live_asset_refs();
+                    codecs.push(CachedDirectCodec {
+                        comp_id,
+                        live: Some(CachedDirectLive {
+                            read_ref: binding.read_ref,
+                            eligible: Arc::clone(&adapter.eligible),
+                            fast_kind: adapter.fast_kind,
+                            validator,
+                            has_live_assets,
+                        }),
+                        non_live: None,
+                        has_any_assets,
+                    });
+                }
+                DirectCodecKind::NonLive => {
+                    codecs.push(CachedDirectCodec {
+                        comp_id,
+                        live: None,
+                        non_live: Some(CachedDirectNonLive {
+                            name: name.clone(),
+                            encode_checked: binding.encode_checked,
+                            can_validate_typed: (binding.can_validate_typed)(
+                                &self.registry.model,
+                                name,
+                            ),
+                            validate_typed_streaming: binding.validate_typed_streaming,
+                        }),
+                        has_any_assets,
+                    });
+                }
+            }
         }
         let (arch_ranges, arch_codecs) = self.build_direct_live_archetypes(&codecs);
         let dirty_codecs = vec![false; codecs.len()];
@@ -472,8 +516,12 @@ impl EngineWorld {
             let start = arch_codecs.len();
             let mut has_live_assets = false;
             let mut has_non_live_assets = false;
+            let mut asset_components = 0usize;
             for (codec_idx, codec) in codecs.iter().enumerate() {
                 if archetype.contains(codec.comp_id) {
+                    if codec.has_any_assets {
+                        asset_components += 1;
+                    }
                     if let Some(live) = &codec.live {
                         has_live_assets |= live.has_live_assets;
                         if codec.has_any_assets && !live.has_live_assets {
@@ -485,11 +533,12 @@ impl EngineWorld {
                     arch_codecs.push(codec_idx);
                 }
             }
+            let has_multi_non_live_assets = has_non_live_assets && asset_components >= 2;
             arch_ranges[archetype.id().index()] = Some((
                 start,
                 arch_codecs.len(),
                 has_live_assets,
-                has_non_live_assets,
+                has_multi_non_live_assets,
             ));
         }
         (arch_ranges, arch_codecs)
@@ -501,13 +550,13 @@ impl EngineWorld {
         present: &BTreeSet<&str>,
         shell: &mut Option<Box<CachedSceneShell>>,
     ) -> Option<ValidationCacheMode> {
+        if present_codecs.is_empty() {
+            return None;
+        }
         let active_watched = self
             .registry
             .model
             .active_watched_scene_validators(present)?;
-        if active_watched.is_empty() || present_codecs.is_empty() {
-            return None;
-        }
         let mut codecs = Vec::with_capacity(present_codecs.len());
         let mut codec_index_by_name: FastMap<&str, usize> = FastMap::default();
         let mut transform_codec_idx = None;
@@ -517,27 +566,37 @@ impl EngineWorld {
                 transform_codec_idx = Some(idx);
             }
             let has_any_assets = self.registry.model.component_has_asset_references(name);
-            let adapter = binding.runtime_eligible.as_ref()?;
-            if (has_any_assets && !self.registry.model.component_has_live_asset_refs(name))
-                || self.registry.model.runtime_validation_type(name) != Some(binding.ty)
-                || !self
-                    .registry
-                    .model
-                    .runtime_component_registration_matches(name, &adapter.registration)
-            {
-                return None;
-            }
-            let validator = self.registry.model.live_component_validator(name)?.clone();
-            let live = Some(CachedDirectLive {
-                read_ref: binding.read_ref,
-                eligible: Arc::clone(&adapter.eligible),
-                fast_kind: adapter.fast_kind,
-                has_live_assets: validator.has_live_asset_refs(),
-                validator,
+            let live = binding
+                .runtime_eligible
+                .as_ref()
+                .filter(|adapter| {
+                    (!has_any_assets || self.registry.model.component_has_live_asset_refs(name))
+                        && self.registry.model.runtime_validation_type(name) == Some(binding.ty)
+                        && self
+                            .registry
+                            .model
+                            .runtime_component_registration_matches(name, &adapter.registration)
+                })
+                .and_then(|adapter| {
+                    let validator = self.registry.model.live_component_validator(name)?.clone();
+                    Some(CachedDirectLive {
+                        read_ref: binding.read_ref,
+                        eligible: Arc::clone(&adapter.eligible),
+                        fast_kind: adapter.fast_kind,
+                        has_live_assets: validator.has_live_asset_refs(),
+                        validator,
+                    })
+                });
+            let non_live = live.is_none().then(|| CachedDirectNonLive {
+                name: name.clone(),
+                encode_checked: binding.encode_checked,
+                can_validate_typed: (binding.can_validate_typed)(&self.registry.model, name),
+                validate_typed_streaming: binding.validate_typed_streaming,
             });
             codecs.push(CachedDirectCodec {
                 comp_id,
                 live,
+                non_live,
                 has_any_assets,
             });
         }
@@ -600,31 +659,31 @@ impl EngineWorld {
         actual_live_slots: usize,
         closed_tick: bevy_ecs::change_detection::Tick,
     ) -> Option<Box<CachedSceneShell>> {
-        if present_codecs.is_empty() || live_names.len() < present_codecs.len() {
+        if present_codecs.is_empty() {
             return None;
         }
         let mut codecs = Vec::with_capacity(present_codecs.len());
         let mut present_names = Vec::with_capacity(present_codecs.len());
         for &(comp_id, name, binding) in present_codecs {
-            if !live_names.contains(name) {
-                return None;
-            }
-            let adapter = binding.runtime_eligible.as_ref()?;
-            if self.registry.model.runtime_validation_type(name) != Some(binding.ty)
-                || !self
+            let eligible = if live_names.contains(name)
+                && let Some(adapter) = binding.runtime_eligible.as_ref()
+                && self.registry.model.runtime_validation_type(name) == Some(binding.ty)
+                && self
                     .registry
                     .model
                     .runtime_component_registration_matches(name, &adapter.registration)
             {
-                return None;
-            }
+                Some(Arc::clone(&adapter.eligible))
+            } else {
+                None
+            };
             present_names.push(name.clone());
             codecs.push(CachedShellCodec {
                 comp_id,
                 name: name.clone(),
                 read_ref: binding.read_ref,
                 encode_checked: binding.encode_checked,
-                eligible: Arc::clone(&adapter.eligible),
+                eligible,
                 asset_refs: self.registry.model.component_has_asset_references(name),
             });
         }
@@ -648,7 +707,7 @@ impl EngineWorld {
             let enc_start = arch_encoded_codecs.len();
             for (idx, codec) in codecs.iter().enumerate() {
                 if archetype.contains(codec.comp_id) {
-                    if !codec.asset_refs || !mixed_assets {
+                    if codec.eligible.is_some() && (!codec.asset_refs || !mixed_assets) {
                         arch_live_codecs.push(idx);
                     } else {
                         arch_encoded_codecs.push(idx);
@@ -727,7 +786,9 @@ impl EngineWorld {
                     let Some(value) = (codec.read_ref)(entity) else {
                         return false;
                     };
-                    if !(codec.eligible)(value) {
+                    if let Some(eligible) = codec.eligible.as_ref()
+                        && !(eligible)(value)
+                    {
                         return false;
                     }
                 }

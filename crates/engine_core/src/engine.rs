@@ -307,7 +307,10 @@ pub struct Engine {
     pub(crate) tick_schedule: Arc<TickWaveSchedule>,
     pub(crate) reconcile: Vec<RegisteredSystem>,
     pub(crate) restore_validators: Vec<WorldValidator>,
+    pub(crate) restore_validator_gates: Arc<Vec<Option<registry::RestoreValidatorGate>>>,
+    pub(crate) restore_validator_stamps: Vec<Option<(u64, u64, u64)>>,
     pub(crate) restore_validator_names: Arc<BTreeMap<usize, &'static str>>,
+    pub(crate) last_change_tick_check: u32,
     pub(crate) catalog: Arc<Value>,
     pub(crate) fingerprint: String,
     pub(crate) source_revision: String,
@@ -554,6 +557,8 @@ impl Engine {
         candidate_world.presentation_reset_epoch = self.world.presentation_reset_epoch;
         candidate_world.mark_presentation_discontinuity();
         let validation = self.validation.inherit(&candidate_world);
+        let last_change_tick_check = candidate_world.ecs.read_change_tick().get();
+        let restore_validator_stamps = vec![None; self.restore_validators.len()];
         Ok(Self {
             world: candidate_world,
             registry: self.registry.clone(),
@@ -561,7 +566,10 @@ impl Engine {
             tick_schedule: self.tick_schedule.clone(),
             reconcile: self.reconcile.clone(),
             restore_validators: self.restore_validators.clone(),
+            restore_validator_gates: self.restore_validator_gates.clone(),
+            restore_validator_stamps,
             restore_validator_names: self.restore_validator_names.clone(),
+            last_change_tick_check,
             catalog: self.catalog.clone(),
             fingerprint: self.fingerprint.clone(),
             source_revision: self.source_revision.clone(),
@@ -620,6 +628,7 @@ impl Engine {
             })
             .collect();
         self.world.invalidate_validation_cache();
+        self.restore_validator_stamps.fill(None);
         let validated = (|| {
             self.world.validate()?;
             for validate in &self.restore_validators {
@@ -654,6 +663,7 @@ impl Engine {
                     self.world.tick_dirty.bump_resource_version(slot);
                 }
                 self.world.invalidate_validation_cache();
+                self.restore_validator_stamps.fill(None);
                 Err(error)
             }
         }
@@ -1198,6 +1208,7 @@ impl Engine {
                     // Forced validation under Periodic policy must execute a fresh full O(N) pass
                     // including all active scene validators rather than reusing steady-state cache.
                     self.world.invalidate_validation_cache();
+                    self.restore_validator_stamps.fill(None);
                     profiling::skip_phase(&mut profiler, "component_validation");
                 }
                 let output = if self.world.registry.reuse_restore_projection {
@@ -1229,20 +1240,36 @@ impl Engine {
                 self.world.tick += 1;
             }
             if full.is_some() {
+                if periodic {
+                    self.restore_validator_stamps.fill(None);
+                }
                 let restored = self.world.restore_projection.with_scene(projection, || {
                     profiling::observe_restore_validation(
                         &mut profiler,
                         &self.restore_validators,
+                        &self.restore_validator_gates,
+                        &mut self.restore_validator_stamps,
                         &self.restore_validator_names,
                         &self.world,
                     )
                 });
                 if let Err(error) = restored {
+                    self.restore_validator_stamps.fill(None);
                     self.fault = Some(error.clone());
                     return Err(error);
                 }
-                // Clamp old bevy change ticks so a wrap can never hide a change.
-                self.world.ecs.check_change_ticks();
+                // Amortize clamping old bevy change ticks every 65,536 ticks (32,768x below
+                // Bevy's MAX_CHANGE_AGE = 2^31) instead of sweeping every table column per tick.
+                const CHECK_CHANGE_TICKS_INTERVAL: u32 = 65_536;
+                let now_tick = self.world.ecs.read_change_tick().get();
+                if self.world.world_swapped() {
+                    self.last_change_tick_check = now_tick;
+                } else if now_tick.wrapping_sub(self.last_change_tick_check)
+                    >= CHECK_CHANGE_TICKS_INTERVAL
+                {
+                    self.world.ecs.check_change_ticks();
+                    self.last_change_tick_check = now_tick;
+                }
             } else {
                 profiling::skip_phase(&mut profiler, "restore_validation");
             }
@@ -1750,6 +1777,7 @@ impl Engine {
         }
         let validated = (|| -> Result<(), String> {
             self.world.invalidate_validation_cache();
+            self.restore_validator_stamps.fill(None);
             self.world.validate()?;
             for validate in &self.restore_validators {
                 validate(&self.world)?;
@@ -1877,6 +1905,8 @@ impl Engine {
         // Every replacement engine (restore, saves, edits, pause toggles) keeps the
         // host's policy and watermarks; only the schedule state restarts here.
         let validation = self.validation.inherit(&candidate);
+        let last_change_tick_check = candidate.ecs.read_change_tick().get();
+        let restore_validator_stamps = vec![None; self.restore_validators.len()];
         Ok(Self {
             world: candidate,
             registry: self.registry.clone(),
@@ -1884,7 +1914,10 @@ impl Engine {
             tick_schedule: self.tick_schedule.clone(),
             reconcile: self.reconcile.clone(),
             restore_validators: self.restore_validators.clone(),
+            restore_validator_gates: self.restore_validator_gates.clone(),
+            restore_validator_stamps,
             restore_validator_names: self.restore_validator_names.clone(),
+            last_change_tick_check,
             catalog: self.catalog.clone(),
             fingerprint: self.fingerprint.clone(),
             source_revision: self.source_revision.clone(),
