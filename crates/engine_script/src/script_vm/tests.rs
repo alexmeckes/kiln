@@ -4701,3 +4701,183 @@ fn first_activation_override_takes_effect_within_the_same_tick() {
     assert!(!globals.contains_key("c_runs") && !globals.contains_key("d_runs"));
     assert_eq!(without, run(true));
 }
+
+#[test]
+fn typed_unboxed_register_vm_and_hoisted_fuel_match_legacy_bit_exact() {
+    use crate::script_vm::bytecode::RegOp;
+    use crate::script_vm::eval::evaluate_program_legacy_with_scratch;
+
+    assert!(
+        std::mem::size_of::<RegOp>() <= 8,
+        "RegOp must stay compact (<= 8 bytes), got {}",
+        std::mem::size_of::<RegOp>()
+    );
+
+    // 1. Numeric for-loop with unboxed f64/i64/bool ops, hoisted blocks, and trig builtins.
+    let loop_src = r#"
+        let sum = 0.0;
+        let hits = 0;
+        let flag = false;
+        for i in 0..12 {
+            let x = i * 0.25;
+            let s = sin(x);
+            let c = cos(x);
+            let mag = s * s + c * c;
+            sum = sum + mag * 1.5;
+            if i % 4 == 0 {
+                hits = hits + 1;
+                flag = true;
+            }
+        }
+        let res = sum + hits * 0.5;
+        set_var("sum", res);
+        set_var("hits", hits);
+        set_var("flag", flag);
+        return res;
+    "#;
+
+    // 2. While-loop with IncSlotJump, integer arithmetic, and branch divergence.
+    let while_src = r#"
+        let i = 0;
+        let acc = 100;
+        while i < 10 {
+            let d = 20 - i;
+            if i % 3 == 0 {
+                acc = acc + d;
+            } else {
+                acc = acc - 2;
+            }
+            i = i + 1;
+        }
+        set_var("acc", acc);
+        return acc;
+    "#;
+
+    // 3. Runtime error mid-hoisted-block (div-by-zero, int overflow, non-finite sqrt, type-guard deopt).
+    let div_zero_src = r#"
+        let a = 10.0;
+        let b = 0.0;
+        let c = a + 5.0;
+        let bad = c / b;
+        return bad;
+    "#;
+    let overflow_src = r#"
+        let big = 9007199254740990;
+        let x = big + 1;
+        let y = x + 5;
+        return y;
+    "#;
+    let sqrt_neg_src = r#"
+        let a = 4.0;
+        let b = a - 9.0;
+        let r = sqrt(b);
+        return r;
+    "#;
+    let deopt_src = r#"
+        let x = get_var("x", 1.5);
+        set_var("seen", x);
+        return x;
+    "#;
+
+    struct RegParityCase<'a> {
+        name: &'a str,
+        src: &'a str,
+        max_fuel: u32,
+        preset_var: Option<(&'a str, ScriptValue)>,
+    }
+
+    let cases = [
+        RegParityCase {
+            name: "for_loop",
+            src: loop_src,
+            max_fuel: 320,
+            preset_var: None,
+        },
+        RegParityCase {
+            name: "while_loop",
+            src: while_src,
+            max_fuel: 220,
+            preset_var: None,
+        },
+        RegParityCase {
+            name: "div_zero",
+            src: div_zero_src,
+            max_fuel: 40,
+            preset_var: None,
+        },
+        RegParityCase {
+            name: "int_overflow",
+            src: overflow_src,
+            max_fuel: 40,
+            preset_var: None,
+        },
+        RegParityCase {
+            name: "sqrt_neg",
+            src: sqrt_neg_src,
+            max_fuel: 40,
+            preset_var: None,
+        },
+        RegParityCase {
+            name: "host_type_guard_deopt",
+            src: deopt_src,
+            max_fuel: 40,
+            preset_var: Some(("x", ScriptValue::Str("not_a_float".into()))),
+        },
+    ];
+
+    let mut reg_scratch = EvalScratch::default();
+    let mut leg_scratch = EvalScratch::default();
+
+    for RegParityCase {
+        name,
+        src,
+        max_fuel,
+        preset_var,
+    } in cases
+    {
+        let prog = parse_program(src).unwrap();
+        let reg_chunk = prog.bytecode.top.reg.as_ref().unwrap_or_else(|| {
+            panic!(
+                "case '{name}' expected compiled RegChunk; ops = {:?}",
+                prog.bytecode.top.ops
+            )
+        });
+        assert!(
+            reg_chunk.hoisted_block_count > 0,
+            "case '{name}' expected hoisted basic-block fuel checks"
+        );
+
+        // Exhaustive sweep across EVERY fuel limit `0..=max_fuel` proving 100% bit-exact
+        // return value, fuel_used, error code/message/span, and host side-effect parity!
+        for fuel_limit in 0..=max_fuel {
+            let mut reg_host = MockHost::default();
+            let mut leg_host = MockHost::default();
+            if let Some((k, v)) = &preset_var {
+                reg_host.vars.insert((*k).to_owned(), v.clone());
+                leg_host.vars.insert((*k).to_owned(), v.clone());
+            }
+
+            let reg_res =
+                evaluate_program_with_scratch(&prog, &mut reg_host, fuel_limit, &mut reg_scratch);
+            let leg_res = evaluate_program_legacy_with_scratch(
+                &prog,
+                &mut leg_host,
+                fuel_limit,
+                &mut leg_scratch,
+            );
+
+            assert_eq!(
+                reg_res, leg_res,
+                "case '{name}' diverged at fuel_limit={fuel_limit}"
+            );
+            assert_eq!(
+                reg_host.vars, leg_host.vars,
+                "case '{name}' host vars diverged at fuel_limit={fuel_limit}"
+            );
+            assert_eq!(
+                reg_host.globals, leg_host.globals,
+                "case '{name}' host globals diverged at fuel_limit={fuel_limit}"
+            );
+        }
+    }
+}

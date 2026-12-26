@@ -13,7 +13,7 @@ pub use pages::{
 };
 pub use pages::{needs_chunk_pages, required as chunk_page_assets};
 mod source;
-pub(crate) use runtime::{initialize, reconcile, update, validate_world};
+pub(crate) use runtime::{initialize, reconcile, validate_world};
 pub use runtime::{request_chunk_center, restart_chunked_level_map};
 pub use source::{
     chunk_coordinate, chunk_entity_id, chunk_source_hash, project_chunk, select_chunks,
@@ -157,8 +157,11 @@ pub(crate) fn install(builder: &mut EngineBuilder) -> Result<(), String> {
         .writes(CHUNK_STREAM_STATE);
     let mut step = engine_core::SystemDescriptor::new("features.chunks")
         .after("features.behavior")
+        .reads(engine_core::system_access::ENTITIES)
         .reads(CHUNKED_LEVEL_MAP)
-        .writes(CHUNK_STREAM_STATE);
+        .writes(CHUNK_STREAM_STATE)
+        .writes(LEVEL_CHUNK)
+        .writes(engine_model::TRANSFORM);
     if physics {
         start = start.before("physics2d.initialize");
         reconciliation = reconciliation.before("physics2d.reconcile");
@@ -166,6 +169,14 @@ pub(crate) fn install(builder: &mut EngineBuilder) -> Result<(), String> {
     }
     builder.add_startup_system(start, initialize)?;
     builder.add_reconcile_system(reconciliation, reconcile)?;
-    builder.add_system(step, update)?;
+    builder.add_parallel_write_system_when(step, runtime::is_active, runtime::update_parallel)?;
+    for opt_write in [
+        "engine.tilemap@1",
+        "engine.rigid_body2d@1",
+        "engine.collider2d@1",
+        "engine.tile_collider2d@1",
+    ] {
+        builder.add_optional_system_write("features.chunks", opt_write)?;
+    }
     Ok(())
 }

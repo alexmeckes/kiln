@@ -40,7 +40,7 @@ struct Sensor {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Schedule {
+pub(super) struct Schedule {
     sight_budget: usize,
     /// Counts producer boundaries, never wall-clock time or independent clocks.
     sequence: u64,
@@ -384,6 +384,120 @@ pub(super) fn commit(world: &mut EngineWorld, pass: Option<Pass>) -> Result<(), 
     }
     Ok(())
 }
+pub(super) fn synchronize_read(
+    world: &engine_core::ReadWorld<'_>,
+    ids: &[String],
+    states: &BTreeMap<String, (String, bool)>,
+) -> Result<Option<(Schedule, Vec<String>)>, String> {
+    if !world.is_resource_registered::<Schedule>() {
+        return Ok(None);
+    }
+    let Some(existing) = world.resource::<Schedule>()? else {
+        return Ok(None);
+    };
+    let configuration = world
+        .extension::<Configuration>()
+        .ok_or("Missing budgeted perception immutable configuration")?;
+    if existing.sight_budget != configuration.sight_budget {
+        return Err(
+            "Saved perception sight quota differs from immutable application configuration".into(),
+        );
+    }
+    let mut schedule = existing.clone();
+    let mut reset_owners = Vec::new();
+    let mut updates = Vec::new();
+    for id in ids {
+        let owner = world
+            .entity_lifetime(id)?
+            .ok_or("Missing perception sensor lifetime")?;
+        let (source_hash, frame_is_none) = states.get(id).ok_or("Missing perception state")?;
+        let old = schedule.sensors.get(id);
+        let owner_changed = old.is_some_and(|s| s.owner != owner);
+        if old.is_none() || owner_changed || *frame_is_none {
+            updates.push((
+                id.clone(),
+                Sensor {
+                    owner,
+                    source_hash: source_hash.clone(),
+                    admitted_sequence: schedule.sequence,
+                    last_sight: None,
+                },
+            ));
+            if owner_changed {
+                reset_owners.push(id.clone());
+            }
+        } else if old.is_some_and(|sensor| sensor.source_hash != *source_hash) {
+            return Err(
+                "Budgeted perception source changed without an explicit state reset".into(),
+            );
+        }
+    }
+    schedule
+        .sensors
+        .retain(|id, _| ids.binary_search(id).is_ok());
+    for (id, sensor) in updates {
+        schedule.sensors.insert(id, sensor);
+    }
+    Ok(Some((schedule, reset_owners)))
+}
+
+pub(super) fn plan_from_schedule(
+    world: &engine_core::ReadWorld<'_>,
+    schedule: &Schedule,
+    ids: &[String],
+    target_count: usize,
+) -> Result<Pass, String> {
+    validate(schedule)?;
+    let configuration = world
+        .extension::<Configuration>()
+        .ok_or("Missing budgeted perception immutable configuration")?;
+    if schedule.sight_budget != configuration.sight_budget {
+        return Err(
+            "Saved perception sight quota differs from immutable application configuration".into(),
+        );
+    }
+    let sequence = schedule
+        .sequence
+        .checked_add(1)
+        .filter(|s| *s <= engine_core::MAX_TICK)
+        .ok_or("Perception producer sequence exhausted")?;
+    let mut order = ids.to_vec();
+    if let Some(cursor) = &schedule.cursor {
+        let next = order.partition_point(|id| id <= cursor);
+        order.rotate_left(next);
+    }
+    let charge = target_count.max(1);
+    let count = (schedule.sight_budget / charge).min(order.len());
+    let cursor = count
+        .checked_sub(1)
+        .and_then(|index| order.get(index))
+        .cloned()
+        .or_else(|| schedule.cursor.clone());
+    let selected = order.into_iter().take(count).collect();
+    Ok(Pass {
+        sequence,
+        cursor,
+        selected,
+        reserved: charge * count,
+        histories: Vec::with_capacity(count),
+    })
+}
+
+pub(super) fn apply_pass(schedule: &mut Schedule, pass: Pass) -> Result<(), String> {
+    schedule.sequence = pass.sequence;
+    schedule.cursor = pass.cursor;
+    schedule.last_sensors_sampled = pass.selected.len();
+    schedule.last_reserved_units = pass.reserved;
+    for (id, last_sight) in pass.histories {
+        schedule
+            .sensors
+            .get_mut(&id)
+            .ok_or("Perception schedule member disappeared")?
+            .last_sight = Some(last_sight);
+    }
+    Ok(())
+}
+
 pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
     let Some(schedule) = world.resource::<Schedule>() else {
         return Ok(());

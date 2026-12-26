@@ -1,32 +1,100 @@
 //! Fixed-tick `step_scripts` system loop, parallel `SelfOnly` script batch execution,
 //! and reusable thread-local scratch buffers.
 
+#[cfg(test)]
+use super::cache::TL_SOURCE_HASH_CALLS;
 use super::cache::{
     GLOBAL_TL_HITS, HandleCachedScript, TL_SCRIPT_CACHE, current_cache_generation,
     get_or_compile_script_global,
 };
 use super::parallel_host::{
-    CooldownWriteKey, ParallelBatchItem, ParallelEntityOutput, ParallelScriptHost, VarWriteKey,
+    CooldownWriteKey, ParallelBatchItem, ParallelEntityOutput, ParallelReadFootprint,
+    ParallelScriptHost, ParallelSnapshot, SpatialQueryFilter, VarWriteKey, apply_game_add_tag,
 };
 use super::stores::{
     DenseGlobalsStore, DenseParamsStore, EntityVarsShadow, INVALID_VAR_ID, ScriptLabelIndex,
     ScriptSpatialIndex, ScriptStateWarmKey, VarInterner, fx_hash_bytes,
 };
 use super::world_host::WorldScriptHost;
-use crate::script_vm::eval::{EvalScratch, evaluate_program_with_scratch};
+use crate::script_vm::eval::{EvalScratch, HostValueTag, evaluate_program_with_scratch};
 use crate::script_vm::parser::Program;
 use crate::script_vm::{
-    MAX_SCRIPT_ENTITIES, MAX_SCRIPT_ENTITIES_WITH_VARS, MAX_SCRIPT_ERRORS, MAX_SCRIPT_FUEL,
-    MAX_SCRIPT_GLOBALS, MAX_SCRIPT_SIGNALS, MAX_SCRIPT_STRING_BYTES, MIN_SCRIPT_FUEL, SCRIPT,
-    ScriptComponent, ScriptErrorReceipt, ScriptState,
+    MAX_SCRIPT_CUES, MAX_SCRIPT_ENTITIES, MAX_SCRIPT_ENTITIES_WITH_VARS, MAX_SCRIPT_ERRORS,
+    MAX_SCRIPT_EVENTS, MAX_SCRIPT_FUEL, MAX_SCRIPT_GLOBALS, MAX_SCRIPT_SIGNALS,
+    MAX_SCRIPT_STRING_BYTES, MIN_SCRIPT_FUEL, SCRIPT, ScriptComponent, ScriptCueRequest,
+    ScriptErrorReceipt, ScriptEvent, ScriptState, ScriptValue,
 };
-use engine_core::{EngineWorld, EntityHandle, TickContext, Transform, activation::Activation};
+use engine_audio::audio_mixer::{AudioMixer, AudioPlayOptions};
+use engine_core::{
+    EngineWorld, EntityHandle, Material, Shape, Sprite, TickContext, Transform,
+    activation::Activation,
+};
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-/// Minimum contiguous `SelfOnly` active scripts before fanning out across `engine_model::parallel`.
+/// Minimum contiguous parallel-eligible active scripts before fanning out across `engine_model::parallel`.
 const PARALLEL_SELF_ONLY_THRESHOLD: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TL_PARALLEL_BATCH_COUNT: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+    pub(crate) static TL_PARALLEL_ENTITIES_COMMITTED: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[derive(Default)]
+struct WorkerParallelScratch {
+    eval_scratch: EvalScratch,
+    radius_matches: RefCell<Vec<(f64, EntityHandle)>>,
+    read_footprint: RefCell<ParallelReadFootprint>,
+}
+
+impl WorkerParallelScratch {
+    fn clear_and_cap(&mut self) {
+        self.eval_scratch.clear_and_cap();
+        {
+            let mut rm = self.radius_matches.borrow_mut();
+            rm.clear();
+            if rm.capacity() > 128 {
+                rm.shrink_to_fit();
+            }
+        }
+        self.read_footprint.borrow_mut().cap();
+    }
+}
+
+thread_local! {
+    static WORKER_PARALLEL_SCRATCH: RefCell<WorkerParallelScratch> =
+        RefCell::new(WorkerParallelScratch::default());
+}
+
+fn with_worker_parallel_scratch<R>(f: impl FnOnce(&mut WorkerParallelScratch) -> R) -> R {
+    let mut scratch = WORKER_PARALLEL_SCRATCH
+        .try_with(|cell| {
+            cell.try_borrow_mut()
+                .map(|mut slot| std::mem::take(&mut *slot))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let result = f(&mut scratch);
+    scratch.clear_and_cap();
+    let _ = WORKER_PARALLEL_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
+}
+
+#[derive(Clone, Copy)]
+struct MovedEntity {
+    handle: EntityHandle,
+    old_pos: [f32; 3],
+    new_pos: [f32; 3],
+    translation_changed: bool,
+}
 
 fn sanitize_error_message(message: &str) -> String {
     let mut out = String::with_capacity(message.len().min(MAX_SCRIPT_STRING_BYTES));
@@ -64,13 +132,24 @@ struct ScriptStepScratch {
     dense_params: DenseParamsStore,
     eval_scratch: EvalScratch,
     causal_scratch: Option<Box<crate::script_vm::causal::CausalScratch>>,
+    parallel_batch: Vec<ParallelBatchItem>,
+    parallel_outputs: Vec<ParallelEntityOutput>,
+    moved_handles: Vec<MovedEntity>,
+    moved_handle_bits: Vec<bool>,
+    mutated_globals: Vec<u16>,
+    mutated_global_flags: Vec<bool>,
+    mutated_dynamic_globals: Vec<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_handle_slot_into(
     handle_slots: &mut Vec<Option<HandleCachedScript>>,
     handle: EntityHandle,
     source: Arc<str>,
     source_ptr: usize,
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    component_changed_tick: u32,
     program: Arc<Program>,
     interner_epoch: u64,
     lit_var_ids: Arc<[u16]>,
@@ -83,12 +162,18 @@ fn insert_handle_slot_into(
         handle_slots.resize(idx + 1, None);
     }
     let source_len = source.len();
+    #[cfg(test)]
+    TL_SOURCE_HASH_CALLS.with(|c| c.set(c.get() + 1));
     let source_hash = fx_hash_bytes(source.as_bytes());
     handle_slots[idx] = Some(HandleCachedScript {
         source,
         source_hash,
         source_len,
         source_ptr,
+        handle,
+        world_instance_id,
+        world_swap_epoch,
+        component_changed_tick,
         program,
         interner_epoch,
         lit_var_ids,
@@ -160,6 +245,28 @@ impl ScriptStepScratch {
         if let Some(causal) = &mut self.causal_scratch {
             causal.reset_and_cap();
         }
+        self.parallel_batch.clear();
+        if self.parallel_batch.capacity() > MAX_SCRIPT_SCRATCH_ENTITIES_CAP {
+            self.parallel_batch.shrink_to_fit();
+        }
+        for out in &mut self.parallel_outputs {
+            out.clear_and_cap();
+        }
+        if self.parallel_outputs.len() > MAX_SCRIPT_ENTITIES {
+            self.parallel_outputs.truncate(MAX_SCRIPT_ENTITIES);
+            self.parallel_outputs.shrink_to_fit();
+        }
+        for moved in self.moved_handles.drain(..) {
+            if let Some(slot) = self.moved_handle_bits.get_mut(moved.handle.index()) {
+                *slot = false;
+            }
+        }
+        for var_id in self.mutated_globals.drain(..) {
+            if let Some(slot) = self.mutated_global_flags.get_mut(var_id as usize) {
+                *slot = false;
+            }
+        }
+        self.mutated_dynamic_globals.clear();
     }
 }
 
@@ -216,11 +323,15 @@ type PendingScriptEntry = (usize, EntityHandle, u32, Arc<Program>, Arc<[u16]>);
 /// `TL_SCRIPT_CACHE` and the per-thread `ScriptStepScratch::handle_slots` table.
 #[cold]
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn resolve_script_miss(
     handle: EntityHandle,
     entity_id: &str,
     source: &str,
     source_ptr: usize,
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    component_changed_tick: u32,
     interner_epoch: u64,
     interner: &mut VarInterner,
     tl_hits: &mut u64,
@@ -242,6 +353,9 @@ fn resolve_script_miss(
                 handle,
                 Arc::clone(&src),
                 source_ptr,
+                world_instance_id,
+                world_swap_epoch,
+                component_changed_tick,
                 Arc::clone(&compiled),
                 interner_epoch,
                 Arc::clone(&lit_ids),
@@ -260,6 +374,9 @@ fn resolve_script_miss(
             handle,
             Arc::clone(&owned_source),
             source_ptr,
+            world_instance_id,
+            world_swap_epoch,
+            component_changed_tick,
             Arc::clone(&compiled),
             interner_epoch,
             Arc::clone(&lit_ids),
@@ -268,42 +385,75 @@ fn resolve_script_miss(
     Ok((owned_source, compiled, lit_ids))
 }
 
-/// Fast compiled-script slot check: matches `(interner_epoch, source_len, source_hash)`
-/// and skips full byte-by-byte `memcmp` whenever `source_ptr` is unchanged; verifies
-/// exact byte equality once when `source_ptr` moves (e.g. restore/reallocation).
+/// Zero-hash steady-state compiled-script cache validation keyed on
+/// `(world_instance_id, world_swap_epoch, handle, component_changed_tick, source_ptr, source_len)`.
+///
+/// Only hashes the UTF-8 source bytes on first encounter, component mutation, world swap,
+/// or same-tick edits (`component_changed_tick == ecs_change_tick`), eliminating full
+/// per-tick UTF-8 `fx_hash_bytes` scanning across unchanged scripts.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn check_handle_slot_hit(
     handle_slots: &mut [Option<HandleCachedScript>],
     handle: EntityHandle,
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    ecs_change_tick: u32,
+    component_changed_tick: u32,
     interner_epoch: u64,
     source: &str,
 ) -> bool {
+    let Some(Some(slot)) = handle_slots.get_mut(handle.index()) else {
+        return false;
+    };
+    if slot.interner_epoch != interner_epoch {
+        return false;
+    }
     let src_bytes = source.as_bytes();
     let src_len = src_bytes.len();
+    if slot.source_len != src_len {
+        return false;
+    }
     let src_ptr = src_bytes.as_ptr() as usize;
-    let src_hash = fx_hash_bytes(src_bytes);
-    if let Some(Some(slot)) = handle_slots.get_mut(handle.index())
-        && slot.interner_epoch == interner_epoch
-        && slot.source_len == src_len
-        && slot.source_hash == src_hash
+
+    // Steady-state O(1) fast path: component has not been mutated since cached,
+    // handle generation & world epochs match, and source slice address/length match.
+    if slot.world_instance_id == world_instance_id
+        && slot.world_swap_epoch == world_swap_epoch
+        && slot.handle == handle
+        && slot.source_ptr == src_ptr
+        && slot.component_changed_tick == component_changed_tick
+        && component_changed_tick != ecs_change_tick
     {
-        if slot.source_ptr == src_ptr {
-            return true;
-        }
-        if slot.source.as_bytes() == src_bytes {
-            slot.source_ptr = src_ptr;
-            return true;
-        }
+        return true;
+    }
+
+    // Cold path: component mutated, world swapped/restored, or same-tick mutation.
+    // Re-hash & verify source bytes; refresh metadata without recompiling if unchanged.
+    #[cfg(test)]
+    TL_SOURCE_HASH_CALLS.with(|c| c.set(c.get() + 1));
+    let src_hash = fx_hash_bytes(src_bytes);
+    if slot.source_hash == src_hash && slot.source.as_bytes() == src_bytes {
+        slot.source_ptr = src_ptr;
+        slot.handle = handle;
+        slot.world_instance_id = world_instance_id;
+        slot.world_swap_epoch = world_swap_epoch;
+        slot.component_changed_tick = component_changed_tick;
+        return true;
     }
     false
 }
 
 /// Ensure the active script component on `handle` is compiled and cached in `handle_slots`,
 /// returning `Some((fuel_limit, program, lit_var_ids))` or `None` if inactive/disabled.
+#[allow(clippy::too_many_arguments)]
 fn resolve_active_entity_script(
     world: &EngineWorld,
     handle: EntityHandle,
     has_activation: bool,
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    ecs_change_tick: u32,
     interner_epoch: u64,
     scratch: &mut ScriptStepScratch,
     tl_hits: &mut u64,
@@ -329,9 +479,16 @@ fn resolve_active_entity_script(
         return Ok(None);
     }
     let fuel_limit = component.fuel_limit.clamp(MIN_SCRIPT_FUEL, MAX_SCRIPT_FUEL);
+    let component_changed_tick = world
+        .component_last_changed_by_handle::<ScriptComponent>(handle)
+        .unwrap_or(ecs_change_tick);
     if check_handle_slot_hit(
         &mut scratch.handle_slots,
         handle,
+        world_instance_id,
+        world_swap_epoch,
+        ecs_change_tick,
+        component_changed_tick,
         interner_epoch,
         &component.source,
     ) {
@@ -349,6 +506,9 @@ fn resolve_active_entity_script(
         id_str,
         &component.source,
         source_ptr,
+        world_instance_id,
+        world_swap_epoch,
+        component_changed_tick,
         interner_epoch,
         &mut scratch.var_interner,
         tl_hits,
@@ -358,6 +518,9 @@ fn resolve_active_entity_script(
         handle,
         owned_source,
         source_ptr,
+        world_instance_id,
+        world_swap_epoch,
+        component_changed_tick,
         Arc::clone(&program),
         interner_epoch,
         Arc::clone(&lit_var_ids),
@@ -548,7 +711,7 @@ fn execute_single_sequential(
             );
         }
         world.despawn(entity_id)?;
-        state.entity_vars.remove(entity_id);
+        state.entity_vars.remove_entity(Some(handle), entity_id);
         scratch.entity_vars_shadow.invalidate_handle(handle);
         scratch.spatial_index.borrow_mut().remove(handle);
         scratch
@@ -575,8 +738,229 @@ fn execute_single_sequential(
     Ok(())
 }
 
-/// Execute a contiguous batch of `SelfOnly` scripts in parallel via
-/// `engine_model::parallel::try_for_each_chunk_mut` and commit in strict ascending UUID order.
+#[inline]
+fn point_within_radius_aabb(pos: [f32; 3], center: [f64; 3], radius: f64) -> bool {
+    if radius.is_infinite() {
+        return true;
+    }
+    (f64::from(pos[0]) - center[0]).abs() <= radius
+        && (f64::from(pos[1]) - center[1]).abs() <= radius
+        && (f64::from(pos[2]) - center[2]).abs() <= radius
+}
+
+#[inline]
+fn is_handle_active_for_commit(
+    world: &EngineWorld,
+    handle: EntityHandle,
+    has_activation: bool,
+) -> bool {
+    if !has_activation {
+        return true;
+    }
+    if world
+        .get_by_handle::<Activation>(handle)
+        .is_some_and(|a| !a.enabled)
+    {
+        return false;
+    }
+    if world.parent_by_handle(handle).is_none() {
+        return true;
+    }
+    world
+        .entity_id(handle)
+        .is_some_and(|id| world.is_entity_active(id))
+}
+
+#[inline]
+fn record_moved_entity(
+    moved_handles: &mut Vec<MovedEntity>,
+    moved_handle_bits: &mut Vec<bool>,
+    handle: EntityHandle,
+    old_pos: [f32; 3],
+    new_pos: [f32; 3],
+    translation_changed: bool,
+) {
+    let h_idx = handle.index();
+    if moved_handle_bits.len() <= h_idx {
+        moved_handle_bits.resize(h_idx + 1, false);
+    }
+    moved_handle_bits[h_idx] = true;
+    moved_handles.push(MovedEntity {
+        handle,
+        old_pos,
+        new_pos,
+        translation_changed,
+    });
+}
+
+#[inline]
+fn mark_mutated_global_id(
+    mutated_globals: &mut Vec<u16>,
+    mutated_global_flags: &mut Vec<bool>,
+    var_id: u16,
+) {
+    let idx = var_id as usize;
+    if mutated_global_flags.len() <= idx {
+        mutated_global_flags.resize(idx + 1, false);
+    }
+    if !mutated_global_flags[idx] {
+        mutated_global_flags[idx] = true;
+        mutated_globals.push(var_id);
+    }
+}
+
+/// Check whether `out`'s read footprint or buffered writes conflict with any earlier
+/// entity's mutations in the same parallel wave.
+fn parallel_output_has_conflict(
+    world: &EngineWorld,
+    state: &ScriptState,
+    scratch: &ScriptStepScratch,
+    out: &ParallelEntityOutput,
+    entity_id: &str,
+    any_cooldown_written: bool,
+) -> bool {
+    let fp = &out.read_footprint;
+
+    // 1. Direct transform reads (`get_entity_pos`/`rotation`/`scale`/`distance_to`/`move_toward_entity`).
+    if !scratch.moved_handles.is_empty() {
+        for &h in &fp.read_transform_handles {
+            if scratch
+                .moved_handle_bits
+                .get(h.index())
+                .copied()
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        // 2. Spatial query footprints vs earlier moved entities.
+        for q in &fp.spatial_queries {
+            for m in &scratch.moved_handles {
+                if !m.translation_changed || m.handle == out.handle {
+                    continue;
+                }
+                let matches_filter = match &q.filter {
+                    SpatialQueryFilter::Any => true,
+                    SpatialQueryFilter::NamePrefix(prefix) => {
+                        world
+                            .label_by_handle(m.handle)
+                            .is_some_and(|l| l.starts_with(prefix.as_str()))
+                            || world
+                                .entity_id(m.handle)
+                                .is_some_and(|id| id.starts_with(prefix.as_str()))
+                    }
+                    SpatialQueryFilter::Component(kind) => world
+                        .entity_id(m.handle)
+                        .is_some_and(|id| world.has_component_named(id, kind)),
+                };
+                if matches_filter
+                    && (point_within_radius_aabb(m.old_pos, q.center, q.radius)
+                        || point_within_radius_aabb(m.new_pos, q.center, q.radius))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 3. Cooldown global reads vs earlier cooldown writes.
+    if fp.read_cd_global && any_cooldown_written {
+        return true;
+    }
+
+    // 4. Global reads (including `game_add` with observed result) vs earlier `game_add` mutations.
+    for &var_id in &fp.read_globals {
+        if scratch
+            .mutated_global_flags
+            .get(var_id as usize)
+            .copied()
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    if !scratch.mutated_dynamic_globals.is_empty() {
+        for name in &fp.read_dynamic_globals {
+            if scratch.mutated_dynamic_globals.iter().any(|k| k == name) {
+                return true;
+            }
+        }
+    }
+
+    // 5. Capacity-boundary guards (`entity_vars`, `globals`, `next_tick_signals`).
+    let adds_new_entity_var_entry = !out.existed_in_entity_vars
+        && !out.var_writes.is_empty()
+        && !state
+            .entity_vars
+            .contains_entity_dense(out.handle, entity_id);
+    if adds_new_entity_var_entry && state.entity_vars.row_count() >= MAX_SCRIPT_ENTITIES_WITH_VARS {
+        return true;
+    }
+    let new_cooldown_count = out.cooldown_writes.iter().filter(|w| w.is_new_key).count();
+    let new_game_add_count = out.game_add_deltas.iter().filter(|w| w.is_new_key).count();
+    if (new_cooldown_count + new_game_add_count) > 0
+        && scratch.dense_globals.total_count + new_cooldown_count + new_game_add_count
+            > MAX_SCRIPT_GLOBALS
+    {
+        return true;
+    }
+    if !out.emitted_signals.is_empty()
+        && state.next_tick_signals.len() + out.emitted_signals.len() > MAX_SCRIPT_SIGNALS
+    {
+        return true;
+    }
+
+    // 6. Validate `game_add` numeric arithmetic against current cumulative global values
+    //    before mutating any state so overflow/non-finite replays cleanly sequentially.
+    if !out.game_add_deltas.is_empty() {
+        let mut dummy = String::new();
+        for (idx, w) in out.game_add_deltas.iter().enumerate() {
+            let (var_id, key_str) = match &w.key {
+                VarWriteKey::Interned(id) => {
+                    (Some(*id), scratch.var_interner.names[*id as usize].as_ref())
+                }
+                VarWriteKey::Dynamic(name) => (scratch.var_interner.get(name), name.as_str()),
+            };
+            let mut cur = if scratch.dense_globals.loaded
+                && let Some(id) = var_id
+            {
+                dummy.clear();
+                scratch
+                    .dense_globals
+                    .read_by_id_into(id, &mut dummy)
+                    .unwrap_or(HostValueTag::Int(0))
+            } else if let Some(v) = state.globals.get(key_str) {
+                dummy.clear();
+                HostValueTag::from_script_ref_into(v, &mut dummy)
+            } else {
+                HostValueTag::Int(0)
+            };
+            // Account for any earlier delta on the same key within this same entity.
+            for prev in &out.game_add_deltas[..idx] {
+                let same = match (&prev.key, &w.key) {
+                    (VarWriteKey::Interned(a), VarWriteKey::Interned(b)) => a == b,
+                    (VarWriteKey::Dynamic(a), VarWriteKey::Dynamic(b)) => a == b,
+                    _ => false,
+                };
+                if same {
+                    let Some(next) = apply_game_add_tag(cur, prev.delta) else {
+                        return true;
+                    };
+                    cur = next;
+                }
+            }
+            if apply_game_add_tag(cur, w.delta).is_none() {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Execute a contiguous batch of parallel-eligible scripts against a read-only
+/// [`ParallelSnapshot`] via `engine_model::parallel::try_for_each_chunk_mut` and commit
+/// outputs in strict ascending UUID order with exact conflict validation.
 #[allow(clippy::too_many_arguments)]
 fn execute_parallel_self_only_batch(
     world: &mut EngineWorld,
@@ -605,217 +989,477 @@ fn execute_parallel_self_only_batch(
         );
     }
 
-    let mut outputs: Vec<ParallelEntityOutput> = Vec::with_capacity(batch.len());
-    for item in batch {
+    #[cfg(test)]
+    TL_PARALLEL_BATCH_COUNT.with(|c| c.set(c.get() + 1));
+
+    // Reuse pooled `ParallelEntityOutput` slots across ticks (zero Vec reallocations in steady state).
+    let mut outputs = std::mem::take(&mut scratch.parallel_outputs);
+    if outputs.len() < batch.len() {
+        outputs.reserve(batch.len() - outputs.len());
+    }
+    for (i, item) in batch.iter().enumerate() {
         let cached_transform = world.get_by_handle::<Transform>(item.handle).cloned();
         let entity_id = world.entity_id(item.handle).unwrap_or("");
         let existed_in_entity_vars = scratch
             .entity_vars_shadow
             .get_loaded_bucket(item.handle)
             .map(|b| b.existed_in_state)
-            .unwrap_or_else(|| state.entity_vars.contains_key(entity_id));
-        outputs.push(ParallelEntityOutput::new(
-            item.handle,
-            cached_transform,
-            existed_in_entity_vars,
-        ));
+            .unwrap_or_else(|| {
+                state
+                    .entity_vars
+                    .contains_entity_dense(item.handle, entity_id)
+            });
+        if i < outputs.len() {
+            outputs[i].reset(item.handle, cached_transform, existed_in_entity_vars);
+        } else {
+            outputs.push(ParallelEntityOutput::new(
+                item.handle,
+                cached_transform,
+                existed_in_entity_vars,
+            ));
+        }
     }
 
-    {
-        let world_ref: &EngineWorld = &*world;
-        let state_ref: &ScriptState = &*state;
+    let par_result = {
         let spatial_guard = scratch.spatial_index.borrow();
         let label_guard = scratch.label_index.borrow();
-        let spatial_ref = spatial_guard.is_built().then_some(&*spatial_guard);
-        let label_ref = batch_uses_label.then_some(&*label_guard);
-        let dense_globals_ref = &scratch.dense_globals;
-        let interner_ref = &scratch.var_interner;
-        let entity_vars_shadow_ref = &scratch.entity_vars_shadow;
-        let active_signals = scratch.active_signals.as_slice();
+        let snapshot = ParallelSnapshot {
+            world: &*world,
+            tick,
+            active_signals: scratch.active_signals.as_slice(),
+            spatial_index: spatial_guard.is_built().then_some(&*spatial_guard),
+            label_index: batch_uses_label.then_some(&*label_guard),
+            dense_globals: &scratch.dense_globals,
+            interner: &scratch.var_interner,
+            state: &*state,
+            entity_vars_shadow: &scratch.entity_vars_shadow,
+            has_activation,
+        };
+        let snapshot_ref = &snapshot;
         let workers = engine_model::parallel::worker_count().max(1);
         let min_chunk = (batch.len() / workers).max(2);
 
         engine_model::parallel::try_for_each_chunk_mut(
-            &mut outputs,
+            &mut outputs[..batch.len()],
             min_chunk,
             |chunk_offset, chunk| -> Result<(), String> {
-                let mut eval_scratch = EvalScratch::default();
-                let radius_matches = RefCell::new(Vec::new());
-                for (local_i, out) in chunk.iter_mut().enumerate() {
-                    let item = &batch[chunk_offset + local_i];
-                    let entity_id = world_ref.entity_id(item.handle).unwrap_or("");
-                    let initial_bucket = entity_vars_shadow_ref.get_loaded_bucket(item.handle);
-                    let initial_map = if initial_bucket.is_some() {
-                        None
-                    } else {
-                        state_ref.entity_vars.get(entity_id)
-                    };
-                    let initial_var_count = initial_bucket
-                        .map(super::stores::EntityVarBucket::var_count)
-                        .or_else(|| initial_map.map(std::collections::BTreeMap::len))
-                        .unwrap_or(0);
-                    let mut host = ParallelScriptHost {
-                        world: world_ref,
-                        tick,
-                        entity_handle: item.handle,
-                        entity_id,
-                        lit_var_ids: item.lit_var_ids.as_ref(),
-                        active_signals,
-                        spatial_index: spatial_ref,
-                        label_index: label_ref,
-                        dense_globals: dense_globals_ref,
-                        interner: interner_ref,
-                        state: state_ref,
-                        initial_bucket,
-                        initial_map,
-                        has_activation,
-                        radius_matches: &radius_matches,
-                        output: out,
-                        initial_var_count,
-                        added_var_count: 0,
-                        added_cooldown_count: 0,
-                    };
-                    let res = evaluate_program_with_scratch(
-                        &item.program,
-                        &mut host,
-                        item.fuel_limit,
-                        &mut eval_scratch,
-                    );
-                    out.eval_result = Some(res);
-                }
-                Ok(())
+                with_worker_parallel_scratch(|worker_scratch| {
+                    for (local_i, out) in chunk.iter_mut().enumerate() {
+                        let item = &batch[chunk_offset + local_i];
+                        let entity_id = snapshot_ref.world.entity_id(item.handle).unwrap_or("");
+                        let initial_bucket = snapshot_ref
+                            .entity_vars_shadow
+                            .get_loaded_bucket(item.handle);
+                        let initial_row = if initial_bucket.is_some() {
+                            None
+                        } else {
+                            snapshot_ref
+                                .state
+                                .entity_vars
+                                .get_row(item.handle, entity_id)
+                        };
+                        let initial_var_count = initial_bucket
+                            .map(super::stores::EntityVarBucket::var_count)
+                            .or_else(|| {
+                                initial_row.map(crate::script_vm::dense_vars::DenseEntityRow::len)
+                            })
+                            .unwrap_or(0);
+                        worker_scratch.read_footprint.borrow_mut().clear();
+                        let mut host = ParallelScriptHost {
+                            snapshot: snapshot_ref,
+                            entity_handle: item.handle,
+                            entity_id,
+                            lit_var_ids: item.lit_var_ids.as_ref(),
+                            initial_bucket,
+                            initial_row,
+                            radius_matches: &worker_scratch.radius_matches,
+                            read_footprint: &worker_scratch.read_footprint,
+                            output: out,
+                            initial_var_count,
+                            added_var_count: 0,
+                            added_global_count: 0,
+                        };
+                        let res = evaluate_program_with_scratch(
+                            &item.program,
+                            &mut host,
+                            item.fuel_limit,
+                            &mut worker_scratch.eval_scratch,
+                        );
+                        std::mem::swap(
+                            &mut out.read_footprint,
+                            &mut *worker_scratch.read_footprint.borrow_mut(),
+                        );
+                        out.eval_result = Some(res);
+                    }
+                    Ok(())
+                })
             },
-        )?;
+        )
+    };
+
+    if let Err(err) = par_result {
+        scratch.parallel_outputs = outputs;
+        return Err(err);
     }
 
-    // Commit outputs strictly in ascending UUID order (identical to sequential execution).
-    for (batch_pos, mut out) in outputs.into_iter().enumerate() {
-        let item = &batch[batch_pos];
-        let handle = out.handle;
-        let entity_id = world.entity_id(handle).unwrap_or("").to_owned();
+    // Reset per-wave conflict tracking tables (retaining allocated capacities).
+    for moved in scratch.moved_handles.drain(..) {
+        if let Some(slot) = scratch.moved_handle_bits.get_mut(moved.handle.index()) {
+            *slot = false;
+        }
+    }
+    for var_id in scratch.mutated_globals.drain(..) {
+        if let Some(slot) = scratch.mutated_global_flags.get_mut(var_id as usize) {
+            *slot = false;
+        }
+    }
+    scratch.mutated_dynamic_globals.clear();
+    let mut any_cooldown_written = false;
 
-        // Guard against exact capacity-boundary races when multiple parallel entities add
-        // brand-new entity_vars entries or brand-new cooldown keys in the same batch.
-        let adds_new_entity_var_entry = !out.existed_in_entity_vars
-            && !out.var_writes.is_empty()
-            && !state.entity_vars.contains_key(&entity_id);
-        let new_cooldown_count = out.cooldown_writes.iter().filter(|w| w.is_new_key).count();
-        let crosses_entity_var_cap =
-            adds_new_entity_var_entry && state.entity_vars.len() >= MAX_SCRIPT_ENTITIES_WITH_VARS;
-        let crosses_global_cap = new_cooldown_count > 0
-            && scratch.dense_globals.total_count + new_cooldown_count > MAX_SCRIPT_GLOBALS;
+    // Commit outputs strictly in ascending UUID order (100% bit-identical to sequential execution).
+    let commit_result = (|| -> Result<(), String> {
+        for (batch_pos, out) in outputs[..batch.len()].iter_mut().enumerate() {
+            let item = &batch[batch_pos];
+            let handle = out.handle;
+            scratch.cur_entity_id.clear();
+            if let Some(id) = world.entity_id(handle) {
+                scratch.cur_entity_id.push_str(id);
+            }
 
-        if crosses_entity_var_cap || crosses_global_cap {
-            execute_single_sequential(
+            if parallel_output_has_conflict(
                 world,
-                tick,
                 state,
                 scratch,
-                item.entity_idx,
-                item.handle,
-                item.fuel_limit,
-                &item.program,
-                &item.lit_var_ids,
-                &mut has_activation,
-                false,
-                ran_count,
-            )?;
-            continue;
-        }
-
-        // 1. Commit transform mutation (if any) & update spatial index incrementally.
-        if out.transform_dirty
-            && let (Some(cached), Some(dst)) = (
-                out.cached_transform.as_ref(),
-                world.get_mut_by_handle::<Transform>(handle),
-            )
-        {
-            dst.translation = cached.translation;
-            dst.rotation = cached.rotation;
-            dst.scale = cached.scale;
-            if out.translation_dirty {
-                scratch
-                    .spatial_index
-                    .borrow_mut()
-                    .update_pos(handle, cached.translation);
+                out,
+                scratch.cur_entity_id.as_str(),
+                any_cooldown_written,
+            ) {
+                let pre_t = world.get_by_handle::<Transform>(handle).cloned();
+                let pre_dirty_globals_len = scratch.dense_globals.dirty_ids.len();
+                let pre_dirty_cd_len = scratch.dense_globals.dirty_cooldowns.len();
+                execute_single_sequential(
+                    world,
+                    tick,
+                    state,
+                    scratch,
+                    item.entity_idx,
+                    item.handle,
+                    item.fuel_limit,
+                    &item.program,
+                    &item.lit_var_ids,
+                    &mut has_activation,
+                    false,
+                    ran_count,
+                )?;
+                let post_t = world.get_by_handle::<Transform>(handle);
+                if let (Some(before), Some(after)) = (pre_t.as_ref(), post_t) {
+                    let trans_changed =
+                        before.translation.map(f32::to_bits) != after.translation.map(f32::to_bits);
+                    let any_changed = trans_changed
+                        || before.rotation.map(f32::to_bits) != after.rotation.map(f32::to_bits)
+                        || before.scale.map(f32::to_bits) != after.scale.map(f32::to_bits);
+                    if any_changed {
+                        record_moved_entity(
+                            &mut scratch.moved_handles,
+                            &mut scratch.moved_handle_bits,
+                            handle,
+                            before.translation,
+                            after.translation,
+                            trans_changed,
+                        );
+                    }
+                }
+                if scratch.dense_globals.dirty_cooldowns.len() > pre_dirty_cd_len {
+                    any_cooldown_written = true;
+                }
+                if scratch.dense_globals.dirty_ids.len() > pre_dirty_globals_len {
+                    for idx in pre_dirty_globals_len..scratch.dense_globals.dirty_ids.len() {
+                        let var_id = scratch.dense_globals.dirty_ids[idx];
+                        mark_mutated_global_id(
+                            &mut scratch.mutated_globals,
+                            &mut scratch.mutated_global_flags,
+                            var_id,
+                        );
+                    }
+                }
+                continue;
             }
-        }
 
-        // 2. Commit dirty entity variable writes into shadow + canonical `state.entity_vars`.
-        if !out.var_writes.is_empty() {
-            for w in out.var_writes.drain(..) {
-                let var_id = match w.key {
-                    VarWriteKey::Interned(id) => id,
-                    VarWriteKey::Dynamic(name) => scratch.var_interner.intern(&name),
-                };
-                if var_id != INVALID_VAR_ID {
-                    let val = w.value.to_script(w.str_val.as_str());
-                    let _ = scratch.entity_vars_shadow.set_by_id(
-                        handle,
-                        &entity_id,
-                        var_id,
-                        val,
-                        state,
-                        &mut scratch.var_interner,
-                    );
-                } else {
-                    scratch.entity_vars_shadow.has_unshadowed_writes = true;
+            #[cfg(test)]
+            TL_PARALLEL_ENTITIES_COMMITTED.with(|c| c.set(c.get() + 1));
+
+            // 1. Commit transform mutation (if any) & update spatial index incrementally.
+            if out.transform_dirty
+                && let (Some(cached), Some(dst)) = (
+                    out.cached_transform.as_ref(),
+                    world.get_mut_by_handle::<Transform>(handle),
+                )
+            {
+                dst.translation = cached.translation;
+                dst.rotation = cached.rotation;
+                dst.scale = cached.scale;
+                if out.translation_dirty {
+                    scratch
+                        .spatial_index
+                        .borrow_mut()
+                        .update_pos(handle, cached.translation);
+                }
+                record_moved_entity(
+                    &mut scratch.moved_handles,
+                    &mut scratch.moved_handle_bits,
+                    handle,
+                    out.initial_translation,
+                    cached.translation,
+                    out.translation_dirty,
+                );
+            }
+
+            // 2. Commit visual writes (`set_color`, `set_emissive`, `set_sprite_tint`).
+            if let Some(rgb) = out.color_write {
+                let rgb_bits = rgb.map(f32::to_bits);
+                if let Some(existing) = world.get_by_handle::<Shape>(handle)
+                    && existing.color.map(f32::to_bits) != rgb_bits
+                    && let Some(shape) = world.get_mut_by_handle::<Shape>(handle)
+                {
+                    shape.color = rgb;
+                }
+                if let Some(existing) = world.get_by_handle::<Material>(handle)
+                    && existing.color.map(f32::to_bits) != rgb_bits
+                    && let Some(material) = world.get_mut_by_handle::<Material>(handle)
+                {
+                    material.color = rgb;
                 }
             }
-            scratch.entity_vars_shadow.flush_entity_dirty(
-                handle,
-                &entity_id,
-                state,
-                &scratch.var_interner,
-            );
-        }
-
-        // 3. Commit dirty cooldown writes into `dense_globals`.
-        if !out.cooldown_writes.is_empty() {
-            scratch.dense_globals.ensure_loaded(
-                world,
-                &scratch.entity_handles,
-                state,
-                &mut scratch.var_interner,
-            );
-            for w in out.cooldown_writes.drain(..) {
-                let cd_id = match w.key {
-                    CooldownWriteKey::Interned(id) => id,
-                    CooldownWriteKey::Dynamic(name) => scratch.var_interner.intern(&name),
-                };
-                if cd_id != INVALID_VAR_ID {
-                    let _ = scratch
-                        .dense_globals
-                        .apply_cooldown_write(handle, cd_id, w.last_tick);
-                } else {
-                    scratch.dense_globals.has_unshadowed_writes = true;
-                }
+            if let Some(rgb) = out.emissive_write
+                && let Some(existing) = world.get_by_handle::<Material>(handle)
+                && existing.emissive.map(f32::to_bits) != rgb.map(f32::to_bits)
+                && let Some(material) = world.get_mut_by_handle::<Material>(handle)
+            {
+                material.emissive = rgb;
             }
-        }
+            if let Some(rgba) = out.sprite_tint_write
+                && let Some(existing) = world.get_by_handle::<Sprite>(handle)
+                && existing.tint.map(f32::to_bits) != rgba.map(f32::to_bits)
+                && let Some(sprite) = world.get_mut_by_handle::<Sprite>(handle)
+            {
+                sprite.tint = rgba;
+            }
 
-        // 4. Record fuel & error receipt in strict ascending UUID order.
-        scratch.ran_flags[item.entity_idx] = true;
-        *ran_count += 1;
-        let fuel_used = match out.eval_result.take().unwrap() {
-            Ok(outcome) => outcome.fuel_used,
-            Err((err, fuel_used)) => {
-                let msg = sanitize_error_message(&err.to_string());
-                if state.last_errors.len() == MAX_SCRIPT_ERRORS {
-                    state.last_errors.remove(0);
+            // 3. Commit dirty entity variable writes into shadow + dense `state.entity_vars`.
+            if !out.var_writes.is_empty() {
+                let entity_id = scratch.cur_entity_id.as_str();
+                for w in out.var_writes.drain(..) {
+                    let var_id = match w.key {
+                        VarWriteKey::Interned(id) => id,
+                        VarWriteKey::Dynamic(name) => scratch.var_interner.intern(&name),
+                    };
+                    if var_id != INVALID_VAR_ID {
+                        let _ = scratch.entity_vars_shadow.set_dense_val_by_id(
+                            handle,
+                            entity_id,
+                            var_id,
+                            w.value,
+                            w.str_val.as_str(),
+                            state,
+                            &mut scratch.var_interner,
+                        );
+                    } else {
+                        scratch.entity_vars_shadow.has_unshadowed_writes = true;
+                    }
                 }
-                state.last_errors.push(ScriptErrorReceipt {
-                    tick: tick.tick,
+                scratch.entity_vars_shadow.flush_entity_dirty(
+                    handle,
                     entity_id,
-                    code: err.code.to_owned(),
-                    message: msg,
-                });
-                fuel_used
+                    state,
+                    &scratch.var_interner,
+                );
             }
-        };
-        scratch.ran_fuel[item.entity_idx] = fuel_used;
-    }
 
-    Ok(())
+            // 4. Commit dirty cooldown writes into `dense_globals`.
+            if !out.cooldown_writes.is_empty() {
+                any_cooldown_written = true;
+                scratch.dense_globals.ensure_loaded(
+                    world,
+                    &scratch.entity_handles,
+                    state,
+                    &mut scratch.var_interner,
+                );
+                for w in out.cooldown_writes.drain(..) {
+                    let cd_id = match w.key {
+                        CooldownWriteKey::Interned(id) => id,
+                        CooldownWriteKey::Dynamic(name) => scratch.var_interner.intern(&name),
+                    };
+                    if cd_id != INVALID_VAR_ID {
+                        let _ =
+                            scratch
+                                .dense_globals
+                                .apply_cooldown_write(handle, cd_id, w.last_tick);
+                    } else {
+                        scratch.dense_globals.has_unshadowed_writes = true;
+                    }
+                }
+            }
+
+            // 5. Commit buffered `game_add` deltas in exact canonical entity order.
+            if !out.game_add_deltas.is_empty() {
+                scratch.dense_globals.ensure_loaded(
+                    world,
+                    &scratch.entity_handles,
+                    state,
+                    &mut scratch.var_interner,
+                );
+                let mut dummy = String::new();
+                for w in out.game_add_deltas.drain(..) {
+                    let (var_id, dynamic_name) = match w.key {
+                        VarWriteKey::Interned(id) => (id, None),
+                        VarWriteKey::Dynamic(name) => {
+                            let id = scratch.var_interner.intern(&name);
+                            if id != INVALID_VAR_ID {
+                                (id, None)
+                            } else {
+                                (INVALID_VAR_ID, Some(name))
+                            }
+                        }
+                    };
+                    if var_id != INVALID_VAR_ID {
+                        dummy.clear();
+                        let cur = scratch
+                            .dense_globals
+                            .read_by_id_into(var_id, &mut dummy)
+                            .unwrap_or(HostValueTag::Int(0));
+                        let next =
+                            apply_game_add_tag(cur, w.delta).expect("pre-validated game_add");
+                        let _ = scratch.dense_globals.set_tag_by_id(
+                            var_id,
+                            next,
+                            &scratch.var_interner,
+                        );
+                        mark_mutated_global_id(
+                            &mut scratch.mutated_globals,
+                            &mut scratch.mutated_global_flags,
+                            var_id,
+                        );
+                    } else if let Some(name) = dynamic_name {
+                        scratch.dense_globals.has_unshadowed_writes = true;
+                        dummy.clear();
+                        let cur = state
+                            .globals
+                            .get(&name)
+                            .map(|v| HostValueTag::from_script_ref_into(v, &mut dummy))
+                            .unwrap_or(HostValueTag::Int(0));
+                        let next =
+                            apply_game_add_tag(cur, w.delta).expect("pre-validated game_add");
+                        if !state.globals.contains_key(&name) {
+                            scratch.dense_globals.total_count += 1;
+                        }
+                        state.globals.insert(name.clone(), next.into_script());
+                        if !scratch.mutated_dynamic_globals.iter().any(|k| k == &name) {
+                            scratch.mutated_dynamic_globals.push(name);
+                        }
+                    }
+                }
+            }
+
+            // 6. Commit ordered emitted events, audio cues, and next-tick signals.
+            if !out.emitted_events.is_empty() {
+                use std::fmt::Write as _;
+                let entity_id = scratch.cur_entity_id.as_str();
+                for ev in out.emitted_events.drain(..) {
+                    scratch.event_buf.clear();
+                    let _ = write!(&mut scratch.event_buf, "{}=", ev.name);
+                    match &ev.value {
+                        ScriptValue::Null => scratch.event_buf.push_str("null"),
+                        ScriptValue::Bool(true) => scratch.event_buf.push_str("true"),
+                        ScriptValue::Bool(false) => scratch.event_buf.push_str("false"),
+                        ScriptValue::Int(i) => {
+                            let _ = write!(&mut scratch.event_buf, "{i}");
+                        }
+                        _ => {
+                            let value_text =
+                                serde_json::to_string(&ev.value).unwrap_or_else(|_| "null".into());
+                            scratch.event_buf.push_str(&value_text);
+                        }
+                    }
+                    world.emit("script.event", entity_id, None, scratch.event_buf.as_str());
+                    if state.last_events.len() == MAX_SCRIPT_EVENTS {
+                        state.last_events.remove(0);
+                    }
+                    state.last_events.push(ScriptEvent {
+                        tick: tick.tick,
+                        entity_id: entity_id.to_owned(),
+                        name: ev.name,
+                        value: ev.value,
+                    });
+                }
+            }
+
+            if !out.emitted_cues.is_empty() {
+                let entity_id = scratch.cur_entity_id.as_str();
+                for cue_req in out.emitted_cues.drain(..) {
+                    if state.last_cues.len() == MAX_SCRIPT_CUES {
+                        state.last_cues.remove(0);
+                    }
+                    state.last_cues.push(ScriptCueRequest {
+                        entity_id: entity_id.to_owned(),
+                        cue: cue_req.cue.clone(),
+                        tick: tick.tick,
+                    });
+                    if world.has_component_type::<AudioMixer>() {
+                        let mixer_match =
+                            world.iter_handles::<AudioMixer>().find_map(|(mh, mixer)| {
+                                if !is_handle_active_for_commit(world, mh, has_activation) {
+                                    return None;
+                                }
+                                let sound_cue = mixer.cues.get(&cue_req.cue)?;
+                                let id = world.entity_id(mh)?;
+                                Some((id.to_owned(), sound_cue.spatial.is_some()))
+                            });
+                        if let Some((mixer_id, is_spatial)) = mixer_match {
+                            let options = AudioPlayOptions {
+                                position: is_spatial.then_some(cue_req.pos),
+                                gain: 1.0,
+                            };
+                            let _ = engine_audio::audio_mixer::play_cue(
+                                world,
+                                &mixer_id,
+                                &cue_req.cue,
+                                options,
+                            );
+                        }
+                    }
+                }
+            }
+
+            if !out.emitted_signals.is_empty() {
+                state.next_tick_signals.append(&mut out.emitted_signals);
+            }
+
+            // 7. Record fuel & error receipt in strict ascending UUID order.
+            scratch.ran_flags[item.entity_idx] = true;
+            *ran_count += 1;
+            let fuel_used = match out.eval_result.take().unwrap() {
+                Ok(outcome) => outcome.fuel_used,
+                Err((err, fuel_used)) => {
+                    let msg = sanitize_error_message(&err.to_string());
+                    if state.last_errors.len() == MAX_SCRIPT_ERRORS {
+                        state.last_errors.remove(0);
+                    }
+                    state.last_errors.push(ScriptErrorReceipt {
+                        tick: tick.tick,
+                        entity_id: scratch.cur_entity_id.clone(),
+                        code: err.code.to_owned(),
+                        message: msg,
+                    });
+                    fuel_used
+                }
+            };
+            scratch.ran_fuel[item.entity_idx] = fuel_used;
+        }
+        Ok(())
+    })();
+
+    scratch.parallel_outputs = outputs;
+    commit_result
 }
 
 pub(super) fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String> {
@@ -886,6 +1530,9 @@ fn step_scripts_impl(
         };
 
         let mut has_activation = world.has_activation_overrides();
+        let world_instance_id = world.world_instance_id();
+        let world_swap_epoch = world.world_swap_epoch();
+        let ecs_change_tick = world.ecs_change_tick();
 
         let step_result = (|| -> Result<(), String> {
             state.last_events.clear();
@@ -926,135 +1573,142 @@ fn step_scripts_impl(
                 && engine_model::parallel::worker_count() > 1;
 
             if can_parallel {
-                let mut parallel_batch: Vec<ParallelBatchItem> = Vec::new();
+                let mut parallel_batch = std::mem::take(&mut scratch.parallel_batch);
                 let mut pending: Option<PendingScriptEntry> = None;
                 let mut idx = 0usize;
-                while idx < entity_count || pending.is_some() {
-                    let (cur_idx, handle, fuel_limit, program, lit_var_ids) =
-                        if let Some(item) = pending.take() {
-                            item
-                        } else {
-                            let handle = scratch.entity_handles[idx];
-                            let cur_idx = idx;
-                            idx += 1;
-                            let Some((fuel_limit, program, lit_var_ids)) =
-                                resolve_active_entity_script(
-                                    world,
-                                    handle,
-                                    has_activation,
-                                    interner_epoch,
-                                    scratch,
-                                    &mut tl_hits,
-                                )?
-                            else {
-                                continue;
+                let par_loop_res = (|| -> Result<(), String> {
+                    while idx < entity_count || pending.is_some() {
+                        let (cur_idx, handle, fuel_limit, program, lit_var_ids) =
+                            if let Some(item) = pending.take() {
+                                item
+                            } else {
+                                let handle = scratch.entity_handles[idx];
+                                let cur_idx = idx;
+                                idx += 1;
+                                let Some((fuel_limit, program, lit_var_ids)) =
+                                    resolve_active_entity_script(
+                                        world,
+                                        handle,
+                                        has_activation,
+                                        world_instance_id,
+                                        world_swap_epoch,
+                                        ecs_change_tick,
+                                        interner_epoch,
+                                        scratch,
+                                        &mut tl_hits,
+                                    )?
+                                else {
+                                    continue;
+                                };
+                                (cur_idx, handle, fuel_limit, program, lit_var_ids)
                             };
-                            (cur_idx, handle, fuel_limit, program, lit_var_ids)
-                        };
 
-                    let purity = program.bytecode.purity;
-                    if !purity.self_only {
-                        execute_single_sequential(
-                            world,
-                            tick,
-                            &mut state,
-                            scratch,
-                            cur_idx,
-                            handle,
-                            fuel_limit,
-                            &program,
-                            &lit_var_ids,
-                            &mut has_activation,
-                            false,
-                            &mut ran_count,
-                        )?;
-                        continue;
-                    }
-
-                    // Accumulate a maximal hazard-free contiguous `SelfOnly` batch.
-                    parallel_batch.clear();
-                    let mut batch_wrote_transform = purity.writes_own_transform;
-                    let mut batch_wrote_cooldown = purity.writes_cooldown;
-                    let mut batch_uses_spatial = purity.uses_spatial_index;
-                    let mut batch_uses_label = purity.uses_label_index;
-                    let mut batch_reads_globals = purity.reads_globals;
-                    parallel_batch.push(ParallelBatchItem {
-                        entity_idx: cur_idx,
-                        handle,
-                        fuel_limit,
-                        program,
-                        lit_var_ids,
-                    });
-
-                    while idx < entity_count {
-                        let next_handle = scratch.entity_handles[idx];
-                        let next_idx = idx;
-                        idx += 1;
-                        let Some((n_fuel, n_prog, n_lits)) = resolve_active_entity_script(
-                            world,
-                            next_handle,
-                            has_activation,
-                            interner_epoch,
-                            scratch,
-                            &mut tl_hits,
-                        )?
-                        else {
-                            continue;
-                        };
-                        let np = n_prog.bytecode.purity;
-                        if !np.self_only
-                            || (batch_wrote_transform && np.reads_other_transform)
-                            || (batch_wrote_cooldown && np.reads_cd_global)
-                        {
-                            pending = Some((next_idx, next_handle, n_fuel, n_prog, n_lits));
-                            break;
-                        }
-                        batch_wrote_transform |= np.writes_own_transform;
-                        batch_wrote_cooldown |= np.writes_cooldown;
-                        batch_uses_spatial |= np.uses_spatial_index;
-                        batch_uses_label |= np.uses_label_index;
-                        batch_reads_globals |= np.reads_globals;
-                        parallel_batch.push(ParallelBatchItem {
-                            entity_idx: next_idx,
-                            handle: next_handle,
-                            fuel_limit: n_fuel,
-                            program: n_prog,
-                            lit_var_ids: n_lits,
-                        });
-                    }
-
-                    if parallel_batch.len() >= PARALLEL_SELF_ONLY_THRESHOLD {
-                        execute_parallel_self_only_batch(
-                            world,
-                            tick,
-                            &mut state,
-                            scratch,
-                            &parallel_batch,
-                            batch_uses_spatial,
-                            batch_uses_label,
-                            batch_reads_globals,
-                            has_activation,
-                            &mut ran_count,
-                        )?;
-                    } else {
-                        for item in &parallel_batch {
+                        let purity = program.bytecode.purity;
+                        if !purity.self_only {
                             execute_single_sequential(
                                 world,
                                 tick,
                                 &mut state,
                                 scratch,
-                                item.entity_idx,
-                                item.handle,
-                                item.fuel_limit,
-                                &item.program,
-                                &item.lit_var_ids,
+                                cur_idx,
+                                handle,
+                                fuel_limit,
+                                &program,
+                                &lit_var_ids,
                                 &mut has_activation,
                                 false,
                                 &mut ran_count,
                             )?;
+                            continue;
+                        }
+
+                        // Accumulate a maximal contiguous parallel-eligible batch (including
+                        // Sense+Move AI crowds, visual writes, ordered events/cues/signals, and `game_add`).
+                        parallel_batch.clear();
+                        let mut batch_uses_spatial = purity.uses_spatial_index;
+                        let mut batch_uses_label = purity.uses_label_index;
+                        let mut batch_reads_globals =
+                            purity.reads_globals || purity.writes_game_add;
+                        parallel_batch.push(ParallelBatchItem {
+                            entity_idx: cur_idx,
+                            handle,
+                            fuel_limit,
+                            program,
+                            lit_var_ids,
+                        });
+
+                        while idx < entity_count {
+                            let next_handle = scratch.entity_handles[idx];
+                            let next_idx = idx;
+                            idx += 1;
+                            let Some((n_fuel, n_prog, n_lits)) = resolve_active_entity_script(
+                                world,
+                                next_handle,
+                                has_activation,
+                                world_instance_id,
+                                world_swap_epoch,
+                                ecs_change_tick,
+                                interner_epoch,
+                                scratch,
+                                &mut tl_hits,
+                            )?
+                            else {
+                                continue;
+                            };
+                            let np = n_prog.bytecode.purity;
+                            if !np.self_only {
+                                pending = Some((next_idx, next_handle, n_fuel, n_prog, n_lits));
+                                break;
+                            }
+                            batch_uses_spatial |= np.uses_spatial_index;
+                            batch_uses_label |= np.uses_label_index;
+                            batch_reads_globals |= np.reads_globals || np.writes_game_add;
+                            parallel_batch.push(ParallelBatchItem {
+                                entity_idx: next_idx,
+                                handle: next_handle,
+                                fuel_limit: n_fuel,
+                                program: n_prog,
+                                lit_var_ids: n_lits,
+                            });
+                        }
+
+                        if parallel_batch.len() >= PARALLEL_SELF_ONLY_THRESHOLD {
+                            execute_parallel_self_only_batch(
+                                world,
+                                tick,
+                                &mut state,
+                                scratch,
+                                &parallel_batch,
+                                batch_uses_spatial,
+                                batch_uses_label,
+                                batch_reads_globals,
+                                has_activation,
+                                &mut ran_count,
+                            )?;
+                        } else {
+                            for item in &parallel_batch {
+                                execute_single_sequential(
+                                    world,
+                                    tick,
+                                    &mut state,
+                                    scratch,
+                                    item.entity_idx,
+                                    item.handle,
+                                    item.fuel_limit,
+                                    &item.program,
+                                    &item.lit_var_ids,
+                                    &mut has_activation,
+                                    false,
+                                    &mut ran_count,
+                                )?;
+                            }
                         }
                     }
-                }
+                    Ok(())
+                })();
+                parallel_batch.clear();
+                scratch.parallel_batch = parallel_batch;
+                par_loop_res?;
             } else {
                 for idx in 0..entity_count {
                     let handle = scratch.entity_handles[idx];
@@ -1062,6 +1716,9 @@ fn step_scripts_impl(
                         world,
                         handle,
                         has_activation,
+                        world_instance_id,
+                        world_swap_epoch,
+                        ecs_change_tick,
                         interner_epoch,
                         scratch,
                         &mut tl_hits,
@@ -1638,9 +2295,11 @@ mod p2_parity_tests {
         ScriptTypesPlugin.build(&mut seq_builder).unwrap();
         seq_builder
             .add_system(
-                SystemDescriptor::new("script.step")
+                SystemDescriptor::new("features.script_vm")
+                    .reads(SCRIPT)
+                    .reads(engine_core::activation::ACTIVATION)
                     .writes(SCRIPT_STATE)
-                    .reads(SCRIPT),
+                    .writes(engine_model::TRANSFORM),
                 step_scripts_sequential_for_test,
             )
             .unwrap();
@@ -1703,6 +2362,473 @@ mod p2_parity_tests {
                 seq_engine.state_hash().unwrap(),
                 "post-restore parallel SelfOnly diverged at tick {tick}"
             );
+        }
+    }
+
+    #[test]
+    fn sense_move_ai_crowd_visual_writes_events_cues_and_game_add_parallel_parity() {
+        let mut entities = BTreeMap::new();
+
+        // Entity 0: Player moving smoothly (writes global `player_tick` so runs before AI crowd).
+        entities.insert(
+            make_uuid(1, 0),
+            EntityDef {
+                label: "Player".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        engine_model::TRANSFORM.into(),
+                        json!(Transform {
+                            translation: [0.0, 0.5, 0.0],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        SCRIPT.into(),
+                        json!(ScriptComponent {
+                            source: r#"
+                                let t = tick() * dt();
+                                set_pos(sin(t) * 6.0, 0.5, cos(t) * 6.0);
+                                game_set("player_tick", tick());
+                            "#
+                            .into(),
+                            ..Default::default()
+                        }),
+                    ),
+                ]),
+            },
+        );
+
+        // 24 Sense+Move AI agents with Material + Shape + Sprite, visual writes, events, cues,
+        // signals, and `game_add` deltas (both int and float!).
+        let ai_crowd_src = r#"
+            let p_id = find_nearest_entity("Player", 50.0);
+            let p_lbl = find_entity_by_label("Player");
+            let steps = get_var("steps", 0) + 1;
+            set_var("steps", steps);
+            if p_id != null {
+                let ppos = get_entity_pos(p_id);
+                let me = get_pos();
+                let dx = ppos.x - me.x;
+                let dz = ppos.z - me.z;
+                let spd = get_param("speed", 1.5);
+                set_pos(me.x + dx * dt() * spd * 0.1, me.y, me.z + dz * dt() * spd * 0.1);
+                set_rotation(atan2(dx, dz));
+                set_emissive(0.2 + sin(steps * 0.2) * 0.1, 0.8, 1.0);
+                set_color(0.3, 0.6, clamp(steps * 0.05, 0.0, 1.0));
+                set_sprite_tint(1.0, 0.9, 0.8, 0.95);
+                game_add("crowd_steps", 1);
+                game_add("crowd_energy", 0.125);
+                if steps % 4 == 0 {
+                    emit_event("ai_pulse", steps);
+                    play_cue("ai_step");
+                    emit_signal("crowd_active");
+                }
+            }
+            let _ = p_lbl;
+        "#;
+        for i in 0..24usize {
+            let mut comps = BTreeMap::from([(
+                engine_model::TRANSFORM.into(),
+                json!(Transform {
+                    translation: [(i % 6) as f32 * 3.0 - 7.5, 0.5, (i / 6) as f32 * 3.0 - 4.5,],
+                    ..Default::default()
+                }),
+            )]);
+            if i % 2 == 0 {
+                comps.insert(
+                    engine_model::SHAPE.into(),
+                    json!(Shape {
+                        kind: "box".into(),
+                        color: [0.5, 0.5, 0.5],
+                    }),
+                );
+                comps.insert(
+                    "engine.material@1".into(),
+                    json!({
+                        "color": [0.5, 0.5, 0.5],
+                        "metallic": 0.1,
+                        "roughness": 0.5,
+                        "emissive": [0.0, 0.0, 0.0],
+                    }),
+                );
+            } else {
+                comps.insert(
+                    "engine.sprite@1".into(),
+                    json!({
+                        "texture": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                        "tint": [1.0, 1.0, 1.0, 1.0],
+                    }),
+                );
+            }
+            comps.insert(
+                SCRIPT.into(),
+                json!(ScriptComponent {
+                    source: ai_crowd_src.into(),
+                    params: BTreeMap::from([(
+                        "speed".into(),
+                        ScriptValue::Float(1.0 + i as f64 * 0.05),
+                    )]),
+                    ..Default::default()
+                }),
+            );
+            entities.insert(
+                make_uuid(2, i),
+                EntityDef {
+                    label: format!("AI_Agent_{i:02}"),
+                    parent: None,
+                    components: comps,
+                },
+            );
+        }
+
+        // 12 mutually-sensing Flock agents that query OTHER moving Flock agents in radius
+        // to exercise conflict detection + selective sequential replay for 100% bit-exact parity.
+        let flock_src = r#"
+            let neighbor = find_nearest_entity("Flock_", 3.5);
+            let local_cnt = count_entities_in_radius(get_pos(), 4.0);
+            set_var("local_cnt", local_cnt);
+            if neighbor != null {
+                let npos = get_entity_pos(neighbor);
+                let me = get_pos();
+                translate((me.x - npos.x) * 0.01, 0.0, (me.z - npos.z) * 0.01);
+                set_emissive(1.0, 0.3, 0.1);
+                game_add("flock_repels", 1);
+            } else {
+                translate(0.02, 0.0, 0.0);
+            }
+        "#;
+        for i in 0..12usize {
+            entities.insert(
+                make_uuid(3, i),
+                EntityDef {
+                    label: format!("Flock_{i:02}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            engine_model::TRANSFORM.into(),
+                            json!(Transform {
+                                translation: [
+                                    20.0 + (i % 4) as f32 * 2.0,
+                                    0.5,
+                                    (i / 4) as f32 * 2.0
+                                ],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            "engine.material@1".into(),
+                            json!({
+                                "color": [0.4, 0.4, 0.4],
+                                "metallic": 0.1,
+                                "roughness": 0.5,
+                                "emissive": [0.0, 0.0, 0.0],
+                            }),
+                        ),
+                        (
+                            SCRIPT.into(),
+                            json!(ScriptComponent {
+                                source: flock_src.into(),
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            );
+        }
+
+        let scene = Scene {
+            schema_version: 1,
+            id: make_uuid(0, 99),
+            label: "Sense+Move AI Crowd Parallel Parity".into(),
+            entities,
+        };
+
+        let mut par_builder = EngineBuilder::new();
+        par_builder.add_plugin(ScriptPlugin).unwrap();
+        let mut par_engine = par_builder.build(scene.clone(), 42).unwrap();
+
+        let mut seq_builder = EngineBuilder::new();
+        ScriptTypesPlugin.build(&mut seq_builder).unwrap();
+        seq_builder
+            .add_system(
+                SystemDescriptor::new("features.script_vm")
+                    .reads(SCRIPT)
+                    .reads(engine_core::activation::ACTIVATION)
+                    .writes(SCRIPT_STATE)
+                    .writes(engine_model::TRANSFORM),
+                step_scripts_sequential_for_test,
+            )
+            .unwrap();
+        let mut seq_engine = seq_builder.build(scene, 42).unwrap();
+
+        TL_PARALLEL_BATCH_COUNT.with(|c| c.set(0));
+        TL_PARALLEL_ENTITIES_COMMITTED.with(|c| c.set(0));
+
+        for tick in 0..12 {
+            par_engine.step(InputState::default()).unwrap();
+            seq_engine.step(InputState::default()).unwrap();
+            assert_eq!(
+                par_engine.state_hash().unwrap(),
+                seq_engine.state_hash().unwrap(),
+                "Sense+Move AI crowd parallel diverged from sequential at tick {tick}"
+            );
+        }
+
+        if engine_model::parallel::worker_count() > 1 {
+            let batches = TL_PARALLEL_BATCH_COUNT.with(std::cell::Cell::get);
+            let committed = TL_PARALLEL_ENTITIES_COMMITTED.with(std::cell::Cell::get);
+            assert!(
+                batches >= 12,
+                "expected Sense+Move AI crowd to execute on parallel path every tick, got {batches} batches"
+            );
+            assert!(
+                committed >= 24 * 12,
+                "expected all 24 AI_Agent entities to commit directly from parallel wave every tick, got {committed}"
+            );
+        }
+
+        let par_state = par_engine.world().resource::<ScriptState>().unwrap();
+        let seq_state = seq_engine.world().resource::<ScriptState>().unwrap();
+        assert!(
+            par_state.last_errors.is_empty(),
+            "{:?}",
+            par_state.last_errors
+        );
+        assert_eq!(
+            par_state.globals.get("crowd_steps"),
+            Some(&ScriptValue::Int(24 * 12))
+        );
+        assert_eq!(
+            par_state.globals.get("crowd_energy"),
+            Some(&ScriptValue::Float(24.0 * 12.0 * 0.125))
+        );
+        assert_eq!(par_state, seq_state);
+        assert_eq!(
+            par_engine.checkpoint().unwrap(),
+            seq_engine.checkpoint().unwrap()
+        );
+    }
+
+    #[test]
+    fn steady_state_ticks_skip_source_rehashing_and_recompile_on_edit() {
+        let mut entities = BTreeMap::new();
+        let src_v1 = r#"
+            let n = get_var("n", 0) + 1;
+            set_var("n", n);
+            set_var("tag", 10);
+        "#;
+        for i in 0..16usize {
+            entities.insert(
+                make_uuid(5, i),
+                EntityDef {
+                    label: format!("Cached_{i:02}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (
+                            SCRIPT.into(),
+                            json!(ScriptComponent {
+                                source: src_v1.into(),
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: make_uuid(0, 100),
+            label: "Zero-Hash Cache Validation".into(),
+            entities,
+        };
+        const TARGET_ID: &str = "c2000005-0000-4000-8000-000000000000";
+        const SRC_V2: &str = r#"
+            let n = get_var("n", 0) + 1;
+            set_var("n", n);
+            set_var("tag", 777);
+        "#;
+        let target_id = make_uuid(5, 0);
+        assert_eq!(target_id, TARGET_ID);
+        fn edit_script_in_place(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String> {
+            if tick.tick == 12 {
+                world.get_mut::<ScriptComponent>(TARGET_ID).unwrap().source = SRC_V2.into();
+            }
+            Ok(())
+        }
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(ScriptPlugin).unwrap();
+        // Register a test system that mutates entity 0's `ScriptComponent::source` IN PLACE
+        // on tick 12 (same `world_instance_id`, same `world_swap_epoch`) to prove pure
+        // `component_last_changed_by_handle` detection!
+        builder
+            .add_system(
+                SystemDescriptor::new("test.in_place_script_edit")
+                    .writes(SCRIPT)
+                    .before("features.script_vm"),
+                edit_script_in_place,
+            )
+            .unwrap();
+        let mut engine = builder.build(scene, 7).unwrap();
+
+        // Ticks 0..2 compile & enter steady-state.
+        engine.step(InputState::default()).unwrap();
+        engine.step(InputState::default()).unwrap();
+
+        // Ticks 2..12: steady-state ticks must skip full UTF-8 source hashing completely!
+        TL_SOURCE_HASH_CALLS.with(|c| c.set(0));
+        for _ in 2..12 {
+            engine.step(InputState::default()).unwrap();
+        }
+        assert_eq!(
+            TL_SOURCE_HASH_CALLS.with(std::cell::Cell::get),
+            0,
+            "steady-state ticks must skip full UTF-8 fx_hash_bytes source hashing"
+        );
+
+        // Tick 12 mutates entity 0's source in-place -> must detect change tick immediately and recompile.
+        engine.step(InputState::default()).unwrap();
+        assert!(
+            TL_SOURCE_HASH_CALLS.with(std::cell::Cell::get) >= 1,
+            "mutated ScriptComponent must re-hash and recompile immediately"
+        );
+        {
+            let st = engine.world().resource::<ScriptState>().unwrap();
+            assert_eq!(st.entity_vars[&target_id]["tag"], ScriptValue::Int(777));
+            assert_eq!(
+                st.entity_vars[&make_uuid(5, 1)]["tag"],
+                ScriptValue::Int(10)
+            );
+        }
+
+        // Also test same-length in-place mutation via `edited_candidate` (same byte length as `SRC_V2`).
+        let src_v3 = SRC_V2.replace("777", "888");
+        assert_eq!(src_v3.len(), SRC_V2.len());
+        engine = engine
+            .edited_candidate(|w| {
+                w.get_mut::<ScriptComponent>(&target_id).unwrap().source = src_v3.clone();
+                Ok(())
+            })
+            .unwrap();
+        TL_SOURCE_HASH_CALLS.with(|c| c.set(0));
+        engine.step(InputState::default()).unwrap();
+        assert!(
+            TL_SOURCE_HASH_CALLS.with(std::cell::Cell::get) >= 1,
+            "same-length mutated ScriptComponent must re-hash and recompile immediately"
+        );
+        {
+            let st = engine.world().resource::<ScriptState>().unwrap();
+            assert_eq!(st.entity_vars[&target_id]["tag"], ScriptValue::Int(888));
+        }
+
+        // Subsequent steady-state ticks return to zero UTF-8 source hashing!
+        engine.step(InputState::default()).unwrap();
+        TL_SOURCE_HASH_CALLS.with(|c| c.set(0));
+        for _ in 0..5 {
+            engine.step(InputState::default()).unwrap();
+        }
+        assert_eq!(
+            TL_SOURCE_HASH_CALLS.with(std::cell::Cell::get),
+            0,
+            "post-edit steady-state ticks must resume zero source hashing"
+        );
+    }
+
+    #[test]
+    fn dense_entity_vars_lazy_materialization_and_canonical_checkpoint_parity() {
+        let mut entities = BTreeMap::new();
+        let src = r#"
+            let c = get_var("counter", 0) + 1;
+            set_var("counter", c);
+            set_var("neg_zero", -0.0);
+            set_var("ratio", c * 0.25);
+            set_var("flag", c % 2 == 0);
+            set_var("label_str", "ok_" + str(c));
+            set_var("v2", vec2(c * 1.0, -0.0));
+            set_var("v3", vec3(1.0, 2.0, c * 0.5));
+        "#;
+        for i in 0..10usize {
+            entities.insert(
+                make_uuid(6, i),
+                EntityDef {
+                    label: format!("Dense_{i:02}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (
+                            SCRIPT.into(),
+                            json!(ScriptComponent {
+                                source: src.into(),
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: make_uuid(0, 101),
+            label: "Dense EntityVars Canonical Parity".into(),
+            entities,
+        };
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(ScriptPlugin).unwrap();
+        let mut engine = builder.build(scene.clone(), 11).unwrap();
+
+        for _ in 0..10 {
+            engine.step(InputState::default()).unwrap();
+        }
+
+        // Simulation must NOT have materialized BTreeMap before checkpoint/hash/inspection.
+        {
+            let st = engine.world().resource::<ScriptState>().unwrap();
+            assert!(
+                !st.entity_vars.is_materialized(),
+                "steady-state simulation must keep entity_vars in dense storage without BTreeMap materialization"
+            );
+        }
+
+        // Build expected canonical BTreeMap independently and assert byte-exact JSON equality.
+        let mut expected: BTreeMap<String, BTreeMap<String, ScriptValue>> = BTreeMap::new();
+        for i in 0..10usize {
+            expected.insert(
+                make_uuid(6, i),
+                BTreeMap::from([
+                    ("counter".into(), ScriptValue::Int(10)),
+                    ("flag".into(), ScriptValue::Bool(true)),
+                    ("label_str".into(), ScriptValue::Str("ok_10".into())),
+                    ("neg_zero".into(), ScriptValue::Float(0.0)),
+                    ("ratio".into(), ScriptValue::Float(2.5)),
+                    ("v2".into(), ScriptValue::Vec2([10.0, 0.0])),
+                    ("v3".into(), ScriptValue::Vec3([1.0, 2.0, 5.0])),
+                ]),
+            );
+        }
+        let actual_json = serde_json::to_string(
+            &engine
+                .world()
+                .resource::<ScriptState>()
+                .unwrap()
+                .entity_vars,
+        )
+        .unwrap();
+        let expected_json = serde_json::to_string(&expected).unwrap();
+        assert_eq!(actual_json, expected_json);
+
+        // Verify checkpoint save -> restore -> step preserves bit-exact hash.
+        let cp = engine.checkpoint().unwrap();
+        let mut restored = {
+            let mut b = EngineBuilder::new();
+            b.add_plugin(ScriptPlugin).unwrap();
+            b.build(scene, 11).unwrap()
+        };
+        restored.restore(cp).unwrap();
+        for _ in 0..5 {
+            engine.step(InputState::default()).unwrap();
+            restored.step(InputState::default()).unwrap();
+            assert_eq!(engine.state_hash().unwrap(), restored.state_hash().unwrap());
         }
     }
 }

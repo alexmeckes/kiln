@@ -9,11 +9,14 @@
 mod bytecode;
 mod causal;
 mod compiler;
+mod dense_vars;
 pub mod eval;
 pub mod host;
 pub mod parser;
 #[cfg(test)]
 mod tests;
+
+pub use dense_vars::DenseEntityVars;
 
 use engine_core::Component;
 use serde::{Deserialize, Serialize};
@@ -310,7 +313,7 @@ pub struct ScriptDryRunReport {
 #[serde(deny_unknown_fields)]
 pub struct ScriptState {
     #[serde(default)]
-    pub entity_vars: BTreeMap<String, BTreeMap<String, ScriptValue>>,
+    pub entity_vars: DenseEntityVars,
     #[serde(default)]
     pub globals: BTreeMap<String, ScriptValue>,
     #[serde(default)]

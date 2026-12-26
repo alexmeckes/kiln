@@ -944,7 +944,9 @@ impl WorldScriptHost<'_> {
             );
         }
         self.world.despawn(entity_id)?;
-        self.state.entity_vars.remove(entity_id);
+        self.state
+            .entity_vars
+            .remove_entity(Some(target_handle), entity_id);
         self.entity_vars_shadow.invalidate_handle(target_handle);
         self.spatial_index.borrow_mut().remove(target_handle);
         self.label_index

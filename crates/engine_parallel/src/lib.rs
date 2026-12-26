@@ -10,9 +10,10 @@
 //!   a worker and helps drain tiles alongside background workers.
 //! - Lock-free dynamic atomic-tile work stealing: each active dispatch publishes a lightweight
 //!   job descriptor into a fixed-size cache-line-aligned slot table (zero heap allocations per
-//!   dispatch, zero global dispatch mutex). Workers claim tiles dynamically via
-//!   `next_tile.fetch_add(1)` so skewed or uneven workloads load-balance automatically across
-//!   all idle cores without straggler stalls.
+//!   dispatch, zero global dispatch mutex) synchronized with `AcqRel` single-word atomics and
+//!   bounded adaptive spin-then-park to avoid OS futex/condvar latency spikes on short 10–100 µs
+//!   waves while staying power-friendly when idle.
+//! - Zero-contention [`WorkerLocal<S>`] per-worker reusable scratch storage for parallel waves.
 //! - Composable nested parallelism up to [`MAX_NEST_DEPTH`] levels deep: when a worker inside
 //!   an outer parallel wave dispatches an inner parallel job, idle pool workers (and waiting
 //!   parent owners in the same dispatch tree) steal tiles from the nested job without deadlock.
@@ -405,6 +406,237 @@ pub fn worker_count() -> usize {
     ParallelPool::global().worker_count()
 }
 
+/// Return the stable slot index (`0..MAX_WORKERS`) for the current thread.
+///
+/// Pool background workers receive distinct indices in `1..MAX_WORKERS`; the calling
+/// thread (and all calls on `wasm32`) receives `0`.
+#[inline]
+pub fn current_worker_index() -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        native::current_worker_index()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        0
+    }
+}
+
+/// Zero-contention per-worker reusable scratch storage for parallel waves.
+///
+/// Each pool worker owns a dedicated cache-line-aligned slot initialized lazily on first use
+/// and retained across dispatches, eliminating per-tile or per-wave scratch allocations without
+/// mutex contention. Nested re-entrant borrows on the same thread (or concurrent external
+/// non-pool threads contending on slot `0`) fall back seamlessly to a temporary stack-owned
+/// instance so borrowing never blocks or deadlocks.
+///
+/// # Determinism
+/// Because dynamic work stealing assigns tiles to whichever worker is free, callers MUST NOT
+/// let observable results depend on which worker slot handled a tile: either clear/reuse the
+/// scratch per tile and write results to index-addressed outputs, or reduce slot accumulators
+/// only with associative, commutative operations (or deterministic per-tile reductions).
+pub struct WorkerLocal<S> {
+    #[cfg(not(target_arch = "wasm32"))]
+    slots: Vec<native::CachePadded<native::WorkerLocalSlot<S>>>,
+    #[cfg(target_arch = "wasm32")]
+    slot: std::cell::RefCell<Option<S>>,
+}
+
+// SAFETY: At most one `WorkerLocalGuard` can access any slot at a time (enforced via an
+// `Acquire`/`Release` atomic lock on native and `RefCell` on wasm32), so `S` is never shared
+// concurrently across threads and only requires `S: Send`.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe impl<S: Send> Send for WorkerLocal<S> {}
+// SAFETY: Same exclusive-slot invariant as `Send`.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe impl<S: Send> Sync for WorkerLocal<S> {}
+
+impl<S> Default for WorkerLocal<S> {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<S> WorkerLocal<S> {
+    /// Create an empty per-worker scratch table. Slots are initialized lazily on first borrow.
+    pub fn new() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut slots = Vec::with_capacity(MAX_WORKERS);
+            for _ in 0..MAX_WORKERS {
+                slots.push(native::CachePadded(native::WorkerLocalSlot::new()));
+            }
+            Self { slots }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self {
+                slot: std::cell::RefCell::new(None),
+            }
+        }
+    }
+
+    /// Borrow the current worker's reusable scratch storage, initializing it via `Default`
+    /// on first access.
+    #[inline]
+    pub fn get_or_default(&self) -> WorkerLocalGuard<'_, S>
+    where
+        S: Default,
+    {
+        self.get_or_with(S::default)
+    }
+
+    /// Borrow the current worker's reusable scratch storage, initializing it via `init`
+    /// on first access (or when falling back on a re-entrant / contended borrow).
+    #[inline]
+    pub fn get_or_with(&self, init: impl FnOnce() -> S) -> WorkerLocalGuard<'_, S> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let idx = native::current_worker_index();
+            let slot = &self.slots[idx].0;
+            if slot.try_lock() {
+                // Guard ensures `in_use` is released even if `init()` panics.
+                let mut guard = WorkerLocalGuard {
+                    inner: WorkerLocalGuardInner::Slot { slot },
+                };
+                // SAFETY: `slot.try_lock()` acquired exclusive access to `slot.value`.
+                let opt = unsafe { &mut *slot.value.get() };
+                if opt.is_none() {
+                    *opt = Some(init());
+                }
+                let _ = &mut guard;
+                guard
+            } else {
+                WorkerLocalGuard {
+                    inner: WorkerLocalGuardInner::Temp(init()),
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Ok(mut borrow) = self.slot.try_borrow_mut() {
+                if borrow.is_none() {
+                    *borrow = Some(init());
+                }
+                WorkerLocalGuard {
+                    inner: WorkerLocalGuardInner::Cell(borrow),
+                }
+            } else {
+                WorkerLocalGuard {
+                    inner: WorkerLocalGuardInner::Temp(init()),
+                }
+            }
+        }
+    }
+
+    /// Execute `f` with mutable access to the current worker's reusable scratch storage.
+    #[inline]
+    pub fn with<R>(&self, f: impl FnOnce(&mut S) -> R) -> R
+    where
+        S: Default,
+    {
+        let mut guard = self.get_or_default();
+        f(&mut guard)
+    }
+
+    /// Execute `f` with mutable access to the current worker's reusable scratch storage,
+    /// lazily constructed by `init`.
+    #[inline]
+    pub fn with_or<R>(&self, init: impl FnOnce() -> S, f: impl FnOnce(&mut S) -> R) -> R {
+        let mut guard = self.get_or_with(init);
+        f(&mut guard)
+    }
+
+    /// Drop all retained per-worker scratch values (requires exclusive `&mut self`).
+    pub fn clear(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            for slot in &mut self.slots {
+                *slot.0.value.get_mut() = None;
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            *self.slot.get_mut() = None;
+        }
+    }
+
+    /// Iterate mutably over all initialized worker slots in ascending slot-index order
+    /// (requires exclusive `&mut self`, e.g., after a parallel wave joins).
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut S> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.slots
+                .iter_mut()
+                .filter_map(|slot| slot.0.value.get_mut().as_mut())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.slot.get_mut().iter_mut()
+        }
+    }
+}
+
+enum WorkerLocalGuardInner<'a, S> {
+    #[cfg(not(target_arch = "wasm32"))]
+    Slot {
+        slot: &'a native::WorkerLocalSlot<S>,
+    },
+    #[cfg(target_arch = "wasm32")]
+    Cell(std::cell::RefMut<'a, Option<S>>),
+    Temp(S),
+}
+
+/// RAII guard providing exclusive `&mut S` access to a [`WorkerLocal<S>`] slot.
+pub struct WorkerLocalGuard<'a, S> {
+    inner: WorkerLocalGuardInner<'a, S>,
+}
+
+impl<S> std::ops::Deref for WorkerLocalGuard<'_, S> {
+    type Target = S;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match &self.inner {
+            #[cfg(not(target_arch = "wasm32"))]
+            WorkerLocalGuardInner::Slot { slot } => {
+                // SAFETY: `self` holds `slot.in_use` exclusively and initialized `Some(S)`.
+                unsafe { (*slot.value.get()).as_ref().expect("initialized slot") }
+            }
+            #[cfg(target_arch = "wasm32")]
+            WorkerLocalGuardInner::Cell(borrow) => borrow.as_ref().expect("initialized slot"),
+            WorkerLocalGuardInner::Temp(val) => val,
+        }
+    }
+}
+
+impl<S> std::ops::DerefMut for WorkerLocalGuard<'_, S> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match &mut self.inner {
+            #[cfg(not(target_arch = "wasm32"))]
+            WorkerLocalGuardInner::Slot { slot } => {
+                // SAFETY: `self` holds `slot.in_use` exclusively and initialized `Some(S)`.
+                unsafe { (*slot.value.get()).as_mut().expect("initialized slot") }
+            }
+            #[cfg(target_arch = "wasm32")]
+            WorkerLocalGuardInner::Cell(borrow) => borrow.as_mut().expect("initialized slot"),
+            WorkerLocalGuardInner::Temp(val) => val,
+        }
+    }
+}
+
+impl<S> Drop for WorkerLocalGuard<'_, S> {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let WorkerLocalGuardInner::Slot { slot } = &self.inner {
+            slot.unlock();
+        }
+    }
+}
+
 /// Convenience wrapper for [`ParallelPool::for_each_chunk`] on the global pool.
 #[inline]
 pub fn for_each_chunk<F>(len: usize, min_chunk: usize, f: F)
@@ -527,13 +759,30 @@ mod native {
     /// Hard upper bound on tiles per dispatch (fits cleanly in two `u64` init-mask words).
     pub(super) const MAX_TILES: usize = MAX_WORKERS * TILES_PER_WORKER;
     /// Maximum concurrently active jobs across all nesting levels and callers.
-    const MAX_ACTIVE_JOBS: usize = 64;
+    /// Packed into bits `0..48` of `PoolShared::pool_state`, alongside `parked_workers`
+    /// (bits `48..63`) and `SHUTDOWN_BIT` (bit `63`) so publish/park synchronize with a single
+    /// `AcqRel` atomic word and zero `SeqCst` fences.
+    const MAX_ACTIVE_JOBS: usize = 48;
+    const ACTIVE_MASK_BITS: u64 = (1u64 << MAX_ACTIVE_JOBS) - 1;
+    const PARKED_SHIFT: u32 = 48;
+    const PARKED_ONE: u64 = 1u64 << PARKED_SHIFT;
+    const PARKED_MASK: u64 = 0x7FFF_u64 << PARKED_SHIFT;
+    const SHUTDOWN_BIT: u64 = 1u64 << 63;
 
     const _: () = assert!(MAX_TILES.is_multiple_of(64));
-    const _: () = assert!(MAX_ACTIVE_JOBS == 64);
+    const _: () = assert!(MAX_ACTIVE_JOBS <= 48);
 
-    /// Bounded spin count before parking on a `Condvar`.
-    const SPIN_ITERATIONS: u32 = 1024;
+    /// Iterations per spin chunk (`core::hint::spin_loop()`).
+    const SPIN_CHUNK_ITERS: u32 = 256;
+    /// Minimum spin chunks when a worker wakes cold (512 spin-loop iterations).
+    const MIN_SPIN_ROUNDS: u32 = 2;
+    /// Warm adaptive spin budget after completing work (4096 spin-loop iterations,
+    /// bridging 10–100 µs gaps between consecutive waves without OS futex wakeups).
+    const MAX_SPIN_ROUNDS: u32 = 16;
+    /// Bounded cooperative yields before OS condvar park when warm.
+    const WARM_YIELD_ROUNDS: u32 = 2;
+    /// Bounded spin count for slot owner waiting on active helper readers.
+    const OWNER_SPIN_ITERATIONS: u32 = 2048;
     /// Owner fallback wait timeout when checking for newly spawned descendant jobs.
     const OWNER_WAIT_POLL_US: u64 = 200;
 
@@ -541,12 +790,15 @@ mod native {
     const SLOT_OCCUPIED: u64 = 1 << 0;
     /// Bit 1: job payload is published and helper workers may acquire a reader reference.
     const SLOT_CLAIMABLE: u64 = 1 << 1;
-    /// Bits 2..63: count of helper workers currently referencing this slot's payload.
-    const READER_SHIFT: u32 = 2;
+    /// Bit 2: slot owner is waiting on `done_cv` for active readers to reach 0.
+    const SLOT_OWNER_WAITING: u64 = 1 << 2;
+    /// Bits 3..63: count of helper workers currently referencing this slot's payload.
+    const READER_SHIFT: u32 = 3;
     const READER_ONE: u64 = 1 << READER_SHIFT;
 
     #[derive(Clone, Copy)]
     struct ThreadContext {
+        worker_id: usize,
         root_id: u64,
         depth: u8,
         slot_hint: usize,
@@ -554,6 +806,7 @@ mod native {
 
     impl ThreadContext {
         const EMPTY: Self = Self {
+            worker_id: 0,
             root_id: 0,
             depth: 0,
             slot_hint: 0,
@@ -562,6 +815,48 @@ mod native {
 
     thread_local! {
         static THREAD_CTX: Cell<ThreadContext> = const { Cell::new(ThreadContext::EMPTY) };
+    }
+
+    #[inline]
+    pub(super) fn current_worker_index() -> usize {
+        THREAD_CTX.with(|ctx| ctx.get().worker_id)
+    }
+
+    #[inline]
+    fn set_current_worker_index(worker_id: usize) {
+        debug_assert!(worker_id < MAX_WORKERS);
+        THREAD_CTX.with(|cell| {
+            let mut cur = cell.get();
+            cur.worker_id = worker_id;
+            cell.set(cur);
+        });
+    }
+
+    pub(super) struct WorkerLocalSlot<S> {
+        in_use: AtomicBool,
+        pub(super) value: UnsafeCell<Option<S>>,
+    }
+
+    impl<S> WorkerLocalSlot<S> {
+        #[inline]
+        pub(super) fn new() -> Self {
+            Self {
+                in_use: AtomicBool::new(false),
+                value: UnsafeCell::new(None),
+            }
+        }
+
+        #[inline]
+        pub(super) fn try_lock(&self) -> bool {
+            self.in_use
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+        }
+
+        #[inline]
+        pub(super) fn unlock(&self) {
+            self.in_use.store(false, Ordering::Release);
+        }
     }
 
     #[inline]
@@ -746,7 +1041,7 @@ mod native {
     }
 
     #[repr(align(64))]
-    struct CachePadded<T>(T);
+    pub(super) struct CachePadded<T>(pub(super) T);
 
     #[derive(Clone, Copy)]
     struct JobPayload {
@@ -763,7 +1058,6 @@ mod native {
         root_id: AtomicU64,
         depth: AtomicU8,
         panicked: AtomicBool,
-        done_waiting: AtomicBool,
         payload: UnsafeCell<Option<JobPayload>>,
         done_lock: Mutex<()>,
         done_cv: Condvar,
@@ -788,7 +1082,6 @@ mod native {
                 root_id: AtomicU64::new(0),
                 depth: AtomicU8::new(0),
                 panicked: AtomicBool::new(false),
-                done_waiting: AtomicBool::new(false),
                 payload: UnsafeCell::new(None),
                 done_lock: Mutex::new(()),
                 done_cv: Condvar::new(),
@@ -807,7 +1100,7 @@ mod native {
 
         #[inline]
         fn is_claimable(&self) -> bool {
-            let s = self.state.load(Ordering::Relaxed);
+            let s = self.state.load(Ordering::Acquire);
             if (s & SLOT_CLAIMABLE) == 0 {
                 return false;
             }
@@ -825,11 +1118,11 @@ mod native {
     impl Drop for SlotReaderGuard<'_> {
         #[inline]
         fn drop(&mut self) {
-            let prev = self.slot.state.fetch_sub(READER_ONE, Ordering::SeqCst);
+            let prev = self.slot.state.fetch_sub(READER_ONE, Ordering::AcqRel);
             let remaining_readers = (prev >> READER_SHIFT).saturating_sub(1);
             if remaining_readers == 0
                 && (prev & SLOT_CLAIMABLE) == 0
-                && self.slot.done_waiting.load(Ordering::SeqCst)
+                && (prev & SLOT_OWNER_WAITING) != 0
             {
                 let _guard = self
                     .slot
@@ -842,28 +1135,26 @@ mod native {
     }
 
     struct PoolShared {
-        active_mask: CachePadded<AtomicU64>,
-        parked_workers: CachePadded<AtomicUsize>,
+        /// Packed single-word state:
+        /// - bits `0..48`: active job slot bitmask (`ACTIVE_MASK_BITS`)
+        /// - bits `48..63`: count of parked background workers (`PARKED_MASK`)
+        /// - bit `63`: shutdown flag (`SHUTDOWN_BIT`, tests only)
+        pool_state: CachePadded<AtomicU64>,
         next_root_id: CachePadded<AtomicU64>,
         slot_cursor: CachePadded<AtomicUsize>,
         park_lock: Mutex<()>,
         park_cv: Condvar,
-        #[cfg(test)]
-        shutdown: AtomicBool,
         slots: [JobSlot; MAX_ACTIVE_JOBS],
     }
 
     impl PoolShared {
         fn new() -> Self {
             Self {
-                active_mask: CachePadded(AtomicU64::new(0)),
-                parked_workers: CachePadded(AtomicUsize::new(0)),
+                pool_state: CachePadded(AtomicU64::new(0)),
                 next_root_id: CachePadded(AtomicU64::new(1)),
                 slot_cursor: CachePadded(AtomicUsize::new(0)),
                 park_lock: Mutex::new(()),
                 park_cv: Condvar::new(),
-                #[cfg(test)]
-                shutdown: AtomicBool::new(false),
                 slots: std::array::from_fn(|_| JobSlot::new()),
             }
         }
@@ -872,7 +1163,7 @@ mod native {
         fn is_shutdown(&self) -> bool {
             #[cfg(test)]
             {
-                self.shutdown.load(Ordering::SeqCst)
+                (self.pool_state.0.load(Ordering::Acquire) & SHUTDOWN_BIT) != 0
             }
             #[cfg(not(test))]
             {
@@ -922,12 +1213,8 @@ mod native {
         }
 
         #[inline]
-        fn wake_workers(&self, needed_helpers: usize) {
-            if needed_helpers == 0 {
-                return;
-            }
-            let parked = self.parked_workers.0.load(Ordering::SeqCst);
-            if parked == 0 {
+        fn wake_workers_locked(&self, needed_helpers: usize, parked: usize) {
+            if needed_helpers == 0 || parked == 0 {
                 return;
             }
             let to_wake = needed_helpers.min(parked);
@@ -942,8 +1229,7 @@ mod native {
         }
 
         #[inline]
-        fn has_claimable_work(&self) -> bool {
-            let mut mask = self.active_mask.0.load(Ordering::SeqCst);
+        fn has_claimable_work_in_mask(&self, mut mask: u64) -> bool {
             while mask != 0 {
                 let idx = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
@@ -957,22 +1243,39 @@ mod native {
         /// Pick the deepest claimable job slot for an idle background worker.
         #[inline]
         fn pick_worker_slot(&self, worker_id: usize) -> Option<usize> {
-            let mask = self.active_mask.0.load(Ordering::Acquire);
-            if mask == 0 {
+            let active = self.pool_state.0.load(Ordering::Acquire) & ACTIVE_MASK_BITS;
+            if active == 0 {
                 return None;
             }
-            if mask.is_power_of_two() {
-                let idx = mask.trailing_zeros() as usize;
+            if active.is_power_of_two() {
+                let idx = active.trailing_zeros() as usize;
                 return self.slots[idx].is_claimable().then_some(idx);
             }
+            let start = worker_id % MAX_ACTIVE_JOBS;
             let mut best_idx = None;
             let mut best_depth = 0u8;
-            let rot = (worker_id as u32) & 63;
-            let mut rotated = mask.rotate_right(rot);
-            while rotated != 0 {
-                let tz = rotated.trailing_zeros();
-                rotated &= rotated - 1;
-                let idx = ((tz + rot) & 63) as usize;
+            let mut hi = active >> start;
+            while hi != 0 {
+                let tz = hi.trailing_zeros() as usize;
+                hi &= hi - 1;
+                let idx = start + tz;
+                let slot = &self.slots[idx];
+                if slot.is_claimable() {
+                    let d = slot.depth.load(Ordering::Relaxed);
+                    if best_idx.is_none() || d > best_depth {
+                        best_idx = Some(idx);
+                        best_depth = d;
+                    }
+                }
+            }
+            let mut lo = if start == 0 {
+                0
+            } else {
+                active & ((1u64 << start) - 1)
+            };
+            while lo != 0 {
+                let idx = lo.trailing_zeros() as usize;
+                lo &= lo - 1;
                 let slot = &self.slots[idx];
                 if slot.is_claimable() {
                     let d = slot.depth.load(Ordering::Relaxed);
@@ -988,7 +1291,7 @@ mod native {
         /// Pick a strictly deeper claimable descendant job in the same dispatch tree.
         #[inline]
         fn pick_descendant_slot(&self, root_id: u64, min_depth_exclusive: u8) -> Option<usize> {
-            let mut mask = self.active_mask.0.load(Ordering::Acquire);
+            let mut mask = self.pool_state.0.load(Ordering::Acquire) & ACTIVE_MASK_BITS;
             let mut best_idx = None;
             let mut best_depth = min_depth_exclusive;
             while mask != 0 {
@@ -1075,7 +1378,8 @@ mod native {
                 }
                 // If another job is active (for example, a newly spawned nested job), yield back
                 // to the outer loop so workers can pivot to deeper jobs between tiles.
-                let other_mask = self.active_mask.0.load(Ordering::Relaxed) & !(1u64 << slot_idx);
+                let other_mask = (self.pool_state.0.load(Ordering::Relaxed) & ACTIVE_MASK_BITS)
+                    & !(1u64 << slot_idx);
                 if other_mask != 0 {
                     break;
                 }
@@ -1189,20 +1493,22 @@ mod native {
             slot.root_id.store(root_id, Ordering::Relaxed);
             slot.depth.store(job_depth, Ordering::Relaxed);
             slot.panicked.store(false, Ordering::Relaxed);
-            slot.done_waiting.store(false, Ordering::Relaxed);
 
-            // Publish job payload to helper workers and set bit in `active_mask`.
+            // Publish job payload to helper workers and set bit in `pool_state` with `AcqRel`.
+            // The returned previous word simultaneously tells us whether any workers are parked.
             slot.state
                 .store(SLOT_OCCUPIED | SLOT_CLAIMABLE, Ordering::Release);
             let slot_bit = 1u64 << slot_idx;
-            self.shared
-                .active_mask
+            let prev = self
+                .shared
+                .pool_state
                 .0
-                .fetch_or(slot_bit, Ordering::SeqCst);
-
-            // Wake only as many parked workers as there are remaining tiles.
-            self.shared
-                .wake_workers((total_tiles - 1).min(self.bg_workers));
+                .fetch_or(slot_bit, Ordering::AcqRel);
+            let parked = ((prev & PARKED_MASK) >> PARKED_SHIFT) as usize;
+            if parked > 0 {
+                self.shared
+                    .wake_workers_locked((total_tiles - 1).min(self.bg_workers), parked);
+            }
 
             // Calling thread enters this job's context and helps drain tiles dynamically.
             let mut local_panic: Option<Box<dyn Any + Send>> = None;
@@ -1230,7 +1536,7 @@ mod native {
                 // Close slot to new helpers BEFORE waiting for in-flight readers to exit.
                 slot.state.fetch_and(!SLOT_CLAIMABLE, Ordering::AcqRel);
                 self.shared
-                    .active_mask
+                    .pool_state
                     .0
                     .fetch_and(!slot_bit, Ordering::Release);
 
@@ -1270,13 +1576,16 @@ mod native {
     #[cfg(test)]
     impl Drop for NativePool {
         fn drop(&mut self) {
-            self.shared.shutdown.store(true, Ordering::SeqCst);
             {
                 let _guard = self
                     .shared
                     .park_lock
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
+                self.shared
+                    .pool_state
+                    .0
+                    .fetch_or(SHUTDOWN_BIT, Ordering::AcqRel);
                 self.shared.park_cv.notify_all();
             }
             for handle in self.handles.drain(..) {
@@ -1301,17 +1610,19 @@ mod native {
                 spins = 0;
                 continue;
             }
-            if spins < SPIN_ITERATIONS {
-                std::hint::spin_loop();
+            if spins < OWNER_SPIN_ITERATIONS {
+                core::hint::spin_loop();
                 spins += 1;
                 continue;
             }
 
             // Park briefly on the slot's completion condvar so we do not burn CPU while a
             // helper finishes long work, while still waking promptly for descendant jobs.
-            slot.done_waiting.store(true, Ordering::SeqCst);
+            // `SLOT_OWNER_WAITING` lives in the same atomic word as `READERS`, so `AcqRel`
+            // guarantees zero lost wakeups without `SeqCst`.
             let guard = slot.done_lock.lock().unwrap_or_else(|p| p.into_inner());
-            if (slot.state.load(Ordering::SeqCst) >> READER_SHIFT) > 0
+            let prev = slot.state.fetch_or(SLOT_OWNER_WAITING, Ordering::AcqRel);
+            if (prev >> READER_SHIFT) > 0
                 && shared.pick_descendant_slot(root_id, job_depth).is_none()
             {
                 let _ = slot
@@ -1321,54 +1632,95 @@ mod native {
             } else {
                 drop(guard);
             }
-            slot.done_waiting.store(false, Ordering::SeqCst);
+            slot.state.fetch_and(!SLOT_OWNER_WAITING, Ordering::AcqRel);
             spins = 0;
         }
     }
 
     fn worker_loop(worker_id: usize, shared: Arc<PoolShared>) {
+        set_current_worker_index(worker_id);
+        let mut spin_rounds = MIN_SPIN_ROUNDS;
         loop {
             if let Some(slot_idx) = shared.pick_worker_slot(worker_id) {
-                let _ = shared.help_slot(slot_idx, None);
+                if shared.help_slot(slot_idx, None) {
+                    spin_rounds = MAX_SPIN_ROUNDS;
+                }
                 continue;
             }
 
+            // Bounded adaptive spin-then-park: stay warm across short 10–100 µs wave gaps
+            // without OS condvar wakeups, then decay back to power-friendly parking when idle.
             let mut found = false;
-            for _ in 0..SPIN_ITERATIONS {
-                if shared.is_shutdown() {
-                    return;
+            let rounds = spin_rounds;
+            'spin: for _ in 0..rounds {
+                for _ in 0..SPIN_CHUNK_ITERS {
+                    let state = shared.pool_state.0.load(Ordering::Relaxed);
+                    #[cfg(test)]
+                    if (state & SHUTDOWN_BIT) != 0 {
+                        return;
+                    }
+                    if (state & ACTIVE_MASK_BITS) != 0
+                        && let Some(slot_idx) = shared.pick_worker_slot(worker_id)
+                    {
+                        if shared.help_slot(slot_idx, None) {
+                            spin_rounds = MAX_SPIN_ROUNDS;
+                        }
+                        found = true;
+                        break 'spin;
+                    }
+                    core::hint::spin_loop();
                 }
-                if shared.active_mask.0.load(Ordering::Relaxed) != 0
-                    && let Some(slot_idx) = shared.pick_worker_slot(worker_id)
-                {
-                    let _ = shared.help_slot(slot_idx, None);
-                    found = true;
-                    break;
-                }
-                std::hint::spin_loop();
             }
             if found {
                 continue;
+            }
+            if spin_rounds > MIN_SPIN_ROUNDS {
+                for _ in 0..WARM_YIELD_ROUNDS {
+                    if shared.is_shutdown() {
+                        return;
+                    }
+                    if let Some(slot_idx) = shared.pick_worker_slot(worker_id) {
+                        if shared.help_slot(slot_idx, None) {
+                            spin_rounds = MAX_SPIN_ROUNDS;
+                        }
+                        found = true;
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+                if found {
+                    continue;
+                }
+                spin_rounds = (spin_rounds / 2).max(MIN_SPIN_ROUNDS);
             }
             if shared.is_shutdown() {
                 return;
             }
 
-            // Dekker barrier: advertise parked state BEFORE re-checking `active_mask`.
-            shared.parked_workers.0.fetch_add(1, Ordering::SeqCst);
-            if shared.has_claimable_work() || shared.is_shutdown() {
-                shared.parked_workers.0.fetch_sub(1, Ordering::SeqCst);
-                continue;
-            }
+            // Single-word `AcqRel` park protocol: increment `PARKED_ONE` inside `park_lock`
+            // and inspect the returned `pool_state` word; dispatchers set `slot_bit` with
+            // `AcqRel` and observe `parked > 0` before acquiring `park_lock`, guaranteeing
+            // zero lost wakeups without `SeqCst`.
             let mut guard = shared.park_lock.lock().unwrap_or_else(|p| p.into_inner());
-            while !shared.has_claimable_work() && !shared.is_shutdown() {
-                guard = shared
-                    .park_cv
-                    .wait(guard)
-                    .unwrap_or_else(|p| p.into_inner());
+            let prev = shared.pool_state.0.fetch_add(PARKED_ONE, Ordering::AcqRel);
+            if (prev & SHUTDOWN_BIT) == 0
+                && !shared.has_claimable_work_in_mask(prev & ACTIVE_MASK_BITS)
+            {
+                loop {
+                    let state = shared.pool_state.0.load(Ordering::Acquire);
+                    if (state & SHUTDOWN_BIT) != 0
+                        || shared.has_claimable_work_in_mask(state & ACTIVE_MASK_BITS)
+                    {
+                        break;
+                    }
+                    guard = shared
+                        .park_cv
+                        .wait(guard)
+                        .unwrap_or_else(|p| p.into_inner());
+                }
             }
+            shared.pool_state.0.fetch_sub(PARKED_ONE, Ordering::AcqRel);
             drop(guard);
-            shared.parked_workers.0.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
@@ -1872,5 +2224,92 @@ mod tests {
         for (i, &v) in data.iter().enumerate() {
             assert_eq!(v, (i as u64).wrapping_mul(17).wrapping_add(3));
         }
+    }
+
+    #[test]
+    fn worker_local_reuses_scratch_deterministically_and_handles_reentrancy_and_panics() {
+        let local: WorkerLocal<Vec<u64>> = WorkerLocal::new();
+
+        // 1. Reuse across waves without losing capacity.
+        let mut out_a = vec![0u64; 512];
+        for_each_chunk_mut(&mut out_a, 16, |offset, chunk| {
+            local.with(|scratch| {
+                scratch.clear();
+                for i in 0..chunk.len() {
+                    scratch.push(((offset + i) as u64).wrapping_mul(2654435761));
+                }
+                chunk.copy_from_slice(scratch);
+            });
+        });
+
+        let mut out_b = vec![0u64; 512];
+        for_each_chunk_mut(&mut out_b, 16, |offset, chunk| {
+            let mut guard = local.get_or_default();
+            guard.clear();
+            for i in 0..chunk.len() {
+                guard.push(((offset + i) as u64).wrapping_mul(2654435761));
+            }
+            chunk.copy_from_slice(&guard);
+        });
+        assert_eq!(out_a, out_b);
+
+        // 2. Nested re-entrant borrow on the same thread falls back safely without deadlock.
+        let nested_sum = local.with(|outer| {
+            outer.clear();
+            outer.push(10);
+            local.with(|inner| {
+                inner.push(32);
+                outer[0] + inner[0]
+            })
+        });
+        assert_eq!(nested_sum, 42);
+
+        // 3. Panic inside `init` or closure unlocks the slot cleanly.
+        let panic_local: WorkerLocal<u64> = WorkerLocal::new();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            panic_local.with_or(|| panic!("init panic"), |_| {});
+        }));
+        assert!(res.is_err());
+        let recovered = panic_local.with_or(|| 99u64, |v| *v);
+        assert_eq!(recovered, 99);
+
+        // 4. `iter_mut` and `clear` operate deterministically on `&mut self`.
+        let mut owned = local;
+        let populated_slots = owned.iter_mut().filter(|v| v.capacity() > 0).count();
+        assert!(populated_slots >= 1);
+        owned.clear();
+        assert_eq!(owned.iter_mut().count(), 0);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn rapid_short_waves_with_acqrel_adaptive_spin_park_never_stall_or_diverge() {
+        let pool = ParallelPool::with_workers(4);
+        let scratch: WorkerLocal<Vec<u64>> = WorkerLocal::new();
+        let mut expected = vec![0u64; 64];
+        let mut actual = vec![0u64; 64];
+
+        // 200 back-to-back micro-waves with brief idle pauses to exercise both warm spin
+        // handoffs and park/unpark transitions under AcqRel synchronization.
+        for wave in 0..200u64 {
+            if wave == 100 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            for (i, slot) in expected.iter_mut().enumerate() {
+                *slot = slot.wrapping_add((i as u64 + 1).wrapping_mul(wave + 1));
+            }
+            pool.for_each_chunk_mut(&mut actual, 4, |offset, chunk| {
+                scratch.with(|buf| {
+                    buf.clear();
+                    for i in 0..chunk.len() {
+                        buf.push(((offset + i) as u64 + 1).wrapping_mul(wave + 1));
+                    }
+                    for (slot, &delta) in chunk.iter_mut().zip(buf.iter()) {
+                        *slot = slot.wrapping_add(delta);
+                    }
+                });
+            });
+        }
+        assert_eq!(actual, expected);
     }
 }

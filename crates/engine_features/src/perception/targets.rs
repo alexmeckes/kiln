@@ -51,6 +51,50 @@ pub(super) fn capture_targets(world: &EngineWorld) -> Result<Vec<TargetSample<'_
     Ok(targets)
 }
 
+pub(super) struct ReadTargetSample<'world> {
+    pub(super) id: String,
+    pub(super) groups: u32,
+    pub(super) enabled: bool,
+    world: &'world engine_core::ReadWorld<'world>,
+    position: Option<[f32; 3]>,
+}
+
+impl ReadTargetSample<'_> {
+    pub(super) fn position(&mut self) -> Result<[f32; 3], String> {
+        if let Some(position) = self.position {
+            return Ok(position);
+        }
+        let position = self
+            .world
+            .world_matrix(&self.id)?
+            .transform_point3(Vec3::ZERO)
+            .to_array();
+        validation::position(position)?;
+        self.position = Some(position);
+        Ok(position)
+    }
+}
+
+pub(super) fn capture_targets_read<'w>(
+    world: &'w engine_core::ReadWorld<'w>,
+) -> Result<Vec<ReadTargetSample<'w>>, String> {
+    let mut targets = Vec::new();
+    for (handle, declaration) in world.iter_handles::<PerceptionTarget>()? {
+        if targets.len() >= 128 {
+            return Err("Perception capacity exceeded".into());
+        }
+        let id = world.entity_id(handle)?.unwrap().to_owned();
+        targets.push(ReadTargetSample {
+            id,
+            groups: declaration.groups,
+            enabled: declaration.enabled,
+            world,
+            position: None,
+        });
+    }
+    Ok(targets)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

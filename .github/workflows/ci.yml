@@ -268,8 +268,8 @@ jobs:
   sdk-browser:
     needs: [build-cli]
     runs-on: ubuntu-24.04
-    # The 19 conformance suites compile their own release examples, about 35 minutes alone.
-    timeout-minutes: 75
+    # Building the examples of the 19 conformance suites takes up to an hour with a cold cache.
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6

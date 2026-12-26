@@ -253,11 +253,26 @@ impl ComplexGeomStamp {
     }
 }
 
+/// Transient reconciliation plan computed from fine-grained `PHYSICS3D` epochs and the
+/// bounded dirty-handle log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReconcilePlan {
+    /// Zero 3D physics-relevant mutations since the last reconcile: O(1) skip.
+    Skip,
+    /// Only in-place component mutations on `k <= 512` dirty handles: O(k) reconcile.
+    Incremental { since_epoch: u64 },
+    /// Structural/topology change, resource write, log overflow, or cold state: O(N) full reconcile.
+    Full,
+}
+
 /// Transient reconciliation stamp updated via interior mutability so capturing the
 /// post-step mutation epoch never triggers spurious `resource_mut` change tracking.
 #[derive(Default)]
 pub(crate) struct ReconcileStampCache {
-    pub(crate) mutation_stamp: engine_core::WorldMutationStamp,
+    pub(crate) world_instance_id: u64,
+    pub(crate) world_swap_epoch: u64,
+    pub(crate) topology_epoch: u64,
+    pub(crate) physics_epoch: u64,
     pub(crate) physics_state_ver: u64,
     pub(crate) collision_exceptions_ver: u64,
     pub(crate) valid: bool,
@@ -342,6 +357,7 @@ pub(crate) struct PhysicsState {
     pub(crate) contacts_synced_live: bool,
     pub(crate) contacts_dirty: bool,
     pub(crate) all_links_enabled: bool,
+    pub(crate) has_parented_links: bool,
     pub(crate) clean_no_motion_receipts: bool,
     pub(crate) motion_receipt_links: Vec<u32>,
     pub(crate) motion_receipt_links_valid: bool,
@@ -479,6 +495,7 @@ impl<'de> Deserialize<'de> for PhysicsState {
             contacts_synced_live: false,
             contacts_dirty: false,
             all_links_enabled: false,
+            has_parented_links: true,
             clean_no_motion_receipts: false,
             motion_receipt_links: Vec::new(),
             motion_receipt_links_valid: false,
@@ -527,6 +544,7 @@ impl Default for PhysicsState {
             contacts_synced_live: false,
             contacts_dirty: false,
             all_links_enabled: true,
+            has_parented_links: false,
             clean_no_motion_receipts: true,
             motion_receipt_links: Vec::new(),
             motion_receipt_links_valid: true,
@@ -578,6 +596,7 @@ impl Clone for PhysicsState {
             contacts_synced_live: false,
             contacts_dirty: false,
             all_links_enabled: empty,
+            has_parented_links: !empty,
             clean_no_motion_receipts: empty,
             motion_receipt_links: Vec::new(),
             motion_receipt_links_valid: empty,
@@ -646,7 +665,10 @@ impl PhysicsState {
 
     pub(crate) fn stamp_reconciled(&self, world: &EngineWorld) {
         if let Ok(mut cache) = self.reconcile_stamp.lock() {
-            cache.mutation_stamp = world.world_mutation_stamp();
+            cache.world_instance_id = world.world_instance_id();
+            cache.world_swap_epoch = world.world_swap_epoch();
+            cache.topology_epoch = world.topology_epoch();
+            cache.physics_epoch = world.physics3d_mutation_epoch();
             cache.physics_state_ver = world.resource_mutation_version::<PhysicsState>();
             cache.collision_exceptions_ver = world.resource_mutation_version_by_name(
                 engine_core::collision_exceptions::collision_exceptions_name::<3>(),
@@ -655,25 +677,42 @@ impl PhysicsState {
         }
     }
 
-    pub(crate) fn matches_reconciled(&self, world: &EngineWorld) -> bool {
+    pub(crate) fn reconcile_plan(&self, world: &EngineWorld) -> ReconcilePlan {
         if !self.reconcile_epoch_valid
             || !self.geom_totals_valid
             || !self.collider_index_valid
             || !self.links.is_handle_index_valid()
             || !self.joints.is_handle_index_valid()
+            || world.presentation_epoch() != self.reconcile_presentation_epoch
+            || world.presentation_reset_epoch() != self.reconcile_reset_epoch
         {
-            return false;
+            return ReconcilePlan::Full;
         }
         let Ok(cache) = self.reconcile_stamp.lock() else {
-            return false;
+            return ReconcilePlan::Full;
         };
-        cache.valid
-            && cache.mutation_stamp.matches(world)
-            && cache.physics_state_ver == world.resource_mutation_version::<PhysicsState>()
-            && cache.collision_exceptions_ver
-                == world.resource_mutation_version_by_name(
+        if !cache.valid
+            || cache.world_instance_id != world.world_instance_id()
+            || cache.world_swap_epoch != world.world_swap_epoch()
+            || cache.topology_epoch != world.topology_epoch()
+            || cache.physics_state_ver != world.resource_mutation_version::<PhysicsState>()
+            || cache.collision_exceptions_ver
+                != world.resource_mutation_version_by_name(
                     engine_core::collision_exceptions::collision_exceptions_name::<3>(),
                 )
+        {
+            return ReconcilePlan::Full;
+        }
+        let current_epoch = world.physics3d_mutation_epoch();
+        if current_epoch == cache.physics_epoch {
+            return ReconcilePlan::Skip;
+        }
+        match world.physics3d_dirty_handles_since(cache.physics_epoch) {
+            Some(entries) if !entries.is_empty() => ReconcilePlan::Incremental {
+                since_epoch: cache.physics_epoch,
+            },
+            _ => ReconcilePlan::Full,
+        }
     }
 
     pub(crate) fn query_index(&self) -> &queries::QueryIndex {
