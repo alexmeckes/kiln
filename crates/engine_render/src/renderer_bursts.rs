@@ -93,8 +93,8 @@ impl SceneRenderer {
                         let mut instance = Instance::with_model(model, color, roughness, metallic);
                         instance.color[3] = features.opacity;
                         instance.material[3] += features.instance_flags();
-                        instance.normal[0][3] = t.fade;
-                        instance.normal[2][3] = f32::from(*row);
+                        instance.meta[0] = t.fade;
+                        instance.meta[2] = f32::from(*row);
                         instances.push(instance);
                     }
                     let has_vertex_program = material.program.is_some_and(|id| {

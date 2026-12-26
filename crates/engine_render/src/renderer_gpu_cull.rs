@@ -31,8 +31,8 @@ const MAX_DISPATCH_GROUPS: usize = 512;
 /// Dynamic uniform alignment stride (512 bytes >= WebGPU's 256-byte max alignment requirement).
 const UNIFORM_SLOT_STRIDE: usize = 512;
 
-/// Minimum storage buffer binding size required for GPU culling (65,536 instances * 144 bytes).
-const MIN_CULL_STORAGE_BINDING_BYTES: u64 = 65_536 * 144;
+/// Minimum storage buffer binding size required for GPU culling (65,536 instances * 96 bytes).
+const MIN_CULL_STORAGE_BINDING_BYTES: u64 = 65_536 * 96;
 
 /// Indirect buffer byte offsets for all active LOD levels (`1..=4`) of one GPU-culled batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +182,7 @@ pub(super) struct DrawIndexedIndirectArgs {
 }
 
 const _: () = assert!(std::mem::size_of::<DrawIndexedIndirectArgs>() == 20);
-const _: () = assert!(std::mem::size_of::<Instance>() == 144);
+const _: () = assert!(std::mem::size_of::<Instance>() == 96);
 
 /// 28-word (`112`-byte) batch descriptor packed into the metadata storage buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2063,7 +2063,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<CullUniforms>(), 416);
         assert_eq!(std::mem::size_of::<CullUniformSlot>(), 512);
         assert_eq!(std::mem::size_of::<GpuAabb>(), 32);
-        assert_eq!(std::mem::size_of::<Instance>(), 144);
+        assert_eq!(std::mem::size_of::<Instance>(), 96);
 
         let args = DrawIndexedIndirectArgs {
             index_count: 36,

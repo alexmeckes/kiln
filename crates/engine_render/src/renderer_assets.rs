@@ -200,10 +200,30 @@ impl SceneRenderer {
                         .sum::<usize>()
             })
             .sum();
-        let resident_bytes = vertices * std::mem::size_of::<Vertex>() * 2
-            + indices * 8
-            + metadata_bytes
-            + morph_bytes;
+        let has_skins = !parsed.skins.is_empty();
+        let (gpu_vertex_bytes, cpu_vertex_bytes) =
+            parsed
+                .primitives
+                .iter()
+                .fold((0usize, 0usize), |(gpu_acc, cpu_acc), part| {
+                    let deformed = has_skins || !part.morph_targets.is_empty();
+                    let gpu_stride = if deformed {
+                        std::mem::size_of::<Vertex>()
+                    } else {
+                        std::mem::size_of::<StaticVertex>()
+                    };
+                    let cpu_stride = if deformed {
+                        std::mem::size_of::<Vertex>()
+                    } else {
+                        std::mem::size_of::<[f32; 3]>()
+                    };
+                    (
+                        gpu_acc + part.vertices.len() * gpu_stride,
+                        cpu_acc + part.vertices.len() * cpu_stride,
+                    )
+                });
+        let resident_bytes =
+            gpu_vertex_bytes + cpu_vertex_bytes + indices * 8 + metadata_bytes + morph_bytes;
         let prior_resident: usize = self.assets.values().map(|a| a.resident_bytes).sum();
         if resident_bytes + prior_resident > mesh_budget {
             return Err(error(format!(

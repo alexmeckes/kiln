@@ -281,7 +281,7 @@ impl SceneRenderer {
         value["procedural_geometry"]["cached_vertices"] = self
             .procedural_meshes
             .values()
-            .map(|mesh| mesh.cpu_vertices.len())
+            .map(Mesh::vertex_count)
             .sum::<usize>()
             .into();
         value["procedural_geometry"]["cached_indices"] = self
@@ -294,7 +294,7 @@ impl SceneRenderer {
             .procedural_meshes
             .values()
             .map(|mesh| {
-                mesh.cpu_vertices.len() * std::mem::size_of::<Vertex>()
+                mesh.vertex_count() * std::mem::size_of::<Vertex>()
                     + mesh.triangles.len() * std::mem::size_of::<u32>()
             })
             .sum::<usize>()

@@ -557,17 +557,24 @@ fn instance_with_model_affine_cofactor_matches_full_inverse_transpose() {
         ),
         shear,
     ];
+    assert_eq!(std::mem::size_of::<Instance>(), 96);
     for model in cases {
         let instance = Instance::with_model(model, [0.4, 0.5, 0.6], 0.3, 0.8);
+        assert_eq!(instance.model_mat4(), model);
+        assert_eq!(instance.meta, [0.0; 4]);
         let expected_n = model.inverse().transpose().to_cols_array_2d();
-        for (col, (got_col, exp_col)) in instance.normal.iter().zip(&expected_n[..3]).enumerate() {
-            for (row, (&got, &exp)) in got_col[..3].iter().zip(&exp_col[..3]).enumerate() {
+        for (col, (got_col, exp_col)) in instance
+            .normal_matrix()
+            .iter()
+            .zip(&expected_n[..3])
+            .enumerate()
+        {
+            for (row, (&got, &exp)) in got_col.iter().zip(&exp_col[..3]).enumerate() {
                 assert!(
                     (got - exp).abs() < 1e-5,
                     "mismatch at [{col}][{row}]: got {got} expected {exp}",
                 );
             }
-            assert_eq!(got_col[3], 0.0);
         }
         let expected_neg = if model.determinant() < 0. { 2. } else { 0. };
         assert_eq!(instance.material[3], expected_neg);
@@ -5976,11 +5983,7 @@ fn wave42_full_inside_batch_skip_and_pooled_instance_world_bounds_parity_on_gpu(
     let mut expected_min = Vec3::splat(f32::INFINITY);
     let mut expected_max = Vec3::splat(f32::NEG_INFINITY);
     for (idx, inst) in instances.iter().enumerate() {
-        let exact = gpu_bounds::transform_aabb(
-            local_bounds.0,
-            local_bounds.1,
-            Mat4::from_cols_array_2d(&inst.model),
-        );
+        let exact = gpu_bounds::transform_aabb(local_bounds.0, local_bounds.1, inst.model_mat4());
         assert_eq!(pooled[idx], exact, "instance {idx} world AABB mismatch");
         expected_min = expected_min.min(exact.0);
         expected_max = expected_max.max(exact.1);
@@ -7218,7 +7221,7 @@ fn pr3_batch_cull_back_and_device_limits_selection_cover_native_and_webgl2() {
     assert!(!view_pass::batch_cull_back(&opaque_mat, &[mirrored]));
 
     let mut fading = plain;
-    fading.normal[0][3] = 0.5;
+    fading.meta[0] = 0.5;
     assert!(!view_pass::batch_cull_back(&opaque_mat, &[fading]));
 
     // Native Metal/Vulkan/DX12/WebGPU adapters lift artificial WebGL2 limits.
@@ -10171,7 +10174,7 @@ fn mega_buffer_renders_static_meshes_identically_and_reuses_freed_slots() {
         .assets
         .values()
         .flat_map(|a| a.parts.iter())
-        .map(|p| p.cpu_vertices.len() * crate::mega_buffer::DEFAULT_VERTEX_STRIDE)
+        .map(|p| p.vertex_count() * crate::mega_buffer::DEFAULT_VERTEX_STRIDE)
         .sum();
     let expected_index_bytes: usize = renderer_mega
         .assets
@@ -11274,4 +11277,287 @@ fn phase4a_bindless_tiled_zprepass_full_pbr_8_distinct_mega_meshes_collapse_to_1
     );
     assert!(renderer.gpu_failure().is_none());
     assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[test]
+fn phase4b_compact_bandwidth_static_positions_96b_instance_and_40b_static_vertex() {
+    // 1. Exact layout & capacity assertions.
+    assert_eq!(std::mem::size_of::<Instance>(), 96);
+    assert_eq!(std::mem::size_of::<StaticVertex>(), 40);
+    assert_eq!(crate::mega_buffer::DEFAULT_VERTEX_STRIDE, 40);
+    assert_eq!(
+        crate::mega_buffer::DEFAULT_VERTEX_CAPACITY_BYTES / std::mem::size_of::<StaticVertex>(),
+        1_677_721
+    );
+
+    // 2. Octahedral encoding/decoding precision and bit-exact f32x2 UV0 preservation.
+    let decode_oct = |oct: [i16; 2]| -> Vec3 {
+        let ex = f32::from(oct[0]) / 32767.0;
+        let ey = f32::from(oct[1]) / 32767.0;
+        let mut x = ex;
+        let mut y = ey;
+        let z = 1.0 - ex.abs() - ey.abs();
+        if z < 0.0 {
+            let nx = (1.0 - ey.abs()) * if ex >= 0.0 { 1.0 } else { -1.0 };
+            let ny = (1.0 - ex.abs()) * if ey >= 0.0 { 1.0 } else { -1.0 };
+            x = nx;
+            y = ny;
+        }
+        Vec3::new(x, y, z).normalize()
+    };
+    let test_uv0 = [12.345_679_f32, -87.654_32_f32];
+    let test_dirs = [
+        Vec3::X,
+        -Vec3::X,
+        Vec3::Y,
+        -Vec3::Y,
+        Vec3::Z,
+        -Vec3::Z,
+        Vec3::new(0.3, 0.7, -0.648_074).normalize(),
+        Vec3::new(-0.8, -0.2, 0.565_685).normalize(),
+    ];
+    for dir in test_dirs {
+        let v = Vertex {
+            position: [1.25, -2.5, 3.75],
+            normal: dir.to_array(),
+            uv: test_uv0,
+            uv1: [0.25, 0.75],
+            joints: [0; 4],
+            color: [u16::MAX, 32768, 0, u16::MAX],
+            weights: [0.0; 4],
+            tangent: [dir.x, dir.y, dir.z, -1.0],
+        };
+        let sv = StaticVertex::from_vertex(&v);
+        assert_eq!(sv.position, v.position);
+        assert_eq!(
+            sv.uv.map(f32::to_bits),
+            test_uv0.map(f32::to_bits),
+            "StaticVertex must preserve full f32x2 UV0 precision bit-for-bit"
+        );
+        let decoded_n = decode_oct([sv.oct_nrm_tan[0], sv.oct_nrm_tan[1]]);
+        let decoded_t = decode_oct([sv.oct_nrm_tan[2], sv.oct_nrm_tan[3]]);
+        assert!(
+            (decoded_n - dir).length() < 1e-4,
+            "octahedral normal error too large for {dir:?}: got {decoded_n:?}"
+        );
+        assert!(
+            (decoded_t - dir).length() < 1e-4,
+            "octahedral tangent error too large for {dir:?}: got {decoded_t:?}"
+        );
+        assert_eq!(sv.tangent_sign, -1.0);
+        assert_eq!(sv.color, [255, 128, 0, 255]);
+    }
+    let zero_tan_sv = StaticVertex::from_vertex(&Vertex {
+        position: [0.0; 3],
+        normal: [0.0, 1.0, 0.0],
+        uv: [0.0; 2],
+        uv1: [0.0; 2],
+        joints: [0; 4],
+        color: DEFAULT_VERTEX_COLOR,
+        weights: [0.0; 4],
+        tangent: [0.0; 4],
+    });
+    assert_eq!(zero_tan_sv.tangent_sign, 0.0);
+
+    // 3. Static Mesh retains compact 12B cpu_positions (zero 88B cpu_vertices) while exact
+    // ray picking and decal projection continue working bit-identically.
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 4.0,
+                "ortho_height": 2.0,
+                "fov_y": 0.8,
+                "near": 0.05,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let mesh_id = format!("{:064x}", 0x4B01u64);
+    let box_asset = {
+        use engine_assets::moldpack::{PackAsset, PackMaterial, PackMesh, PackSubMesh};
+        let (hx, hy, hz) = (0.5f32, 0.5f32, 0.5f32);
+        let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
+            (
+                [0.0, 0.0, 1.0],
+                [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]],
+            ),
+            (
+                [0.0, 0.0, -1.0],
+                [
+                    [hx, -hy, -hz],
+                    [-hx, -hy, -hz],
+                    [-hx, hy, -hz],
+                    [hx, hy, -hz],
+                ],
+            ),
+            (
+                [1.0, 0.0, 0.0],
+                [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]],
+            ),
+            (
+                [-1.0, 0.0, 0.0],
+                [
+                    [-hx, -hy, -hz],
+                    [-hx, -hy, hz],
+                    [-hx, hy, hz],
+                    [-hx, hy, -hz],
+                ],
+            ),
+            (
+                [0.0, 1.0, 0.0],
+                [[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]],
+            ),
+            (
+                [0.0, -1.0, 0.0],
+                [
+                    [-hx, -hy, -hz],
+                    [hx, -hy, -hz],
+                    [hx, -hy, hz],
+                    [-hx, -hy, hz],
+                ],
+            ),
+        ];
+        let mut positions = Vec::with_capacity(24);
+        let mut normals = Vec::with_capacity(24);
+        let mut indices = Vec::with_capacity(36);
+        for (face_i, (n, verts)) in faces.iter().enumerate() {
+            let base = (face_i * 4) as u32;
+            for &p in verts {
+                positions.push(p);
+                normals.push(*n);
+            }
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        PackAsset {
+            name: "compact_static_box".into(),
+            materials: vec![PackMaterial {
+                name: Some("compact_static_box_mat".into()),
+                base_color: [0.8, 0.4, 0.2, 1.0],
+                metallic: 0.1,
+                roughness: 0.55,
+                ..PackMaterial::default()
+            }],
+            textures: Vec::new(),
+            lods: vec![PackMesh {
+                name: "compact_static_box_mesh".into(),
+                lod_level: 0,
+                positions,
+                normals,
+                uvs: vec![[0.0, 0.0]; 24],
+                tangents: vec![[1.0, 0.0, 0.0, 1.0]; 24],
+                colors: Vec::new(),
+                indices,
+                submeshes: vec![PackSubMesh {
+                    material_index: 0,
+                    material_slot: 0,
+                    index_offset: 0,
+                    index_count: 36,
+                }],
+                bounds: ([-hx, -hy, -hz], [hx, hy, hz]),
+                max_distance_error: 0.0,
+                max_normal_error_deg: 0.0,
+            }],
+            colliders: Vec::new(),
+            skin: None,
+        }
+    };
+    renderer
+        .import_prepared_mesh(
+            &mesh_id,
+            PreparedMesh::from_moldpack_asset(&box_asset, 0, &[], false).unwrap(),
+        )
+        .unwrap();
+
+    let asset = renderer.assets.get(&mesh_id).expect("static mesh loaded");
+    assert_eq!(asset.parts.len(), 1);
+    let part = &asset.parts[0];
+    assert!(part.compact_vertices);
+    assert!(
+        part.cpu_vertices.is_empty(),
+        "static mesh must not retain 88B cpu_vertices"
+    );
+    assert_eq!(part.cpu_positions.len(), part.vertex_count());
+    assert_eq!(
+        part.cpu_vertex_bytes(),
+        part.vertex_count() * std::mem::size_of::<[f32; 3]>()
+    );
+    assert!(part.cpu_vertex_bytes() * 7 < part.vertex_count() * std::mem::size_of::<Vertex>());
+
+    // Built-in unit cube/sphere/curved meshes also drop 88B cpu_vertices.
+    assert!(renderer.cube.cpu_vertices.is_empty());
+    assert!(!renderer.cube.cpu_positions.is_empty());
+    assert!(renderer.sphere.cpu_vertices.is_empty());
+    assert!(!renderer.sphere.cpu_positions.is_empty());
+
+    // Exact ray picking and decal clipping against the static mesh backed only by 12B cpu_positions.
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 64, 64, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let decal_tex_id = format!("{:064x}", 0x4B02u64);
+    renderer.import_texture(&decal_tex_id, &png).unwrap();
+
+    let entities: Vec<RenderEntity> = vec![
+        serde_json::from_value(serde_json::json!({
+            "id": "4b000000-0000-4000-8000-000000000001",
+            "label": "StaticReceiver",
+            "kind": "mesh",
+            "mesh_id": mesh_id,
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [0.8, 0.8, 0.8],
+            "role": "prop",
+            "active": true
+        }))
+        .unwrap(),
+        serde_json::from_value(serde_json::json!({
+            "id": "4b000000-0000-4000-8000-000000000002",
+            "label": "StaticDecal",
+            "kind": "decal",
+            "translation": [0.0, 0.0, 0.5],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [0.6, 0.6, 0.4],
+            "color": [1.0, 1.0, 1.0],
+            "role": "effect",
+            "active": true,
+            "decal": {
+                "receiver": "4b000000-0000-4000-8000-000000000001",
+                "texture": decal_tex_id,
+                "size": [0.6, 0.6, 0.4],
+                "color": [1.0, 1.0, 1.0, 1.0],
+                "normal_cos": 0.0,
+                "offset": 0.002
+            }
+        }))
+        .unwrap(),
+    ];
+
+    let picked = renderer.pick(&entities, 0.5, 0.5);
+    assert_eq!(
+        picked, "4b000000-0000-4000-8000-000000000001",
+        "ray picking must hit static mesh backed by 12B cpu_positions (got {picked:?})"
+    );
+
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert!(
+        caps["effects_expansion"]["decal_output_triangles"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "decal clipping against static mesh backed by 12B cpu_positions must emit triangles ({caps})"
+    );
 }

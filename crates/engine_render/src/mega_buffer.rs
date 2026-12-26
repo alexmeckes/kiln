@@ -17,8 +17,9 @@ use bytemuck::Pod;
 use serde::Serialize;
 use std::cell::Cell;
 
-/// Default vertex stride in bytes matching `renderer::containers::Vertex` (88 bytes).
-pub const DEFAULT_VERTEX_STRIDE: usize = 88;
+/// Default vertex stride in bytes matching compact `renderer::containers::StaticVertex` (40 bytes).
+/// Boosts 64 MiB mega-buffer capacity from ~762K to ~1.67M static vertices (2.2x).
+pub const DEFAULT_VERTEX_STRIDE: usize = 40;
 
 /// Default shared vertex buffer capacity on desktop adapters (64 MiB).
 pub const DEFAULT_VERTEX_CAPACITY_BYTES: usize = 64 * 1024 * 1024;

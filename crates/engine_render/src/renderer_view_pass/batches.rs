@@ -257,10 +257,15 @@ macro_rules! record_opaque_ops_impl {
             } else {
                 program_shader::ShaderPermutation::Monolithic
             };
+            let mesh = $renderer.geometry(&geometry);
+            let is_compact = pre_skinned_vertex_offset.is_none()
+                && !matches!(geometry, Geometry::Morphed(..))
+                && mesh.compact_vertices;
             if state.program != Some(program)
                 || state.permutation != Some(effective_perm)
                 || state.cull_back != Some(use_culled)
                 || state.bindless != Some(use_bindless)
+                || state.compact_vertex != Some(is_compact)
             {
                 #[cfg(not(target_arch = "wasm32"))]
                 if use_bindless {
@@ -272,6 +277,7 @@ macro_rules! record_opaque_ops_impl {
                         use_tiled,
                         use_culled,
                         depth_equal,
+                        is_compact,
                     ));
                 } else if matches!(
                     $mode,
@@ -286,6 +292,7 @@ macro_rules! record_opaque_ops_impl {
                         use_tiled,
                         use_culled,
                         matches!($mode, CameraOpaquePass::ColorDepthEqual),
+                        is_compact,
                     )
                 {
                     $enc.set_pipeline(specialized);
@@ -300,16 +307,16 @@ macro_rules! record_opaque_ops_impl {
                                             $sample_count,
                                         );
                                     $enc.set_pipeline(if use_culled {
-                                        &pipelines.opaque_culled
+                                        pipelines.opaque_culled.get(is_compact)
                                     } else {
-                                        &pipelines.opaque
+                                        pipelines.opaque.get(is_compact)
                                     });
                                 } else {
                                     let scene = $renderer.tiled_mesh_pipelines($sample_count);
                                     $enc.set_pipeline(if use_culled {
-                                        &scene.opaque_culled
+                                        scene.opaque_culled.get(is_compact)
                                     } else {
-                                        &scene.opaque
+                                        scene.opaque.get(is_compact)
                                     });
                                 }
                             } else if let Some(id) = program {
@@ -318,23 +325,23 @@ macro_rules! record_opaque_ops_impl {
                                     .by_id(id)
                                     .surface_color($renderer.active_hdr, $sample_count);
                                 $enc.set_pipeline(if use_culled {
-                                    &pipelines.opaque_culled
+                                    pipelines.opaque_culled.get(is_compact)
                                 } else {
-                                    &pipelines.opaque
+                                    pipelines.opaque.get(is_compact)
                                 });
                             } else if $sample_count == 4 {
                                 let scene = $renderer.msaa_scene_pipelines();
                                 $enc.set_pipeline(if use_culled {
-                                    &scene.opaque_culled
+                                    scene.opaque_culled.get(is_compact)
                                 } else {
-                                    &scene.opaque
+                                    scene.opaque.get(is_compact)
                                 });
                             } else {
                                 let scene = $renderer.scene_pipelines();
                                 $enc.set_pipeline(if use_culled {
-                                    &scene.opaque_culled
+                                    scene.opaque_culled.get(is_compact)
                                 } else {
-                                    &scene.opaque
+                                    scene.opaque.get(is_compact)
                                 });
                             }
                         }
@@ -347,20 +354,24 @@ macro_rules! record_opaque_ops_impl {
                                             $sample_count,
                                         );
                                     $enc.set_pipeline(if use_culled {
-                                        &pipelines.opaque_culled
+                                        pipelines.opaque_culled.get(is_compact)
                                     } else {
-                                        &pipelines.opaque
+                                        pipelines.opaque.get(is_compact)
                                     });
                                 } else if use_culled {
                                     $enc.set_pipeline(
                                         $renderer.z_prepass.color_equal_tiled_pipeline(
                                             $renderer.active_accumulation,
                                             $sample_count,
+                                            is_compact,
                                         ),
                                     );
                                 } else {
                                     $enc.set_pipeline(
-                                        &$renderer.tiled_mesh_pipelines($sample_count).opaque,
+                                        $renderer
+                                            .tiled_mesh_pipelines($sample_count)
+                                            .opaque
+                                            .get(is_compact),
                                     );
                                 }
                             } else if let Some(id) = program {
@@ -369,47 +380,63 @@ macro_rules! record_opaque_ops_impl {
                                     .by_id(id)
                                     .surface_color($renderer.active_hdr, $sample_count);
                                 $enc.set_pipeline(if use_culled {
-                                    &pipelines.opaque_culled
+                                    pipelines.opaque_culled.get(is_compact)
                                 } else {
-                                    &pipelines.opaque
+                                    pipelines.opaque.get(is_compact)
                                 });
                             } else if use_culled {
                                 $enc.set_pipeline($renderer.z_prepass.color_equal_pipeline(
                                     $renderer.active_accumulation,
                                     $sample_count,
+                                    is_compact,
                                 ));
                             } else if $sample_count == 4 {
-                                $enc.set_pipeline(&$renderer.msaa_scene_pipelines().opaque);
+                                $enc.set_pipeline(
+                                    $renderer.msaa_scene_pipelines().opaque.get(is_compact),
+                                );
                             } else {
-                                $enc.set_pipeline(&$renderer.scene_pipelines().opaque);
+                                $enc.set_pipeline(
+                                    $renderer.scene_pipelines().opaque.get(is_compact),
+                                );
                             }
                         }
                         CameraOpaquePass::DepthPrepass => {
-                            $enc.set_pipeline($renderer.z_prepass.depth_pipeline($sample_count));
+                            $enc.set_pipeline(
+                                $renderer
+                                    .z_prepass
+                                    .depth_pipeline($sample_count, is_compact),
+                            );
                         }
                         CameraOpaquePass::SoftDepth => {
                             if let Some(id) = program {
                                 $enc.set_pipeline(
-                                    &$programs.programs.by_id(id).surface().soft_depth,
+                                    $programs
+                                        .programs
+                                        .by_id(id)
+                                        .surface()
+                                        .soft_depth
+                                        .get(is_compact),
                                 );
                             } else {
-                                $enc.set_pipeline(&$renderer.scene_pipelines().soft_depth);
+                                $enc.set_pipeline(
+                                    $renderer.scene_pipelines().soft_depth.get(is_compact),
+                                );
                             }
                         }
                         CameraOpaquePass::Outline { normals } => {
                             if let Some(id) = program {
                                 let surface = $programs.programs.by_id(id).surface();
                                 $enc.set_pipeline(if normals {
-                                    &surface.outline_normals
+                                    surface.outline_normals.get(is_compact)
                                 } else {
-                                    &surface.outline_depth
+                                    surface.outline_depth.get(is_compact)
                                 });
                             } else {
                                 let scene = $renderer.scene_pipelines();
                                 $enc.set_pipeline(if normals {
-                                    &scene.outline_normals
+                                    scene.outline_normals.get(is_compact)
                                 } else {
-                                    &scene.outline_depth
+                                    scene.outline_depth.get(is_compact)
                                 });
                             }
                         }
@@ -431,6 +458,7 @@ macro_rules! record_opaque_ops_impl {
                             use_tiled,
                             use_culled,
                             matches!($mode, CameraOpaquePass::ColorDepthEqual),
+                            is_compact,
                         )
                     {
                         $enc.set_pipeline(specialized);
@@ -445,16 +473,16 @@ macro_rules! record_opaque_ops_impl {
                                                 $sample_count,
                                             );
                                         $enc.set_pipeline(if use_culled {
-                                            &pipelines.opaque_culled
+                                            pipelines.opaque_culled.get(is_compact)
                                         } else {
-                                            &pipelines.opaque
+                                            pipelines.opaque.get(is_compact)
                                         });
                                     } else {
                                         let scene = $renderer.tiled_mesh_pipelines($sample_count);
                                         $enc.set_pipeline(if use_culled {
-                                            &scene.opaque_culled
+                                            scene.opaque_culled.get(is_compact)
                                         } else {
-                                            &scene.opaque
+                                            scene.opaque.get(is_compact)
                                         });
                                     }
                                 } else if let Some(id) = program {
@@ -463,23 +491,23 @@ macro_rules! record_opaque_ops_impl {
                                         .by_id(id)
                                         .surface_color($renderer.active_hdr, $sample_count);
                                     $enc.set_pipeline(if use_culled {
-                                        &pipelines.opaque_culled
+                                        pipelines.opaque_culled.get(is_compact)
                                     } else {
-                                        &pipelines.opaque
+                                        pipelines.opaque.get(is_compact)
                                     });
                                 } else if $sample_count == 4 {
                                     let scene = $renderer.msaa_scene_pipelines();
                                     $enc.set_pipeline(if use_culled {
-                                        &scene.opaque_culled
+                                        scene.opaque_culled.get(is_compact)
                                     } else {
-                                        &scene.opaque
+                                        scene.opaque.get(is_compact)
                                     });
                                 } else {
                                     let scene = $renderer.scene_pipelines();
                                     $enc.set_pipeline(if use_culled {
-                                        &scene.opaque_culled
+                                        scene.opaque_culled.get(is_compact)
                                     } else {
-                                        &scene.opaque
+                                        scene.opaque.get(is_compact)
                                     });
                                 }
                             }
@@ -492,20 +520,24 @@ macro_rules! record_opaque_ops_impl {
                                                 $sample_count,
                                             );
                                         $enc.set_pipeline(if use_culled {
-                                            &pipelines.opaque_culled
+                                            pipelines.opaque_culled.get(is_compact)
                                         } else {
-                                            &pipelines.opaque
+                                            pipelines.opaque.get(is_compact)
                                         });
                                     } else if use_culled {
                                         $enc.set_pipeline(
                                             $renderer.z_prepass.color_equal_tiled_pipeline(
                                                 $renderer.active_accumulation,
                                                 $sample_count,
+                                                is_compact,
                                             ),
                                         );
                                     } else {
                                         $enc.set_pipeline(
-                                            &$renderer.tiled_mesh_pipelines($sample_count).opaque,
+                                            $renderer
+                                                .tiled_mesh_pipelines($sample_count)
+                                                .opaque
+                                                .get(is_compact),
                                         );
                                     }
                                 } else if let Some(id) = program {
@@ -514,49 +546,63 @@ macro_rules! record_opaque_ops_impl {
                                         .by_id(id)
                                         .surface_color($renderer.active_hdr, $sample_count);
                                     $enc.set_pipeline(if use_culled {
-                                        &pipelines.opaque_culled
+                                        pipelines.opaque_culled.get(is_compact)
                                     } else {
-                                        &pipelines.opaque
+                                        pipelines.opaque.get(is_compact)
                                     });
                                 } else if use_culled {
                                     $enc.set_pipeline($renderer.z_prepass.color_equal_pipeline(
                                         $renderer.active_accumulation,
                                         $sample_count,
+                                        is_compact,
                                     ));
                                 } else if $sample_count == 4 {
-                                    $enc.set_pipeline(&$renderer.msaa_scene_pipelines().opaque);
+                                    $enc.set_pipeline(
+                                        $renderer.msaa_scene_pipelines().opaque.get(is_compact),
+                                    );
                                 } else {
-                                    $enc.set_pipeline(&$renderer.scene_pipelines().opaque);
+                                    $enc.set_pipeline(
+                                        $renderer.scene_pipelines().opaque.get(is_compact),
+                                    );
                                 }
                             }
                             CameraOpaquePass::DepthPrepass => {
                                 $enc.set_pipeline(
-                                    $renderer.z_prepass.depth_pipeline($sample_count),
+                                    $renderer
+                                        .z_prepass
+                                        .depth_pipeline($sample_count, is_compact),
                                 );
                             }
                             CameraOpaquePass::SoftDepth => {
                                 if let Some(id) = program {
                                     $enc.set_pipeline(
-                                        &$programs.programs.by_id(id).surface().soft_depth,
+                                        $programs
+                                            .programs
+                                            .by_id(id)
+                                            .surface()
+                                            .soft_depth
+                                            .get(is_compact),
                                     );
                                 } else {
-                                    $enc.set_pipeline(&$renderer.scene_pipelines().soft_depth);
+                                    $enc.set_pipeline(
+                                        $renderer.scene_pipelines().soft_depth.get(is_compact),
+                                    );
                                 }
                             }
                             CameraOpaquePass::Outline { normals } => {
                                 if let Some(id) = program {
                                     let surface = $programs.programs.by_id(id).surface();
                                     $enc.set_pipeline(if normals {
-                                        &surface.outline_normals
+                                        surface.outline_normals.get(is_compact)
                                     } else {
-                                        &surface.outline_depth
+                                        surface.outline_depth.get(is_compact)
                                     });
                                 } else {
                                     let scene = $renderer.scene_pipelines();
                                     $enc.set_pipeline(if normals {
-                                        &scene.outline_normals
+                                        scene.outline_normals.get(is_compact)
                                     } else {
-                                        &scene.outline_depth
+                                        scene.outline_depth.get(is_compact)
                                     });
                                 }
                             }
@@ -567,6 +613,7 @@ macro_rules! record_opaque_ops_impl {
                 state.permutation = Some(effective_perm);
                 state.cull_back = Some(use_culled);
                 state.bindless = Some(use_bindless);
+                state.compact_vertex = Some(is_compact);
             }
             if !matches!($mode, CameraOpaquePass::DepthPrepass) {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -631,7 +678,6 @@ macro_rules! record_opaque_ops_impl {
                 }
                 state.instance_source = Some(source);
             }
-            let mesh = $renderer.geometry(&geometry);
             let mega_alloc = (pre_skinned_vertex_offset.is_none()
                 && !matches!(geometry, Geometry::Morphed(..)))
             .then_some(mesh.mega_alloc)
@@ -781,7 +827,14 @@ macro_rules! record_shadow_ops_impl {
                     InstanceBufferSource::GpuCulled,
                 ),
             };
-            if state.program != Some(program) || state.cull_back != Some(depth_only) {
+            let mesh = $renderer.geometry(&geometry);
+            let is_compact = pre_skinned_vertex_offset.is_none()
+                && !matches!(geometry, Geometry::Morphed(..))
+                && mesh.compact_vertices;
+            if state.program != Some(program)
+                || state.cull_back != Some(depth_only)
+                || state.compact_vertex != Some(is_compact)
+            {
                 if state.cull_back != Some(depth_only) {
                     // `shadow_depth_only_pipeline` omits `@group(2)`, diverging from
                     // `shadow_pipeline` at index 2 and invalidating `@group(2)` and `@group(3)`.
@@ -790,14 +843,22 @@ macro_rules! record_shadow_ops_impl {
                     state.morph = None;
                 }
                 if depth_only {
-                    $enc.set_pipeline(&$renderer.shadow_depth_only_pipeline);
+                    $enc.set_pipeline($renderer.shadow_depth_only_pipeline.get(is_compact));
                 } else if let Some(id) = program {
-                    $enc.set_pipeline(&$programs.programs.by_id(id).surface().shadow);
+                    $enc.set_pipeline(
+                        $programs
+                            .programs
+                            .by_id(id)
+                            .surface()
+                            .shadow
+                            .get(is_compact),
+                    );
                 } else {
-                    $enc.set_pipeline(&$renderer.shadow_pipeline);
+                    $enc.set_pipeline($renderer.shadow_pipeline.get(is_compact));
                 }
                 state.program = Some(program);
                 state.cull_back = Some(depth_only);
+                state.compact_vertex = Some(is_compact);
             }
             if !depth_only && state.material_slot != Some(material_slot) {
                 $enc.set_bind_group(2, &$renderer.materials.binding(material_slot).group, &[]);
@@ -845,7 +906,6 @@ macro_rules! record_shadow_ops_impl {
                 }
                 state.instance_source = Some(source);
             }
-            let mesh = $renderer.geometry(&geometry);
             let mega_alloc = (pre_skinned_vertex_offset.is_none()
                 && !matches!(geometry, Geometry::Morphed(..)))
             .then_some(mesh.mega_alloc)
@@ -943,7 +1003,7 @@ pub(in crate::renderer) fn batch_cull_back(material: &MaterialKey, instances: &[
     material.parameters[4] == 0
         && instances
             .iter()
-            .all(|inst| inst.material[3] == 0. && inst.normal[0][3] == 0.)
+            .all(|inst| inst.material[3] == 0. && inst.meta[0] == 0.)
 }
 
 /// Returns true when a shadow-casting batch can use the hardware Z-only opaque shadow pipeline
@@ -972,7 +1032,7 @@ pub(in crate::renderer) fn compute_batch_world_bounds(
     let half = (lmax - lmin).abs() * 0.5;
     let slice = &instances[start..end];
     if slice.len() == 1 {
-        return gpu_bounds::transform_aabb_center_half(center, half, &slice[0].model);
+        return gpu_bounds::transform_aabb_center_half(center, half, &slice[0].model_rows);
     }
     if instance_world_bounds.len() < end {
         instance_world_bounds.resize(end, (Vec3::ZERO, Vec3::ZERO));
@@ -981,13 +1041,16 @@ pub(in crate::renderer) fn compute_batch_world_bounds(
     if slice.len() >= 4_096 && crate::parallel::worker_count() > 1 {
         crate::parallel::for_each_chunk_mut(out, 1_024, |offset, chunk| {
             for (i, dst) in chunk.iter_mut().enumerate() {
-                *dst =
-                    gpu_bounds::transform_aabb_center_half(center, half, &slice[offset + i].model);
+                *dst = gpu_bounds::transform_aabb_center_half(
+                    center,
+                    half,
+                    &slice[offset + i].model_rows,
+                );
             }
         });
     } else {
         for (dst, inst) in out.iter_mut().zip(slice) {
-            *dst = gpu_bounds::transform_aabb_center_half(center, half, &inst.model);
+            *dst = gpu_bounds::transform_aabb_center_half(center, half, &inst.model_rows);
         }
     }
     let mut bmin = Vec3::splat(f32::INFINITY);
@@ -1199,35 +1262,47 @@ impl SceneRenderer {
         }
         let use_culled = !batch.blended && weighted.is_none() && batch.cull_back;
         let use_tiled = self.tiled_lighting_enabled();
-        if state.program != Some(batch.material.program) || state.cull_back != Some(use_culled) {
+        let pre_skinned_vertex_offset =
+            self.pre_skinned_vertex_offset(batch.geometry, batch.skin, batch.morph);
+        let is_compact = pre_skinned_vertex_offset.is_none()
+            && !matches!(batch.geometry, Geometry::Morphed(..))
+            && self.geometry(&batch.geometry).compact_vertices;
+        if state.program != Some(batch.material.program)
+            || state.cull_back != Some(use_culled)
+            || state.compact_vertex != Some(is_compact)
+        {
             if use_tiled {
                 if let Some(id) = batch.material.program {
                     let programs = self.programs.borrow();
                     let prog = programs.programs.by_id(id);
                     pass.set_pipeline(if let Some(phase) = weighted {
-                        prog.surface().tiled_oit.as_ref().unwrap().get(phase)
+                        prog.surface()
+                            .tiled_oit
+                            .as_ref()
+                            .unwrap()
+                            .get(phase, is_compact)
                     } else {
                         let pipelines =
                             prog.surface_color_tiled(self.active_accumulation, sample_count);
                         if batch.blended {
-                            &pipelines.blend
+                            pipelines.blend.get(is_compact)
                         } else if use_culled {
-                            &pipelines.opaque_culled
+                            pipelines.opaque_culled.get(is_compact)
                         } else {
-                            &pipelines.opaque
+                            pipelines.opaque.get(is_compact)
                         }
                     });
                 } else {
                     pass.set_pipeline(if let Some(phase) = weighted {
-                        self.tiled_oit_mesh.as_ref().unwrap().get(phase)
+                        self.tiled_oit_mesh.as_ref().unwrap().get(phase, is_compact)
                     } else {
                         let scene = self.tiled_mesh_pipelines(sample_count);
                         if batch.blended {
-                            &scene.blend
+                            scene.blend.get(is_compact)
                         } else if use_culled {
-                            &scene.opaque_culled
+                            scene.opaque_culled.get(is_compact)
                         } else {
-                            &scene.opaque
+                            scene.opaque.get(is_compact)
                         }
                     });
                 }
@@ -1235,42 +1310,43 @@ impl SceneRenderer {
                 let programs = self.programs.borrow();
                 let prog = programs.programs.by_id(id);
                 pass.set_pipeline(if let Some(phase) = weighted {
-                    prog.surface().oit.as_ref().unwrap().get(phase)
+                    prog.surface().oit.as_ref().unwrap().get(phase, is_compact)
                 } else {
                     let pipelines = prog.surface_color(self.active_hdr, sample_count);
                     if batch.blended {
-                        &pipelines.blend
+                        pipelines.blend.get(is_compact)
                     } else if use_culled {
-                        &pipelines.opaque_culled
+                        pipelines.opaque_culled.get(is_compact)
                     } else {
-                        &pipelines.opaque
+                        pipelines.opaque.get(is_compact)
                     }
                 });
             } else {
                 pass.set_pipeline(if let Some(phase) = weighted {
-                    self.oit.as_ref().unwrap().mesh.get(phase)
+                    self.oit.as_ref().unwrap().mesh.get(phase, is_compact)
                 } else if sample_count == 4 {
                     let scene = self.msaa_scene_pipelines();
                     if batch.blended {
-                        &scene.blend
+                        scene.blend.get(is_compact)
                     } else if use_culled {
-                        &scene.opaque_culled
+                        scene.opaque_culled.get(is_compact)
                     } else {
-                        &scene.opaque
+                        scene.opaque.get(is_compact)
                     }
                 } else {
                     let scene = self.scene_pipelines();
                     if batch.blended {
-                        &scene.blend
+                        scene.blend.get(is_compact)
                     } else if use_culled {
-                        &scene.opaque_culled
+                        scene.opaque_culled.get(is_compact)
                     } else {
-                        &scene.opaque
+                        scene.opaque.get(is_compact)
                     }
                 });
             }
             state.program = Some(batch.material.program);
             state.cull_back = Some(use_culled);
+            state.compact_vertex = Some(is_compact);
         }
         self.draw_geometry_batch_range_stateful(pass, batch, state, range);
     }
@@ -1598,7 +1674,7 @@ impl SceneRenderer {
                             gpu_bounds::transform_aabb(
                                 lmin,
                                 lmax,
-                                Mat4::from_cols_array_2d(&ctx.instances[idx as usize].model),
+                                ctx.instances[idx as usize].model_mat4(),
                             )
                         });
                     if frustum.intersects_aabb(imin, imax) {
@@ -2284,7 +2360,7 @@ impl SceneRenderer {
                             gpu_bounds::transform_aabb(
                                 lmin,
                                 lmax,
-                                Mat4::from_cols_array_2d(&instances[idx as usize].model),
+                                instances[idx as usize].model_mat4(),
                             )
                         });
                     if frustum.intersects_aabb(imin, imax) {

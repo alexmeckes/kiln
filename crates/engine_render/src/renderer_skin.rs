@@ -469,6 +469,35 @@ pub(super) fn positions(
     positions_impl(vertices, palette, model, true)
 }
 
+pub(super) fn static_positions(positions: &[[f32; 3]], model: Mat4) -> Result<Vec<Vec3>, String> {
+    let mut result = Vec::with_capacity(positions.len());
+    for &p in positions {
+        let position = model.transform_point3(Vec3::from_array(p));
+        if !position.is_finite() {
+            return Err("Deformed mesh position is nonfinite".into());
+        }
+        result.push(position);
+    }
+    Ok(result)
+}
+
+pub(super) fn static_positions_bounds(
+    positions: &[[f32; 3]],
+    model: Mat4,
+) -> Result<Option<(Vec3, Vec3)>, String> {
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for &p in positions {
+        let position = model.transform_point3(Vec3::from_array(p));
+        if !position.is_finite() {
+            return Err("Deformed mesh position is nonfinite".into());
+        }
+        min = min.min(position);
+        max = max.max(position);
+    }
+    Ok(min.is_finite().then_some((min, max)))
+}
+
 fn positions_impl(
     vertices: &[Vertex],
     palette: Option<&[Mat4]>,
