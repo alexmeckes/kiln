@@ -215,6 +215,10 @@ impl<'a> Frame<'a> {
     pub fn into_probes(self) -> Vec<Probe<'a>> {
         self.probes
     }
+    #[inline]
+    pub fn has_probes(&self) -> bool {
+        !self.probes.is_empty()
+    }
 }
 pub(super) fn frame(entities: &[RenderEntity]) -> Result<Frame<'_>, String> {
     frame_with_probes(entities, Vec::new())

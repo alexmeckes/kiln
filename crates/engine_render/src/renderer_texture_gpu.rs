@@ -92,6 +92,25 @@ pub(super) fn upload_aliased_with_mipmaps(
         &mut crate::shader_cache::ShaderModuleCache,
     )>,
 ) -> (wgpu::TextureView, wgpu::TextureView) {
+    let mut encoder = None;
+    let views =
+        upload_aliased_with_mipmaps_batched(device, queue, image, gpu_mipmaps, &mut encoder);
+    if let Some(enc) = encoder {
+        queue.submit([enc.finish()]);
+    }
+    views
+}
+
+pub(super) fn upload_aliased_with_mipmaps_batched(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &Image,
+    gpu_mipmaps: Option<(
+        &mut crate::gpu_mipmaps::GpuMipmapGenerator,
+        &mut crate::shader_cache::ShaderModuleCache,
+    )>,
+    shared_encoder: &mut Option<wgpu::CommandEncoder>,
+) -> (wgpu::TextureView, wgpu::TextureView) {
     let first = &image.levels[0];
     let needs_gpu_mips = image.needs_gpu_mipmaps() && gpu_mipmaps.is_some();
     let mip_level_count = if needs_gpu_mips {
@@ -141,18 +160,19 @@ pub(super) fn upload_aliased_with_mipmaps(
         );
     }
     if needs_gpu_mips && let Some((generator, shader_cache)) = gpu_mipmaps {
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("GPU mipmap generation (aliased sRGB)"),
+        let encoder = shared_encoder.get_or_insert_with(|| {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Batched GPU mipmap generation"),
+            })
         });
         generator.generate(
             device,
             shader_cache,
-            &mut encoder,
+            encoder,
             &texture,
             mip_level_count,
             true,
         );
-        queue.submit([encoder.finish()]);
     }
     let srgb = texture.create_view(&Default::default());
     let linear = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -180,6 +200,26 @@ pub(super) fn upload_encoded_with_mipmaps(
         &mut crate::gpu_mipmaps::GpuMipmapGenerator,
         &mut crate::shader_cache::ShaderModuleCache,
     )>,
+) -> wgpu::TextureView {
+    let mut encoder = None;
+    let view =
+        upload_encoded_with_mipmaps_batched(device, queue, image, srgb, gpu_mipmaps, &mut encoder);
+    if let Some(enc) = encoder {
+        queue.submit([enc.finish()]);
+    }
+    view
+}
+
+pub(super) fn upload_encoded_with_mipmaps_batched(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &Image,
+    srgb: bool,
+    gpu_mipmaps: Option<(
+        &mut crate::gpu_mipmaps::GpuMipmapGenerator,
+        &mut crate::shader_cache::ShaderModuleCache,
+    )>,
+    shared_encoder: &mut Option<wgpu::CommandEncoder>,
 ) -> wgpu::TextureView {
     let first = &image.levels[0];
     let needs_gpu_mips = image.needs_gpu_mipmaps() && gpu_mipmaps.is_some();
@@ -234,18 +274,19 @@ pub(super) fn upload_encoded_with_mipmaps(
         );
     }
     if needs_gpu_mips && let Some((generator, shader_cache)) = gpu_mipmaps {
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("GPU mipmap generation"),
+        let encoder = shared_encoder.get_or_insert_with(|| {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Batched GPU mipmap generation"),
+            })
         });
         generator.generate(
             device,
             shader_cache,
-            &mut encoder,
+            encoder,
             &texture,
             mip_level_count,
             srgb,
         );
-        queue.submit([encoder.finish()]);
     }
     texture.create_view(&Default::default())
 }

@@ -194,6 +194,9 @@ impl SceneRenderer {
             "shadow_gpu_indirect_draws": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::shadow_indirect_draws_prepared),
             "shadow_gpu_culled_batches": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::last_view_shadow_gpu_culled_batches),
             "shadow_gpu_culled_input_instances": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::last_view_shadow_gpu_culled_input_instances),
+            "dirty_aabb_upload_bytes": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::dirty_aabb_upload_bytes),
+            "dirty_aabb_upload_ranges": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::dirty_aabb_upload_ranges),
+            "full_aabb_uploads": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::full_aabb_uploads),
         });
         value["z_prepass"] = serde_json::json!({
             "enabled": self.z_prepass.enabled,
@@ -241,6 +244,11 @@ impl SceneRenderer {
                 self.shadow_cache.local_shadow_faces_skipped_cached.into();
             receipt["static_shadow_faces_preserved"] =
                 self.shadow_cache.static_shadow_faces_preserved.into();
+            receipt["static_shadow_copy_supported"] =
+                self.shadow_cache.static_copy_supported.into();
+            receipt["static_shadow_copy_reuses"] =
+                self.shadow_cache.static_shadow_copy_reuses.into();
+            receipt["static_shadow_bakes"] = self.shadow_cache.static_shadow_bakes.into();
             receipt["shadow_uniform_uploads"] = self.shadow_cache.shadow_uniform_uploads.into();
             receipt["shadow_uniform_uploads_skipped"] =
                 self.shadow_cache.shadow_uniform_uploads_skipped.into();
@@ -268,12 +276,26 @@ impl SceneRenderer {
             serde_json::to_value(self.retained_scene.stats()).expect("retained scene stats");
         value["environment_lighting"]["draws"] =
             serde_json::to_value(&self.environment_receipts).expect("environment receipts");
+        value["environment_lighting"]["gpu_prefilter_supported"] =
+            self.gpu_ibl.is_supported().into();
+        value["environment_lighting"]["prefilters_executed"] = self.ibl_prefilters_executed.into();
+        value["environment_lighting"]["gpu_prefilters"] = self.gpu_ibl_prefilters.into();
+        value["environment_lighting"]["cpu_prefilters"] = self.cpu_ibl_prefilters.into();
         value["effects_expansion"]["decal_input_triangles"] = self.effects_receipts[0].into();
         value["effects_expansion"]["receiver_lookup_entity_visits"] =
             self.decal_receiver_visits.into();
         value["effects_expansion"]["decal_output_triangles"] = self.effects_receipts[1].into();
         value["effects_expansion"]["mesh_particle_triangles"] = self.effects_receipts[2].into();
+        let auto_compact = self.auto_and_compact_particle_telemetry();
         value["gpu_particles"]["supported"] = self.gpu_particles_supported.into();
+        value["gpu_particles"]["auto_offloaded_gpu_emitters"] =
+            auto_compact.auto_offloaded_gpu_emitters.into();
+        value["gpu_particles"]["auto_offloaded_gpu_particles"] =
+            auto_compact.auto_offloaded_gpu_particles.into();
+        value["gpu_particles"]["auto_offload_fallback_emitters"] =
+            auto_compact.auto_offload_fallback_emitters.into();
+        value["gpu_particles"]["auto_offload_dispatches"] =
+            auto_compact.auto_offload_dispatches.into();
         value["gpu_particles"]["draws"] =
             serde_json::to_value(&self.gpu_particle_receipts).expect("gpu particle receipts");
         value["gpu_particles"]["resources"] = self.gpu_particle_resource_receipts();
@@ -399,6 +421,16 @@ impl SceneRenderer {
         value["particles"]["shared_xy_instance_capacity"] = self.sprite_capacity.into();
         value["particles"]["shared_xy_instance_buffer_bytes"] =
             (self.sprite_capacity * std::mem::size_of::<sprites::Instance>()).into();
+        value["particles"]["compact_instance_stride"] =
+            std::mem::size_of::<particles::CompactParticleGpu>().into();
+        value["particles"]["compact_cpu_particle_count"] =
+            auto_compact.compact_cpu_particle_count.into();
+        value["particles"]["compact_cpu_batch_count"] = auto_compact.compact_cpu_batch_count.into();
+        value["particles"]["compact_cpu_buffer_bytes"] = (auto_compact.compact_cpu_capacity
+            * std::mem::size_of::<particles::CompactParticleGpu>())
+        .into();
+        value["particles"]["auto_offloaded_gpu_emitters"] =
+            auto_compact.auto_offloaded_gpu_emitters.into();
         value["trails"]["strip_count"] = self.trail_statistics.strips.into();
         value["trails"]["point_count"] = self.trail_statistics.points.into();
         value["trails"]["visible_strips"] = self.trail_statistics.visible_strips.into();

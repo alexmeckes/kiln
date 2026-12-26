@@ -34,6 +34,7 @@ pub(super) fn needs_soft_depth_for_transparent(
     entities: &[RenderEntity],
 ) -> bool {
     trail_needs_soft_depth
+        || gpu_particles::world_particles_need_soft_depth()
         || particle_instances.iter().any(|p| p.soft_distance > 0.)
         || (!gpu_visible.is_empty()
             && entities.iter().any(|e| {
@@ -285,6 +286,7 @@ impl SceneRenderer {
         } else {
             1
         };
+        self.dispatch_world_particles_for_view(encoder, pass_samples, ctx.target.oit.is_some());
         self.vat_last_draws = 0;
         self.vat_last_instances = 0;
         if !self.vat_prepared_draws.is_empty()
@@ -744,6 +746,15 @@ impl SceneRenderer {
                     sample_count: 1,
                 },
             );
+            self.draw_world_particles_in_pass(
+                &mut pass,
+                soft_group,
+                gpu_particles::GpuParticleDrawMode {
+                    weighted: Some(phase),
+                    additive_only: false,
+                    sample_count: 1,
+                },
+            );
         }
         let timestamp_writes = self
             .gpu_profiler
@@ -764,6 +775,7 @@ impl SceneRenderer {
     ) -> (u32, u32) {
         let has_sorted_pass_draws = !xy_draws.is_empty()
             || !ctx.gpu_visible.is_empty()
+            || self.has_active_world_particles()
             || ctx
                 .transparent_draws
                 .iter()
@@ -990,6 +1002,15 @@ impl SceneRenderer {
             pass,
             ctx.entities,
             ctx.gpu_visible,
+            soft_group,
+            gpu_particles::GpuParticleDrawMode {
+                weighted: None,
+                additive_only: ctx.weighted,
+                sample_count,
+            },
+        );
+        self.draw_world_particles_in_pass(
+            pass,
             soft_group,
             gpu_particles::GpuParticleDrawMode {
                 weighted: None,

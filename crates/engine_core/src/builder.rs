@@ -18,6 +18,7 @@ pub struct EngineBuilder {
     pub(crate) startup: Vec<RegisteredSystem>,
     pub(crate) reconcile: Vec<RegisteredSystem>,
     pub(crate) restore_validators: Vec<WorldValidator>,
+    pub(crate) restore_validator_gates: Vec<Option<registry::RestoreValidatorGate>>,
     pub(crate) restore_validator_names: BTreeMap<usize, &'static str>,
     // Host configuration like the validation policy: never catalog identity (EI-004).
     pub(crate) validation_watermarks: Vec<(String, ValidationWatermark)>,
@@ -68,6 +69,7 @@ impl EngineBuilder {
             startup: vec![],
             reconcile: vec![],
             restore_validators: vec![],
+            restore_validator_gates: vec![],
             restore_validator_names: BTreeMap::new(),
             validation_watermarks: vec![],
             parallel_systems: true,
@@ -93,6 +95,7 @@ impl EngineBuilder {
         if let Some(binding) = out.registry.resources.get_mut(ENTITY_LIFECYCLE) {
             let direct = canonical_hash::state::ResourceWriter::for_entity_lifecycle();
             binding.stream_hash = direct;
+            binding.stream_hash_matches_checked = direct.is_some();
             if let (Some(fast), Some(writer)) = (&mut binding.hash, direct) {
                 fast.writer = writer;
             }
@@ -641,7 +644,19 @@ impl EngineBuilder {
                     }
                     Ok(())
                 },
+                check_wire_typed: |world, entity, name| {
+                    let Some(value) = world.get::<T>(entity) else {
+                        return Ok(canonical_hash::InsertWireStatus::Clean);
+                    };
+                    canonical_hash::check_component_wire(value, name)
+                },
                 can_validate_typed: |model, name| model.can_validate_typed_component::<T>(name),
+                validate_typed_only: |world, entity, model, name| {
+                    let Some(value) = world.get::<T>(entity) else {
+                        return Some(Vec::new());
+                    };
+                    model.validate_typed_component(name, value)
+                },
                 validate_typed_streaming: |world, entity, model, name| {
                     let Some(value) = world.get::<T>(entity) else {
                         return Ok(Some(Vec::new()));
@@ -955,11 +970,16 @@ impl EngineBuilder {
                         .map_err(|e| e.to_string())
                 },
                 encode_checked: None,
+                read_pointers: |v, pointers| {
+                    let typed = v.downcast_ref::<T>().ok_or("Resource type mismatch")?;
+                    canonical_hash::pointer_extract::read_pointers_streaming(typed, pointers)
+                },
                 validate: Arc::new(move |v| {
                     validator(v.downcast_ref::<T>().ok_or("Resource type mismatch")?)
                 }),
                 hash: None,
                 stream_hash: canonical_hash::state::ResourceWriter::for_type::<T>(),
+                stream_hash_matches_checked: true,
             },
         );
         self.registry
@@ -1033,6 +1053,7 @@ impl EngineBuilder {
         if let Some(binding) = self.registry.resources.get_mut(PREVIOUS_ACTIONS) {
             let direct = canonical_hash::state::ResourceWriter::for_previous_actions();
             binding.stream_hash = direct;
+            binding.stream_hash_matches_checked = direct.is_some();
             if let (Some(fast), Some(writer)) = (&mut binding.hash, direct) {
                 fast.writer = writer;
             }
@@ -1059,6 +1080,7 @@ impl EngineBuilder {
         if let Some(binding) = self.registry.resources.get_mut(SPRITE_BATCHES2D) {
             let direct = canonical_hash::state::ResourceWriter::for_sprite_batches2d();
             binding.stream_hash = direct;
+            binding.stream_hash_matches_checked = direct.is_some();
             if let (Some(fast), Some(writer)) = (&mut binding.hash, direct) {
                 fast.writer = writer;
             }
@@ -1164,7 +1186,70 @@ impl EngineBuilder {
     /// effects here. Expensive derived data should be prepared before validation.
     pub fn add_restore_validator(&mut self, validator: WorldValidator) -> &mut Self {
         self.restore_validators.push(validator);
+        self.restore_validator_gates.push(None);
         self
+    }
+    /// Add a pure complete-world invariant checker gated by an O(1) monotonic world-epoch
+    /// reader. During steady-state full validation steps, if `(world_instance_id,
+    /// world_swap_epoch, epoch_fn(world))` matches the last successful check on this
+    /// `Engine`, the validator is skipped in O(1). Forced full checks (`validate_full`,
+    /// `Periodic` forced ticks, `restore`, `fast_restore`, `replace_resources`, `build`,
+    /// and `validate_restore_validator`) always run the validator unconditionally.
+    pub fn add_epoch_gated_restore_validator(
+        &mut self,
+        epoch_fn: impl Fn(&EngineWorld) -> u64 + Send + Sync + 'static,
+        validator: WorldValidator,
+    ) -> &mut Self {
+        self.restore_validators.push(validator);
+        self.restore_validator_gates.push(Some(Arc::new(epoch_fn)));
+        self
+    }
+    /// Convenience wrapper around [`Self::add_epoch_gated_restore_validator`] for pure
+    /// restore validators whose checks depend ONLY on world topology, lifecycle/scopes,
+    /// and resource `T`.
+    pub fn add_resource_gated_restore_validator<T: 'static>(
+        &mut self,
+        validator: WorldValidator,
+    ) -> &mut Self {
+        self.add_epoch_gated_restore_validator(
+            |world| {
+                let topo = world.topology_epoch();
+                let res = world.resource_mutation_version::<T>();
+                let life = world.resource_mutation_version::<entity_lifecycle::EntityLifecycle>();
+                let scopes = world.resource_mutation_version::<scopes::Scopes>();
+                topo.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    ^ res.rotate_left(17)
+                    ^ life.rotate_left(33)
+                    ^ scopes.rotate_left(49)
+            },
+            validator,
+        )
+    }
+    /// Register an epoch-gated complete-world invariant checker with a stable diagnostic name.
+    pub fn add_named_epoch_gated_restore_validator(
+        &mut self,
+        name: &'static str,
+        epoch_fn: impl Fn(&EngineWorld) -> u64 + Send + Sync + 'static,
+        validator: WorldValidator,
+    ) -> Result<&mut Self, String> {
+        if name.is_empty()
+            || name.len() > 128
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err("Invalid restore validator name".into());
+        }
+        if self
+            .restore_validator_names
+            .values()
+            .any(|registered| *registered == name)
+        {
+            return Err(format!("Duplicate restore validator name: {name}"));
+        }
+        self.restore_validator_names
+            .insert(self.restore_validators.len(), name);
+        Ok(self.add_epoch_gated_restore_validator(epoch_fn, validator))
     }
     /// Register the same invariant with a stable name for opt-in diagnostic timings.
     /// Labels are unique within the application and never enter the catalog or a save.
@@ -1260,6 +1345,7 @@ impl EngineBuilder {
         self.startup.clear();
         self.reconcile.clear();
         self.restore_validators.clear();
+        self.restore_validator_gates.clear();
         self.restore_validator_names.clear();
         self
     }
@@ -1483,6 +1569,24 @@ impl EngineBuilder {
             if name == "engine.scene_layer_state@1" || name == "engine.scene_layer_request@1" {
                 flags |= registry::epoch_flags::PERSISTENT;
             }
+            if name.starts_with("engine.physics.")
+                || name.contains("body_controls3d")
+                || name.contains("body_influences3d")
+                || name.contains("collision_exceptions3d")
+                || name.contains("kinematic_commands3d")
+                || name.contains("kinematic_batches3d")
+            {
+                flags |= registry::epoch_flags::PHYSICS3D;
+            }
+            if name.starts_with("engine.physics2d.")
+                || name.contains("body_controls2d")
+                || name.contains("body_influences2d")
+                || name.contains("collision_exceptions2d")
+                || name.contains("kinematic_commands2d")
+                || name.contains("kinematic_batches2d")
+            {
+                flags |= registry::epoch_flags::PHYSICS2D;
+            }
             self.registry.resource_epoch_flags_by_slot.push(flags);
         }
         let component_count = self.registry.components.len();
@@ -1529,6 +1633,63 @@ impl EngineBuilder {
             {
                 flags |= registry::epoch_flags::PARTICLE_TRAIL;
             }
+            if name == engine_model::TRANSFORM
+                || name == "engine.activation@1"
+                || name == "engine.mesh@1"
+                || name == engine_model::TERRAIN
+                || name.starts_with("engine.physics.")
+                || matches!(
+                    name.as_str(),
+                    "engine.rigid_body@1"
+                        | "engine.collider@1"
+                        | "engine.convex_collider@1"
+                        | "engine.compound_collider@1"
+                        | "engine.trimesh_collider@1"
+                        | "engine.collision_groups@1"
+                        | "engine.physics_joint@1"
+                        | "engine.physics_material3d@1"
+                        | "engine.body_mass3d@1"
+                        | "engine.body_motion3d@1"
+                        | "engine.character_controller@1"
+                        | "engine.character_motor@1"
+                        | "engine.character_platform@1"
+                        | "engine.character_frame@1"
+                        | "engine.character_ride@1"
+                        | "engine.character_push@1"
+                        | "engine.character_balance@1"
+                        | "engine.character_root_motion@1"
+                        | "engine.vehicle@1"
+                        | "engine.vehicle_control@1"
+                        | "engine.ragdoll@1"
+                        | "engine.ragdoll_balance@1"
+                        | "engine.ragdoll_recovery@1"
+                )
+            {
+                flags |= registry::epoch_flags::PHYSICS3D;
+            }
+            if name == engine_model::TRANSFORM
+                || name == "engine.activation@1"
+                || name == "engine.tilemap@1"
+                || name.starts_with("engine.physics2d.")
+                || matches!(
+                    name.as_str(),
+                    "engine.rigid_body2d@1"
+                        | "engine.collider2d@1"
+                        | "engine.compound_collider2d@1"
+                        | "engine.collision_groups2d@1"
+                        | "engine.physics_joint2d@1"
+                        | "engine.physics_material2d@1"
+                        | "engine.body_mass2d@1"
+                        | "engine.body_motion2d@1"
+                        | "engine.character_controller2d@1"
+                        | "engine.character_motor2d@1"
+                        | "engine.platform2d@1"
+                        | "engine.top_down_controller2d@1"
+                        | "engine.top_down_motor2d@1"
+                )
+            {
+                flags |= registry::epoch_flags::PHYSICS2D;
+            }
             self.registry
                 .component_epoch_flags_by_type
                 .insert(binding.ty, flags);
@@ -1543,6 +1704,8 @@ impl EngineBuilder {
             processing::validate_system(&world, &system.descriptor)?;
         }
         let tick_schedule = Arc::new(engine::TickWaveSchedule::from_registered(&systems));
+        let last_change_tick_check = world.ecs.read_change_tick().get();
+        let restore_validator_stamps = vec![None; self.restore_validators.len()];
         let engine = Engine {
             world,
             registry,
@@ -1550,7 +1713,10 @@ impl EngineBuilder {
             tick_schedule,
             reconcile,
             restore_validators: self.restore_validators,
+            restore_validator_gates: Arc::new(self.restore_validator_gates),
+            restore_validator_stamps,
             restore_validator_names: Arc::new(self.restore_validator_names),
+            last_change_tick_check,
             catalog: Arc::new(catalog),
             fingerprint,
             source_revision,

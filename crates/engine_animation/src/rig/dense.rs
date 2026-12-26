@@ -9,8 +9,9 @@ use glam::{Quat, Vec3};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-/// Cached joint capacity across all rigs in a world (`256 * 256 = 65,536` joints).
-pub(crate) const MAX_DENSE_RIG_JOINTS_CAP: usize = 256 * MAX_JOINTS;
+/// Cached joint capacity across all rigs in a world (`512 * 256 = 131,072` joints),
+/// comfortably accommodating 1,000+ packed 60-joint `SkeletonPose` rigs without eviction.
+pub(crate) const MAX_DENSE_RIG_JOINTS_CAP: usize = 512 * MAX_JOINTS;
 const MAX_CACHED_TABLES: usize = 16;
 
 static DENSE_RIG_TABLE_POOL: Mutex<Vec<DenseRigTable>> = Mutex::new(Vec::new());
@@ -82,12 +83,62 @@ impl SoaPoseBuffer {
         debug_assert_eq!(joints.len(), self.len());
         out.reserve(joints.len());
         for (i, joint) in joints.iter().enumerate() {
-            out.push((joint.handle, self.to_transform(i)));
+            if joint.materialized {
+                out.push((joint.handle, self.to_transform(i)));
+            }
+        }
+    }
+
+    /// Scatter evaluated SoA local TRS into a packed [`crate::SkeletonPose`] and run flat
+    /// parent-index forward kinematics into `world_matrices` / `skin_matrices`.
+    pub(crate) fn write_to_skeleton_pose(
+        &self,
+        joints: &[DenseJoint],
+        pose: &mut crate::SkeletonPose,
+        rig_world: glam::Mat4,
+    ) -> Result<(), String> {
+        pose.ensure_current_arrays();
+        for (i, joint) in joints.iter().enumerate() {
+            let skel_idx = usize::from(joint.skeleton_index);
+            if skel_idx < pose.positions.len() {
+                pose.positions[skel_idx] = self.translations[i].to_array();
+                pose.rotations[skel_idx] = self.rotations[i].to_array();
+                pose.scales[skel_idx] = self.scales[i].to_array();
+            }
+        }
+        pose.recompute_fk(rig_world)
+    }
+
+    /// Push transforms ONLY for materialized socket `Joint` entities belonging to a packed
+    /// [`crate::SkeletonPose`] rig (using composed rig-local TRS for direct-to-rig sockets).
+    pub(crate) fn push_materialized_sockets(
+        &self,
+        joints: &[DenseJoint],
+        pose: &crate::SkeletonPose,
+        out: &mut Vec<(EntityHandle, Transform)>,
+    ) {
+        for (i, joint) in joints.iter().enumerate() {
+            if !joint.materialized {
+                continue;
+            }
+            let transform = if joint.socket_direct_to_rig {
+                crate::simd_pose::compose_rig_local_trs(
+                    usize::from(joint.skeleton_index),
+                    &pose.parent_indices,
+                    &pose.positions,
+                    &pose.rotations,
+                    &pose.scales,
+                )
+            } else {
+                self.to_transform(i)
+            };
+            out.push((joint.handle, transform));
         }
     }
 
     /// Blend from an ordered iterator of source `Transform`s into `self` in-place
-    /// (`self = blend_pose(from, self, amount)`), bit-identical to `blend_pose`.
+    /// (`self = blend_pose(from, self, amount)`), using 4-wide FMA-free IEEE-754 SIMD
+    /// arithmetic bit-identical to `blend_pose`.
     pub(crate) fn blend_from_transforms<'a>(
         &mut self,
         from_iter: impl Iterator<Item = &'a Transform>,
@@ -104,45 +155,130 @@ impl SoaPoseBuffer {
         if amount == 1.0 {
             return;
         }
-        for (i, from) in from_iter.enumerate() {
-            let ft = Vec3::from_array(from.translation);
-            let fr = Quat::from_array(from.rotation);
-            let fs = Vec3::from_array(from.scale);
-            self.translations[i] = ft.lerp(self.translations[i], amount);
-            let mut to_r = self.rotations[i];
-            if fr.dot(to_r) < 0.0 {
-                to_r = -to_r;
-            }
-            self.rotations[i] = (fr + (to_r - fr) * amount).normalize();
-            self.scales[i] = fs.lerp(self.scales[i], amount);
+        let mut iter = from_iter;
+        let mut i = 0usize;
+        while i + 4 <= self.translations.len() {
+            let Some(f0) = iter.next() else { break };
+            let Some(f1) = iter.next() else {
+                // Should not happen when lengths match, fall back cleanly.
+                let t = [Vec3::from_array(f0.translation)];
+                let r = [Quat::from_array(f0.rotation)];
+                let s = [Vec3::from_array(f0.scale)];
+                crate::simd_pose::blend_soa_from_4wide(
+                    &mut self.translations[i..i + 1],
+                    &mut self.rotations[i..i + 1],
+                    &mut self.scales[i..i + 1],
+                    &t,
+                    &r,
+                    &s,
+                    amount,
+                );
+                return;
+            };
+            let Some(f2) = iter.next() else {
+                let t = [
+                    Vec3::from_array(f0.translation),
+                    Vec3::from_array(f1.translation),
+                ];
+                let r = [Quat::from_array(f0.rotation), Quat::from_array(f1.rotation)];
+                let s = [Vec3::from_array(f0.scale), Vec3::from_array(f1.scale)];
+                crate::simd_pose::blend_soa_from_4wide(
+                    &mut self.translations[i..i + 2],
+                    &mut self.rotations[i..i + 2],
+                    &mut self.scales[i..i + 2],
+                    &t,
+                    &r,
+                    &s,
+                    amount,
+                );
+                return;
+            };
+            let Some(f3) = iter.next() else {
+                let t = [
+                    Vec3::from_array(f0.translation),
+                    Vec3::from_array(f1.translation),
+                    Vec3::from_array(f2.translation),
+                ];
+                let r = [
+                    Quat::from_array(f0.rotation),
+                    Quat::from_array(f1.rotation),
+                    Quat::from_array(f2.rotation),
+                ];
+                let s = [
+                    Vec3::from_array(f0.scale),
+                    Vec3::from_array(f1.scale),
+                    Vec3::from_array(f2.scale),
+                ];
+                crate::simd_pose::blend_soa_from_4wide(
+                    &mut self.translations[i..i + 3],
+                    &mut self.rotations[i..i + 3],
+                    &mut self.scales[i..i + 3],
+                    &t,
+                    &r,
+                    &s,
+                    amount,
+                );
+                return;
+            };
+            let ft = [
+                Vec3::from_array(f0.translation),
+                Vec3::from_array(f1.translation),
+                Vec3::from_array(f2.translation),
+                Vec3::from_array(f3.translation),
+            ];
+            let fr = [
+                Quat::from_array(f0.rotation),
+                Quat::from_array(f1.rotation),
+                Quat::from_array(f2.rotation),
+                Quat::from_array(f3.rotation),
+            ];
+            let fs = [
+                Vec3::from_array(f0.scale),
+                Vec3::from_array(f1.scale),
+                Vec3::from_array(f2.scale),
+                Vec3::from_array(f3.scale),
+            ];
+            crate::simd_pose::blend_soa_from_4wide(
+                &mut self.translations[i..i + 4],
+                &mut self.rotations[i..i + 4],
+                &mut self.scales[i..i + 4],
+                &ft,
+                &fr,
+                &fs,
+                amount,
+            );
+            i += 4;
+        }
+        for from in iter {
+            let ft = [Vec3::from_array(from.translation)];
+            let fr = [Quat::from_array(from.rotation)];
+            let fs = [Vec3::from_array(from.scale)];
+            crate::simd_pose::blend_soa_from_4wide(
+                &mut self.translations[i..i + 1],
+                &mut self.rotations[i..i + 1],
+                &mut self.scales[i..i + 1],
+                &ft,
+                &fr,
+                &fs,
+                amount,
+            );
+            i += 1;
         }
     }
 
-    /// Blend from a source `SoaPoseBuffer` into `self` in-place (`self = blend_pose(from, self, amount)`).
+    /// Blend from a source `SoaPoseBuffer` into `self` in-place (`self = blend_pose(from, self, amount)`)
+    /// using 4-wide FMA-free IEEE-754 SIMD arithmetic.
     pub(crate) fn blend_from_soa(&mut self, from: &SoaPoseBuffer, amount: f32) {
         debug_assert_eq!(self.len(), from.len());
-        if amount == 0.0 {
-            self.translations.copy_from_slice(&from.translations);
-            self.rotations.copy_from_slice(&from.rotations);
-            self.scales.copy_from_slice(&from.scales);
-            return;
-        }
-        if amount == 1.0 {
-            return;
-        }
-        for (dst, &src) in self.translations.iter_mut().zip(from.translations.iter()) {
-            *dst = src.lerp(*dst, amount);
-        }
-        for (dst, &src) in self.rotations.iter_mut().zip(from.rotations.iter()) {
-            let mut to = *dst;
-            if src.dot(to) < 0.0 {
-                to = -to;
-            }
-            *dst = (src + (to - src) * amount).normalize();
-        }
-        for (dst, &src) in self.scales.iter_mut().zip(from.scales.iter()) {
-            *dst = src.lerp(*dst, amount);
-        }
+        crate::simd_pose::blend_soa_from_4wide(
+            &mut self.translations,
+            &mut self.rotations,
+            &mut self.scales,
+            &from.translations,
+            &from.rotations,
+            &from.scales,
+            amount,
+        );
     }
 
     /// Validate every joint pose in this buffer identically to `validate_pose`.
@@ -222,6 +358,13 @@ pub(crate) fn joints_by_rig_read<W: crate::world_read::AnimWorldRead>(
 #[derive(Clone)]
 pub(crate) struct DenseJoint {
     pub(crate) handle: EntityHandle,
+    /// `true` when this joint is backed by a materialized `Joint` ECS entity.
+    pub(crate) materialized: bool,
+    /// Index inside the rig's packed [`crate::SkeletonPose`] arrays (`u16::MAX` when legacy-only).
+    pub(crate) skeleton_index: u16,
+    /// `true` when this materialized socket `Joint` entity is parented directly to the rig
+    /// entity while its bone in [`crate::SkeletonPose`] has an ancestor (`parent_indices >= 0`).
+    pub(crate) socket_direct_to_rig: bool,
     /// Parent entity handle in `EngineWorld` (for O(1) structural cache validation).
     parent_handle: Option<EntityHandle>,
     pub(crate) rest: Transform,
@@ -254,6 +397,8 @@ pub(crate) struct DenseRigView<'a> {
     pub(crate) compiled_clips: Option<&'a CompiledSoaClips>,
     pub(crate) clips_stamp: (u64, u64),
     pub(crate) all_clips_bound: bool,
+    pub(crate) has_skeleton_pose: bool,
+    pub(crate) materialized_count: usize,
 }
 
 /// Parameters selecting the clip/tick/crossfade to sample for a rig.
@@ -272,6 +417,8 @@ pub(crate) struct DenseRig {
     rest_poses_valid: Result<(), String>,
     clips_stamp: (u64, u64),
     all_clips_bound: bool,
+    has_skeleton_pose: bool,
+    materialized_count: usize,
     compiled_clips: Option<Arc<CompiledSoaClips>>,
     pub(crate) clip_bindings: Vec<DenseClipBinding>,
 }
@@ -312,7 +459,7 @@ pub(crate) struct DenseRigTable {
     rest_rotations: Vec<Quat>,
     rest_scales: Vec<Vec3>,
     /// Parallel to `world.iter_handles::<Joint>()` for fallback in-place mutation checks.
-    verify_order: Vec<JointVerifySlot>,
+    verify_order: Vec<Option<JointVerifySlot>>,
     /// Dense `EntityHandle::index() -> rig_idx` table for O(1) lookup by rig `EntityHandle`.
     handle_to_rig: Vec<Option<u32>>,
 }
@@ -406,15 +553,63 @@ impl DenseRigTable {
     }
 
     fn is_in_sync<W: crate::world_read::AnimWorldRead>(&self, world: &W) -> Result<bool, String> {
-        if !world.has_component_type::<Joint>() {
-            return Ok(self.verify_order.is_empty());
+        let has_joints = world.has_component_type::<Joint>();
+        let has_skeleton = world.has_component_type::<crate::SkeletonPose>();
+        if !has_joints && !has_skeleton {
+            return Ok(self.verify_order.is_empty() && self.rigs.is_empty());
         }
-        // First verify every cached rig's EntityHandle still points to the same rig UUID.
+        // First verify every cached rig's EntityHandle still points to the same rig UUID
+        // and that packed SkeletonPose structural metadata (joint names/rest) still matches.
+        let mut packed_rig_count = 0usize;
         for rig in &self.rigs {
             let expected = world.entity_handle(rig.id.as_ref())?;
             if expected != rig.handle {
                 return Ok(false);
             }
+            if rig.has_skeleton_pose {
+                packed_rig_count += 1;
+                if !has_skeleton {
+                    return Ok(false);
+                }
+                let Some(rh) = rig.handle else {
+                    return Ok(false);
+                };
+                let Some(pose) = world.get_by_handle::<crate::SkeletonPose>(rh)? else {
+                    return Ok(false);
+                };
+                let rig_joints = &self.joints[rig.joints_range.clone()];
+                if pose.joint_names.len() != rig_joints.len() {
+                    return Ok(false);
+                }
+                for dj in rig_joints {
+                    let sidx = usize::from(dj.skeleton_index);
+                    if sidx >= pose.joint_names.len()
+                        || pose.joint_names[sidx].as_str() != dj.name.as_ref()
+                        || pose.rest_positions[sidx] != dj.rest.translation
+                        || pose.rest_rotations[sidx] != dj.rest.rotation
+                        || pose.rest_scales[sidx] != dj.rest.scale
+                    {
+                        return Ok(false);
+                    }
+                }
+            } else if has_skeleton
+                && let Some(rh) = rig.handle
+                && world.get_by_handle::<crate::SkeletonPose>(rh)?.is_some()
+            {
+                return Ok(false);
+            }
+        }
+        if has_skeleton {
+            let mut live_packed = 0usize;
+            world.for_each_handle::<crate::SkeletonPose>(|_, _| {
+                live_packed += 1;
+            })?;
+            if live_packed != packed_rig_count {
+                return Ok(false);
+            }
+        }
+        if !has_joints {
+            return Ok(self.verify_order.is_empty());
         }
         let mut count = 0usize;
         let mut mismatch = false;
@@ -423,7 +618,7 @@ impl DenseRigTable {
             if mismatch || err.is_some() {
                 return;
             }
-            let Some(&slot) = self.verify_order.get(count) else {
+            let Some(Some(slot)) = self.verify_order.get(count).copied() else {
                 mismatch = true;
                 return;
             };
@@ -440,7 +635,8 @@ impl DenseRigTable {
                     return;
                 }
             };
-            if dj.rest != joint.rest
+            if !dj.materialized
+                || dj.rest != joint.rest
                 || dj.name.as_ref() != joint.name.as_str()
                 || dr.id.as_ref() != joint.rig.as_str()
                 || dj.parent_handle != parent_handle
@@ -509,7 +705,9 @@ impl DenseRigTable {
         self.verify_order.clear();
         self.handle_to_rig.clear();
 
-        if !world.has_component_type::<Joint>() {
+        let has_joints = world.has_component_type::<Joint>();
+        let has_skeleton = world.has_component_type::<crate::SkeletonPose>();
+        if !has_joints && !has_skeleton {
             return Ok(());
         }
 
@@ -526,133 +724,275 @@ impl DenseRigTable {
         let mut raw = Vec::new();
         let mut iter_pos = 0usize;
         let mut err: Option<String> = None;
-        world.for_each_handle::<Joint>(|handle, joint| {
-            let pos = iter_pos;
-            iter_pos += 1;
-            if err.is_some() {
-                return;
+        if has_joints {
+            world.for_each_handle::<Joint>(|handle, joint| {
+                let pos = iter_pos;
+                iter_pos += 1;
+                if err.is_some() {
+                    return;
+                }
+                let entity_id = match world.entity_id(handle) {
+                    Ok(Some(id)) => id.to_owned(),
+                    Ok(None) => return,
+                    Err(e) => {
+                        err = Some(e);
+                        return;
+                    }
+                };
+                let parent_handle = match world.parent_handle(handle) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        err = Some(e);
+                        return;
+                    }
+                };
+                raw.push(RawJoint {
+                    iter_pos: pos,
+                    handle,
+                    parent_handle,
+                    rig_id: joint.rig.clone(),
+                    name: joint.name.clone(),
+                    entity_id,
+                    rest: joint.rest.clone(),
+                });
+            })?;
+            if let Some(e) = err {
+                return Err(e);
             }
-            let entity_id = match world.entity_id(handle) {
-                Ok(Some(id)) => id.to_owned(),
-                Ok(None) => return,
-                Err(e) => {
-                    err = Some(e);
-                    return;
-                }
-            };
-            let parent_handle = match world.parent_handle(handle) {
-                Ok(h) => h,
-                Err(e) => {
-                    err = Some(e);
-                    return;
-                }
-            };
-            raw.push(RawJoint {
-                iter_pos: pos,
-                handle,
-                parent_handle,
-                rig_id: joint.rig.clone(),
-                name: joint.name.clone(),
-                entity_id,
-                rest: joint.rest.clone(),
-            });
-        })?;
-        if let Some(e) = err {
-            return Err(e);
-        }
-        if raw.is_empty() {
-            return Ok(());
         }
 
         raw.sort_unstable_by(|a, b| a.rig_id.cmp(&b.rig_id).then_with(|| a.name.cmp(&b.name)));
+        if !raw.is_empty() {
+            self.verify_order.resize(raw.len(), None);
+        }
 
-        self.joints.reserve(raw.len());
-        self.rest_translations.reserve(raw.len());
-        self.rest_rotations.reserve(raw.len());
-        self.rest_scales.reserve(raw.len());
-        self.verify_order.resize(
-            raw.len(),
-            JointVerifySlot {
-                handle: raw[0].handle,
-                rig_idx: 0,
-                joint_global_idx: 0,
-            },
-        );
-
-        let mut start = 0usize;
-        while start < raw.len() {
-            let rig_id = raw[start].rig_id.as_str();
-            let mut end = start + 1;
-            while end < raw.len() && raw[end].rig_id == rig_id {
-                end += 1;
-            }
-            let rig_idx = self.rigs.len() as u32;
-            let rig_handle = world.entity_handle(rig_id)?;
-            let joints_start = self.joints.len();
-            let mut rest_poses_valid = Ok(());
-
-            for item in &raw[start..end] {
-                let global_idx = self.joints.len() as u32;
-                if rest_poses_valid.is_ok()
-                    && let Err(e) = validate_pose(&item.rest)
-                {
-                    rest_poses_valid = Err(e);
+        // Track which rig UUIDs are backed by a packed `SkeletonPose` component.
+        let mut packed_rig_ids: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        if has_skeleton {
+            let mut skel_handles: Vec<(EntityHandle, String)> = Vec::new();
+            let mut skel_err: Option<String> = None;
+            world.for_each_handle::<crate::SkeletonPose>(|handle, _| {
+                if skel_err.is_some() {
+                    return;
                 }
-                self.rest_translations
-                    .push(Vec3::from_array(item.rest.translation));
-                self.rest_rotations
-                    .push(Quat::from_array(item.rest.rotation));
-                self.rest_scales.push(Vec3::from_array(item.rest.scale));
-                self.joints.push(DenseJoint {
-                    handle: item.handle,
-                    parent_handle: item.parent_handle,
-                    rest: item.rest.clone(),
-                    name: Box::from(item.name.as_str()),
-                    entity_id: Box::from(item.entity_id.as_str()),
-                });
-                self.verify_order[item.iter_pos] = JointVerifySlot {
-                    handle: item.handle,
-                    rig_idx,
-                    joint_global_idx: global_idx,
+                match world.entity_id(handle) {
+                    Ok(Some(id)) => skel_handles.push((handle, id.to_owned())),
+                    Ok(None) => {}
+                    Err(e) => skel_err = Some(e),
+                }
+            })?;
+            if let Some(e) = skel_err {
+                return Err(e);
+            }
+
+            for (rig_handle, rig_id) in skel_handles {
+                let Some(pose) = world.get_by_handle::<crate::SkeletonPose>(rig_handle)? else {
+                    continue;
                 };
-            }
-            let joints_end = self.joints.len();
+                packed_rig_ids.insert(rig_id.clone());
+                let rig_idx = self.rigs.len() as u32;
+                let joints_start = self.joints.len();
+                let mut rest_poses_valid = crate::skeleton_pose::validate_skeleton_pose(pose);
 
-            // Pre-resolve clip track bindings and compiled SoA clips for this rig.
-            let mut clip_bindings = Vec::new();
-            let mut compiled_clips = None;
-            let mut clips_stamp = (0, 0);
-            let mut all_clips_bound = false;
-            if let Some(rh) = rig_handle
-                && let Some(rig) = world.get_by_handle::<Rig>(rh)?
-            {
-                let rig_joints = &self.joints[joints_start..joints_end];
-                let (bindings, compiled, all_bound) = bind_rig_clips(rig, rig_joints);
-                clip_bindings = bindings;
-                compiled_clips = compiled;
-                all_clips_bound = all_bound;
-                clips_stamp = rig.clips.stamp();
-            }
+                // Find any materialized socket `Joint` entities belonging to this rig in `raw`.
+                let mat_start = raw.partition_point(|r| r.rig_id.as_str() < rig_id.as_str());
+                let mut mat_end = mat_start;
+                while mat_end < raw.len() && raw[mat_end].rig_id == rig_id {
+                    mat_end += 1;
+                }
+                let mat_slice = &raw[mat_start..mat_end];
 
-            if let Some(rh) = rig_handle {
-                let idx = rh.index();
+                // Sort packed joint indices canonically by name for O(log J) binary search and
+                // crossfade `BTreeMap` order parity, preserving `skeleton_index` back into `pose`.
+                let n = pose.joint_names.len();
+                let mut sorted_indices: Vec<usize> = (0..n).collect();
+                sorted_indices
+                    .sort_unstable_by(|&a, &b| pose.joint_names[a].cmp(&pose.joint_names[b]));
+
+                self.joints.reserve(n);
+                self.rest_translations.reserve(n);
+                self.rest_rotations.reserve(n);
+                self.rest_scales.reserve(n);
+
+                let mut materialized_count = 0usize;
+                for skel_idx in sorted_indices {
+                    let name = pose.joint_names[skel_idx].as_str();
+                    let rest = pose.rest_transform(skel_idx);
+                    if rest_poses_valid.is_ok()
+                        && let Err(e) = validate_pose(&rest)
+                    {
+                        rest_poses_valid = Err(e);
+                    }
+                    let global_idx = self.joints.len() as u32;
+                    let matched_socket = mat_slice
+                        .binary_search_by(|r| r.name.as_str().cmp(name))
+                        .ok()
+                        .map(|pos| &mat_slice[pos]);
+
+                    let (handle, materialized, socket_direct_to_rig, parent_handle, entity_id) =
+                        if let Some(socket) = matched_socket {
+                            materialized_count += 1;
+                            self.verify_order[socket.iter_pos] = Some(JointVerifySlot {
+                                handle: socket.handle,
+                                rig_idx,
+                                joint_global_idx: global_idx,
+                            });
+                            let direct_to_rig = socket.parent_handle == Some(rig_handle)
+                                && pose.parent_indices.get(skel_idx).copied().unwrap_or(-1) >= 0;
+                            (
+                                socket.handle,
+                                true,
+                                direct_to_rig,
+                                socket.parent_handle,
+                                Box::from(socket.entity_id.as_str()),
+                            )
+                        } else {
+                            (rig_handle, false, false, None, Box::from(""))
+                        };
+
+                    self.rest_translations
+                        .push(Vec3::from_array(rest.translation));
+                    self.rest_rotations.push(Quat::from_array(rest.rotation));
+                    self.rest_scales.push(Vec3::from_array(rest.scale));
+                    self.joints.push(DenseJoint {
+                        handle,
+                        materialized,
+                        skeleton_index: skel_idx as u16,
+                        socket_direct_to_rig,
+                        parent_handle,
+                        rest,
+                        name: Box::from(name),
+                        entity_id,
+                    });
+                }
+                let joints_end = self.joints.len();
+
+                let mut clip_bindings = Vec::new();
+                let mut compiled_clips = None;
+                let mut clips_stamp = (0, 0);
+                let mut all_clips_bound = false;
+                if let Some(rig) = world.get_by_handle::<Rig>(rig_handle)? {
+                    let rig_joints = &self.joints[joints_start..joints_end];
+                    let (bindings, compiled, all_bound) = bind_rig_clips(rig, rig_joints);
+                    clip_bindings = bindings;
+                    compiled_clips = compiled;
+                    all_clips_bound = all_bound;
+                    clips_stamp = rig.clips.stamp();
+                }
+
+                let idx = rig_handle.index();
                 if self.handle_to_rig.len() <= idx {
                     self.handle_to_rig.resize(idx + 1, None);
                 }
                 self.handle_to_rig[idx] = Some(rig_idx);
-            }
 
-            self.rigs.push(DenseRig {
-                handle: rig_handle,
-                id: Box::from(rig_id),
-                joints_range: joints_start..joints_end,
-                rest_poses_valid,
-                clips_stamp,
-                all_clips_bound,
-                compiled_clips,
-                clip_bindings,
-            });
-            start = end;
+                self.rigs.push(DenseRig {
+                    handle: Some(rig_handle),
+                    id: Box::from(rig_id.as_str()),
+                    joints_range: joints_start..joints_end,
+                    rest_poses_valid,
+                    clips_stamp,
+                    all_clips_bound,
+                    has_skeleton_pose: true,
+                    materialized_count,
+                    compiled_clips,
+                    clip_bindings,
+                });
+            }
+        }
+
+        // Legacy `Joint`-entity rigs (without `SkeletonPose`): 100% identical to original layout.
+        if !raw.is_empty() {
+            self.joints.reserve(raw.len());
+            self.rest_translations.reserve(raw.len());
+            self.rest_rotations.reserve(raw.len());
+            self.rest_scales.reserve(raw.len());
+
+            let mut start = 0usize;
+            while start < raw.len() {
+                let rig_id = raw[start].rig_id.as_str();
+                let mut end = start + 1;
+                while end < raw.len() && raw[end].rig_id == rig_id {
+                    end += 1;
+                }
+                if packed_rig_ids.contains(rig_id) {
+                    start = end;
+                    continue;
+                }
+                let rig_idx = self.rigs.len() as u32;
+                let rig_handle = world.entity_handle(rig_id)?;
+                let joints_start = self.joints.len();
+                let mut rest_poses_valid = Ok(());
+
+                for item in &raw[start..end] {
+                    let global_idx = self.joints.len() as u32;
+                    if rest_poses_valid.is_ok()
+                        && let Err(e) = validate_pose(&item.rest)
+                    {
+                        rest_poses_valid = Err(e);
+                    }
+                    self.rest_translations
+                        .push(Vec3::from_array(item.rest.translation));
+                    self.rest_rotations
+                        .push(Quat::from_array(item.rest.rotation));
+                    self.rest_scales.push(Vec3::from_array(item.rest.scale));
+                    self.joints.push(DenseJoint {
+                        handle: item.handle,
+                        materialized: true,
+                        skeleton_index: u16::MAX,
+                        socket_direct_to_rig: false,
+                        parent_handle: item.parent_handle,
+                        rest: item.rest.clone(),
+                        name: Box::from(item.name.as_str()),
+                        entity_id: Box::from(item.entity_id.as_str()),
+                    });
+                    self.verify_order[item.iter_pos] = Some(JointVerifySlot {
+                        handle: item.handle,
+                        rig_idx,
+                        joint_global_idx: global_idx,
+                    });
+                }
+                let joints_end = self.joints.len();
+
+                let mut clip_bindings = Vec::new();
+                let mut compiled_clips = None;
+                let mut clips_stamp = (0, 0);
+                let mut all_clips_bound = false;
+                if let Some(rh) = rig_handle
+                    && let Some(rig) = world.get_by_handle::<Rig>(rh)?
+                {
+                    let rig_joints = &self.joints[joints_start..joints_end];
+                    let (bindings, compiled, all_bound) = bind_rig_clips(rig, rig_joints);
+                    clip_bindings = bindings;
+                    compiled_clips = compiled;
+                    all_clips_bound = all_bound;
+                    clips_stamp = rig.clips.stamp();
+                }
+
+                if let Some(rh) = rig_handle {
+                    let idx = rh.index();
+                    if self.handle_to_rig.len() <= idx {
+                        self.handle_to_rig.resize(idx + 1, None);
+                    }
+                    self.handle_to_rig[idx] = Some(rig_idx);
+                }
+
+                let materialized_count = joints_end - joints_start;
+                self.rigs.push(DenseRig {
+                    handle: rig_handle,
+                    id: Box::from(rig_id),
+                    joints_range: joints_start..joints_end,
+                    rest_poses_valid,
+                    clips_stamp,
+                    all_clips_bound,
+                    has_skeleton_pose: false,
+                    materialized_count,
+                    compiled_clips,
+                    clip_bindings,
+                });
+                start = end;
+            }
         }
         Ok(())
     }
@@ -672,6 +1012,8 @@ impl DenseRigTable {
                 compiled_clips: rig.compiled_clips.as_deref(),
                 clips_stamp: rig.clips_stamp,
                 all_clips_bound: rig.all_clips_bound,
+                has_skeleton_pose: rig.has_skeleton_pose,
+                materialized_count: rig.materialized_count,
             }
         } else {
             DenseRigView {
@@ -684,6 +1026,8 @@ impl DenseRigTable {
                 compiled_clips: None,
                 clips_stamp: (0, 0),
                 all_clips_bound: false,
+                has_skeleton_pose: false,
+                materialized_count: 0,
             }
         }
     }
@@ -921,10 +1265,126 @@ pub(crate) fn apply_clip_tracks_bound_soa(
     tick: u32,
 ) -> Result<(), String> {
     debug_assert_eq!(bindings.len(), soa_tracks.len());
-    for (bound, soa) in bindings.iter().zip(soa_tracks.iter()) {
-        soa.sample_into_soa(
+    // Group bound tracks into 4-wide FMA-free SIMD batches per property (even when
+    // authored tracks interleave T/R/S per joint), flushing tails with scalar fallback.
+    let mut t_idx = [0usize; 4];
+    let mut t_len = 0usize;
+    let mut r_idx = [0usize; 4];
+    let mut r_len = 0usize;
+    let mut s_idx = [0usize; 4];
+    let mut s_len = 0usize;
+
+    for (i, bound) in bindings.iter().enumerate() {
+        match bound.property {
+            AnimationProperty::Translation => {
+                t_idx[t_len] = i;
+                t_len += 1;
+                if t_len == 4 {
+                    crate::simd_pose::sample_4_tracks_same_property(
+                        [
+                            &soa_tracks[t_idx[0]],
+                            &soa_tracks[t_idx[1]],
+                            &soa_tracks[t_idx[2]],
+                            &soa_tracks[t_idx[3]],
+                        ],
+                        [
+                            bindings[t_idx[0]].joint_idx as usize,
+                            bindings[t_idx[1]].joint_idx as usize,
+                            bindings[t_idx[2]].joint_idx as usize,
+                            bindings[t_idx[3]].joint_idx as usize,
+                        ],
+                        tick,
+                        translations,
+                        rotations,
+                        scales,
+                    )?;
+                    t_len = 0;
+                }
+            }
+            AnimationProperty::Rotation => {
+                r_idx[r_len] = i;
+                r_len += 1;
+                if r_len == 4 {
+                    crate::simd_pose::sample_4_tracks_same_property(
+                        [
+                            &soa_tracks[r_idx[0]],
+                            &soa_tracks[r_idx[1]],
+                            &soa_tracks[r_idx[2]],
+                            &soa_tracks[r_idx[3]],
+                        ],
+                        [
+                            bindings[r_idx[0]].joint_idx as usize,
+                            bindings[r_idx[1]].joint_idx as usize,
+                            bindings[r_idx[2]].joint_idx as usize,
+                            bindings[r_idx[3]].joint_idx as usize,
+                        ],
+                        tick,
+                        translations,
+                        rotations,
+                        scales,
+                    )?;
+                    r_len = 0;
+                }
+            }
+            AnimationProperty::Scale => {
+                s_idx[s_len] = i;
+                s_len += 1;
+                if s_len == 4 {
+                    crate::simd_pose::sample_4_tracks_same_property(
+                        [
+                            &soa_tracks[s_idx[0]],
+                            &soa_tracks[s_idx[1]],
+                            &soa_tracks[s_idx[2]],
+                            &soa_tracks[s_idx[3]],
+                        ],
+                        [
+                            bindings[s_idx[0]].joint_idx as usize,
+                            bindings[s_idx[1]].joint_idx as usize,
+                            bindings[s_idx[2]].joint_idx as usize,
+                            bindings[s_idx[3]].joint_idx as usize,
+                        ],
+                        tick,
+                        translations,
+                        rotations,
+                        scales,
+                    )?;
+                    s_len = 0;
+                }
+            }
+            _ => {
+                soa_tracks[i].sample_into_soa(
+                    tick,
+                    bound.joint_idx as usize,
+                    translations,
+                    rotations,
+                    scales,
+                )?;
+            }
+        }
+    }
+
+    for &i in &t_idx[..t_len] {
+        soa_tracks[i].sample_into_soa(
             tick,
-            bound.joint_idx as usize,
+            bindings[i].joint_idx as usize,
+            translations,
+            rotations,
+            scales,
+        )?;
+    }
+    for &i in &r_idx[..r_len] {
+        soa_tracks[i].sample_into_soa(
+            tick,
+            bindings[i].joint_idx as usize,
+            translations,
+            rotations,
+            scales,
+        )?;
+    }
+    for &i in &s_idx[..s_len] {
+        soa_tracks[i].sample_into_soa(
+            tick,
+            bindings[i].joint_idx as usize,
             translations,
             rotations,
             scales,

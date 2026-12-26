@@ -177,7 +177,7 @@ impl Plugin for ValueModifiersPlugin {
         builder.register_resource(VALUE_MODIFIERS, Values::default(), validate)?;
         builder.registry.value_modifiers = Some(ValueRegistry::default());
         refresh_descriptor(builder);
-        builder.add_restore_validator(validate_world);
+        builder.add_resource_gated_restore_validator::<Values>(validate_world);
         Ok(())
     }
 }

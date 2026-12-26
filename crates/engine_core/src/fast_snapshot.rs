@@ -1446,6 +1446,8 @@ impl Engine {
             }
         };
         self.fault = None;
+        self.restore_validator_stamps.fill(None);
+        self.last_change_tick_check = self.world.ecs.read_change_tick().get();
         self.last_step = crate::LastStepRecord::default();
         self.component_check = crate::ComponentCheck::default();
         self.validation.reset(

@@ -208,6 +208,26 @@ fn arena_wgsl_with_ibl_translucency_transmission_translates_to_webgl2_glsl_es_30
     }
 }
 
+#[test]
+fn ibl_prefilter_wgsl_validates_with_strict_naga_caps() {
+    let module = naga::front::wgsl::parse_str(IBL_PREFILTER_WGSL)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(IBL_PREFILTER_WGSL)));
+    let _info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .expect("ibl_prefilter.wgsl must validate under strict WebGPU 1.0 capabilities");
+    let names: Vec<&str> = module
+        .entry_points
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert!(names.contains(&"blit_linear_mip"));
+    assert!(names.contains(&"prefilter_ggx_mip"));
+    assert!(names.contains(&"integrate_sh_64x32"));
+}
+
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 mod gpu_tests {
     use crate::SceneRenderer;
@@ -516,5 +536,173 @@ mod gpu_tests {
             diff_sum > 25_000,
             "refractive glass transmission must produce substantial pixel delta against opaque base: diff_sum={diff_sum}"
         );
+    }
+
+    #[test]
+    fn phase5a_lazy_2to1_non_ibl_import_gpu_hdr_ibl_parity_and_batched_mipmaps() {
+        let mut gpu_renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+                .expect("native offscreen gpu_renderer");
+        let mut cpu_renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+                .expect("native offscreen cpu_renderer");
+        cpu_renderer.set_gpu_ibl_enabled(false);
+
+        configure_renderer(
+            &mut gpu_renderer,
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            false,
+        );
+        configure_renderer(
+            &mut cpu_renderer,
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            false,
+        );
+        gpu_renderer
+            .set_environment(&json!({ "exposure": 0.4 }).to_string())
+            .unwrap();
+        cpu_renderer
+            .set_environment(&json!({ "exposure": 0.4 }).to_string())
+            .unwrap();
+
+        // 1. Import a 2:1 non-IBL PNG texture (64x32 banner) -> MUST trigger 0 GGX prefilters
+        //    and batch mipmap generation into 1 batched submit!
+        let mut banner_img = image::RgbaImage::new(64, 32);
+        for (x, y, px) in banner_img.enumerate_pixels_mut() {
+            let r = ((x * 4) % 256) as u8;
+            let g = ((y * 8) % 256) as u8;
+            let b = if y < 16 { 220 } else { 40 };
+            *px = image::Rgba([r, g, b, 255]);
+        }
+        let mut banner_png = Vec::new();
+        banner_img
+            .write_to(
+                &mut std::io::Cursor::new(&mut banner_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let banner_id = sha256_hex(&banner_png);
+        gpu_renderer
+            .import_texture(&banner_id, &banner_png)
+            .expect("import 2:1 non-IBL banner texture");
+
+        let caps_after_import: serde_json::Value =
+            serde_json::from_str(&gpu_renderer.capabilities_json()).unwrap();
+        assert_eq!(
+            caps_after_import["environment_lighting"]["prefilters_executed"], 0,
+            "importing a 2:1 non-IBL texture must trigger 0 GGX prefilters"
+        );
+        assert!(
+            caps_after_import["gpu_mipmaps"]["batched_submits"]
+                .as_u64()
+                .unwrap()
+                >= 1,
+            "texture upload with GPU mipmaps must record batched_submits >= 1"
+        );
+
+        // Rendering the 2:1 texture as a regular color_texture MUST STILL trigger 0 GGX prefilters!
+        let mut textured_sphere = make_sphere(None, [1.0, 1.0, 1.0], 0.5, 0.0);
+        textured_sphere.color_texture = Some(banner_id.clone());
+        gpu_renderer.draw_entities(&[textured_sphere], &[]).unwrap();
+        let caps_after_albedo: serde_json::Value =
+            serde_json::from_str(&gpu_renderer.capabilities_json()).unwrap();
+        assert_eq!(
+            caps_after_albedo["environment_lighting"]["prefilters_executed"], 0,
+            "using a 2:1 texture as color_texture must NOT trigger GGX IBL prefiltering"
+        );
+
+        // 2. Now bind the 2:1 LDR texture to `environment_lighting` -> lazy prefilter triggers ONCE!
+        let reflective_sphere = make_sphere(None, [0.95, 0.95, 0.95], 0.35, 1.0);
+        gpu_renderer
+            .draw_entities(
+                &[make_env_entity(&banner_id), reflective_sphere.clone()],
+                &[],
+            )
+            .unwrap();
+        let caps_after_env: serde_json::Value =
+            serde_json::from_str(&gpu_renderer.capabilities_json()).unwrap();
+        assert_eq!(
+            caps_after_env["environment_lighting"]["prefilters_executed"], 1,
+            "binding 2:1 LDR texture to environment_lighting must lazily run 1 prefilter"
+        );
+        if caps_after_env["environment_lighting"]["gpu_prefilter_supported"]
+            .as_bool()
+            .unwrap()
+        {
+            assert_eq!(caps_after_env["environment_lighting"]["gpu_prefilters"], 1);
+        }
+        let ldr_env_frame = gpu_renderer.capture_rgba().unwrap();
+        assert!(
+            mean_sphere_luma(&ldr_env_frame) > 15.0,
+            "lazily prefiltered LDR environment must illuminate reflective sphere"
+        );
+
+        // 3. GPU compute HDR IBL prefilter vs CPU GGX prefilter parity!
+        let w = 64u32;
+        let h = 32u32;
+        let mut rgb = vec![[0.2f32, 0.3, 0.5]; (w * h) as usize];
+        for y in 0..8 {
+            for x in 0..w {
+                rgb[(y * w + x) as usize] = [6.0, 4.5, 3.0];
+            }
+        }
+        let hdr = HdrImage {
+            width: w,
+            height: h,
+            rgb,
+        };
+        let hdr_bytes = encode_hdr_uncompressed(&hdr);
+        let hdr_id = sha256_hex(&hdr_bytes);
+        gpu_renderer
+            .admit_hdr_environment(&hdr_id, &hdr_bytes)
+            .expect("GPU compute HDR env admission");
+        cpu_renderer
+            .admit_hdr_environment(&hdr_id, &hdr_bytes)
+            .expect("CPU fallback HDR env admission");
+
+        let caps_gpu: serde_json::Value =
+            serde_json::from_str(&gpu_renderer.capabilities_json()).unwrap();
+        let caps_cpu: serde_json::Value =
+            serde_json::from_str(&cpu_renderer.capabilities_json()).unwrap();
+        if caps_gpu["environment_lighting"]["gpu_prefilter_supported"]
+            .as_bool()
+            .unwrap()
+        {
+            assert_eq!(caps_gpu["environment_lighting"]["gpu_prefilters"], 2);
+        }
+        assert_eq!(caps_cpu["environment_lighting"]["cpu_prefilters"], 1);
+
+        for roughness in [0.15f32, 0.55f32] {
+            let sphere = make_sphere(None, [0.95, 0.95, 0.95], roughness, 1.0);
+            let env = make_env_entity(&hdr_id);
+            gpu_renderer
+                .draw_entities(&[env.clone(), sphere.clone()], &[])
+                .unwrap();
+            cpu_renderer.draw_entities(&[env, sphere], &[]).unwrap();
+
+            let f_gpu = gpu_renderer.capture_rgba().unwrap();
+            let f_cpu = cpu_renderer.capture_rgba().unwrap();
+            let luma_gpu = mean_sphere_luma(&f_gpu);
+            let luma_cpu = mean_sphere_luma(&f_cpu);
+            assert!(
+                (luma_gpu - luma_cpu).abs() <= 4.0,
+                "GPU compute HDR IBL (roughness={roughness}) must closely match CPU GGX prefilter: gpu={luma_gpu:.2}, cpu={luma_cpu:.2}"
+            );
+            let max_diff = f_gpu
+                .rgba
+                .iter()
+                .zip(&f_cpu.rgba)
+                .map(|(&a, &b)| a.abs_diff(b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_diff <= 14,
+                "GPU vs CPU HDR IBL max channel delta at roughness={roughness} should stay tightly bounded, got {max_diff}"
+            );
+        }
     }
 }

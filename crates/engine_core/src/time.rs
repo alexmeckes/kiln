@@ -126,7 +126,7 @@ impl Plugin for TimePlugin {
         builder.register_resource(TIME_DOMAINS, state, validate_state)?;
         builder
             .enable_runtime_resource_hash::<TimeState>(TIME_DOMAINS, time_state_hash_eligible)?;
-        builder.add_restore_validator(validate_world);
+        builder.add_resource_gated_restore_validator::<TimeState>(validate_world);
         Ok(())
     }
 }

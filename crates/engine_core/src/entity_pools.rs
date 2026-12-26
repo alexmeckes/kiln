@@ -66,12 +66,14 @@ struct PreparedMember {
 struct PreparedSlot {
     ecs: EcsWorld,
     members: Vec<PreparedMember>,
+    component_types: Vec<std::any::TypeId>,
 }
 impl PreparedSlot {
     /// Called only after the complete candidate scene passes admission. Registered
     /// component clones are trusted and infallible; publication preserves UUID order.
     fn insert_members(&self, world: &mut EngineWorld) -> Vec<String> {
         let mut ids = Vec::with_capacity(self.members.len());
+        let mut inserted_handles = Vec::with_capacity(self.members.len());
         for member in &self.members {
             let id_arc: Arc<str> = Arc::from(member.id.as_str());
             let uuid = crate::entity_table::parse_canonical_uuid(&member.id);
@@ -101,10 +103,28 @@ impl PreparedSlot {
                 .get_mut::<typed_queries::RuntimeEntityId>(entity)
                 .expect("pooled entity has RuntimeEntityId")
                 .handle = handle;
+            inserted_handles.push(handle);
             ids.push(member.id.clone());
         }
         if !ids.is_empty() {
-            world.bump_topology_token();
+            let mut touched: Vec<bevy_ecs::component::ComponentId> =
+                Vec::with_capacity(self.component_types.len() + 1);
+            if let Some(rt_id) = world
+                .ecs
+                .components()
+                .get_id(std::any::TypeId::of::<typed_queries::RuntimeEntityId>())
+            {
+                touched.push(rt_id);
+            }
+            for &ty in &self.component_types {
+                if let Some(comp_id) = world.ecs.components().get_id(ty) {
+                    touched.push(comp_id);
+                }
+            }
+            world.bump_topology_for_components(&touched);
+            for handle in inserted_handles {
+                world.tick_dirty.record_spawned_handle(handle);
+            }
         }
         ids
     }
@@ -137,7 +157,7 @@ impl Plugin for EntityPoolsPlugin {
             "restore": "validate_only; preserve_occupied_and_expired_leases; no_cleanup_or_acquire",
             "ownership": "scene_local; explicit_return; remove_only_when_idle"
         });
-        builder.add_restore_validator(validate_world);
+        builder.add_resource_gated_restore_validator::<Pools>(validate_world);
         Ok(())
     }
 }

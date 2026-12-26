@@ -229,6 +229,19 @@ impl EntityTable {
         &self.slot_unchecked(handle).meta
     }
 
+    /// Resolve a live `EntityHandle`'s canonical sorted row position in `O(log N)`
+    /// without allocating or building a full `handle_to_pos` table.
+    #[inline]
+    pub(crate) fn position_of_handle(&self, handle: EntityHandle) -> Option<usize> {
+        let slot = self.slot(handle)?;
+        let uuid = if !self.has_custom_ids {
+            parse_canonical_uuid(&slot.id)
+        } else {
+            None
+        };
+        self.find_sorted_pos(&slot.id, uuid).ok()
+    }
+
     #[inline]
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &EntityMeta)> {
         self.sorted_handles.iter().map(|&h| {

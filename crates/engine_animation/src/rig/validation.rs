@@ -498,11 +498,41 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
                 .map(|r| (id.as_str(), r))
         })
         .collect();
-    if rigs.len() > 32 {
+    let mut packed_rig_joints: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut legacy_rig_count = 0usize;
+    let mut packed_rig_count = 0usize;
+    for &id in rigs.keys() {
+        let entity = &scene.entities[id];
+        if entity.components.contains_key(crate::SKELETON_POSE) {
+            packed_rig_count += 1;
+            if let Some(live) =
+                context.runtime_component::<crate::SkeletonPose>(id, crate::SKELETON_POSE)
+            {
+                packed_rig_joints.insert(id, live.joint_names.iter().cloned().collect());
+            } else if let Ok(Some(decoded)) =
+                context.decode::<crate::SkeletonPose>(id, crate::SKELETON_POSE)
+            {
+                packed_rig_joints.insert(id, decoded.joint_names.iter().cloned().collect());
+            }
+        } else {
+            legacy_rig_count += 1;
+        }
+    }
+    if legacy_rig_count > 32 {
         errors.push(Diagnostic::new(
             "rig_capacity",
             "/entities",
             "At most 32 rigs per scene",
+        ));
+    }
+    if packed_rig_count > crate::MAX_PACKED_RIGS_PER_SCENE {
+        errors.push(Diagnostic::new(
+            "rig_capacity",
+            "/entities",
+            format!(
+                "At most {} packed SkeletonPose rigs per scene",
+                crate::MAX_PACKED_RIGS_PER_SCENE
+            ),
         ));
     }
     let decoded_joints: Vec<(&str, &engine_model::EntityDef, ValidationJoint<'_>)> = scene
@@ -570,16 +600,20 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             ));
         }
         let names = joint_names.get(id);
-        let all_present = names.is_some_and(|names| {
-            rig.clips
-                .track_joints_cached()
-                .iter()
-                .all(|joint| names.contains(joint.as_str()))
-        });
+        let packed_names = packed_rig_joints.get(id);
+        let has_joint_name = |joint: &str| {
+            packed_names.is_some_and(|set| set.contains(joint))
+                || names.is_some_and(|set| set.contains(joint))
+        };
+        let all_present = rig
+            .clips
+            .track_joints_cached()
+            .iter()
+            .all(|joint| has_joint_name(joint.as_str()));
         if !all_present {
             for clip in rig.clips.values() {
                 for track in &clip.tracks {
-                    if !names.is_some_and(|names| names.contains(track.joint.as_str())) {
+                    if !has_joint_name(track.joint.as_str()) {
                         errors.push(Diagnostic::new(
                             "rig_track_target",
                             format!("/entities/{id}/components/{RIG}"),
@@ -652,7 +686,9 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                         .collect();
                     crate::ik::validate_sample(world, id, &mut poses)?;
                     for (joint, (_, pose)) in dense.joints.iter().zip(poses) {
-                        if world.get_by_handle::<Transform>(joint.handle) != Some(&pose) {
+                        if joint.materialized
+                            && world.get_by_handle::<Transform>(joint.handle) != Some(&pose)
+                        {
                             return Err(
                                 "Rig joint pose disagrees with base animation plus sampled IK"
                                     .into(),

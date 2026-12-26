@@ -28,7 +28,8 @@ impl PlayerRuntime {
         let manifest = content_manifest(package)?;
         let read_rig = |id: &str| {
             package
-                .read_payload(&format!("assets/{id}.rig"))
+                .read_payload(&format!("assets/{id}.krig"))
+                .or_else(|_| package.read_payload(&format!("assets/{id}.rig")))
                 .map(|bytes| bytes.to_vec())
         };
         let runtime = if manifest["entry_kind"] == "world" {
@@ -72,7 +73,8 @@ impl PlayerRuntime {
         .map_err(|d| serde_json::to_string(&d).unwrap_or_else(|_| "Invalid scene".into()))?;
         engine_features::rig::hydrate_scene_rig_clips(&mut scene, |id| {
             package
-                .read_payload(&format!("assets/{id}.rig"))
+                .read_payload(&format!("assets/{id}.krig"))
+                .or_else(|_| package.read_payload(&format!("assets/{id}.rig")))
                 .map(|bytes| bytes.to_vec())
         })?;
         let simulation = progress::candidate_scene(scene, save, &preparation.preparation_hash)

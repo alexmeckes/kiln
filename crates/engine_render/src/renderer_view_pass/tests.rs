@@ -5581,3 +5581,1119 @@ fn phase4a_bucketed_opaque_sort_groups_bindless_mega_buckets_front_to_back() {
     // - bucket 6 (non-bindless / non-mega): 2 (z=2)
     assert_eq!(ordered, vec![4, 1, 5, 3, 6, 0, 2]);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn phase5a_test_static_box_pack(name: &str, color: [f32; 4]) -> engine_assets::moldpack::PackAsset {
+    use engine_assets::moldpack::*;
+    let positions = vec![
+        [-0.5, -0.5, 0.5],
+        [0.5, -0.5, 0.5],
+        [0.5, 0.5, 0.5],
+        [-0.5, 0.5, 0.5],
+        [-0.5, -0.5, -0.5],
+        [0.5, -0.5, -0.5],
+        [0.5, 0.5, -0.5],
+        [-0.5, 0.5, -0.5],
+    ];
+    let normals = vec![
+        [-0.577, -0.577, 0.577],
+        [0.577, -0.577, 0.577],
+        [0.577, 0.577, 0.577],
+        [-0.577, 0.577, 0.577],
+        [-0.577, -0.577, -0.577],
+        [0.577, -0.577, -0.577],
+        [0.577, 0.577, -0.577],
+        [-0.577, 0.577, -0.577],
+    ];
+    let uvs = vec![[0.0, 0.0]; 8];
+    let tangents = vec![[1.0, 0.0, 0.0, 1.0]; 8];
+    let indices: Vec<u32> = vec![
+        0, 1, 2, 0, 2, 3, 5, 4, 7, 5, 7, 6, 4, 0, 3, 4, 3, 7, 1, 5, 6, 1, 6, 2, 3, 2, 6, 3, 6, 7,
+        4, 5, 1, 4, 1, 0,
+    ];
+    let icount = indices.len() as u32;
+    PackAsset {
+        name: name.into(),
+        materials: vec![PackMaterial {
+            name: Some(format!("{name}_mat")),
+            base_color: color,
+            metallic: 0.08,
+            roughness: 0.55,
+            ..PackMaterial::default()
+        }],
+        textures: Vec::new(),
+        lods: vec![PackMesh {
+            name: name.into(),
+            lod_level: 0,
+            positions,
+            normals,
+            uvs,
+            tangents,
+            colors: Vec::new(),
+            indices,
+            submeshes: vec![PackSubMesh {
+                material_index: 0,
+                material_slot: 0,
+                index_offset: 0,
+                index_count: icount,
+            }],
+            bounds: ([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]),
+            max_distance_error: 0.0,
+            max_normal_error_deg: 0.0,
+        }],
+        colliders: Vec::new(),
+        skin: None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn phase5a_hybrid_retained_scene_with_skinned_hero_env_decal_in_place_patching_and_dirty_aabb_upload()
+ {
+    use engine_assets::moldpack::*;
+    let Ok(mut retained) = pollster::block_on(SceneRenderer::create_native_offscreen([128, 96]))
+    else {
+        return;
+    };
+    let Ok(mut reference) = pollster::block_on(SceneRenderer::create_native_offscreen([128, 96]))
+    else {
+        return;
+    };
+    for r in [&mut retained, &mut reference] {
+        r.set_grid(false);
+        r.set_gizmos(false);
+        r.set_gpu_culling_enabled(true);
+    }
+    retained.set_retained_scene_enabled(true);
+    reference.set_retained_scene_enabled(false);
+
+    let cam_json = serde_json::json!({
+        "projection": "perspective",
+        "target": [0.0, 1.0, 0.0],
+        "yaw": 0.35,
+        "pitch": 0.42,
+        "distance": 18.0,
+        "ortho_height": 12.0,
+        "fov_y": 0.72,
+        "near": 0.2,
+        "far": 120.0
+    })
+    .to_string();
+    retained.set_camera(&cam_json).unwrap();
+    reference.set_camera(&cam_json).unwrap();
+
+    // Import 1 static mega-buffer mesh (for 200 static props + 5 moving actors),
+    // 1 skinned hero mesh, 1 2:1 environment PNG, and 1 decal PNG.
+    let prop_mesh_id = format!("{:064x}", 0x5a01_u64);
+    let prop_pack = phase5a_test_static_box_pack("prop_box", [0.65, 0.68, 0.72, 1.0]);
+    retained
+        .import_moldpack_asset(&prop_mesh_id, &prop_pack, 0, &[])
+        .unwrap();
+    reference
+        .import_moldpack_asset(&prop_mesh_id, &prop_pack, 0, &[])
+        .unwrap();
+
+    // Skinned hero mesh (4 joints along Y)
+    let skin_mesh_id = format!("{:064x}", 0x5a02_u64);
+    let joint_count = 4usize;
+    let segments = 6usize;
+    let height = 2.4f32;
+    let radius = 0.45f32;
+    let (mut pos_v, mut nrm_v, mut uv_v, mut tan_v, mut jnt_v, mut wgt_v) = (
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    for r in 0..joint_count {
+        let t = r as f32 / (joint_count - 1) as f32;
+        let y = t * height;
+        let j = r as u16;
+        for s in 0..segments {
+            let a = s as f32 * (std::f32::consts::TAU / segments as f32);
+            pos_v.push([a.cos() * radius, y, a.sin() * radius]);
+            nrm_v.push([a.cos(), 0.0, a.sin()]);
+            uv_v.push([s as f32 / segments as f32, t]);
+            tan_v.push([-a.sin(), 0.0, a.cos(), 1.0]);
+            jnt_v.push([j, 0, 0, 0]);
+            wgt_v.push([1.0, 0.0, 0.0, 0.0]);
+        }
+    }
+    let mut s_indices = Vec::new();
+    for r in 0..(joint_count - 1) {
+        let row0 = (r * segments) as u32;
+        let row1 = ((r + 1) * segments) as u32;
+        for s in 0..segments {
+            let next = ((s + 1) % segments) as u32;
+            let s = s as u32;
+            s_indices.extend_from_slice(&[
+                row0 + s,
+                row1 + s,
+                row1 + next,
+                row0 + s,
+                row1 + next,
+                row0 + next,
+            ]);
+        }
+    }
+    let step_y = height / (joint_count - 1) as f32;
+    let bones = (0..joint_count)
+        .map(|i| PackBone {
+            index: i as u32,
+            name: format!("b{i}"),
+            parent: i.checked_sub(1).map(|p| p as u32),
+            rest_translation: [0.0, if i == 0 { 0.0 } else { step_y }, 0.0],
+            rest_rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            inverse_bind_matrix: Mat4::from_translation(Vec3::new(0.0, -(i as f32 * step_y), 0.0))
+                .to_cols_array(),
+        })
+        .collect();
+    let s_icount = s_indices.len() as u32;
+    let hero_pack = PackAsset {
+        name: "hybrid_hero".into(),
+        materials: vec![PackMaterial {
+            name: Some("hero_mat".into()),
+            base_color: [0.25, 0.82, 0.45, 1.0],
+            metallic: 0.1,
+            roughness: 0.45,
+            ..PackMaterial::default()
+        }],
+        textures: Vec::new(),
+        lods: vec![PackMesh {
+            name: "hero".into(),
+            lod_level: 0,
+            positions: pos_v,
+            normals: nrm_v,
+            uvs: uv_v,
+            tangents: tan_v,
+            colors: Vec::new(),
+            indices: s_indices,
+            submeshes: vec![PackSubMesh {
+                material_index: 0,
+                material_slot: 0,
+                index_offset: 0,
+                index_count: s_icount,
+            }],
+            bounds: ([-radius, 0.0, -radius], [radius, height, radius]),
+            max_distance_error: 0.0,
+            max_normal_error_deg: 0.0,
+        }],
+        colliders: Vec::new(),
+        skin: Some(PackSkin {
+            bones,
+            joints: jnt_v,
+            weights: wgt_v,
+            morph_targets: Vec::new(),
+            clips: Vec::new(),
+            ragdoll_capsules: Vec::new(),
+            sockets: Vec::new(),
+        }),
+    };
+    retained
+        .import_moldpack_asset(&skin_mesh_id, &hero_pack, 0, &[])
+        .unwrap();
+    reference
+        .import_moldpack_asset(&skin_mesh_id, &hero_pack, 0, &[])
+        .unwrap();
+
+    // 2:1 environment PNG and 16x16 decal PNG
+    let mut env_img = image::RgbaImage::new(32, 16);
+    for (x, y, px) in env_img.enumerate_pixels_mut() {
+        *px = image::Rgba([
+            (80 + (x * 4) % 140) as u8,
+            (110 + (y * 6) % 120) as u8,
+            if y < 8 { 220 } else { 70 },
+            255,
+        ]);
+    }
+    let mut env_png = Vec::new();
+    env_img
+        .write_to(
+            &mut std::io::Cursor::new(&mut env_png),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let env_tex_id = format!("{:064x}", 0x5a03_u64);
+    retained.import_texture(&env_tex_id, &env_png).unwrap();
+    reference.import_texture(&env_tex_id, &env_png).unwrap();
+
+    let mut decal_img = image::RgbaImage::new(16, 16);
+    for (x, y, px) in decal_img.enumerate_pixels_mut() {
+        let inside = (2..14).contains(&x) && (2..14).contains(&y);
+        *px = if inside {
+            image::Rgba([220, 60, 40, 220])
+        } else {
+            image::Rgba([0, 0, 0, 0])
+        };
+    }
+    let mut decal_png = Vec::new();
+    decal_img
+        .write_to(
+            &mut std::io::Cursor::new(&mut decal_png),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let decal_tex_id = format!("{:064x}", 0x5a04_u64);
+    retained.import_texture(&decal_tex_id, &decal_png).unwrap();
+    reference.import_texture(&decal_tex_id, &decal_png).unwrap();
+
+    let make_entity = |idx: usize,
+                       kind: &str,
+                       role: &str,
+                       pos: [f32; 3],
+                       scale: [f32; 3],
+                       color: [f32; 3],
+                       mesh_id: Option<String>|
+     -> RenderEntity {
+        RenderEntity {
+            id: format!("e5a10000-0000-4000-8000-{idx:012}"),
+            label: format!("Hybrid {idx}"),
+            kind: kind.into(),
+            role: role.into(),
+            active: true,
+            color,
+            roughness: 0.55,
+            metallic: 0.08,
+            material_override: false,
+            translation: pos,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale,
+            world_matrix: Some(
+                Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(scale),
+                    glam::Quat::IDENTITY,
+                    Vec3::from_array(pos),
+                )
+                .to_cols_array_2d(),
+            ),
+            color_texture: None,
+            material_features: Some(Box::new(engine_model::MaterialFeatures::default())),
+            surface: None,
+            light: None,
+            light2d: None,
+            light2d_environment: None,
+            light2d_occluder: None,
+            light2d_receiver: None,
+            environment_lighting: None,
+            reflection_probe: None,
+            lightmap: None,
+            decal: None,
+            debug_draw: None,
+            gpu_particle_emitter: None,
+            gpu_particle_state: None,
+            instance_set: None,
+            instance_burst: None,
+            vat_crowd: None,
+            procedural_mesh: None,
+            terrain: None,
+            mesh_id,
+            mesh_node: None,
+            mesh_lod: None,
+            lod: None,
+            camera2d: None,
+            skin: None,
+            morph_weights: None,
+            sprite: None,
+            tilemap: None,
+            sprite_skin: None,
+            render_pipeline: None,
+            view_texture: None,
+            pixel_snap: None,
+            dither_fade: None,
+        }
+    };
+
+    let mut entities: Vec<RenderEntity> = Vec::with_capacity(220);
+
+    // 1. Ground box + environment_lighting + render_pipeline
+    let mut ground = make_entity(
+        1,
+        "box",
+        "decoration",
+        [0.0, -0.5, 0.0],
+        [40.0, 1.0, 40.0],
+        [0.45, 0.48, 0.52],
+        None,
+    );
+    let ground_id = ground.id.clone();
+    ground.environment_lighting = Some(Box::new(engine_model::EnvironmentLighting {
+        texture: env_tex_id.clone(),
+        intensity: 0.9,
+        rotation: 0.0,
+        enabled: true,
+    }));
+    ground.render_pipeline = Some(Box::new(
+        engine_model::RenderPipeline::parse_value(serde_json::json!({
+            "hdr": "off",
+            "environment": {
+                "light_direction": [0.45, 0.85, 0.25],
+                "light_color": [2.2, 2.1, 2.0],
+                "ambient": [0.12, 0.14, 0.16],
+                "fog_density": 0.0,
+                "shadows": true,
+                "shadow": {
+                    "bounds": { "center": [0.0, 0.0, 0.0], "radius": 24.0 },
+                    "map_size": 512,
+                    "snap": true,
+                    "cascades": 2,
+                    "cascade_split": 0.35,
+                    "cascade_blend": 0.1
+                }
+            },
+            "views": []
+        }))
+        .unwrap(),
+    ));
+    entities.push(ground);
+
+    // 2. 200 static mega-buffer props
+    let first_static_prop_idx = entities.len();
+    for i in 0..200usize {
+        let col = i % 20;
+        let row = i / 20;
+        let x = (col as f32 - 9.5) * 1.8;
+        let z = (row as f32 - 4.5) * 2.0;
+        entities.push(make_entity(
+            10 + i,
+            "mesh",
+            "decoration",
+            [x, 0.5, z],
+            [0.7, 1.0, 0.7],
+            [0.5, 0.55, 0.65],
+            Some(prop_mesh_id.clone()),
+        ));
+    }
+
+    // 3. 5 moving dynamic mega-buffer actors (material_override=true so in-place color/PBR patching is visible)
+    let dyn_start_idx = entities.len();
+    for a in 0..5usize {
+        let mut actor = make_entity(
+            500 + a,
+            "mesh",
+            "actor",
+            [-3.0 + a as f32 * 1.4, 0.8, 2.5],
+            [0.8, 1.6, 0.8],
+            [0.9, 0.25, 0.2],
+            Some(prop_mesh_id.clone()),
+        );
+        actor.material_override = true;
+        entities.push(actor);
+    }
+    let dyn_indices: [usize; 5] = std::array::from_fn(|i| dyn_start_idx + i);
+
+    // 4. 1 skinned hero (must route through immediate_overlay WITHOUT disabling RetainedScene!)
+    let hero_idx = entities.len();
+    let mut hero = make_entity(
+        700,
+        "mesh",
+        "actor",
+        [0.0, 0.0, -1.0],
+        [1.0, 1.0, 1.0],
+        [0.25, 0.82, 0.45],
+        Some(skin_mesh_id.clone()),
+    );
+    let make_hero_joints = |bend: f32| -> Vec<[[f32; 4]; 4]> {
+        (0..joint_count)
+            .map(|j| {
+                let rot = glam::Quat::from_rotation_z(bend * j as f32 * 0.2);
+                Mat4::from_rotation_translation(rot, Vec3::new(0.0, j as f32 * step_y, 0.0))
+                    .to_cols_array_2d()
+            })
+            .collect()
+    };
+    hero.mesh_node = Some(0);
+    hero.skin = Some(Box::new(engine_core::RenderSkin {
+        skin_index: 0,
+        joint_world_matrices: make_hero_joints(0.0),
+    }));
+    entities.push(hero);
+
+    // 5. 1 decal projected onto the ground (must stay active alongside RetainedScene!)
+    let mut decal = make_entity(
+        800,
+        "empty",
+        "decoration",
+        [1.5, 0.02, 1.5],
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        None,
+    );
+    decal.rotation = [
+        -std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    decal.world_matrix = None;
+    decal.decal = Some(Box::new(engine_model::DecalDefinition {
+        receiver: ground_id,
+        texture: decal_tex_id,
+        size: [2.4, 2.4, 1.0],
+        color: [1.0, 1.0, 1.0, 1.0],
+        normal_cos: 0.5,
+        offset: 0.005,
+    }));
+    entities.push(decal);
+
+    pollster::block_on(retained.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    pollster::block_on(reference.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+    // Frame 0: initial hybrid build
+    let world_epoch = 99u64;
+    let topo_epoch = 1u64;
+    retained
+        .draw_entities_with_trails_hint(world_epoch, topo_epoch, &entities, None, &[], &[])
+        .unwrap();
+    reference.draw_entities(&entities, &[]).unwrap();
+
+    let (diff0, _) = max_channel_diff(
+        &retained.capture_rgba().unwrap().rgba,
+        &reference.capture_rgba().unwrap().rgba,
+    );
+    assert!(
+        diff0 <= 1,
+        "Frame 0 hybrid RetainedScene must match immediate-mode within <= 1 LSB, got {diff0}"
+    );
+    let st0 = retained.retained_scene_stats();
+    assert!(
+        st0.active,
+        "Hybrid RetainedScene must stay active with skinned hero + env + decal"
+    );
+    assert_eq!(st0.full_rebuilds, 1);
+    assert!(st0.static_entities >= 200);
+    assert_eq!(st0.dynamic_entities, 5);
+    assert!(
+        st0.overlay_entities >= 1,
+        "skinned hero must route into immediate_overlay, got overlay_entities={}",
+        st0.overlay_entities
+    );
+
+    // Frames 1..=3: move the 5 dynamic actors + animate the skinned hero!
+    let caps_before: serde_json::Value =
+        serde_json::from_str(&retained.capabilities_json()).unwrap();
+    let full_aabb_0 = caps_before["culling"]["full_aabb_uploads"]
+        .as_u64()
+        .unwrap();
+    let dirty_aabb_bytes_0 = caps_before["culling"]["dirty_aabb_upload_bytes"]
+        .as_u64()
+        .unwrap();
+
+    for step in 1..=3u64 {
+        for (a, &idx) in dyn_indices.iter().enumerate() {
+            let pos = [-3.0 + a as f32 * 1.4 + step as f32 * 0.25, 0.8, 2.5];
+            entities[idx].translation = pos;
+            entities[idx].world_matrix = Some(
+                Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(entities[idx].scale),
+                    glam::Quat::IDENTITY,
+                    Vec3::from_array(pos),
+                )
+                .to_cols_array_2d(),
+            );
+        }
+        entities[hero_idx]
+            .skin
+            .as_mut()
+            .unwrap()
+            .joint_world_matrices = make_hero_joints(step as f32 * 0.25);
+
+        let dirty: Vec<usize> = dyn_indices
+            .iter()
+            .copied()
+            .chain(std::iter::once(hero_idx))
+            .collect();
+        retained
+            .draw_entities_with_trails_hint(
+                world_epoch,
+                topo_epoch,
+                &entities,
+                Some(&dirty),
+                &[],
+                &[],
+            )
+            .unwrap();
+        reference.draw_entities(&entities, &[]).unwrap();
+
+        let (diff, _) = max_channel_diff(
+            &retained.capture_rgba().unwrap().rgba,
+            &reference.capture_rgba().unwrap().rgba,
+        );
+        assert!(
+            diff <= 1,
+            "Frame {step} hybrid RetainedScene must match immediate-mode within <= 1 LSB, got {diff}"
+        );
+        let st = retained.retained_scene_stats();
+        assert_eq!(
+            st.full_rebuilds, 1,
+            "moving actors + animated skin must never full-rebuild"
+        );
+    }
+
+    let caps_after_move: serde_json::Value =
+        serde_json::from_str(&retained.capabilities_json()).unwrap();
+    if retained.gpu_culling_supported() {
+        let dirty_aabb_delta = caps_after_move["culling"]["dirty_aabb_upload_bytes"]
+            .as_u64()
+            .unwrap()
+            - dirty_aabb_bytes_0;
+        let full_aabb_after = caps_after_move["culling"]["full_aabb_uploads"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(
+            full_aabb_after, full_aabb_0,
+            "moving 5 dynamic actors must NOT trigger full AABB buffer re-uploads"
+        );
+        // 3 frames * 5 dirty actors * 32 bytes/AABB = 480 bytes (plus shadow+camera = <= 960 bytes),
+        // way smaller than 3 full uploads of 205 * 32 = 19,680 bytes!
+        assert!(
+            dirty_aabb_delta > 0 && dirty_aabb_delta < 3 * 205 * 32 / 4,
+            "dirty AABB upload bytes must be O(K) dirty-range, got delta={dirty_aabb_delta}"
+        );
+    }
+
+    // Frame 4: In-place patch `active = false` on a visible static prop AND `color`/`roughness`/`metallic`
+    // on a dynamic actor -> MUST NOT trigger `full_rebuilds`!
+    let target_static = first_static_prop_idx + 95; // near center of camera view
+    let target_dyn = dyn_indices[2];
+    entities[target_static].active = false;
+    entities[target_dyn].color = [0.15, 0.95, 0.85];
+    entities[target_dyn].roughness = 0.2;
+    entities[target_dyn].metallic = 0.75;
+
+    let patch_dirty = [target_static, target_dyn];
+    retained
+        .draw_entities_with_trails_hint(
+            world_epoch,
+            topo_epoch,
+            &entities,
+            Some(&patch_dirty),
+            &[],
+            &[],
+        )
+        .unwrap();
+    reference.draw_entities(&entities, &[]).unwrap();
+
+    let (diff_patch, _) = max_channel_diff(
+        &retained.capture_rgba().unwrap().rgba,
+        &reference.capture_rgba().unwrap().rgba,
+    );
+    assert!(
+        diff_patch <= 1,
+        "In-place active/color/material patch must match immediate-mode within <= 1 LSB, got {diff_patch}"
+    );
+    let st_patch = retained.retained_scene_stats();
+    assert_eq!(
+        st_patch.full_rebuilds, 1,
+        "in-place active/color/material patching must NOT trigger full rebuild"
+    );
+    assert!(
+        st_patch.in_place_patches >= 2,
+        "expected in_place_patches >= 2, got {}",
+        st_patch.in_place_patches
+    );
+
+    // Frame 5: Restore `active = true` on that static prop and mutate its color in-place!
+    entities[target_static].active = true;
+    entities[target_static].color = [0.95, 0.85, 0.15];
+    retained
+        .draw_entities_with_trails_hint(
+            world_epoch,
+            topo_epoch,
+            &entities,
+            Some(&[target_static]),
+            &[],
+            &[],
+        )
+        .unwrap();
+    reference.draw_entities(&entities, &[]).unwrap();
+    let (diff_restore, _) = max_channel_diff(
+        &retained.capture_rgba().unwrap().rgba,
+        &reference.capture_rgba().unwrap().rgba,
+    );
+    assert!(
+        diff_restore <= 1,
+        "Restoring active=true + color patch must match immediate-mode within <= 1 LSB, got {diff_restore}"
+    );
+    assert_eq!(retained.retained_scene_stats().full_rebuilds, 1);
+    assert!(retained.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn phase5a_static_backed_shadow_depth_copy_preserves_static_shadows_and_matches_full_render() {
+    let Ok(mut cached) = pollster::block_on(SceneRenderer::create_native_offscreen([128, 96]))
+    else {
+        return;
+    };
+    let Ok(mut full_ref) = pollster::block_on(SceneRenderer::create_native_offscreen([128, 96]))
+    else {
+        return;
+    };
+    for r in [&mut cached, &mut full_ref] {
+        r.set_grid(false);
+        r.set_gizmos(false);
+    }
+    cached.set_shadow_cache_enabled(true);
+    full_ref.set_shadow_cache_enabled(false);
+
+    let cam_json = serde_json::json!({
+        "projection": "perspective",
+        "target": [0.0, 0.5, 0.0],
+        "yaw": 0.4,
+        "pitch": 0.55,
+        "distance": 15.0,
+        "ortho_height": 10.0,
+        "fov_y": 0.72,
+        "near": 0.2,
+        "far": 100.0
+    })
+    .to_string();
+    cached.set_camera(&cam_json).unwrap();
+    full_ref.set_camera(&cam_json).unwrap();
+
+    let make_box =
+        |idx: usize, role: &str, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| RenderEntity {
+            id: format!("e5a20000-0000-4000-8000-{idx:012}"),
+            label: format!("ShadowCopy {idx}"),
+            kind: "box".into(),
+            role: role.into(),
+            active: true,
+            color,
+            roughness: 0.6,
+            metallic: 0.05,
+            material_override: false,
+            translation: pos,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale,
+            world_matrix: Some(
+                Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(scale),
+                    glam::Quat::IDENTITY,
+                    Vec3::from_array(pos),
+                )
+                .to_cols_array_2d(),
+            ),
+            color_texture: None,
+            material_features: Some(Box::new(engine_model::MaterialFeatures::default())),
+            surface: None,
+            light: None,
+            light2d: None,
+            light2d_environment: None,
+            light2d_occluder: None,
+            light2d_receiver: None,
+            environment_lighting: None,
+            reflection_probe: None,
+            lightmap: None,
+            decal: None,
+            debug_draw: None,
+            gpu_particle_emitter: None,
+            gpu_particle_state: None,
+            instance_set: None,
+            instance_burst: None,
+            vat_crowd: None,
+            procedural_mesh: None,
+            terrain: None,
+            mesh_id: None,
+            mesh_node: None,
+            mesh_lod: None,
+            lod: None,
+            camera2d: None,
+            skin: None,
+            morph_weights: None,
+            sprite: None,
+            tilemap: None,
+            sprite_skin: None,
+            render_pipeline: None,
+            view_texture: None,
+            pixel_snap: None,
+            dither_fade: None,
+        };
+
+    let mut entities = Vec::new();
+    let mut ground = make_box(
+        1,
+        "decoration",
+        [0.0, -0.5, 0.0],
+        [24.0, 1.0, 24.0],
+        [0.62, 0.64, 0.68],
+    );
+    ground.render_pipeline = Some(Box::new(
+        engine_model::RenderPipeline::parse_value(serde_json::json!({
+            "hdr": "off",
+            "environment": {
+                "light_direction": [0.55, 0.8, 0.3],
+                "light_color": [2.8, 2.7, 2.5],
+                "ambient": [0.14, 0.16, 0.18],
+                "fog_density": 0.0,
+                "shadows": true,
+                "shadow": {
+                    "bounds": { "center": [0.0, 0.0, 0.0], "radius": 16.0 },
+                    "map_size": 512,
+                    "snap": true,
+                    "cascades": 2,
+                    "cascade_split": 0.4,
+                    "cascade_blend": 0.1
+                }
+            },
+            "views": []
+        }))
+        .unwrap(),
+    ));
+    entities.push(ground);
+
+    // 12 static shadow-casting pillars
+    for i in 0..12usize {
+        let angle = (i as f32 / 12.0) * std::f32::consts::TAU;
+        entities.push(make_box(
+            10 + i,
+            "decoration",
+            [angle.cos() * 5.0, 1.5, angle.sin() * 5.0],
+            [0.8, 3.0, 0.8],
+            [0.52, 0.56, 0.62],
+        ));
+    }
+
+    // 1 local shadow-casting spotlight overlapping both static pillars and dynamic actor
+    let mut spot = make_box(
+        50,
+        "decoration",
+        [0.0, 7.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+    );
+    spot.kind = "empty".into();
+    spot.rotation = [
+        -std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    spot.world_matrix = None;
+    spot.light = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "kind": "spot",
+            "color": [1.0, 0.85, 0.65],
+            "intensity": 120.0,
+            "range": 14.0,
+            "inner_cone": 0.35,
+            "outer_cone": 0.75,
+            "cast_shadows": true
+        }))
+        .unwrap(),
+    ));
+    entities.push(spot);
+
+    // 1 moving dynamic actor in the center
+    let dyn_idx = entities.len();
+    entities.push(make_box(
+        100,
+        "actor",
+        [-2.0, 1.1, 0.0],
+        [0.9, 2.2, 0.9],
+        [0.9, 0.28, 0.22],
+    ));
+
+    pollster::block_on(cached.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    pollster::block_on(full_ref.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+    // Frame 0: bakes static shadow backing & renders dynamic overlay
+    cached.draw_entities(&entities, &[]).unwrap();
+    full_ref.draw_entities(&entities, &[]).unwrap();
+    let (diff0, _) = max_channel_diff(
+        &cached.capture_rgba().unwrap().rgba,
+        &full_ref.capture_rgba().unwrap().rgba,
+    );
+    assert!(
+        diff0 <= 1,
+        "Frame 0 static-backed shadow depth copy must match full shadow render within <= 1 LSB, got {diff0}"
+    );
+    let caps0: serde_json::Value = serde_json::from_str(&cached.capabilities_json()).unwrap();
+    let bakes_after_0 = caps0["shadows"]["static_shadow_bakes"].as_u64().unwrap();
+
+    // Frames 1..=4: move ONLY the dynamic actor! Static shadow depth must be copied, NOT re-baked!
+    for step in 1..=4usize {
+        let pos = [-2.0 + step as f32 * 1.1, 1.1, (step as f32 - 2.0) * 0.5];
+        entities[dyn_idx].translation = pos;
+        entities[dyn_idx].world_matrix = Some(
+            Mat4::from_scale_rotation_translation(
+                Vec3::from_array(entities[dyn_idx].scale),
+                glam::Quat::IDENTITY,
+                Vec3::from_array(pos),
+            )
+            .to_cols_array_2d(),
+        );
+        cached.draw_entities(&entities, &[]).unwrap();
+        full_ref.draw_entities(&entities, &[]).unwrap();
+        let (diff, _) = max_channel_diff(
+            &cached.capture_rgba().unwrap().rgba,
+            &full_ref.capture_rgba().unwrap().rgba,
+        );
+        assert!(
+            diff <= 1,
+            "Frame {step} static-backed shadow depth copy must match full shadow render within <= 1 LSB, got {diff}"
+        );
+    }
+
+    let caps_end: serde_json::Value = serde_json::from_str(&cached.capabilities_json()).unwrap();
+    if caps_end["shadows"]["static_shadow_copy_supported"]
+        .as_bool()
+        .unwrap()
+    {
+        assert!(
+            caps_end["shadows"]["static_shadow_copy_reuses"]
+                .as_u64()
+                .unwrap()
+                >= 4,
+            "expected static_shadow_copy_reuses >= 4 across 4 moving frames, got {}",
+            caps_end["shadows"]["static_shadow_copy_reuses"]
+        );
+        assert_eq!(
+            caps_end["shadows"]["static_shadow_bakes"].as_u64().unwrap(),
+            bakes_after_0,
+            "static shadow depth must NOT re-bake while only dynamic casters move"
+        );
+    }
+    assert!(cached.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn phase5a_msaa4_hiz_and_shadow_megabuffer_single_mdi() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([128, 96]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer.set_gpu_culling_enabled(true);
+    renderer.set_hi_z_occlusion_enabled(true);
+
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.5, 0.0],
+                "yaw": 0.3,
+                "pitch": 0.4,
+                "distance": 12.0,
+                "ortho_height": 8.0,
+                "fov_y": 0.75,
+                "near": 0.2,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    // Import 3 distinct small static mega-buffer meshes (<512 instances each!)
+    let mesh_ids: [String; 3] = [
+        format!("{:064x}", 0x5a31_u64),
+        format!("{:064x}", 0x5a32_u64),
+        format!("{:064x}", 0x5a33_u64),
+    ];
+    let mesh_colors = [
+        [0.8, 0.3, 0.25, 1.0],
+        [0.25, 0.75, 0.35, 1.0],
+        [0.3, 0.45, 0.85, 1.0],
+    ];
+    for i in 0..3 {
+        let pack = phase5a_test_static_box_pack(&format!("mdi_mesh_{i}"), mesh_colors[i]);
+        renderer
+            .import_moldpack_asset(&mesh_ids[i], &pack, 0, &[])
+            .unwrap();
+    }
+
+    let mut entities = Vec::new();
+    // Ground with MSAA 4x and directional shadows enabled
+    entities.push(RenderEntity {
+        id: "e5a30000-0000-4000-8000-000000000001".into(),
+        label: "Ground".into(),
+        kind: "box".into(),
+        role: "decoration".into(),
+        active: true,
+        color: [0.55, 0.58, 0.62],
+        roughness: 0.65,
+        metallic: 0.0,
+        material_override: false,
+        translation: [0.0, -0.5, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [20.0, 1.0, 20.0],
+        world_matrix: Some(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(20.0, 1.0, 20.0),
+                glam::Quat::IDENTITY,
+                Vec3::new(0.0, -0.5, 0.0),
+            )
+            .to_cols_array_2d(),
+        ),
+        color_texture: None,
+        material_features: Some(Box::new(engine_model::MaterialFeatures::default())),
+        surface: None,
+        light: None,
+        light2d: None,
+        light2d_environment: None,
+        light2d_occluder: None,
+        light2d_receiver: None,
+        environment_lighting: None,
+        reflection_probe: None,
+        lightmap: None,
+        decal: None,
+        debug_draw: None,
+        gpu_particle_emitter: None,
+        gpu_particle_state: None,
+        instance_set: None,
+        instance_burst: None,
+        vat_crowd: None,
+        procedural_mesh: None,
+        terrain: None,
+        mesh_id: None,
+        mesh_node: None,
+        mesh_lod: None,
+        lod: None,
+        camera2d: None,
+        skin: None,
+        morph_weights: None,
+        sprite: None,
+        tilemap: None,
+        sprite_skin: None,
+        render_pipeline: Some(Box::new(
+            engine_model::RenderPipeline::parse_value(serde_json::json!({
+                "hdr": "off",
+                "msaa": 4,
+                "environment": {
+                    "light_direction": [0.45, 0.85, 0.25],
+                    "light_color": [2.4, 2.3, 2.2],
+                    "ambient": [0.16, 0.18, 0.2],
+                    "fog_density": 0.0,
+                    "shadows": true,
+                    "shadow": {
+                        "bounds": { "center": [0.0, 0.0, 0.0], "radius": 14.0 },
+                        "map_size": 512,
+                        "snap": true,
+                        "cascades": 2,
+                        "cascade_split": 0.4,
+                        "cascade_blend": 0.1
+                    }
+                },
+                "views": []
+            }))
+            .unwrap(),
+        )),
+        view_texture: None,
+        pixel_snap: None,
+        dither_fade: None,
+    });
+
+    // 4 instances of each of the 3 mega-buffer meshes (12 total, all <512!)
+    for (m, mesh_id) in mesh_ids.iter().enumerate() {
+        for k in 0..4usize {
+            let idx = 10 + m * 4 + k;
+            let pos = [(k as f32 - 1.5) * 2.0, 0.6, (m as f32 - 1.0) * 2.2];
+            entities.push(RenderEntity {
+                id: format!("e5a30000-0000-4000-8000-{idx:012}"),
+                label: format!("MdiBox {m}_{k}"),
+                kind: "mesh".into(),
+                role: "decoration".into(),
+                active: true,
+                color: [1.0, 1.0, 1.0],
+                roughness: 0.55,
+                metallic: 0.08,
+                material_override: false,
+                translation: pos,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [0.85, 1.2, 0.85],
+                world_matrix: Some(
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(0.85, 1.2, 0.85),
+                        glam::Quat::IDENTITY,
+                        Vec3::from_array(pos),
+                    )
+                    .to_cols_array_2d(),
+                ),
+                color_texture: None,
+                material_features: Some(Box::new(engine_model::MaterialFeatures::default())),
+                surface: None,
+                light: None,
+                light2d: None,
+                light2d_environment: None,
+                light2d_occluder: None,
+                light2d_receiver: None,
+                environment_lighting: None,
+                reflection_probe: None,
+                lightmap: None,
+                decal: None,
+                debug_draw: None,
+                gpu_particle_emitter: None,
+                gpu_particle_state: None,
+                instance_set: None,
+                instance_burst: None,
+                vat_crowd: None,
+                procedural_mesh: None,
+                terrain: None,
+                mesh_id: Some(mesh_id.clone()),
+                mesh_node: None,
+                mesh_lod: None,
+                lod: None,
+                camera2d: None,
+                skin: None,
+                morph_weights: None,
+                sprite: None,
+                tilemap: None,
+                sprite_skin: None,
+                render_pipeline: None,
+                view_texture: None,
+                pixel_snap: None,
+                dither_fade: None,
+            });
+        }
+    }
+
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    for _ in 0..3 {
+        renderer.draw_entities(&entities, &[]).unwrap();
+    }
+    let _frame = renderer.capture_rgba().unwrap();
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    if caps["render_pipeline"]["msaa_x4_supported"]
+        .as_bool()
+        .unwrap()
+    {
+        assert_eq!(caps["render_pipeline"]["msaa_samples"], 4);
+    }
+    if caps["hi_z_occlusion"]["supported"].as_bool().unwrap() {
+        assert_eq!(
+            caps["hi_z_occlusion"]["pyramid_ready"], true,
+            "MSAA 4x must feed Hi-Z pyramid instead of invalidating every frame"
+        );
+        assert!(
+            caps["hi_z_occlusion"]["frames_built"].as_u64().unwrap() >= 2,
+            "expected hi_z frames_built >= 2 under MSAA 4x, got {}",
+            caps["hi_z_occlusion"]["frames_built"]
+        );
+    }
+    if caps["culling"]["multi_draw_indirect_active"]
+        .as_bool()
+        .unwrap()
+    {
+        assert!(
+            caps["culling"]["shadow_mdi_draw_calls"].as_u64().unwrap() >= 1,
+            "shadow mega-buffer <512 meshes must coalesce into shadow MDI draw calls, got {}",
+            caps["culling"]["shadow_mdi_draw_calls"]
+        );
+        assert!(
+            caps["culling"]["shadow_mdi_coalesced_draws"]
+                .as_u64()
+                .unwrap()
+                >= 3,
+            "all 3 <512-instance shadow mega-buffer batches must coalesce into shadow 1-MDI, got {}",
+            caps["culling"]["shadow_mdi_coalesced_draws"]
+        );
+    }
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "MSAA 4x Hi-Z + shadow mega-buffer 1-MDI must incur zero GPU validation faults"
+    );
+}

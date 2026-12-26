@@ -7,10 +7,12 @@
 
 use crate::Result;
 use engine_desktop_ui::{
-    GPU_UI_ATLAS_DEFAULT_SIZE, GPU_UI_ATLAS_MAX_SIZE, GPU_UI_MAX_QUADS, GPU_UI_QUAD_BYTES,
-    GpuAtlasUpload, GpuUiDrawListView, GpuUiQuad, pack_gpu_ui_quads_le,
+    GPU_UI_ATLAS_DEFAULT_SIZE, GPU_UI_ATLAS_MAX_SIZE, GPU_UI_FLAG_LINEAR_FILTER, GPU_UI_MAX_QUADS,
+    GPU_UI_QUAD_BYTES, GpuAtlasUpload, GpuUiDrawListView, GpuUiQuad, GpuUiTextureEntry,
+    pack_gpu_ui_quads_le,
 };
 use engine_render::SceneRenderer;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const INITIAL_INSTANCE_CAPACITY: usize = 256;
@@ -33,8 +35,25 @@ struct OffscreenTarget {
     size: [u32; 2],
 }
 
-/// Instanced `wgpu` UI renderer backed by a cached `R8Unorm` glyph coverage atlas and
-/// a dynamically grown vertex-instance buffer.
+struct CachedExternalTexture {
+    ptr_key: usize,
+    size: [u32; 2],
+    _texture: wgpu::Texture,
+    bind_group_nearest: wgpu::BindGroup,
+    bind_group_linear: wgpu::BindGroup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct QuadDrawBatch {
+    start: u32,
+    end: u32,
+    atlas_page: u32,
+    linear: bool,
+}
+
+/// Instanced `wgpu` UI renderer backed by a cached `R8Unorm` glyph coverage atlas,
+/// cached external RGBA8 UI textures (icons, portraits, nine-slice frames, bitmap font atlases),
+/// and a dynamically grown vertex-instance buffer.
 pub struct GpuUiRenderer {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
@@ -45,7 +64,11 @@ pub struct GpuUiRenderer {
     atlas_texture: wgpu::Texture,
     atlas_size: [u32; 2],
     atlas_sampler: wgpu::Sampler,
+    linear_sampler: wgpu::Sampler,
     bind_group: wgpu::BindGroup,
+    external_textures: BTreeMap<String, CachedExternalTexture>,
+    active_texture_ids: Vec<String>,
+    draw_batches: Vec<QuadDrawBatch>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
     quad_count: u32,
@@ -53,6 +76,8 @@ pub struct GpuUiRenderer {
     last_paint_key: Option<[u8; 32]>,
     quad_staging: Vec<u8>,
     atlas_staging: Vec<u8>,
+    combined_quads: Vec<GpuUiQuad>,
+    combined_textures: Vec<GpuUiTextureEntry>,
     offscreen: Option<OffscreenTarget>,
     /// The paint resident in the scene renderer's overlay canvas.
     presented: Option<([u8; 32], [u32; 2])>,
@@ -217,6 +242,15 @@ impl GpuUiRenderer {
             ..Default::default()
         });
 
+        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Desktop GPU UI Linear Texture Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
         let (atlas_texture, bind_group) = Self::create_atlas_resources(
             &device,
             &bind_group_layout,
@@ -242,7 +276,11 @@ impl GpuUiRenderer {
             atlas_texture,
             atlas_size,
             atlas_sampler,
+            linear_sampler,
             bind_group,
+            external_textures: BTreeMap::new(),
+            active_texture_ids: Vec::new(),
+            draw_batches: Vec::new(),
             instance_buffer,
             instance_capacity: INITIAL_INSTANCE_CAPACITY,
             quad_count: 0,
@@ -250,6 +288,8 @@ impl GpuUiRenderer {
             last_paint_key: None,
             quad_staging: Vec::with_capacity(INITIAL_INSTANCE_CAPACITY * GPU_UI_QUAD_BYTES),
             atlas_staging: Vec::new(),
+            combined_quads: Vec::new(),
+            combined_textures: Vec::new(),
             offscreen: None,
             presented: None,
         }
@@ -274,28 +314,82 @@ impl GpuUiRenderer {
         renderer: &mut SceneRenderer,
         draw_list: &GpuUiDrawListView<'_>,
     ) -> Result<GpuUiUploadStats> {
+        self.present_with_overlay(renderer, draw_list, &[], &[])
+    }
+
+    /// Paint `draw_list` plus optional host overlay quads/textures (such as the F3 performance
+    /// HUD) into `renderer`'s overlay in a single GPU pass with zero CPU RGBA rasterization.
+    pub fn present_with_overlay(
+        &mut self,
+        renderer: &mut SceneRenderer,
+        draw_list: &GpuUiDrawListView<'_>,
+        overlay_quads: &[GpuUiQuad],
+        overlay_textures: &[GpuUiTextureEntry],
+    ) -> Result<GpuUiUploadStats> {
         let size = [draw_list.width, draw_list.height];
         let (canvas, fresh) = renderer.ui_overlay_canvas(size)?;
-        renderer.set_ui_overlay_nearest(false);
-        let stats = self.upload_frame(
-            size,
-            draw_list.quads,
-            draw_list.atlas_uploads,
-            draw_list.atlas_reset,
-            draw_list.atlas_size,
-            Some(draw_list.paint_key),
-        );
-        let paint = Some((draw_list.paint_key, size));
-        if fresh || self.presented != paint {
+        renderer.set_ui_overlay_nearest(draw_list.bitmap_text);
+        let stats = if overlay_quads.is_empty() {
+            let stats = self.upload_frame_with_textures(
+                size,
+                draw_list.quads,
+                draw_list.textures,
+                draw_list.atlas_uploads,
+                draw_list.atlas_reset,
+                draw_list.atlas_size,
+                Some(draw_list.paint_key),
+            );
+            let paint = Some((draw_list.paint_key, size));
+            if fresh || self.presented != paint {
+                let mut encoder =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Desktop GPU UI Encoder"),
+                        });
+                self.encode_pass(&mut encoder, &canvas, Some(wgpu::Color::TRANSPARENT));
+                self.queue.submit([encoder.finish()]);
+                self.presented = paint;
+            }
+            stats
+        } else {
+            let base_tex_count = draw_list.textures.len() as u32;
+            self.combined_textures.clear();
+            self.combined_textures.extend_from_slice(draw_list.textures);
+            self.combined_textures.extend_from_slice(overlay_textures);
+
+            self.combined_quads.clear();
+            self.combined_quads.extend_from_slice(draw_list.quads);
+            for &quad in overlay_quads {
+                let mut q = quad;
+                if q.atlas_page > 0 {
+                    q.atlas_page = q.atlas_page.saturating_add(base_tex_count);
+                }
+                self.combined_quads.push(q);
+            }
+            let quads = std::mem::take(&mut self.combined_quads);
+            let textures = std::mem::take(&mut self.combined_textures);
+            let stats = self.upload_frame_with_textures(
+                size,
+                &quads,
+                &textures,
+                draw_list.atlas_uploads,
+                draw_list.atlas_reset,
+                draw_list.atlas_size,
+                None,
+            );
+            self.combined_quads = quads;
+            self.combined_textures = textures;
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Desktop GPU UI Encoder"),
+                    label: Some("Desktop GPU UI Overlay Encoder"),
                 });
             self.encode_pass(&mut encoder, &canvas, Some(wgpu::Color::TRANSPARENT));
             self.queue.submit([encoder.finish()]);
-            self.presented = paint;
-        }
+            // Mark presented as `None` so turning off the overlay cleanly repaints the base UI.
+            self.presented = None;
+            stats
+        };
         renderer.record_ui_overlay_canvas(stats.bytes_uploaded as usize);
         Ok(stats)
     }
@@ -370,7 +464,181 @@ impl GpuUiRenderer {
         self.last_paint_key = None;
         self.last_viewport = [0, 0];
         self.quad_count = 0;
+        self.draw_batches.clear();
+        self.active_texture_ids.clear();
         self.presented = None;
+    }
+
+    fn sync_external_textures(&mut self, textures: &[GpuUiTextureEntry]) -> u64 {
+        let mut uploaded = 0u64;
+        self.active_texture_ids.clear();
+        self.active_texture_ids.reserve(textures.len());
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        for entry in textures {
+            self.active_texture_ids.push(entry.id.clone());
+            let w = entry.image.width;
+            let h = entry.image.height;
+            let expected_len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+            if w == 0 || h == 0 || entry.image.rgba.len() != expected_len {
+                continue;
+            }
+            let ptr_key = Arc::as_ptr(&entry.image) as usize;
+            let cache_hit = self
+                .external_textures
+                .get(&entry.id)
+                .is_some_and(|cached| cached.ptr_key == ptr_key && cached.size == [w, h]);
+            if cache_hit {
+                continue;
+            }
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Desktop GPU UI External RGBA8 Texture"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let unpadded_bpr = w * 4;
+            let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+            if padded_bpr == unpadded_bpr {
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &entry.image.rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(unpadded_bpr),
+                        rows_per_image: Some(h),
+                    },
+                    wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            } else {
+                let total = (padded_bpr as usize) * (h as usize);
+                self.atlas_staging.clear();
+                self.atlas_staging.resize(total, 0);
+                let row_bytes = unpadded_bpr as usize;
+                for row in 0..h as usize {
+                    let src = row * row_bytes;
+                    let dst = row * (padded_bpr as usize);
+                    self.atlas_staging[dst..dst + row_bytes]
+                        .copy_from_slice(&entry.image.rgba[src..src + row_bytes]);
+                }
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &self.atlas_staging,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded_bpr),
+                        rows_per_image: Some(h),
+                    },
+                    wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            uploaded = uploaded.saturating_add(entry.image.rgba.len() as u64);
+            let view = texture.create_view(&Default::default());
+            let bind_group_nearest = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Desktop GPU UI External Texture Bind Group (Nearest)"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.atlas_sampler),
+                    },
+                ],
+            });
+            let bind_group_linear = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Desktop GPU UI External Texture Bind Group (Linear)"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                    },
+                ],
+            });
+            self.external_textures.insert(
+                entry.id.clone(),
+                CachedExternalTexture {
+                    ptr_key,
+                    size: [w, h],
+                    _texture: texture,
+                    bind_group_nearest,
+                    bind_group_linear,
+                },
+            );
+        }
+        if self.external_textures.len() > 256 {
+            let active: std::collections::BTreeSet<&str> =
+                self.active_texture_ids.iter().map(String::as_str).collect();
+            self.external_textures
+                .retain(|id, _| active.contains(id.as_str()));
+        }
+        uploaded
+    }
+
+    fn rebuild_draw_batches(&mut self, quads: &[GpuUiQuad]) {
+        self.draw_batches.clear();
+        let mut idx = 0usize;
+        while idx < quads.len() {
+            let page = quads[idx].atlas_page;
+            let linear = page > 0 && (quads[idx].flags & GPU_UI_FLAG_LINEAR_FILTER) != 0;
+            let start = idx as u32;
+            idx += 1;
+            while idx < quads.len() {
+                let next_page = quads[idx].atlas_page;
+                let next_linear =
+                    next_page > 0 && (quads[idx].flags & GPU_UI_FLAG_LINEAR_FILTER) != 0;
+                if next_page != page || next_linear != linear {
+                    break;
+                }
+                idx += 1;
+            }
+            self.draw_batches.push(QuadDrawBatch {
+                start,
+                end: idx as u32,
+                atlas_page: page,
+                linear,
+            });
+        }
     }
 
     fn create_atlas_resources(
@@ -509,12 +777,42 @@ impl GpuUiRenderer {
         atlas_size: [u32; 2],
         paint_key: Option<[u8; 32]>,
     ) -> GpuUiUploadStats {
+        self.upload_frame_with_textures(
+            viewport,
+            quads,
+            &[],
+            atlas_uploads,
+            atlas_reset,
+            atlas_size,
+            paint_key,
+        )
+    }
+
+    /// Upload incremental glyph atlas sub-rects, any newly referenced external RGBA8 UI textures,
+    /// and compact [`GpuUiQuad`] instance bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_frame_with_textures(
+        &mut self,
+        viewport: [u32; 2],
+        quads: &[GpuUiQuad],
+        textures: &[GpuUiTextureEntry],
+        atlas_uploads: &[GpuAtlasUpload],
+        atlas_reset: bool,
+        atlas_size: [u32; 2],
+        paint_key: Option<[u8; 32]>,
+    ) -> GpuUiUploadStats {
         let mut stats = GpuUiUploadStats::default();
         if viewport[0] == 0 || viewport[1] == 0 {
             self.quad_count = 0;
+            self.draw_batches.clear();
             return stats;
         }
         self.ensure_atlas(atlas_size, atlas_reset);
+
+        let tex_bytes = self.sync_external_textures(textures);
+        if tex_bytes > 0 {
+            stats.bytes_uploaded = stats.bytes_uploaded.saturating_add(tex_bytes);
+        }
 
         for upload in atlas_uploads {
             let uploaded = self.upload_atlas_subrect(upload);
@@ -546,6 +844,7 @@ impl GpuUiRenderer {
             && self.last_paint_key == paint_key
             && !atlas_reset
             && atlas_uploads.is_empty()
+            && tex_bytes == 0
             && self.quad_count == clamped_count as u32;
         if unchanged {
             stats.quads = clamped_count as u64;
@@ -554,6 +853,7 @@ impl GpuUiRenderer {
 
         self.quad_count = clamped_count as u32;
         stats.quads = clamped_count as u64;
+        self.rebuild_draw_batches(&quads[..clamped_count]);
         if clamped_count > 0 {
             self.ensure_instance_capacity(clamped_count);
             pack_gpu_ui_quads_le(&quads[..clamped_count], &mut self.quad_staging);
@@ -567,7 +867,8 @@ impl GpuUiRenderer {
         stats
     }
 
-    /// Encode the instanced GPU UI render pass into `target_view` in a single instanced draw call.
+    /// Encode the instanced GPU UI render pass into `target_view`, batching contiguous quads
+    /// by texture binding while preserving exact Z-order.
     pub fn encode_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -596,9 +897,30 @@ impl GpuUiRenderer {
         });
         if self.quad_count > 0 {
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-            pass.draw(0..6, 0..self.quad_count);
+            if self.draw_batches.is_empty() {
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.draw(0..6, 0..self.quad_count);
+            } else {
+                for batch in &self.draw_batches {
+                    let bind_group = if batch.atlas_page == 0 {
+                        &self.bind_group
+                    } else if let Some(tex_id) =
+                        self.active_texture_ids.get((batch.atlas_page - 1) as usize)
+                        && let Some(cached) = self.external_textures.get(tex_id)
+                    {
+                        if batch.linear {
+                            &cached.bind_group_linear
+                        } else {
+                            &cached.bind_group_nearest
+                        }
+                    } else {
+                        &self.bind_group
+                    };
+                    pass.set_bind_group(0, bind_group, &[]);
+                    pass.draw(0..6, batch.start..batch.end);
+                }
+            }
         }
     }
 
@@ -673,10 +995,35 @@ impl GpuUiRenderer {
         atlas_size: [u32; 2],
         paint_key: Option<[u8; 32]>,
     ) -> Result<(Vec<u8>, GpuUiUploadStats)> {
-        self.ensure_offscreen_target(viewport)?;
-        let stats = self.upload_frame(
+        self.render_offscreen_with_textures_and_readback_rgba(
             viewport,
             quads,
+            &[],
+            atlas_uploads,
+            atlas_reset,
+            atlas_size,
+            paint_key,
+        )
+    }
+
+    /// Render the GPU UI draw list (including external RGBA8 UI textures / bitmap font atlases)
+    /// into the offscreen target and read back RGBA8 pixels for headless GPU verification tests.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_offscreen_with_textures_and_readback_rgba(
+        &mut self,
+        viewport: [u32; 2],
+        quads: &[GpuUiQuad],
+        textures: &[GpuUiTextureEntry],
+        atlas_uploads: &[GpuAtlasUpload],
+        atlas_reset: bool,
+        atlas_size: [u32; 2],
+        paint_key: Option<[u8; 32]>,
+    ) -> Result<(Vec<u8>, GpuUiUploadStats)> {
+        self.ensure_offscreen_target(viewport)?;
+        let stats = self.upload_frame_with_textures(
+            viewport,
+            quads,
+            textures,
             atlas_uploads,
             atlas_reset,
             atlas_size,
@@ -1327,6 +1674,216 @@ mod tests {
             "[4K scrolling UI bench 3840x2160] CPU raster+upload: {cpu_ms:.3} ms/frame, {cpu_bytes_per_frame} B/frame | GPU-native instanced ({avg_quads} quads, {gpu_atlas_uploads} atlas uploads): {gpu_prep_ms:.3} ms/frame, {gpu_bytes_per_frame} B/frame ({:.1}x smaller upload, {:.1}x faster CPU)",
             cpu_bytes_per_frame as f64 / gpu_bytes_per_frame.max(1) as f64,
             cpu_ms / gpu_prep_ms.max(0.0001),
+        );
+    }
+
+    #[test]
+    fn gpu_ui_renders_hud_icons_bitmap_fonts_and_f3_perf_overlay_with_pixel_parity() {
+        use crate::native::window::hud::{
+            PerfHudStats, PerfOverlay, PreparedPerfHud, perf_hud_font_texture,
+        };
+        use engine_features::{UI_BITMAP_FONT, UI_IMAGE};
+
+        let id = |n: u32| format!("f5800000-0000-4000-8000-{n:012x}");
+        let icon_tex = "c".repeat(64);
+        let font_tex = "d".repeat(64);
+        let font_entity = id(90);
+
+        // 4x4 distinct colored quadrants icon texture.
+        let mut icon_rgba = vec![0u8; 4 * 4 * 4];
+        for y in 0..4usize {
+            for x in 0..4usize {
+                let off = (y * 4 + x) * 4;
+                let px = match (x < 2, y < 2) {
+                    (true, true) => [255, 40, 40, 255],
+                    (false, true) => [40, 255, 40, 255],
+                    (true, false) => [40, 80, 255, 255],
+                    (false, false) => [255, 220, 40, 255],
+                };
+                icon_rgba[off..off + 4].copy_from_slice(&px);
+            }
+        }
+        // 16x8 bitmap font atlas: glyph 'A' is a solid 4x6 white block at (0,0).
+        let mut font_rgba = vec![0u8; 16 * 8 * 4];
+        for y in 0..6usize {
+            for x in 0..4usize {
+                let off = (y * 16 + x) * 4;
+                font_rgba[off..off + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+
+        let mut images = NativeUiImages::new();
+        images.insert(
+            icon_tex.clone(),
+            Arc::new(crate::native_ui::NativeUiImage {
+                width: 4,
+                height: 4,
+                rgba: icon_rgba,
+            }),
+        );
+        images.insert(
+            font_tex.clone(),
+            Arc::new(crate::native_ui::NativeUiImage {
+                width: 16,
+                height: 8,
+                rgba: font_rgba,
+            }),
+        );
+
+        let engine = ui_engine(json!({
+            "schema_version": 1,
+            "id": id(0),
+            "label": "GPU Textured + Bitmap + Perf HUD Parity",
+            "entities": {
+                font_entity.clone(): {
+                    "label": "Font",
+                    "parent": null,
+                    "components": {
+                        UI_BITMAP_FONT: {
+                            "name": "Pixel",
+                            "texture": font_tex,
+                            "size": [16, 8],
+                            "line_height": 6,
+                            "baseline": 5,
+                            "glyphs": [
+                                {"char": " ", "source": [0, 0, 0, 0], "advance": 3, "offset": [0, 0]},
+                                {"char": "A", "source": [0, 0, 4, 6], "advance": 5, "offset": [0, -5]}
+                            ],
+                            "kerning": [],
+                            "fallback": " ",
+                            "license": "Fixture authored for engine tests"
+                        }
+                    }
+                },
+                id(1): {
+                    "label": "Portrait",
+                    "parent": null,
+                    "components": {
+                        UI: {
+                            "kind": "panel",
+                            "text": "",
+                            "rect": [180, 20, 40, 40],
+                            "background": [0.0, 0.0, 0.0, 0.0]
+                        },
+                        UI_IMAGE: {
+                            "texture": icon_tex,
+                            "size": [4, 4],
+                            "source": [0, 0, 4, 4]
+                        }
+                    }
+                },
+                id(2): {
+                    "label": "BitmapLabel",
+                    "parent": null,
+                    "components": {
+                        UI: {
+                            "kind": "panel",
+                            "text": "AA",
+                            "rect": [180, 72, 64, 24],
+                            "background": [0.0, 0.0, 0.0, 0.0],
+                            "color": [0.2, 0.9, 1.0, 1.0]
+                        },
+                        UI_TEXT: {
+                            "bitmap": { "font": font_entity, "scale": 2 }
+                        }
+                    }
+                }
+            }
+        }));
+
+        let size = [320u32, 180u32];
+        let mut ui_gpu = NativeUi::new();
+        let draw_list = ui_gpu
+            .emit_gpu_draw_list_cached(
+                engine.world(),
+                size[0],
+                size[1],
+                &images,
+                &BTreeMap::new(),
+                Some(1),
+            )
+            .unwrap();
+        assert!(draw_list.eligible);
+        assert!(draw_list.bitmap_text);
+        assert_eq!(draw_list.textures.len(), 2);
+
+        // Render textured HUD icons + bitmap font via GPU offscreen and compare pixel-for-pixel
+        // against CPU rasterization.
+        let mut gpu = GpuUiRenderer::create_headless(wgpu::TextureFormat::Rgba8Unorm, [256, 256])
+            .expect("headless GPU UI renderer");
+        let (gpu_rgba, stats1) = gpu
+            .render_offscreen_with_textures_and_readback_rgba(
+                size,
+                draw_list.quads,
+                draw_list.textures,
+                draw_list.atlas_uploads,
+                draw_list.atlas_reset,
+                draw_list.atlas_size,
+                Some(draw_list.paint_key),
+            )
+            .unwrap();
+        assert!(stats1.bytes_uploaded > 0);
+
+        let mut ui_cpu = NativeUi::new();
+        let cpu_frame = ui_cpu
+            .render_with_images(engine.world(), size[0], size[1], &images)
+            .unwrap();
+        let (diff_px, max_diff) = difference(&gpu_rgba, &cpu_frame.rgba, 4);
+        assert_eq!(
+            diff_px, 0,
+            "GPU textured icon + bitmap font output must match CPU raster (max_diff={max_diff})"
+        );
+
+        // Second frame with identical paint key uploads 0 bytes (cached external textures!).
+        let stats_cached = gpu.upload_frame_with_textures(
+            size,
+            draw_list.quads,
+            draw_list.textures,
+            &[],
+            false,
+            draw_list.atlas_size,
+            Some(draw_list.paint_key),
+        );
+        assert_eq!(stats_cached.bytes_uploaded, 0);
+
+        // Now render with live F3 PerfOverlay quads on top via `present_with_overlay` on a real
+        // SceneRenderer — zero CPU fallback, zero wgpu validation errors, visible perf HUD!
+        let mut screen = Screen::new(size, size);
+        let mut perf = PerfOverlay {
+            enabled: true,
+            ..Default::default()
+        };
+        for sample in [8.0, 12.5, 22.0, 40.0, 10.0] {
+            perf.record_frame_ms(sample);
+        }
+        let mut hud = PreparedPerfHud::default();
+        assert!(hud.prepare_into(size, &perf, 42, PerfHudStats::default()));
+        let mut hud_quads = Vec::new();
+        hud.emit_gpu_quads(size, &perf, 1, &mut hud_quads);
+        assert!(!hud_quads.is_empty());
+
+        let base_only = {
+            screen
+                .gpu
+                .present(&mut screen.renderer, &draw_list)
+                .unwrap();
+            screen.frame()
+        };
+        let overlay_stats = screen
+            .gpu
+            .present_with_overlay(
+                &mut screen.renderer,
+                &draw_list,
+                &hud_quads,
+                std::slice::from_ref(perf_hud_font_texture()),
+            )
+            .unwrap();
+        assert!(overlay_stats.quads > draw_list.quads.len() as u64);
+        let with_f3 = screen.frame();
+        let (f3_changed_px, _) = difference(&with_f3, &base_only, 8);
+        assert!(
+            f3_changed_px > 500,
+            "GPU F3 perf overlay must draw visible panel, text, and sparkline ({f3_changed_px} px)"
         );
     }
 }

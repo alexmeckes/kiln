@@ -41,6 +41,12 @@ pub(crate) type ValidateTypedStreamingFn =
         &ComponentRegistry,
         &str,
     ) -> Result<Option<Vec<engine_model::Diagnostic>>, String>;
+pub(crate) type CheckWireTypedFn =
+    fn(&EcsWorld, Entity, &str) -> Result<canonical_hash::InsertWireStatus, String>;
+pub(crate) type ValidateTypedOnlyFn =
+    fn(&EcsWorld, Entity, &ComponentRegistry, &str) -> Option<Vec<engine_model::Diagnostic>>;
+pub(crate) type ResourceReadPointersFn =
+    fn(&dyn Any, &[&str]) -> Result<Vec<Option<Value>>, String>;
 
 #[derive(Clone)]
 pub(crate) struct ComponentBinding {
@@ -55,7 +61,9 @@ pub(crate) struct ComponentBinding {
     pub(crate) encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
     pub(crate) encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
     pub(crate) check_wire: fn(&EcsWorld, Entity, &str) -> Result<(), String>,
+    pub(crate) check_wire_typed: CheckWireTypedFn,
     pub(crate) can_validate_typed: fn(&ComponentRegistry, &str) -> bool,
+    pub(crate) validate_typed_only: ValidateTypedOnlyFn,
     pub(crate) validate_typed_streaming: ValidateTypedStreamingFn,
     pub(crate) read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world (dyn Any + Sync)>,
     pub(crate) read_ref:
@@ -316,9 +324,11 @@ pub(crate) struct ResourceBinding {
     pub(crate) decode: fn(&Value) -> Result<Box<dyn Any + Send + Sync>, String>,
     pub(crate) encode: fn(&dyn Any) -> Result<Value, String>,
     pub(crate) encode_checked: Option<ResourceCheckedEncoder>,
+    pub(crate) read_pointers: ResourceReadPointersFn,
     pub(crate) validate: ResourceValidator,
     pub(crate) hash: Option<RuntimeResourceHash>,
     pub(crate) stream_hash: Option<canonical_hash::state::ResourceWriter>,
+    pub(crate) stream_hash_matches_checked: bool,
 }
 
 impl ResourceBinding {
@@ -358,7 +368,15 @@ pub(crate) mod epoch_flags {
     pub(crate) const INPUT_MAP: u8 = 1 << 3;
     pub(crate) const PERSISTENT: u8 = 1 << 4;
     pub(crate) const PARTICLE_TRAIL: u8 = 1 << 5;
+    pub(crate) const PHYSICS3D: u8 = 1 << 6;
+    pub(crate) const PHYSICS2D: u8 = 1 << 7;
 }
+
+/// Optional O(1) epoch gate attached to a pure restore validator.
+/// When `(world_instance_id, world_swap_epoch, read_epoch(world))` matches the
+/// stamp from the previous successful run of that validator, the callback is
+/// skipped in O(1) during steady-state full validation steps.
+pub(crate) type RestoreValidatorGate = Arc<dyn Fn(&crate::EngineWorld) -> u64 + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct Registry {

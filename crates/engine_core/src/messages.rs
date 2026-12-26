@@ -291,7 +291,7 @@ impl EngineBuilder {
         self.registry
             .scope_message_references
             .push(has_scope_references::<T>);
-        self.add_restore_validator(validate_world::<T>);
+        self.add_resource_gated_restore_validator::<Channel<T>>(validate_world::<T>);
         // Delivery semantics participate in catalog identity alongside the type.
         self.registry.resources.get_mut(T::NAME).unwrap().descriptor["message_contract"] = json!({
             "version": 1,

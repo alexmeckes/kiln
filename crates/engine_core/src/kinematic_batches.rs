@@ -292,22 +292,33 @@ pub fn register<const D: u8>(b: &mut EngineBuilder) -> Result<(), String> {
         "policy":"stop_all_at_earliest_pair_impact","initial_contact":"certified_separation_or_stop","members":"incarnation_pinned_ordinary_kinematics",
         "external_obstacles":"stationary_reconciled_snapshot","conflicts":"reject_pending_overlap",
         "cancellation":"whole_pending_batch","restore":"validate_history_without_resampling"});
-    b.add_restore_validator(|w| {
-        let q = w
-            .resource::<KinematicBatches<D>>()
-            .ok_or("Missing kinematic batches")?;
-        validate(q)?;
-        validate_ownership::<D>(w)?;
-        for r in &q.records {
-            for m in &r.request.members {
-                w.validate_entity_lifetime_history(&m.target)?;
+    b.add_epoch_gated_restore_validator(
+        |w| {
+            w.topology_epoch().wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ w.resource_mutation_version::<KinematicBatches<D>>()
+                    .rotate_left(13)
+                ^ w.resource_mutation_version::<KinematicCommands<D>>()
+                    .rotate_left(29)
+                ^ w.resource_mutation_version::<crate::entity_lifecycle::EntityLifecycle>()
+                    .rotate_left(45)
+        },
+        |w| {
+            let q = w
+                .resource::<KinematicBatches<D>>()
+                .ok_or("Missing kinematic batches")?;
+            validate(q)?;
+            validate_ownership::<D>(w)?;
+            for r in &q.records {
+                for m in &r.request.members {
+                    w.validate_entity_lifetime_history(&m.target)?;
+                }
+                if let Some(hit) = r.result.as_ref().and_then(|r| r.hit.as_ref()) {
+                    hit.validate_history::<D>(w)?;
+                }
             }
-            if let Some(hit) = r.result.as_ref().and_then(|r| r.hit.as_ref()) {
-                hit.validate_history::<D>(w)?;
-            }
-        }
-        Ok(())
-    });
+            Ok(())
+        },
+    );
     Ok(())
 }
 #[doc(hidden)]

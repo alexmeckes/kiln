@@ -318,6 +318,115 @@ pub(super) fn visible(
     }
 }
 
+/// Conservative frustum visibility for an auto-offloaded CPU `ParticleEmitter`.
+/// Non-finite transforms/projections conservatively fail open (`true`).
+pub(super) fn auto_offload_visible(
+    emitter: &engine_features::AutoOffloadGpuEmitter,
+    projection: Mat4,
+) -> bool {
+    if emitter.batches.is_empty() || emitter.total_span == 0 {
+        return false;
+    }
+    let frustum = FrustumPlanes::new(projection);
+    if !frustum.finite {
+        return true;
+    }
+    let source = &emitter.source;
+    let (pos_center, pos_extent) = match source.shape {
+        ParticleShape::Box => {
+            let pmin = DVec3::from_array(source.position_min.map(f64::from));
+            let pmax = DVec3::from_array(source.position_max.map(f64::from));
+            ((pmin + pmax) * 0.5, (pmax - pmin).abs() * 0.5)
+        }
+        ParticleShape::Disk { outer_radius, .. } => (
+            DVec3::ZERO,
+            DVec3::new(f64::from(outer_radius), f64::from(outer_radius), 0.0),
+        ),
+        ParticleShape::Sphere { outer_radius, .. } => {
+            (DVec3::ZERO, DVec3::splat(f64::from(outer_radius)))
+        }
+    };
+    let (vel_lo, vel_hi) = match source.velocity_shape {
+        ParticleVelocityShape::Box => (
+            DVec3::from_array(source.velocity_min.map(f64::from)),
+            DVec3::from_array(source.velocity_max.map(f64::from)),
+        ),
+        ParticleVelocityShape::Cone { speed, .. } => (
+            -DVec3::splat(f64::from(speed[1])),
+            DVec3::splat(f64::from(speed[1])),
+        ),
+    };
+    let vel_center = (vel_lo + vel_hi) * 0.5;
+    let vel_half = (vel_hi - vel_lo).abs() * 0.5;
+    let vel_max_abs = vel_lo.abs().max(vel_hi.abs());
+    let accel = DVec3::from_array(source.acceleration.map(f64::from));
+    let accel_abs = accel.abs();
+    let peak_size = source
+        .size
+        .iter()
+        .fold(0.0_f64, |acc, key| acc.max(f64::from(key.value)));
+    let size_radius = source
+        .billboard
+        .as_ref()
+        .map_or(peak_size, |style| f64::from(style.radius(peak_size as f32)));
+    let is_local = source.space == engine_features::ParticleSpace::Local;
+    let local_model = DMat4::from_cols_array(
+        &Mat4::from_cols_array_2d(&emitter.world_matrix)
+            .to_cols_array()
+            .map(f64::from),
+    );
+
+    emitter.batches.iter().any(|batch| {
+        let t = f64::from(batch.age_ticks) / 60.0;
+        let birth = DMat4::from_cols_array(
+            &Mat4::from_cols_array_2d(&batch.birth_frame)
+                .to_cols_array()
+                .map(f64::from),
+        );
+        let b_axes = [
+            birth.x_axis.truncate().abs(),
+            birth.y_axis.truncate().abs(),
+            birth.z_axis.truncate().abs(),
+        ];
+        // Start + vel*t in simulation space (world for World space, emitter-local for Local space).
+        let sim_center =
+            (birth * (pos_center + vel_center * t).extend(1.0)).truncate() + accel * (0.5 * t * t);
+        let local_half = pos_extent + vel_half * t;
+        let sim_half =
+            b_axes[0] * local_half.x + b_axes[1] * local_half.y + b_axes[2] * local_half.z;
+        let (world_center, world_half, scale_ref) = if is_local {
+            let l_axes = [
+                local_model.x_axis.truncate().abs(),
+                local_model.y_axis.truncate().abs(),
+                local_model.z_axis.truncate().abs(),
+            ];
+            let wc = (local_model * sim_center.extend(1.0)).truncate();
+            let wh = l_axes[0] * sim_half.x + l_axes[1] * sim_half.y + l_axes[2] * sim_half.z;
+            let mag = pos_extent + vel_max_abs * t + accel_abs * (0.5 * t * t);
+            let s = l_axes[0] * mag.x
+                + l_axes[1] * mag.y
+                + l_axes[2] * mag.z
+                + local_model.w_axis.truncate().abs();
+            (wc, wh, s)
+        } else {
+            let mag = pos_extent + vel_max_abs * t;
+            let s = b_axes[0] * mag.x
+                + b_axes[1] * mag.y
+                + b_axes[2] * mag.z
+                + birth.w_axis.truncate().abs()
+                + accel_abs * (0.5 * t * t);
+            (sim_center, sim_half, s)
+        };
+        let roundoff =
+            (scale_ref + DVec3::splat(size_radius + 1.0)) * (64.0 * f64::from(f32::EPSILON));
+        Bounds {
+            center: world_center,
+            half: world_half + DVec3::splat(size_radius) + roundoff,
+        }
+        .visible_in(&frustum)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

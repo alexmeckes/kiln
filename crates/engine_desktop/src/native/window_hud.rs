@@ -837,6 +837,181 @@ impl PreparedPerfHud {
             );
         }
     }
+
+    /// Emit compact [`engine_desktop_ui::GpuUiQuad`] instances for this F3 diagnostics HUD
+    /// (panel + border + 5x7 bitmap-atlas text + color-coded 60-frame sparkline) so enabling
+    /// F3 stays 100% on the fast GPU UI path without falling back to CPU software rasterization.
+    pub(super) fn emit_gpu_quads(
+        &self,
+        viewport: [u32; 2],
+        perf: &PerfOverlay,
+        font_page: u32,
+        out: &mut Vec<engine_desktop_ui::GpuUiQuad>,
+    ) {
+        out.clear();
+        if self.clipped_rect.is_none() || viewport[0] == 0 || viewport[1] == 0 {
+            return;
+        }
+        let clip = [0.0, 0.0, viewport[0] as f32, viewport[1] as f32];
+        let rgba_f32 = |c: [u8; 4]| {
+            [
+                f32::from(c[0]) / 255.0,
+                f32::from(c[1]) / 255.0,
+                f32::from(c[2]) / 255.0,
+                f32::from(c[3]) / 255.0,
+            ]
+        };
+        let scale = self.scale;
+        let pad = 6 * scale;
+        let char_w = 6 * scale;
+        let line_h = 9 * scale;
+        let bar_w = 2 * scale;
+        let graph_w = (PERF_SPARKLINE_LEN as u32) * bar_w;
+        let graph_h = 24 * scale;
+        let graph_gap = 4 * scale;
+        let active = self.active_lines();
+        let text_h = line_h * active.len() as u32;
+
+        // Panel background + 1px border (matches CPU `BORDER_COLOR` & `BG_COLOR`).
+        out.push(engine_desktop_ui::GpuUiQuad::rounded_box(
+            [
+                self.box_x as f32,
+                self.box_y as f32,
+                self.box_w as f32,
+                self.box_h as f32,
+            ],
+            clip,
+            rgba_f32([12, 16, 22, 210]),
+            rgba_f32([90, 110, 130, 230]),
+            0.0,
+            1.0,
+        ));
+
+        // 5x7 monochrome ASCII text quads sampled nearest from the pre-baked 64x64 font atlas.
+        let text_color = rgba_f32([235, 248, 255, 255]);
+        let inv_atlas = 1.0 / 64.0_f32;
+        for (row_index, text) in active.iter().enumerate() {
+            let base_y = self.box_y + pad + (row_index as u32) * line_h;
+            if base_y >= viewport[1] {
+                break;
+            }
+            for (col_index, &ch) in text.as_bytes().iter().enumerate() {
+                let upper = ch.to_ascii_uppercase();
+                if upper <= b' ' || upper >= 96 {
+                    continue;
+                }
+                let base_x = self.box_x + pad + (col_index as u32) * char_w;
+                if base_x >= viewport[0] {
+                    break;
+                }
+                let cell = (upper - 32) as u32;
+                let cell_x = (cell % 8) * 8;
+                let cell_y = (cell / 8) * 8;
+                let uv_rect = [
+                    cell_x as f32 * inv_atlas,
+                    cell_y as f32 * inv_atlas,
+                    (cell_x + 5) as f32 * inv_atlas,
+                    (cell_y + 7) as f32 * inv_atlas,
+                ];
+                out.push(engine_desktop_ui::GpuUiQuad::textured(
+                    [
+                        base_x as f32,
+                        base_y as f32,
+                        (5 * scale) as f32,
+                        (7 * scale) as f32,
+                    ],
+                    clip,
+                    text_color,
+                    uv_rect,
+                    font_page,
+                    false,
+                    false,
+                ));
+            }
+        }
+
+        // 60-frame color-coded frame-time sparkline + 16.7ms reference line.
+        let graph_x = self.box_x + pad;
+        let graph_y = self.box_y + pad + text_h + graph_gap;
+        let graph_bottom = graph_y + graph_h;
+        out.push(engine_desktop_ui::GpuUiQuad::solid(
+            [
+                graph_x as f32,
+                graph_y as f32,
+                graph_w as f32,
+                graph_h as f32,
+            ],
+            clip,
+            rgba_f32([6, 9, 14, 220]),
+        ));
+        let ref_offset = ((16.7_f32 / PERF_SPARKLINE_MAX_MS) * (graph_h.saturating_sub(1) as f32))
+            .round() as u32;
+        let ref_y = graph_bottom.saturating_sub(1 + ref_offset);
+        let ref_top = ref_y.saturating_sub(scale.saturating_sub(1)).max(graph_y);
+        let ref_h = (ref_y + 1).min(graph_bottom).saturating_sub(ref_top);
+        if ref_h > 0 {
+            out.push(engine_desktop_ui::GpuUiQuad::solid(
+                [graph_x as f32, ref_top as f32, graph_w as f32, ref_h as f32],
+                clip,
+                rgba_f32(PERF_SPARKLINE_REF_LINE),
+            ));
+        }
+        let skip = perf.history_len.saturating_sub(PERF_SPARKLINE_LEN);
+        let visible_len = perf.history_len.min(PERF_SPARKLINE_LEN);
+        let slot_offset = PERF_SPARKLINE_LEN - visible_len;
+        for (index, ms) in perf.history_samples().skip(skip).enumerate() {
+            let bar_x = graph_x + ((slot_offset + index) as u32) * bar_w;
+            let bar_h = ((ms / PERF_SPARKLINE_MAX_MS).clamp(0.0, 1.0) * (graph_h as f32))
+                .round()
+                .max(1.0) as u32;
+            let color = if ms <= 16.7 {
+                PERF_SPARKLINE_GREEN
+            } else if ms <= 33.3 {
+                PERF_SPARKLINE_YELLOW
+            } else {
+                PERF_SPARKLINE_RED
+            };
+            let clamped_h = bar_h.min(graph_h);
+            let bar_top = graph_bottom.saturating_sub(clamped_h);
+            out.push(engine_desktop_ui::GpuUiQuad::solid(
+                [bar_x as f32, bar_top as f32, bar_w as f32, clamped_h as f32],
+                clip,
+                rgba_f32(color),
+            ));
+        }
+    }
+}
+
+/// Pre-baked 64x64 RGBA8 bitmap atlas of the 5x7 ASCII F3 HUD glyphs (`32..96` in an 8x8 grid of
+/// 8x8 cells), built once per process and cached on the GPU by [`gpu_ui::GpuUiRenderer`].
+pub(super) fn perf_hud_font_texture() -> &'static engine_desktop_ui::GpuUiTextureEntry {
+    static FONT_ATLAS: std::sync::OnceLock<engine_desktop_ui::GpuUiTextureEntry> =
+        std::sync::OnceLock::new();
+    FONT_ATLAS.get_or_init(|| {
+        let mut rgba = vec![0u8; 64 * 64 * 4];
+        for ch in 32u8..96u8 {
+            let cell = (ch - 32) as usize;
+            let cx = (cell % 8) * 8;
+            let cy = (cell / 8) * 8;
+            let glyph = glyph_5x7(ch);
+            for (gy, &bits) in glyph.iter().enumerate() {
+                for gx in 0..5usize {
+                    if (bits & (1 << (4 - gx))) != 0 {
+                        let off = ((cy + gy) * 64 + (cx + gx)) * 4;
+                        rgba[off..off + 4].copy_from_slice(&[255, 255, 255, 255]);
+                    }
+                }
+            }
+        }
+        engine_desktop_ui::GpuUiTextureEntry {
+            id: "__kiln_perf_hud_font_5x7__".to_owned(),
+            image: Arc::new(crate::native_ui::NativeUiImage {
+                width: 64,
+                height: 64,
+                rgba,
+            }),
+        }
+    })
 }
 
 /// Draw the opt-in host performance HUD directly into the RGBA8 UI overlay buffer.

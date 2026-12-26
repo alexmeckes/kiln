@@ -476,6 +476,8 @@ impl std::ops::DerefMut for RendererSlot {
 }
 
 pub(super) type DesktopPerfConfig = DesktopPerfSettings;
+type PipelineReadyKey = (u64, u64, u64, u64, [u32; 2]);
+type SceneCameraKey = (PipelineReadyKey, Option<engine_features::FollowCameraView>);
 
 /// Wraps `PlayerRuntime` so opt-in `--async-sim` mode can hand ownership of the single-scene
 /// `Engine` to `"kiln-sim-worker"` and reclaim it cleanly on Save/Load/Recovery/Shutdown.
@@ -656,6 +658,7 @@ struct Player {
     game_owns_escape_flag: bool,
     perf_overlay: PerfOverlay,
     perf_hud: PreparedPerfHud,
+    perf_hud_quads: Vec<engine_desktop_ui::GpuUiQuad>,
     perf_overlay_scratch: Vec<u8>,
     runtime_ui_generation: u64,
     ui_world_key: UiWorldKeyTracker,
@@ -663,7 +666,9 @@ struct Player {
     pipelined_frames: PipelinedFrameChannel,
     last_validated_input_key: Option<(u64, u64, u64, u64, u64)>,
     last_ui_views_key: Option<([u8; 32], u32)>,
-    last_retained_sync_key: Option<(u64, u64, u64, u64, bool)>,
+    last_retained_sync_key: Option<(u64, u64, u64)>,
+    last_pipeline_ready_key: Option<PipelineReadyKey>,
+    last_scene_camera_key: Option<SceneCameraKey>,
     surface_size: [u32; 2],
     device_recoveries: u8,
     recovery_clock_reset: bool,
@@ -955,6 +960,7 @@ pub(super) fn run(
             ..Default::default()
         },
         perf_hud: PreparedPerfHud::default(),
+        perf_hud_quads: Vec::new(),
         perf_overlay_scratch: Vec::new(),
         runtime_ui_generation: 0,
         ui_world_key: UiWorldKeyTracker::default(),
@@ -963,6 +969,8 @@ pub(super) fn run(
         last_validated_input_key: None,
         last_ui_views_key: None,
         last_retained_sync_key: None,
+        last_pipeline_ready_key: None,
+        last_scene_camera_key: None,
         surface_size: window_surface(&window, None),
         device_recoveries: 0,
         recovery_clock_reset: false,

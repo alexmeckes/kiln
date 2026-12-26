@@ -17,6 +17,7 @@ pub struct GpuMipmapStats {
     pub supported: bool,
     pub generated_textures: u64,
     pub generated_mips: u64,
+    pub batched_submits: u64,
 }
 
 /// Compute the full mipmap pyramid level count for a 2D texture of `(width, height)`.
@@ -55,6 +56,7 @@ pub struct GpuMipmapGenerator {
     pipeline_cache: Option<wgpu::PipelineCache>,
     generated_textures: u64,
     generated_mips: u64,
+    batched_submits: u64,
 }
 
 impl GpuMipmapGenerator {
@@ -75,7 +77,14 @@ impl GpuMipmapGenerator {
             supported: true,
             generated_textures: self.generated_textures,
             generated_mips: self.generated_mips,
+            batched_submits: self.batched_submits,
         }
+    }
+
+    /// Record one batched mipmap `CommandEncoder` submission.
+    #[inline]
+    pub fn record_batched_submit(&mut self) {
+        self.batched_submits = self.batched_submits.saturating_add(1);
     }
 
     /// Cumulative textures whose mipmap chains were generated on the GPU.

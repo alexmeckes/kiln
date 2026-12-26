@@ -1298,3 +1298,431 @@ fn rapier2d_parallel_solver_bit_exact_1t_vs_2t_4t_8t_and_shared_pool() {
         .expect("restored world rebinds shared pool");
     assert!(Arc::ptr_eq(&restored_pool, &shared_pool));
 }
+
+#[test]
+fn wave5a_2d_joints_motors_contact_deltas_pair_filter_and_shadows_stay_warm_and_bit_exact() {
+    use engine_core::{EngineBuilder, EngineWorld, InputState, SystemDescriptor, Transform};
+    use engine_model::{EntityDef, Scene};
+    use serde_json::json;
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    thread_local! {
+        static ARMED_2D: Cell<bool> = const { Cell::new(false) };
+    }
+    ARMED_2D.with(|c| c.set(false));
+    const FLOOR: &str = "75b00000-0000-4000-8000-000000000001";
+    const ANCHOR: &str = "75b00000-0000-4000-8000-000000000002";
+    const BOB: &str = "75b00000-0000-4000-8000-000000000003";
+    const JOINT: &str = "75b00000-0000-4000-8000-000000000004";
+    const CHAR: &str = "75b00000-0000-4000-8000-000000000005";
+    const DYN_A: &str = "75b00000-0000-4000-8000-000000000006";
+    const DYN_B: &str = "75b00000-0000-4000-8000-000000000007";
+    const STATIC_OCC: &str = "75b00000-0000-4000-8000-000000000008";
+
+    let mut entities = BTreeMap::new();
+    entities.insert(
+        FLOOR.into(),
+        EntityDef {
+            label: "floor".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [0., -0.5, 0.],
+                        scale: [40., 1., 1.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY2D.into(),
+                    json!(RigidBody2d {
+                        kind: BodyKind2d::Fixed,
+                        ..Default::default()
+                    }),
+                ),
+                (COLLIDER2D.into(), json!(Collider2d::default())),
+            ]),
+        },
+    );
+    entities.insert(
+        ANCHOR.into(),
+        EntityDef {
+            label: "anchor".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [5., 4., 0.],
+                        scale: [0.5, 0.5, 1.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY2D.into(),
+                    json!(RigidBody2d {
+                        kind: BodyKind2d::Fixed,
+                        ..Default::default()
+                    }),
+                ),
+                (COLLIDER2D.into(), json!(Collider2d::default())),
+            ]),
+        },
+    );
+    entities.insert(
+        BOB.into(),
+        EntityDef {
+            label: "bob".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [6., 3., 0.],
+                        scale: [0.6, 0.6, 1.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY2D.into(),
+                    json!(RigidBody2d {
+                        kind: BodyKind2d::Dynamic,
+                        mass: 1.,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER2D.into(),
+                    json!(Collider2d {
+                        shape: ColliderShape2d::Circle,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER_OCCLUDER2D.into(),
+                    json!(ColliderOccluder2d::default()),
+                ),
+            ]),
+        },
+    );
+    entities.insert(
+        JOINT.into(),
+        EntityDef {
+            label: "joint".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                PHYSICS_JOINT2D.into(),
+                json!({
+                    "kind": "revolute",
+                    "body_a": ANCHOR,
+                    "body_b": BOB,
+                    "local_frame_a": {"translation": [0., 0.], "rotation": 0.},
+                    "local_frame_b": {"translation": [-1., 1.], "rotation": 0.},
+                    "enabled": true,
+                    "contacts_enabled": false
+                }),
+            )]),
+        },
+    );
+    entities.insert(
+        CHAR.into(),
+        EntityDef {
+            label: "char".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [0., 1.0, 0.],
+                        scale: [0.8, 1.8, 1.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY2D.into(),
+                    json!(RigidBody2d {
+                        kind: BodyKind2d::Kinematic,
+                        lock_rotation: true,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER2D.into(),
+                    json!(Collider2d {
+                        shape: ColliderShape2d::Capsule,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    CHARACTER_CONTROLLER2D.into(),
+                    json!(CharacterController2d::default()),
+                ),
+                (
+                    CHARACTER_MOTOR2D.into(),
+                    json!(CharacterMotor2d {
+                        desired_velocity: 2.0,
+                        ..Default::default()
+                    }),
+                ),
+            ]),
+        },
+    );
+    entities.insert(
+        DYN_A.into(),
+        EntityDef {
+            label: "dyn_a".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [-5., 2.0, 0.],
+                        scale: [1., 1., 1.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY2D.into(),
+                    json!(RigidBody2d {
+                        kind: BodyKind2d::Dynamic,
+                        mass: 1.,
+                        ..Default::default()
+                    }),
+                ),
+                (COLLIDER2D.into(), json!(Collider2d::default())),
+            ]),
+        },
+    );
+    entities.insert(
+        DYN_B.into(),
+        EntityDef {
+            label: "dyn_b".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [-5., 3.5, 0.],
+                        scale: [1., 1., 1.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY2D.into(),
+                    json!(RigidBody2d {
+                        kind: BodyKind2d::Dynamic,
+                        mass: 1.,
+                        ..Default::default()
+                    }),
+                ),
+                (COLLIDER2D.into(), json!(Collider2d::default())),
+            ]),
+        },
+    );
+    entities.insert(
+        STATIC_OCC.into(),
+        EntityDef {
+            label: "static_occ".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [10., 2.0, 0.],
+                        scale: [1., 2., 1.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY2D.into(),
+                    json!(RigidBody2d {
+                        kind: BodyKind2d::Fixed,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER2D.into(),
+                    json!(Collider2d {
+                        shape: ColliderShape2d::Capsule,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER_OCCLUDER2D.into(),
+                    json!(ColliderOccluder2d::default()),
+                ),
+            ]),
+        },
+    );
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "75b00000-0000-4000-9000-000000000000".into(),
+        label: "Wave 5A 2D Warm Caches & Parity".into(),
+        entities,
+    };
+
+    let make = |force_cold: bool, observe_armed: bool| {
+        fn force_invalidation(
+            world: &mut EngineWorld,
+            _: &engine_core::TickContext,
+        ) -> Result<(), String> {
+            if let Some(s) = world.resource_mut::<crate::state::PhysicsState>() {
+                s.invalidate_live_validation();
+                s.contacts_synced_live = false;
+                s.invalidate_character_cache();
+                s.invalidate_pair_filter();
+            }
+            Ok(())
+        }
+        fn noop(_: &mut EngineWorld, _: &engine_core::TickContext) -> Result<(), String> {
+            Ok(())
+        }
+        fn check_armed_2d(
+            w: &mut EngineWorld,
+            ctx: &engine_core::TickContext,
+        ) -> Result<(), String> {
+            if ctx.tick >= 3 {
+                let s = w.resource::<crate::state::PhysicsState>().unwrap();
+                ARMED_2D.with(|c| c.set(s.live_validate_armed.load(Ordering::Relaxed)));
+            }
+            Ok(())
+        }
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(Physics2dPlugin).unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("test.force_cold_2d")
+                    .before("physics2d.step")
+                    .writes(PHYSICS2D_STATE),
+                if force_cold { force_invalidation } else { noop },
+            )
+            .unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("test.check_armed_2d").after("physics2d.step"),
+                if observe_armed { check_armed_2d } else { noop },
+            )
+            .unwrap();
+        builder.build(scene.clone(), 52).unwrap()
+    };
+
+    let mut warm = make(false, true);
+    let mut cold = make(true, false);
+
+    // Add a collision exception so PairFilter is non-empty and exercises caching.
+    let add_exc = |w: &mut EngineWorld| {
+        let a = w.entity_lifetime(DYN_A).unwrap();
+        let b = w.entity_lifetime(DYN_B).unwrap();
+        add_collision_exception(w, &a, &b).map(|_| ())
+    };
+    warm = warm.edited_candidate(add_exc).unwrap();
+    cold = cold.edited_candidate(add_exc).unwrap();
+
+    let mut prev_filter_ptr: Option<*const crate::collision_exceptions::PairFilter> = None;
+    let mut saw_contact_delta = false;
+    let mut initial_outline_rebuilds = 0usize;
+
+    for tick in 0..35u32 {
+        warm.step(InputState::default()).unwrap();
+        cold.step(InputState::default()).unwrap();
+
+        assert_eq!(
+            warm.state_hash().unwrap(),
+            cold.state_hash().unwrap(),
+            "2D warm vs cold state_hash diverged at tick {tick}"
+        );
+        assert_eq!(
+            warm.checkpoint().unwrap(),
+            cold.checkpoint().unwrap(),
+            "2D warm vs cold checkpoint diverged at tick {tick}"
+        );
+        assert_eq!(
+            engine_core::canonical_hash(&warm.presentation_ref()).unwrap(),
+            engine_core::canonical_hash(&cold.presentation_ref()).unwrap(),
+            "2D cached shadow presentation diverged at tick {tick}"
+        );
+
+        let s = warm
+            .world()
+            .resource::<crate::state::PhysicsState>()
+            .unwrap();
+        if tick == 2 {
+            initial_outline_rebuilds = s.shadow_cache.lock().unwrap().outline_rebuilds;
+            assert_eq!(initial_outline_rebuilds, 2); // BOB (circle) + STATIC_OCC (capsule)
+        }
+        if tick >= 3 {
+            assert!(
+                s.full_validated_once.load(Ordering::Relaxed),
+                "2D full_validated_once was unexpectedly cleared at tick {tick}"
+            );
+            assert!(
+                s.contacts_synced_live,
+                "2D contacts_synced_live was unexpectedly cleared at tick {tick}"
+            );
+            assert!(
+                s.contacts_delta_only,
+                "2D contacts_delta_only should be true at tick {tick}"
+            );
+            assert!(
+                s.character_cache.is_some(),
+                "2D CharacterQueryCache2d was unexpectedly destroyed at tick {tick}"
+            );
+            if s.contacts_dirty {
+                saw_contact_delta = true;
+            }
+            let filter_arc = s
+                .cached_pair_filter
+                .as_ref()
+                .expect("2D PairFilter should be cached");
+            let ptr = Arc::as_ptr(filter_arc);
+            if let Some(prev) = prev_filter_ptr {
+                assert_eq!(
+                    ptr, prev,
+                    "2D PairFilter was unexpectedly rebuilt on steady-state tick {tick}"
+                );
+            }
+            prev_filter_ptr = Some(ptr);
+            // Moving BOB must NOT rebuild its cached local circle silhouette!
+            assert_eq!(
+                s.shadow_cache.lock().unwrap().outline_rebuilds,
+                initial_outline_rebuilds,
+                "2D shadow polygon unexpectedly rebuilt on moving tick {tick}"
+            );
+        }
+    }
+    assert!(
+        ARMED_2D.with(Cell::get),
+        "2D live_validate_armed must remain true across steady-state ticks with joints + CharacterMotor2d"
+    );
+    assert!(
+        saw_contact_delta,
+        "test must exercise live contact deltas while keeping live_validate_armed"
+    );
+
+    // Editing STATIC_OCC collider shape invalidates its cached outline and matches fresh output.
+    let edit_shape = |w: &mut EngineWorld| {
+        w.get_mut::<Collider2d>(STATIC_OCC).unwrap().shape = ColliderShape2d::Box;
+        Ok(())
+    };
+    warm = warm.edited_candidate(edit_shape).unwrap();
+    cold = cold.edited_candidate(edit_shape).unwrap();
+    assert_eq!(
+        engine_core::canonical_hash(&warm.presentation_ref()).unwrap(),
+        engine_core::canonical_hash(&cold.presentation_ref()).unwrap()
+    );
+    let occ_verts = warm
+        .presentation_ref()
+        .iter()
+        .find(|e| e.id == STATIC_OCC)
+        .unwrap()
+        .light2d_occluder
+        .as_ref()
+        .unwrap()
+        .vertices
+        .len();
+    assert_eq!(occ_verts, 4);
+}

@@ -455,15 +455,38 @@ pub(crate) fn observe_world_stage<T>(
 pub(crate) fn observe_restore_validation(
     profiler: &mut Option<&mut TickProfiler<'_>>,
     validators: &[WorldValidator],
+    gates: &[Option<crate::registry::RestoreValidatorGate>],
+    stamps: &mut [Option<(u64, u64, u64)>],
     names: &BTreeMap<usize, &'static str>,
     world: &EngineWorld,
 ) -> Result<(), String> {
+    let instance_id = world.world_instance_id();
+    let swap_epoch = world.world_swap_epoch();
+    let run_one = |index: usize,
+                   validate: &WorldValidator,
+                   stamp: &mut Option<(u64, u64, u64)>|
+     -> Result<(), String> {
+        if let Some(Some(gate)) = gates.get(index) {
+            let current = (instance_id, swap_epoch, gate(world));
+            if *stamp == Some(current) {
+                return Ok(());
+            }
+            validate(world)?;
+            *stamp = Some(current);
+            Ok(())
+        } else {
+            validate(world)
+        }
+    };
     if !profiler
         .as_ref()
         .is_some_and(|p| p.options.restore_validators)
     {
         return observe_phase(profiler, "restore_validation", || {
-            validators.iter().try_for_each(|validate| validate(world))
+            for (index, (validate, stamp)) in validators.iter().zip(stamps.iter_mut()).enumerate() {
+                run_one(index, validate, stamp)?;
+            }
+            Ok(())
         });
     }
     observe_nested(
@@ -472,7 +495,7 @@ pub(crate) fn observe_restore_validation(
         "restore_validation",
         |parent| {
             let mut parent = parent;
-            for (index, validate) in validators.iter().enumerate() {
+            for (index, (validate, stamp)) in validators.iter().zip(stamps.iter_mut()).enumerate() {
                 let fallback;
                 let name = match names.get(&index) {
                     Some(name) => *name,
@@ -481,7 +504,9 @@ pub(crate) fn observe_restore_validation(
                         &fallback
                     }
                 };
-                observe(&mut parent, SampleKind::Validator, name, || validate(world))?;
+                observe(&mut parent, SampleKind::Validator, name, || {
+                    run_one(index, validate, stamp)
+                })?;
             }
             Ok(())
         },

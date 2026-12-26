@@ -43,6 +43,8 @@ pub(crate) struct WorldEpochs {
     pub(crate) input_map: u64,
     pub(crate) persistent: u64,
     pub(crate) particle_trail: u64,
+    pub(crate) physics3d_mutation: u64,
+    pub(crate) physics2d_mutation: u64,
 }
 
 impl WorldEpochs {
@@ -57,6 +59,8 @@ impl WorldEpochs {
             input_map: 1,
             persistent: 1,
             particle_trail: 1,
+            physics3d_mutation: 1,
+            physics2d_mutation: 1,
         }
     }
 
@@ -70,6 +74,8 @@ impl WorldEpochs {
         self.input_map = self.input_map.wrapping_add(1);
         self.persistent = self.persistent.wrapping_add(1);
         self.particle_trail = self.particle_trail.wrapping_add(1);
+        self.physics3d_mutation = self.physics3d_mutation.wrapping_add(1);
+        self.physics2d_mutation = self.physics2d_mutation.wrapping_add(1);
     }
 
     #[inline]
@@ -103,6 +109,12 @@ impl WorldEpochs {
         if (flags & epoch_flags::PARTICLE_TRAIL) != 0 {
             self.particle_trail = self.particle_trail.wrapping_add(1);
         }
+        if (flags & epoch_flags::PHYSICS3D) != 0 {
+            self.physics3d_mutation = self.physics3d_mutation.wrapping_add(1);
+        }
+        if (flags & epoch_flags::PHYSICS2D) != 0 {
+            self.physics2d_mutation = self.physics2d_mutation.wrapping_add(1);
+        }
     }
 
     #[inline]
@@ -123,6 +135,90 @@ impl WorldEpochs {
         if (flags & epoch_flags::PERSISTENT) != 0 {
             self.persistent = self.persistent.wrapping_add(1);
         }
+        if (flags & epoch_flags::PHYSICS3D) != 0 {
+            self.physics3d_mutation = self.physics3d_mutation.wrapping_add(1);
+        }
+        if (flags & epoch_flags::PHYSICS2D) != 0 {
+            self.physics2d_mutation = self.physics2d_mutation.wrapping_add(1);
+        }
+    }
+}
+
+const MAX_BOUNDED_DIRTY_HANDLES: usize = 512;
+
+/// Host-only bounded per-epoch dirty-handle log (never serialized or hashed).
+/// Retains `(epoch, EntityHandle)` mutations across the previous and current step
+/// up to 512 entries so subsystem reconcilers can process O(k) dirty handles since
+/// their last reconciled epoch and fall back cleanly on overflow or topology changes.
+pub(crate) struct BoundedDirtyHandleLog {
+    entries: Vec<(u64, EntityHandle)>,
+    overflow_epoch: u64,
+    prev_step_start_epoch: u64,
+    curr_step_start_epoch: u64,
+}
+
+impl BoundedDirtyHandleLog {
+    fn initial(epoch: u64) -> Self {
+        Self {
+            entries: Vec::new(),
+            overflow_epoch: epoch,
+            prev_step_start_epoch: epoch,
+            curr_step_start_epoch: epoch,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record(&mut self, epoch: u64, handle: EntityHandle) {
+        if let Some(last) = self.entries.last_mut()
+            && last.1 == handle
+        {
+            last.0 = epoch;
+            return;
+        }
+        if self.entries.len() < MAX_BOUNDED_DIRTY_HANDLES {
+            self.entries.push((epoch, handle));
+        } else {
+            self.entries.clear();
+            self.overflow_epoch = epoch;
+        }
+    }
+
+    #[inline]
+    fn mark_overflow(&mut self, epoch: u64) {
+        self.entries.clear();
+        self.overflow_epoch = epoch;
+        self.prev_step_start_epoch = epoch;
+        self.curr_step_start_epoch = epoch;
+    }
+
+    #[inline]
+    fn finish_step(&mut self, current_epoch: u64) {
+        let cutoff = self.prev_step_start_epoch;
+        if cutoff > self.overflow_epoch {
+            let drop_n = self.entries.partition_point(|&(e, _)| e <= cutoff);
+            if drop_n > 0 {
+                self.entries.drain(..drop_n);
+            }
+            self.overflow_epoch = cutoff;
+        }
+        self.prev_step_start_epoch = self.curr_step_start_epoch;
+        self.curr_step_start_epoch = current_epoch;
+    }
+
+    #[inline]
+    fn handles_since(
+        &self,
+        since_epoch: u64,
+        current_epoch: u64,
+    ) -> Option<&[(u64, EntityHandle)]> {
+        if since_epoch >= current_epoch {
+            return Some(&[]);
+        }
+        if since_epoch < self.overflow_epoch {
+            return None;
+        }
+        let start = self.entries.partition_point(|&(e, _)| e <= since_epoch);
+        Some(&self.entries[start..])
     }
 }
 
@@ -192,6 +288,8 @@ pub struct EngineWorld {
     pub(crate) derived_identity: Arc<()>,
     pub(crate) topology_token: Arc<fast_snapshot::TopologyToken>,
     pub(crate) epochs: WorldEpochs,
+    pub(crate) physics3d_dirty_log: BoundedDirtyHandleLog,
+    pub(crate) physics2d_dirty_log: BoundedDirtyHandleLog,
     pub(crate) hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
     pub(crate) scene_codecs_scratch: std::sync::Mutex<scene_projection::SceneCodecsScratch>,
     pub(crate) state_hash_cache: std::sync::Mutex<canonical_hash::state::StateHashCache>,
@@ -259,6 +357,8 @@ impl EngineWorld {
             derived_identity: Arc::new(()),
             topology_token: Arc::new(fast_snapshot::TopologyToken::default()),
             epochs: WorldEpochs::initial(),
+            physics3d_dirty_log: BoundedDirtyHandleLog::initial(1),
+            physics2d_dirty_log: BoundedDirtyHandleLog::initial(1),
             hierarchy: hierarchy::new_hierarchy(),
             scene_codecs_scratch: std::sync::Mutex::new(
                 scene_projection::SceneCodecsScratch::default(),
@@ -322,25 +422,80 @@ impl EngineWorld {
     pub(crate) fn bump_topology_token(&mut self) {
         self.topology_token = Arc::new(fast_snapshot::TopologyToken::default());
         self.epochs.bump_topology();
+        self.physics3d_dirty_log
+            .mark_overflow(self.epochs.physics3d_mutation);
+        self.physics2d_dirty_log
+            .mark_overflow(self.epochs.physics2d_mutation);
+    }
+    /// Bump topology epochs while partially invalidating ONLY `touched` component IDs
+    /// in `ArchetypeOrderIndex` instead of wiping all unaffected cached component slices.
+    #[inline]
+    pub(crate) fn bump_topology_for_components(
+        &mut self,
+        touched: &[bevy_ecs::component::ComponentId],
+    ) {
+        self.bump_topology_token();
+        if let Ok(index) = self.archetype_order_index.get_mut() {
+            index.invalidate_components(
+                &self.ecs,
+                self.entities.len(),
+                self.epochs.topology,
+                self.epochs.world_swap,
+                touched,
+            );
+        }
     }
     #[inline]
     pub(crate) fn bump_world_swap_epochs(&mut self) {
         self.epochs.bump_world_swap();
+        self.physics3d_dirty_log
+            .mark_overflow(self.epochs.physics3d_mutation);
+        self.physics2d_dirty_log
+            .mark_overflow(self.epochs.physics2d_mutation);
     }
     #[inline]
-    pub(crate) fn bump_component_epoch<T: 'static>(&mut self) {
-        self.bump_component_epoch_by_type(TypeId::of::<T>());
+    pub(crate) fn finish_physics_dirty_logs(&mut self) {
+        self.physics3d_dirty_log
+            .finish_step(self.epochs.physics3d_mutation);
+        self.physics2d_dirty_log
+            .finish_step(self.epochs.physics2d_mutation);
     }
     #[inline]
-    pub(crate) fn bump_component_epoch_by_type(&mut self, ty: TypeId) {
-        if let Some(&flags) = self.registry.component_epoch_flags_by_type.get(&ty) {
+    pub(crate) fn record_physics_dirty_flags(&mut self, flags: u8, handle: EntityHandle) {
+        use crate::registry::epoch_flags;
+        if (flags & epoch_flags::PHYSICS3D) != 0 {
+            self.physics3d_dirty_log
+                .record(self.epochs.physics3d_mutation, handle);
+        }
+        if (flags & epoch_flags::PHYSICS2D) != 0 {
+            self.physics2d_dirty_log
+                .record(self.epochs.physics2d_mutation, handle);
+        }
+    }
+    #[inline]
+    pub(crate) fn bump_component_epoch_for_handle<T: 'static>(&mut self, handle: EntityHandle) {
+        if let Some(&flags) = self
+            .registry
+            .component_epoch_flags_by_type
+            .get(&TypeId::of::<T>())
+        {
             self.epochs.bump_component_flags(flags);
+            self.record_physics_dirty_flags(flags, handle);
         }
     }
     #[inline]
     pub(crate) fn bump_resource_epoch_slot(&mut self, slot: usize) {
         if let Some(&flags) = self.registry.resource_epoch_flags_by_slot.get(slot) {
             self.epochs.bump_resource_flags(flags);
+            use crate::registry::epoch_flags;
+            if (flags & epoch_flags::PHYSICS3D) != 0 {
+                self.physics3d_dirty_log
+                    .mark_overflow(self.epochs.physics3d_mutation);
+            }
+            if (flags & epoch_flags::PHYSICS2D) != 0 {
+                self.physics2d_dirty_log
+                    .mark_overflow(self.epochs.physics2d_mutation);
+            }
         }
     }
     pub(crate) fn insert_entity(&mut self, id: &str, definition: EntityDef) -> Result<(), String> {
@@ -473,6 +628,8 @@ impl EngineWorld {
             derived_identity: Arc::new(()),
             topology_token: Arc::new(fast_snapshot::TopologyToken::default()),
             epochs: WorldEpochs::initial(),
+            physics3d_dirty_log: BoundedDirtyHandleLog::initial(1),
+            physics2d_dirty_log: BoundedDirtyHandleLog::initial(1),
             hierarchy: hierarchy::new_hierarchy(),
             scene_codecs_scratch: std::sync::Mutex::new(
                 scene_projection::SceneCodecsScratch::default(),
@@ -553,6 +710,8 @@ impl EngineWorld {
             derived_identity: Arc::new(()),
             topology_token: Arc::new(fast_snapshot::TopologyToken::default()),
             epochs: WorldEpochs::initial(),
+            physics3d_dirty_log: BoundedDirtyHandleLog::initial(1),
+            physics2d_dirty_log: BoundedDirtyHandleLog::initial(1),
             hierarchy: hierarchy::new_hierarchy(),
             scene_codecs_scratch: std::sync::Mutex::new(
                 scene_projection::SceneCodecsScratch::default(),
@@ -816,6 +975,14 @@ impl EngineWorld {
             .get(&TypeId::of::<T>())
         {
             self.epochs.bump_component_flags(flags);
+            if (flags & crate::registry::epoch_flags::PHYSICS3D) != 0 {
+                self.physics3d_dirty_log
+                    .record(self.epochs.physics3d_mutation, handle);
+            }
+            if (flags & crate::registry::epoch_flags::PHYSICS2D) != 0 {
+                self.physics2d_dirty_log
+                    .record(self.epochs.physics2d_mutation, handle);
+            }
         }
         Some(val)
     }
@@ -1040,6 +1207,38 @@ impl EngineWorld {
     pub fn particle_trail_epoch(&self) -> u64 {
         self.epochs.particle_trail
     }
+    /// Monotonic epoch bumped on structural changes, world swaps, and writes to 3D physics components/resources.
+    #[inline]
+    pub fn physics3d_mutation_epoch(&self) -> u64 {
+        self.epochs.physics3d_mutation
+    }
+    /// Monotonic epoch bumped on structural changes, world swaps, and writes to 2D physics components/resources.
+    #[inline]
+    pub fn physics2d_mutation_epoch(&self) -> u64 {
+        self.epochs.physics2d_mutation
+    }
+    /// Bounded `(epoch, EntityHandle)` log of 3D physics component writes strictly newer than
+    /// `since_epoch` (up to 512 entries). Returns `None` if a topology change, world swap,
+    /// resource write, or log overflow invalidated incremental tracking since `since_epoch`.
+    #[inline]
+    pub fn physics3d_dirty_handles_since(
+        &self,
+        since_epoch: u64,
+    ) -> Option<&[(u64, EntityHandle)]> {
+        self.physics3d_dirty_log
+            .handles_since(since_epoch, self.epochs.physics3d_mutation)
+    }
+    /// Bounded `(epoch, EntityHandle)` log of 2D physics component writes strictly newer than
+    /// `since_epoch` (up to 512 entries). Returns `None` if a topology change, world swap,
+    /// resource write, or log overflow invalidated incremental tracking since `since_epoch`.
+    #[inline]
+    pub fn physics2d_dirty_handles_since(
+        &self,
+        since_epoch: u64,
+    ) -> Option<&[(u64, EntityHandle)]> {
+        self.physics2d_dirty_log
+            .handles_since(since_epoch, self.epochs.physics2d_mutation)
+    }
     /// Monotonic per-resource write counter for a registered resource name (never serialized or hashed).
     #[inline]
     pub fn resource_version_by_name(&self, name: &str) -> Option<u64> {
@@ -1152,6 +1351,14 @@ impl EngineWorld {
             .get(&TypeId::of::<T>())
         {
             self.epochs.bump_component_flags(flags);
+            if (flags & crate::registry::epoch_flags::PHYSICS3D) != 0 {
+                self.physics3d_dirty_log
+                    .record(self.epochs.physics3d_mutation, handle);
+            }
+            if (flags & crate::registry::epoch_flags::PHYSICS2D) != 0 {
+                self.physics2d_dirty_log
+                    .record(self.epochs.physics2d_mutation, handle);
+            }
         }
         Some(val)
     }
@@ -1264,6 +1471,18 @@ impl EngineWorld {
     pub fn resource_json(&self, name: &str) -> Result<Value, String> {
         let (binding, resource) = self.resource_binding(name)?;
         (binding.encode)(resource)
+    }
+
+    /// Resolve one or more RFC 6901 JSON pointers against a registered resource via a single
+    /// zero-DOM streaming `Serialize` pass, allocating `serde_json::Value` ONLY at matched
+    /// target nodes instead of serializing the entire resource to a JSON tree.
+    pub fn read_resource_pointers(
+        &self,
+        name: &str,
+        pointers: &[&str],
+    ) -> Result<Vec<Option<Value>>, String> {
+        let (binding, resource) = self.resource_binding(name)?;
+        (binding.read_pointers)(resource, pointers)
     }
 
     /// Read one resource with the same numeric and decode checks as a snapshot.
@@ -1416,10 +1635,15 @@ impl EngineWorld {
         let existed = self.ecs.get::<T>(entity).is_some();
         self.ecs.entity_mut(entity).insert(value);
         if !existed {
-            self.bump_topology_token();
+            if let Some(comp_id) = self.ecs.components().get_id(TypeId::of::<T>()) {
+                self.bump_topology_for_components(&[comp_id]);
+            } else {
+                self.bump_topology_token();
+            }
+            self.tick_dirty.record_structural_modified_handle(handle);
         } else {
             self.tick_dirty.mark_hash_dirty_handle(handle);
-            self.bump_component_epoch::<T>();
+            self.bump_component_epoch_for_handle::<T>(handle);
         }
         self.invalidate_hierarchy_component_for::<T>(id, entity);
         if let Some(name) = tracked_change {
@@ -1455,10 +1679,15 @@ impl EngineWorld {
         let existed = self.ecs.get::<T>(entity).is_some();
         self.ecs.entity_mut(entity).insert(value);
         if !existed {
-            self.bump_topology_token();
+            if let Some(comp_id) = self.ecs.components().get_id(TypeId::of::<T>()) {
+                self.bump_topology_for_components(&[comp_id]);
+            } else {
+                self.bump_topology_token();
+            }
+            self.tick_dirty.record_structural_modified_handle(handle);
         } else {
             self.tick_dirty.mark_hash_dirty_handle(handle);
-            self.bump_component_epoch::<T>();
+            self.bump_component_epoch_for_handle::<T>(handle);
         }
         self.invalidate_hierarchy_component_for::<T>("", entity);
         if let Some(name) = tracked_change {
@@ -1489,15 +1718,21 @@ impl EngineWorld {
         {
             return Err("Unregistered component Rust type".into());
         }
-        let entity = self.entities.ecs_entity(id).ok_or("Unknown entity")?;
+        let (handle, entity) = self.entities.lookup(id).ok_or("Unknown entity")?;
         if self.ecs.get::<T>(entity).is_none() {
             return Ok(false);
         }
         let tracked_name = self
             .change_tracking_enabled()
             .then(|| self.registry.component_names_by_type[&TypeId::of::<T>()].clone());
+        let comp_id = self.ecs.components().get_id(TypeId::of::<T>());
         self.ecs.entity_mut(entity).remove::<T>();
-        self.bump_topology_token();
+        if let Some(comp_id) = comp_id {
+            self.bump_topology_for_components(&[comp_id]);
+        } else {
+            self.bump_topology_token();
+        }
+        self.tick_dirty.record_structural_modified_handle(handle);
         self.invalidate_hierarchy_component_for::<T>(id, entity);
         if let Some(name) = tracked_name {
             self.record_component_change(

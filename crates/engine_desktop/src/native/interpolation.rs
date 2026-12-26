@@ -5,7 +5,9 @@
 //! and camera poses without ever mutating `Engine` / `EngineWorld` or affecting
 //! deterministic `state_hash()` / checkpoints.
 
-use engine_core::{Engine, RenderEntity, Skin, SpriteBatches2d, SpriteSkin2d, Transform};
+use engine_core::{
+    Engine, EntityHandle, RenderEntity, Skin, SpriteBatches2d, SpriteSkin2d, Transform,
+};
 use engine_features::{FollowCamera, FollowCameraView, Joint, follow_camera_view};
 use engine_runtime::presentation::{
     PresentationMatrices, SpriteBatchesBracket, presentation_matrices_from_cols,
@@ -283,13 +285,6 @@ pub fn interpolate_camera_view(
     )
 }
 
-const MAT4_IDENTITY: [[f32; 4]; 4] = [
-    [1.0, 0.0, 0.0, 0.0],
-    [0.0, 1.0, 0.0, 0.0],
-    [0.0, 0.0, 1.0, 0.0],
-    [0.0, 0.0, 0.0, 1.0],
-];
-
 /// Compose column-major 4x4 TRS matrix (`m[col][row]`), matching `glam::Mat4::from_scale_rotation_translation`.
 #[inline]
 fn mat4_from_trs(scale: [f32; 3], rot: [f32; 4], trans: [f32; 3]) -> [[f32; 4]; 4] {
@@ -405,172 +400,394 @@ fn planar_matrix_from_mat4(m: [[f32; 4]; 4]) -> Result<[[f32; 3]; 3], String> {
     Ok(p)
 }
 
-#[derive(Clone, Default)]
-struct TickVisualSnapshot {
-    tick: u64,
-    epoch: u64,
-    reset_epoch: u64,
-    scene_id: String,
-    transforms: BTreeMap<String, VisualTransform>,
-    camera: Option<VisualCamera>,
-    joints: BTreeMap<String, Vec<String>>,
-    joint_owners: BTreeMap<String, Joint>,
-    sprite_skins: BTreeMap<String, SpriteSkin2d>,
-    sprite_batches: Option<Arc<SpriteBatches2d>>,
+const MISSING_SLOT: usize = usize::MAX;
+
+/// Compact `Copy` per-entity local transform stored in dense presentation-index-aligned SoA arrays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DenseVisualTransform {
+    translation: [f32; 3],
+    rotation: [f32; 4],
+    scale: [f32; 3],
+    generation: u64,
+    version: u64,
+    parent_slot: Option<usize>,
+    transform_present: bool,
+    /// `false` when the entity did not exist in the previous tick (newly spawned).
+    existed: bool,
 }
 
-impl TickVisualSnapshot {
-    fn capture_into(&mut self, engine: &Engine, previous_batches: Option<&Arc<SpriteBatches2d>>) {
+impl Default for DenseVisualTransform {
+    fn default() -> Self {
+        Self {
+            translation: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+            generation: 0,
+            version: 0,
+            parent_slot: None,
+            transform_present: false,
+            existed: false,
+        }
+    }
+}
+
+impl DenseVisualTransform {
+    #[inline]
+    fn from_world_slot(
+        world: &engine_core::EngineWorld,
+        id: &str,
+        handle: Option<EntityHandle>,
+        id_to_slot: &BTreeMap<String, usize>,
+    ) -> Self {
+        let view = handle
+            .and_then(|h| world.entity_view_by_handle(h))
+            .or_else(|| world.entity_view(id));
+        if let Some(view) = view {
+            let transform = view.get::<Transform>();
+            let t = transform.cloned().unwrap_or_default();
+            let parent_slot = view
+                .parent()
+                .map(|p| id_to_slot.get(p).copied().unwrap_or(MISSING_SLOT));
+            Self {
+                translation: t.translation,
+                rotation: t.rotation,
+                scale: t.scale,
+                generation: view.generation(),
+                version: world.presentation_entity_version(id).unwrap_or(0),
+                parent_slot,
+                transform_present: transform.is_some(),
+                existed: true,
+            }
+        } else {
+            Self::default()
+        }
+    }
+
+    #[inline]
+    fn interpolate_pair(
+        prev: Self,
+        curr: Self,
+        alpha: f32,
+        teleport_threshold: f32,
+    ) -> (Self, bool) {
+        if alpha >= 1.0
+            || !prev.existed
+            || !curr.existed
+            || prev.transform_present != curr.transform_present
+            || prev.generation != curr.generation
+            || prev.version != curr.version
+            || prev.parent_slot != curr.parent_slot
+            || !within_teleport_threshold(prev.translation, curr.translation, teleport_threshold)
+        {
+            return (curr, false);
+        }
+        if alpha <= 0.0 {
+            return (prev, true);
+        }
+        (
+            Self {
+                translation: lerp_vec3(prev.translation, curr.translation, alpha),
+                rotation: slerp_quat(prev.rotation, curr.rotation, alpha),
+                scale: lerp_vec3(prev.scale, curr.scale, alpha),
+                generation: curr.generation,
+                version: curr.version,
+                parent_slot: curr.parent_slot,
+                transform_present: curr.transform_present,
+                existed: true,
+            },
+            true,
+        )
+    }
+}
+
+/// Dense presentation-slot topology rebuilt ONLY when entity topology or world swaps change.
+#[derive(Clone, Default)]
+struct DenseTopology {
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    topology_epoch: u64,
+    reset_epoch: u64,
+    scene_id: String,
+    /// Entity IDs aligned 1:1 with `engine.presentation_ref()`.
+    ids: Vec<String>,
+    /// Cached `EntityHandle` per slot for O(1) lookup without string hashing.
+    handles: Vec<Option<EntityHandle>>,
+    /// Entity ID -> slot index (only built/queried on topology change or camera/skin setup).
+    id_to_slot: BTreeMap<String, usize>,
+    /// Parent slot index per entity (`Some(MISSING_SLOT)` if parent missing).
+    parent_slot: Vec<Option<usize>>,
+    /// Direct child slots per entity for O(K) dirty subtree propagation.
+    children: Vec<Vec<usize>>,
+    /// Optional `Joint` ownership per slot (only populated when `has_joints` is true).
+    has_joints: bool,
+    joint_owners: Vec<Option<Joint>>,
+    joint_rig_slot: Vec<Option<usize>>,
+    /// Skinned meshes: `(entity_slot, joint_slots)` and reverse adjacency.
+    has_skins: bool,
+    skins: Vec<(usize, Vec<usize>)>,
+    skin_by_slot: Vec<Option<usize>>,
+    joint_to_skins: Vec<Vec<usize>>,
+    /// Sprite skins: `(entity_slot, bone_slots)` and reverse adjacency.
+    has_sprite_skins: bool,
+    sprite_skins: Vec<(usize, Vec<usize>)>,
+    sprite_skin_by_slot: Vec<Option<usize>>,
+    bone_to_sprite_skins: Vec<Vec<usize>>,
+    /// Per-slot continuity override set to `false` if a skin/joint binding changed across topology.
+    binding_continuous: Vec<bool>,
+}
+
+impl DenseTopology {
+    #[inline]
+    fn matches_engine(&self, engine: &Engine) -> bool {
         let world = engine.world();
-        self.tick = engine.tick();
-        self.epoch = world.presentation_epoch();
+        self.world_instance_id == world.world_instance_id()
+            && self.world_swap_epoch == world.world_swap_epoch()
+            && self.topology_epoch == world.topology_epoch()
+            && self.reset_epoch == world.presentation_reset_epoch()
+            && self.scene_id == world.scene_id()
+            && self.ids.len() == engine.presentation_ref().len()
+    }
+
+    fn rebuild(&mut self, engine: &Engine) {
+        let world = engine.world();
+        let src = engine.presentation_ref();
+        let n = src.len();
+        self.world_instance_id = world.world_instance_id();
+        self.world_swap_epoch = world.world_swap_epoch();
+        self.topology_epoch = world.topology_epoch();
         self.reset_epoch = world.presentation_reset_epoch();
         self.scene_id.clear();
         self.scene_id.push_str(world.scene_id());
 
-        self.transforms.clear();
-        for id in world.ids() {
-            let vt = if let Some(view) = world.entity_view(&id) {
-                let transform = view.get::<Transform>();
-                let t = transform.cloned().unwrap_or_default();
-                VisualTransform {
-                    translation: t.translation,
-                    rotation: t.rotation,
-                    scale: t.scale,
-                    generation: view.generation(),
-                    version: world.presentation_entity_version(&id).unwrap_or(0),
-                    parent: view.parent().map(str::to_owned),
-                    transform_present: transform.is_some(),
-                }
-            } else {
-                VisualTransform::default()
-            };
-            self.transforms.insert(id, vt);
+        self.ids.clear();
+        self.ids.reserve(n);
+        self.handles.clear();
+        self.handles.reserve(n);
+        self.id_to_slot.clear();
+        for (slot, row) in src.iter().enumerate() {
+            self.ids.push(row.id.clone());
+            self.handles.push(world.entity_handle(&row.id));
+            self.id_to_slot.insert(row.id.clone(), slot);
         }
 
-        self.joints.clear();
-        if world.has_component_type::<Skin>() {
-            for (id, skin) in world.iter::<Skin>() {
-                self.joints.insert(id.to_owned(), skin.joints.clone());
+        self.parent_slot.clear();
+        self.parent_slot.resize(n, None);
+        self.children.clear();
+        self.children.resize_with(n, Vec::new);
+        for slot in 0..n {
+            let parent = self.handles[slot]
+                .and_then(|h| world.parent_by_handle(h))
+                .or_else(|| world.parent(&self.ids[slot]));
+            if let Some(p_id) = parent {
+                if let Some(&p_slot) = self.id_to_slot.get(p_id) {
+                    self.parent_slot[slot] = Some(p_slot);
+                    self.children[p_slot].push(slot);
+                } else {
+                    self.parent_slot[slot] = Some(MISSING_SLOT);
+                }
             }
         }
+
+        self.has_joints = world.has_component_type::<Joint>();
         self.joint_owners.clear();
-        if world.has_component_type::<Joint>() {
+        self.joint_rig_slot.clear();
+        if self.has_joints {
+            self.joint_owners.resize(n, None);
+            self.joint_rig_slot.resize(n, None);
             for (id, joint) in world.iter::<Joint>() {
-                self.joint_owners.insert(id.to_owned(), joint.clone());
-            }
-        }
-        self.sprite_skins.clear();
-        if world.has_component_type::<SpriteSkin2d>() {
-            for (id, skin) in world.iter::<SpriteSkin2d>() {
-                self.sprite_skins.insert(id.to_owned(), skin.clone());
-            }
-        }
-        self.sprite_batches = world.sprite_batches().map(|live| {
-            if let Some(prev) = previous_batches
-                && prev.as_ref() == live
-            {
-                Arc::clone(prev)
-            } else {
-                Arc::new(live.clone())
-            }
-        });
-
-        let (camera_id, camera_target) = if world.has_component_type::<FollowCamera>() {
-            match world
-                .iter::<FollowCamera>()
-                .find(|(_, camera)| camera.enabled)
-            {
-                Some((id, camera)) => (Some(id.to_owned()), Some(camera.target.clone())),
-                None => (None, None),
-            }
-        } else {
-            (None, None)
-        };
-        let override_active =
-            engine_features::camera_composition_observation(world).is_some_and(|state| {
-                state.output.is_some() && (state.active.is_some() || state.blend.is_some())
-            });
-        let cut_epoch = engine_features::camera_composition_cut(world);
-        let protected = engine_features::camera_composition_obstruction_active(world);
-        self.camera = follow_camera_view(world)
-            .ok()
-            .flatten()
-            .map(|view| VisualCamera {
-                view,
-                camera_id,
-                camera_target,
-                cut_epoch,
-                override_active,
-                protected,
-            });
-    }
-
-    fn compatible_with(&self, next: &Self) -> bool {
-        self.scene_id == next.scene_id
-            && self.reset_epoch == next.reset_epoch
-            && self.tick.checked_add(1) == Some(next.tick)
-    }
-
-    fn entity_continuous(&self, next: &Self, id: &str, teleport_threshold: f32) -> bool {
-        let mut cursor = Some(id);
-        for _ in 0..=next.transforms.len() {
-            let Some(cur_id) = cursor else {
-                return true;
-            };
-            let (Some(a), Some(b)) = (self.transforms.get(cur_id), next.transforms.get(cur_id))
-            else {
-                return false;
-            };
-            if a.transform_present != b.transform_present
-                || a.generation != b.generation
-                || a.version != b.version
-                || a.parent != b.parent
-                || self.joint_owners.get(cur_id) != next.joint_owners.get(cur_id)
-                || !within_teleport_threshold(a.translation, b.translation, teleport_threshold)
-            {
-                return false;
-            }
-            if let Some(joint) = next.joint_owners.get(cur_id) {
-                let (Some(ra), Some(rb)) = (
-                    self.transforms.get(&joint.rig),
-                    next.transforms.get(&joint.rig),
-                ) else {
-                    return false;
-                };
-                if ra.generation != rb.generation
-                    || ra.version != rb.version
-                    || !within_teleport_threshold(
-                        ra.translation,
-                        rb.translation,
-                        teleport_threshold,
-                    )
-                {
-                    return false;
+                if let Some(&slot) = self.id_to_slot.get(id) {
+                    let rig_slot = self
+                        .id_to_slot
+                        .get(&joint.rig)
+                        .copied()
+                        .unwrap_or(MISSING_SLOT);
+                    self.joint_owners[slot] = Some(joint.clone());
+                    self.joint_rig_slot[slot] = Some(rig_slot);
                 }
             }
-            cursor = b.parent.as_deref();
         }
-        false
+
+        self.has_skins = world.has_component_type::<Skin>();
+        self.skins.clear();
+        self.skin_by_slot.clear();
+        self.joint_to_skins.clear();
+        if self.has_skins {
+            self.skin_by_slot.resize(n, None);
+            self.joint_to_skins.resize_with(n, Vec::new);
+            for (id, skin) in world.iter::<Skin>() {
+                if let Some(&slot) = self.id_to_slot.get(id) {
+                    let skin_idx = self.skins.len();
+                    let mut joint_slots = Vec::with_capacity(skin.joints.len());
+                    for jid in &skin.joints {
+                        let js = self.id_to_slot.get(jid).copied().unwrap_or(MISSING_SLOT);
+                        joint_slots.push(js);
+                        if js != MISSING_SLOT {
+                            self.joint_to_skins[js].push(slot);
+                        }
+                    }
+                    self.skin_by_slot[slot] = Some(skin_idx);
+                    self.skins.push((slot, joint_slots));
+                }
+            }
+        }
+
+        self.has_sprite_skins = world.has_component_type::<SpriteSkin2d>();
+        self.sprite_skins.clear();
+        self.sprite_skin_by_slot.clear();
+        self.bone_to_sprite_skins.clear();
+        if self.has_sprite_skins {
+            self.sprite_skin_by_slot.resize(n, None);
+            self.bone_to_sprite_skins.resize_with(n, Vec::new);
+            for (id, skin) in world.iter::<SpriteSkin2d>() {
+                if let Some(&slot) = self.id_to_slot.get(id) {
+                    let skin_idx = self.sprite_skins.len();
+                    let mut bone_slots = Vec::with_capacity(skin.bones.len());
+                    for bone in &skin.bones {
+                        let bs = self
+                            .id_to_slot
+                            .get(&bone.entity)
+                            .copied()
+                            .unwrap_or(MISSING_SLOT);
+                        bone_slots.push(bs);
+                        if bs != MISSING_SLOT {
+                            self.bone_to_sprite_skins[bs].push(slot);
+                        }
+                    }
+                    self.sprite_skin_by_slot[slot] = Some(skin_idx);
+                    self.sprite_skins.push((slot, bone_slots));
+                }
+            }
+        }
+
+        self.binding_continuous.clear();
+        self.binding_continuous.resize(n, true);
     }
+}
+
+fn capture_camera(world: &engine_core::EngineWorld) -> Option<VisualCamera> {
+    let (camera_id, camera_target) = if world.has_component_type::<FollowCamera>() {
+        match world
+            .iter::<FollowCamera>()
+            .find(|(_, camera)| camera.enabled)
+        {
+            Some((id, camera)) => (Some(id.to_owned()), Some(camera.target.clone())),
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let override_active =
+        engine_features::camera_composition_observation(world).is_some_and(|state| {
+            state.output.is_some() && (state.active.is_some() || state.blend.is_some())
+        });
+    let cut_epoch = engine_features::camera_composition_cut(world);
+    let protected = engine_features::camera_composition_obstruction_active(world);
+    follow_camera_view(world)
+        .ok()
+        .flatten()
+        .map(|view| VisualCamera {
+            view,
+            camera_id,
+            camera_target,
+            cut_epoch,
+            override_active,
+            protected,
+        })
+}
+
+fn capture_sprite_batches(
+    world: &engine_core::EngineWorld,
+    previous_batches: Option<&Arc<SpriteBatches2d>>,
+) -> Option<Arc<SpriteBatches2d>> {
+    world.sprite_batches().map(|live| {
+        if let Some(prev) = previous_batches
+            && prev.as_ref() == live
+        {
+            Arc::clone(prev)
+        } else {
+            Arc::new(live.clone())
+        }
+    })
+}
+
+#[inline]
+fn entity_world_mat(entity: &RenderEntity) -> [[f32; 4]; 4] {
+    entity
+        .world_matrix
+        .unwrap_or_else(|| mat4_from_trs(entity.scale, entity.rotation, entity.translation))
 }
 
 /// Presentation-side visual interpolator for native desktop high-refresh rendering.
 ///
-/// Captures `prev` vs `curr` tick snapshots strictly outside simulation state, interpolates
-/// entity transforms (`lerp` translation/scale + shortest-arc `slerp` rotation) and camera
-/// poses for fractional `alpha` in `0.0..=1.0`, and snaps cleanly on entity spawn, teleport
+/// Captures dense index/handle-aligned `prev` vs `curr` tick transform arrays strictly outside
+/// simulation state, updates only `K` dirty entities per tick from
+/// `Engine::last_presentation_dirty_indices()`, interpolates only moving/dependent entities
+/// (`lerp` translation/scale + shortest-arc `slerp` rotation) with zero static-entity ULP drift
+/// and zero steady-state `RenderEntity` clones, and snaps cleanly on entity spawn, teleport
 /// discontinuities, scene load/reset, or `fixed_step_only` mode.
 #[derive(Default)]
 pub struct DesktopVisualInterpolator {
-    prev: Option<TickVisualSnapshot>,
-    curr: Option<TickVisualSnapshot>,
+    topology: DenseTopology,
+    has_prev: bool,
+    has_curr: bool,
+    prev_tick: u64,
+    prev_reset_epoch: u64,
+    prev_scene_id: String,
+    prev_camera: Option<VisualCamera>,
+    prev_sprite_batches: Option<Arc<SpriteBatches2d>>,
+    curr_tick: u64,
+    curr_epoch: u64,
+    curr_reset_epoch: u64,
+    curr_scene_id: String,
+    curr_camera: Option<VisualCamera>,
+    curr_sprite_batches: Option<Arc<SpriteBatches2d>>,
+    /// Dense SoA previous-tick local transforms (length N, aligned with `topology.ids`).
+    prev_transforms: Vec<DenseVisualTransform>,
+    /// Dense SoA current-tick local transforms (length N, aligned with `topology.ids`).
+    curr_transforms: Vec<DenseVisualTransform>,
+    /// Slots whose `prev_transforms[i]` may differ from `curr_transforms[i]` on this tick.
+    tick_changed_slots: Vec<usize>,
+    /// Slots needing interpolation on the current tick (moving slots + descendants + dependent skins),
+    /// ordered topologically (parents before children) for O(K) world-matrix composition.
+    active_interp_slots: Vec<usize>,
+    /// Continuity flag per `active_interp_slots` entry (computed once per tick in `observe`).
+    active_interp_continuous: Vec<bool>,
+    /// Number of snapped entities in the current tick bracket.
+    snapped_entities_per_tick: u64,
     config: InterpolationConfig,
+    /// Persistent presentation entity buffer updated in O(K) without full-scene cloning.
     reusable_entities: Vec<RenderEntity>,
+    reusable_valid: bool,
+    reusable_tick: u64,
+    reusable_pres_rev: u64,
+    /// Slots in `reusable_entities` currently holding sub-tick interpolated poses.
+    reusable_modified_slots: Vec<usize>,
+    /// Slots changed in `engine.presentation_ref()` since `reusable_entities` last synced.
+    pending_src_dirty_slots: Vec<usize>,
+    pending_src_full_sync: bool,
+    /// Tracking relative to the previous `sample_entities*` call for exact `RetainedScene` dirty hints
+    /// even across `interpolated <-> exact` tick boundaries.
+    last_sample_topo_key: Option<(u64, u64, u64, u64)>,
+    last_sample_pres_rev: u64,
+    last_sample_modified_slots: Vec<usize>,
+    pending_emitted_src_dirty: Vec<usize>,
+    pending_emitted_full_sync: bool,
     last_dirty_indices: Vec<usize>,
     last_dirty_exact: bool,
     last_sample_interpolated: bool,
     telemetry: InterpolationTelemetry,
+    /// Reusable O(1) generation-stamped scratch arrays (zero steady-state heap allocations).
+    scratch_stamp: u32,
+    slot_stamp: Vec<u32>,
+    slot_local_idx: Vec<usize>,
+    scratch_queue: Vec<usize>,
+    scratch_chain: Vec<usize>,
+    scratch_local_poses: Vec<DenseVisualTransform>,
+    scratch_world_mats: Vec<[[f32; 4]; 4]>,
+    #[cfg(test)]
+    pub(crate) render_entity_clones: u64,
+    #[cfg(test)]
+    pub(crate) interpolated_entity_updates: u64,
 }
 
 impl DesktopVisualInterpolator {
@@ -595,48 +812,630 @@ impl DesktopVisualInterpolator {
         self.last_sample_interpolated
     }
 
-    /// Exact entity indices whose transforms changed during the most recent interpolated
-    /// sample (`None` when topology changed or the last sample was non-interpolated).
+    /// Exact entity indices whose transforms or presentation fields changed relative to
+    /// the previous `sample_entities*` call (`None` when topology changed or a full rebuild occurred).
     pub fn last_dirty_indices(&self) -> Option<&[usize]> {
         self.last_dirty_exact
             .then_some(self.last_dirty_indices.as_slice())
     }
 
-    pub fn prev_transforms(&self) -> Option<&BTreeMap<String, VisualTransform>> {
-        self.prev.as_ref().map(|s| &s.transforms)
-    }
-
-    pub fn curr_transforms(&self) -> Option<&BTreeMap<String, VisualTransform>> {
-        self.curr.as_ref().map(|s| &s.transforms)
-    }
-
     pub fn prev_camera(&self) -> Option<&VisualCamera> {
-        self.prev.as_ref().and_then(|s| s.camera.as_ref())
+        self.has_prev.then_some(self.prev_camera.as_ref()).flatten()
     }
 
     pub fn curr_camera(&self) -> Option<&VisualCamera> {
-        self.curr.as_ref().and_then(|s| s.camera.as_ref())
+        self.has_curr.then_some(self.curr_camera.as_ref()).flatten()
+    }
+
+    #[inline]
+    fn next_stamp(&mut self, n: usize) -> u32 {
+        if self.slot_stamp.len() != n {
+            self.slot_stamp.resize(n, 0);
+            self.slot_local_idx.resize(n, 0);
+        }
+        self.scratch_stamp = self.scratch_stamp.wrapping_add(1);
+        if self.scratch_stamp == 0 {
+            self.slot_stamp.fill(0);
+            self.scratch_stamp = 1;
+        }
+        self.scratch_stamp
+    }
+
+    fn slot_continuous(&self, slot: usize, threshold: f32) -> bool {
+        let n = self.curr_transforms.len();
+        if slot >= n {
+            return false;
+        }
+        let mut cursor = Some(slot);
+        for _ in 0..=n {
+            let Some(cur) = cursor else {
+                return true;
+            };
+            if cur == MISSING_SLOT || cur >= n {
+                return false;
+            }
+            if !self.topology.binding_continuous[cur] {
+                return false;
+            }
+            let a = self.prev_transforms[cur];
+            let b = self.curr_transforms[cur];
+            if !a.existed
+                || !b.existed
+                || a.transform_present != b.transform_present
+                || a.generation != b.generation
+                || a.version != b.version
+                || a.parent_slot != b.parent_slot
+                || !within_teleport_threshold(a.translation, b.translation, threshold)
+            {
+                return false;
+            }
+            if self.topology.has_joints
+                && let Some(rig_slot) = self.topology.joint_rig_slot[cur]
+            {
+                if rig_slot == MISSING_SLOT || rig_slot >= n {
+                    return false;
+                }
+                let ra = self.prev_transforms[rig_slot];
+                let rb = self.curr_transforms[rig_slot];
+                if !ra.existed
+                    || !rb.existed
+                    || ra.generation != rb.generation
+                    || ra.version != rb.version
+                    || !within_teleport_threshold(ra.translation, rb.translation, threshold)
+                {
+                    return false;
+                }
+            }
+            cursor = b.parent_slot;
+        }
+        false
+    }
+
+    /// Recompute `active_interp_slots` (topologically ordered) and `active_interp_continuous`
+    /// in O(K) from `self.tick_changed_slots` (where K is the number of moving/dependent slots).
+    fn rebuild_active_interp_set(&mut self) {
+        let n = self.curr_transforms.len();
+        self.active_interp_slots.clear();
+        self.active_interp_continuous.clear();
+        self.snapped_entities_per_tick = 0;
+        if !self.has_prev || n == 0 {
+            return;
+        }
+        let threshold = self.config.teleport_distance_threshold;
+        let mark_stamp = self.next_stamp(n);
+        self.scratch_queue.clear();
+
+        // Seed BFS with every changed slot whose transform/continuity actually changed.
+        for &slot in &self.tick_changed_slots {
+            if slot < n
+                && self.slot_stamp[slot] != mark_stamp
+                && (self.prev_transforms[slot] != self.curr_transforms[slot]
+                    || !self.topology.binding_continuous[slot])
+            {
+                self.slot_stamp[slot] = mark_stamp;
+                self.scratch_queue.push(slot);
+            }
+        }
+
+        // Propagate to all children and dependent skins/sprite-skins in O(K).
+        let mut head = 0usize;
+        while head < self.scratch_queue.len() {
+            let cur = self.scratch_queue[head];
+            head += 1;
+            for &child in &self.topology.children[cur] {
+                if self.slot_stamp[child] != mark_stamp {
+                    self.slot_stamp[child] = mark_stamp;
+                    self.scratch_queue.push(child);
+                }
+            }
+            if self.topology.has_skins {
+                for &skin_entity in &self.topology.joint_to_skins[cur] {
+                    if self.slot_stamp[skin_entity] != mark_stamp {
+                        self.slot_stamp[skin_entity] = mark_stamp;
+                        self.scratch_queue.push(skin_entity);
+                    }
+                }
+            }
+            if self.topology.has_sprite_skins {
+                for &skin_entity in &self.topology.bone_to_sprite_skins[cur] {
+                    if self.slot_stamp[skin_entity] != mark_stamp {
+                        self.slot_stamp[skin_entity] = mark_stamp;
+                        self.scratch_queue.push(skin_entity);
+                    }
+                }
+            }
+        }
+
+        if self.scratch_queue.is_empty() {
+            return;
+        }
+
+        // Order active slots so every active parent appears before its active children.
+        let active_stamp = mark_stamp;
+        let emitted_stamp = self.next_stamp(n);
+        // Re-mark active set using `slot_local_idx` as membership tag (`active_tag = 1` vs `0`).
+        // Actually use two separate passes: first collect into `active_interp_slots` via DFS post-parent order.
+        // We mark emitted slots with `emitted_stamp` and active slots with `slot_local_idx[s] == active_stamp as usize`.
+        for &slot in &self.scratch_queue {
+            self.slot_local_idx[slot] = active_stamp as usize;
+        }
+        let active_marker = active_stamp as usize;
+        for i in 0..self.scratch_queue.len() {
+            let start = self.scratch_queue[i];
+            if self.slot_stamp[start] == emitted_stamp {
+                continue;
+            }
+            self.scratch_chain.clear();
+            let mut cursor = Some(start);
+            while let Some(cur) = cursor {
+                if cur == MISSING_SLOT || cur >= n || self.slot_stamp[cur] == emitted_stamp {
+                    break;
+                }
+                if self.slot_local_idx[cur] != active_marker {
+                    // Static ancestor: not in active set, stop walking up.
+                    break;
+                }
+                self.scratch_chain.push(cur);
+                if self.scratch_chain.len() > self.scratch_queue.len() {
+                    // Cycle guard: break cleanly; sample will report cycle error if hit.
+                    break;
+                }
+                cursor = self.curr_transforms[cur].parent_slot;
+            }
+            while let Some(cur) = self.scratch_chain.pop() {
+                if self.slot_stamp[cur] != emitted_stamp {
+                    self.slot_stamp[cur] = emitted_stamp;
+                    self.active_interp_slots.push(cur);
+                }
+            }
+        }
+        // Clear `slot_local_idx` markers only for the K touched slots.
+        for &slot in &self.scratch_queue {
+            self.slot_local_idx[slot] = 0;
+        }
+
+        // Compute continuity for each active slot in O(K), including skin/sprite-skin joint checks.
+        self.active_interp_continuous
+            .reserve(self.active_interp_slots.len());
+        let mut snapped = 0u64;
+        for &slot in &self.active_interp_slots {
+            let mut ok = self.slot_continuous(slot, threshold);
+            if ok
+                && self.topology.has_skins
+                && let Some(skin_idx) = self.topology.skin_by_slot[slot]
+            {
+                let (_, joint_slots) = &self.topology.skins[skin_idx];
+                ok = joint_slots
+                    .iter()
+                    .all(|&js| js != MISSING_SLOT && self.slot_continuous(js, threshold));
+            }
+            if ok
+                && self.topology.has_sprite_skins
+                && let Some(skin_idx) = self.topology.sprite_skin_by_slot[slot]
+            {
+                let (_, bone_slots) = &self.topology.sprite_skins[skin_idx];
+                ok = bone_slots
+                    .iter()
+                    .all(|&bs| bs != MISSING_SLOT && self.slot_continuous(bs, threshold));
+            }
+            if !ok {
+                snapped += 1;
+            }
+            self.active_interp_continuous.push(ok);
+        }
+        // If a skinned entity is discontinuous, its bound joints/bones also snap cleanly.
+        if (self.topology.has_skins || self.topology.has_sprite_skins) && snapped > 0 {
+            let idx_stamp = self.next_stamp(n);
+            for (pos, &slot) in self.active_interp_slots.iter().enumerate() {
+                self.slot_stamp[slot] = idx_stamp;
+                self.slot_local_idx[slot] = pos;
+            }
+            for pos in 0..self.active_interp_slots.len() {
+                if self.active_interp_continuous[pos] {
+                    continue;
+                }
+                let slot = self.active_interp_slots[pos];
+                if self.topology.has_skins
+                    && let Some(skin_idx) = self.topology.skin_by_slot[slot]
+                {
+                    let (_, joint_slots) = &self.topology.skins[skin_idx];
+                    for &js in joint_slots {
+                        if js != MISSING_SLOT
+                            && self.slot_stamp[js] == idx_stamp
+                            && self.active_interp_continuous[self.slot_local_idx[js]]
+                        {
+                            self.active_interp_continuous[self.slot_local_idx[js]] = false;
+                            snapped += 1;
+                        }
+                    }
+                }
+                if self.topology.has_sprite_skins
+                    && let Some(skin_idx) = self.topology.sprite_skin_by_slot[slot]
+                {
+                    let (_, bone_slots) = &self.topology.sprite_skins[skin_idx];
+                    for &bs in bone_slots {
+                        if bs != MISSING_SLOT
+                            && self.slot_stamp[bs] == idx_stamp
+                            && self.active_interp_continuous[self.slot_local_idx[bs]]
+                        {
+                            self.active_interp_continuous[self.slot_local_idx[bs]] = false;
+                            snapped += 1;
+                        }
+                    }
+                }
+            }
+        }
+        self.snapped_entities_per_tick = snapped;
+    }
+
+    fn capture_full(&mut self, engine: &Engine, preserve_prev_bracket: bool) {
+        let world = engine.world();
+        let next_tick = engine.tick();
+        let next_epoch = world.presentation_epoch();
+        let next_reset = world.presentation_reset_epoch();
+        let next_scene = world.scene_id();
+
+        let compatible_prev = preserve_prev_bracket
+            && self.has_curr
+            && self.curr_scene_id == next_scene
+            && self.curr_reset_epoch == next_reset
+            && self.curr_tick.checked_add(1) == Some(next_tick);
+
+        let old_topo = if compatible_prev {
+            Some(std::mem::take(&mut self.topology))
+        } else {
+            None
+        };
+        let old_curr_transforms = if compatible_prev {
+            Some(std::mem::take(&mut self.curr_transforms))
+        } else {
+            None
+        };
+        let prev_batches_ref = if preserve_prev_bracket && self.has_curr {
+            self.curr_sprite_batches.as_ref()
+        } else {
+            None
+        };
+        let next_batches = capture_sprite_batches(world, prev_batches_ref);
+        let next_camera = capture_camera(world);
+
+        self.topology.rebuild(engine);
+        let n = self.topology.ids.len();
+
+        self.curr_transforms.clear();
+        self.curr_transforms.reserve(n);
+        for slot in 0..n {
+            self.curr_transforms
+                .push(DenseVisualTransform::from_world_slot(
+                    world,
+                    &self.topology.ids[slot],
+                    self.topology.handles[slot],
+                    &self.topology.id_to_slot,
+                ));
+        }
+
+        self.tick_changed_slots.clear();
+        if let (Some(old_topo), Some(old_curr)) = (old_topo, old_curr_transforms) {
+            self.prev_tick = self.curr_tick;
+            self.prev_reset_epoch = self.curr_reset_epoch;
+            self.prev_scene_id.clear();
+            self.prev_scene_id.push_str(&self.curr_scene_id);
+            self.prev_camera = self.curr_camera.take();
+            self.prev_sprite_batches = self.curr_sprite_batches.take();
+            self.has_prev = true;
+
+            self.prev_transforms.clear();
+            self.prev_transforms.reserve(n);
+            for slot in 0..n {
+                let id = &self.topology.ids[slot];
+                if let Some(&old_slot) = old_topo.id_to_slot.get(id) {
+                    let mut prev_t = old_curr[old_slot];
+                    // Remap old parent slot into new topology indices for continuity check.
+                    prev_t.parent_slot = prev_t.parent_slot.map(|old_p| {
+                        if old_p == MISSING_SLOT || old_p >= old_topo.ids.len() {
+                            MISSING_SLOT
+                        } else {
+                            self.topology
+                                .id_to_slot
+                                .get(&old_topo.ids[old_p])
+                                .copied()
+                                .unwrap_or(MISSING_SLOT)
+                        }
+                    });
+                    // Check Joint / Skin / SpriteSkin2d binding continuity across topology change.
+                    let old_joint = if old_topo.has_joints {
+                        old_topo.joint_owners.get(old_slot).and_then(Option::as_ref)
+                    } else {
+                        None
+                    };
+                    let new_joint = if self.topology.has_joints {
+                        self.topology
+                            .joint_owners
+                            .get(slot)
+                            .and_then(Option::as_ref)
+                    } else {
+                        None
+                    };
+                    if old_joint != new_joint {
+                        self.topology.binding_continuous[slot] = false;
+                    }
+                    if old_topo.has_skins || self.topology.has_skins {
+                        let old_skin_ids: Option<Vec<&str>> = old_topo
+                            .skin_by_slot
+                            .get(old_slot)
+                            .and_then(|&idx| idx)
+                            .map(|idx| {
+                                old_topo.skins[idx]
+                                    .1
+                                    .iter()
+                                    .map(|&js| old_topo.ids.get(js).map_or("", String::as_str))
+                                    .collect()
+                            });
+                        let new_skin_ids: Option<Vec<&str>> = self
+                            .topology
+                            .skin_by_slot
+                            .get(slot)
+                            .and_then(|&idx| idx)
+                            .map(|idx| {
+                                self.topology.skins[idx]
+                                    .1
+                                    .iter()
+                                    .map(|&js| self.topology.ids.get(js).map_or("", String::as_str))
+                                    .collect()
+                            });
+                        if old_skin_ids != new_skin_ids {
+                            self.topology.binding_continuous[slot] = false;
+                        }
+                    }
+                    if old_topo.has_sprite_skins || self.topology.has_sprite_skins {
+                        let old_bones: Option<Vec<&str>> = old_topo
+                            .sprite_skin_by_slot
+                            .get(old_slot)
+                            .and_then(|&idx| idx)
+                            .map(|idx| {
+                                old_topo.sprite_skins[idx]
+                                    .1
+                                    .iter()
+                                    .map(|&bs| old_topo.ids.get(bs).map_or("", String::as_str))
+                                    .collect()
+                            });
+                        let new_bones: Option<Vec<&str>> = self
+                            .topology
+                            .sprite_skin_by_slot
+                            .get(slot)
+                            .and_then(|&idx| idx)
+                            .map(|idx| {
+                                self.topology.sprite_skins[idx]
+                                    .1
+                                    .iter()
+                                    .map(|&bs| self.topology.ids.get(bs).map_or("", String::as_str))
+                                    .collect()
+                            });
+                        if old_bones != new_bones {
+                            self.topology.binding_continuous[slot] = false;
+                        }
+                    }
+                    self.prev_transforms.push(prev_t);
+                } else {
+                    // Newly spawned entity: `existed == false` causes clean snap.
+                    self.prev_transforms.push(DenseVisualTransform::default());
+                }
+                if self.prev_transforms[slot] != self.curr_transforms[slot]
+                    || !self.topology.binding_continuous[slot]
+                {
+                    self.tick_changed_slots.push(slot);
+                }
+            }
+        } else {
+            self.has_prev = false;
+            self.prev_camera = None;
+            self.prev_sprite_batches = None;
+            // Pre-seed `prev_transforms` with `curr_transforms` so the very next contiguous
+            // `observe()` can take the O(K) incremental path immediately!
+            self.prev_transforms.clone_from(&self.curr_transforms);
+        }
+
+        self.curr_tick = next_tick;
+        self.curr_epoch = next_epoch;
+        self.curr_reset_epoch = next_reset;
+        self.curr_scene_id.clear();
+        self.curr_scene_id.push_str(next_scene);
+        self.curr_camera = next_camera;
+        self.curr_sprite_batches = next_batches;
+        self.has_curr = true;
+
+        self.reusable_valid = false;
+        self.reusable_modified_slots.clear();
+        self.pending_src_dirty_slots.clear();
+        self.pending_src_full_sync = true;
+        self.pending_emitted_src_dirty.clear();
+        self.pending_emitted_full_sync = true;
+        self.last_sample_topo_key = None;
+        self.last_sample_modified_slots.clear();
+
+        self.rebuild_active_interp_set();
     }
 
     /// Snap cleanly to `engine`'s current state (discarding `prev`), e.g. on initial boot,
     /// scene load, world travel, hot-reload, or chunk-page swap. Never mutates `engine`.
     pub fn snap(&mut self, engine: &Engine) {
-        let mut recycled = self.prev.take().unwrap_or_default();
-        recycled.capture_into(engine, None);
-        self.curr = Some(recycled);
+        self.capture_full(engine, false);
     }
 
     /// Record a completed fixed simulation tick boundary, shifting previous `curr` into `prev`
-    /// only when tick/scene/reset_epoch are contiguous. Never mutates `engine`.
+    /// in O(K) when topology is unchanged and `engine.last_presentation_dirty_indices()` is
+    /// available, or falling back to a full capture on topology/swap changes. Never mutates `engine`.
     pub fn observe(&mut self, engine: &Engine) {
-        let mut next = self.prev.take().unwrap_or_default();
-        let prev_batches = self.curr.as_ref().and_then(|c| c.sprite_batches.as_ref());
-        next.capture_into(engine, prev_batches);
-        self.prev = self
-            .curr
-            .take()
-            .filter(|prior| prior.compatible_with(&next));
-        self.curr = Some(next);
+        let world = engine.world();
+        let next_tick = engine.tick();
+        let same_topology = self.has_curr
+            && self.curr_tick.checked_add(1) == Some(next_tick)
+            && self.topology.matches_engine(engine)
+            && self.topology.has_joints == world.has_component_type::<Joint>()
+            && self.topology.has_skins == world.has_component_type::<Skin>()
+            && self.topology.has_sprite_skins == world.has_component_type::<SpriteSkin2d>();
+
+        let dirty_opt = same_topology
+            .then(|| engine.last_presentation_dirty_indices())
+            .flatten();
+
+        let Some(dirty) = dirty_opt else {
+            self.capture_full(engine, true);
+            return;
+        };
+
+        // Verify no dirty slot mutated parent, Joint, Skin, or SpriteSkin2d topology in place.
+        let n = self.topology.ids.len();
+        let mut structural_change = false;
+        for &slot in dirty {
+            if slot >= n {
+                structural_change = true;
+                break;
+            }
+            let view = self.topology.handles[slot]
+                .and_then(|h| world.entity_view_by_handle(h))
+                .or_else(|| world.entity_view(&self.topology.ids[slot]));
+            let Some(view) = view else {
+                structural_change = true;
+                break;
+            };
+            let cur_parent = view.parent().map(|p| {
+                self.topology
+                    .id_to_slot
+                    .get(p)
+                    .copied()
+                    .unwrap_or(MISSING_SLOT)
+            });
+            if cur_parent != self.topology.parent_slot[slot] {
+                structural_change = true;
+                break;
+            }
+            if self.topology.has_joints
+                && view.get::<Joint>() != self.topology.joint_owners[slot].as_ref()
+            {
+                structural_change = true;
+                break;
+            }
+            if self.topology.has_skins && self.topology.skin_by_slot[slot].is_some() {
+                let Some(skin) = view.get::<Skin>() else {
+                    structural_change = true;
+                    break;
+                };
+                let skin_idx = self.topology.skin_by_slot[slot].unwrap();
+                let (_, existing_joints) = &self.topology.skins[skin_idx];
+                if skin.joints.len() != existing_joints.len()
+                    || skin
+                        .joints
+                        .iter()
+                        .zip(existing_joints.iter())
+                        .any(|(jid, &js)| {
+                            self.topology
+                                .id_to_slot
+                                .get(jid)
+                                .copied()
+                                .unwrap_or(MISSING_SLOT)
+                                != js
+                        })
+                {
+                    structural_change = true;
+                    break;
+                }
+            }
+            if self.topology.has_sprite_skins && self.topology.sprite_skin_by_slot[slot].is_some() {
+                let Some(skin) = view.get::<SpriteSkin2d>() else {
+                    structural_change = true;
+                    break;
+                };
+                let skin_idx = self.topology.sprite_skin_by_slot[slot].unwrap();
+                let (_, existing_bones) = &self.topology.sprite_skins[skin_idx];
+                if skin.bones.len() != existing_bones.len()
+                    || skin
+                        .bones
+                        .iter()
+                        .zip(existing_bones.iter())
+                        .any(|(b, &bs)| {
+                            self.topology
+                                .id_to_slot
+                                .get(&b.entity)
+                                .copied()
+                                .unwrap_or(MISSING_SLOT)
+                                != bs
+                        })
+                {
+                    structural_change = true;
+                    break;
+                }
+            }
+        }
+        if structural_change {
+            self.capture_full(engine, true);
+            return;
+        }
+
+        // O(K) incremental shift: roll `prev_transforms` forward ONLY at the previous tick's changed slots!
+        for &slot in &self.tick_changed_slots {
+            self.prev_transforms[slot] = self.curr_transforms[slot];
+            self.topology.binding_continuous[slot] = true;
+        }
+        self.tick_changed_slots.clear();
+
+        // O(K) incremental capture: read ONLY the `K` dirty slots into `curr_transforms`!
+        for &slot in dirty {
+            self.curr_transforms[slot] = DenseVisualTransform::from_world_slot(
+                world,
+                &self.topology.ids[slot],
+                self.topology.handles[slot],
+                &self.topology.id_to_slot,
+            );
+            self.tick_changed_slots.push(slot);
+            if !self.pending_src_full_sync {
+                self.pending_src_dirty_slots.push(slot);
+            }
+            if !self.pending_emitted_full_sync {
+                self.pending_emitted_src_dirty.push(slot);
+            }
+        }
+
+        let next_batches = capture_sprite_batches(world, self.curr_sprite_batches.as_ref());
+        let next_camera = capture_camera(world);
+
+        self.prev_tick = self.curr_tick;
+        self.prev_reset_epoch = self.curr_reset_epoch;
+        self.prev_scene_id.clear();
+        self.prev_scene_id.push_str(&self.curr_scene_id);
+        self.prev_camera = self.curr_camera.take();
+        self.prev_sprite_batches = self.curr_sprite_batches.take();
+        self.has_prev = true;
+
+        self.curr_tick = next_tick;
+        self.curr_epoch = world.presentation_epoch();
+        self.curr_reset_epoch = world.presentation_reset_epoch();
+        self.curr_camera = next_camera;
+        self.curr_sprite_batches = next_batches;
+        self.has_curr = true;
+
+        self.rebuild_active_interp_set();
+    }
+
+    #[inline]
+    fn has_valid_bracket(&self, engine: &Engine, alpha: f32) -> bool {
+        if self.config.fixed_step_only
+            || !alpha.is_finite()
+            || alpha >= 1.0
+            || !self.has_prev
+            || !self.has_curr
+        {
+            return false;
+        }
+        let world = engine.world();
+        self.curr_tick == engine.tick()
+            && self.curr_epoch == world.presentation_epoch()
+            && self.curr_reset_epoch == world.presentation_reset_epoch()
+            && self.curr_scene_id == world.scene_id()
+            && self.prev_scene_id == self.curr_scene_id
+            && self.prev_reset_epoch == self.curr_reset_epoch
+            && self.prev_tick.checked_add(1) == Some(self.curr_tick)
+            && self.topology.matches_engine(engine)
     }
 
     /// Return either a shared `Arc<SpriteBatches2d>` or an interpolation bracket for `alpha`,
@@ -652,14 +1451,9 @@ impl DesktopVisualInterpolator {
         let Some(live) = engine.sprite_batches() else {
             return Ok(None);
         };
-        if let Some((prev, curr)) = Self::valid_bracket(
-            &self.prev,
-            &self.curr,
-            self.config.fixed_step_only,
-            engine,
-            alpha,
-        ) && let (Some(prev_batches), Some(curr_batches)) =
-            (&prev.sprite_batches, &curr.sprite_batches)
+        if self.has_valid_bracket(engine, alpha)
+            && let (Some(prev_batches), Some(curr_batches)) =
+                (&self.prev_sprite_batches, &self.curr_sprite_batches)
         {
             if alpha == 1.0 || Arc::ptr_eq(prev_batches, curr_batches) {
                 curr_batches.validate()?;
@@ -671,9 +1465,9 @@ impl DesktopVisualInterpolator {
                 alpha,
             }));
         }
-        if let Some(curr) = self.curr.as_ref()
-            && curr.tick == engine.tick()
-            && let Some(curr_batches) = &curr.sprite_batches
+        if self.has_curr
+            && self.curr_tick == engine.tick()
+            && let Some(curr_batches) = &self.curr_sprite_batches
             && curr_batches.as_ref() == live
         {
             curr_batches.validate()?;
@@ -681,30 +1475,6 @@ impl DesktopVisualInterpolator {
         }
         live.validate()?;
         Ok(Some(SpriteBatchesBracket::Shared(Arc::new(live.clone()))))
-    }
-
-    fn valid_bracket<'a>(
-        prev: &'a Option<TickVisualSnapshot>,
-        curr: &'a Option<TickVisualSnapshot>,
-        fixed_step_only: bool,
-        engine: &Engine,
-        alpha: f32,
-    ) -> Option<(&'a TickVisualSnapshot, &'a TickVisualSnapshot)> {
-        if fixed_step_only || !alpha.is_finite() || alpha >= 1.0 {
-            return None;
-        }
-        let prev = prev.as_ref()?;
-        let curr = curr.as_ref()?;
-        if curr.tick == engine.tick()
-            && curr.epoch == engine.world().presentation_epoch()
-            && curr.reset_epoch == engine.world().presentation_reset_epoch()
-            && curr.scene_id == engine.world().scene_id()
-            && prev.compatible_with(curr)
-        {
-            Some((prev, curr))
-        } else {
-            None
-        }
     }
 
     /// Produce interpolated `RenderEntity` slice for presentation at `alpha` (`0.0..=1.0`).
@@ -760,19 +1530,68 @@ impl DesktopVisualInterpolator {
         if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
             return Err("Render interpolation alpha must be finite and within 0..=1".into());
         }
-        let Some((prev, curr)) = Self::valid_bracket(
-            &self.prev,
-            &self.curr,
-            self.config.fixed_step_only,
-            engine,
-            alpha,
-        ) else {
+        let world = engine.world();
+        let src = engine.presentation_ref();
+        let n = src.len();
+        let pres_rev = engine.presentation_revision();
+        let topo_key = (
+            world.world_instance_id(),
+            world.world_swap_epoch(),
+            world.topology_epoch(),
+            world.presentation_reset_epoch(),
+        );
+
+        if !self.has_valid_bracket(engine, alpha) {
             self.last_sample_interpolated = false;
-            self.last_dirty_exact = false;
-            self.last_dirty_indices.clear();
             self.telemetry.exact_frames = self.telemetry.exact_frames.saturating_add(1);
+            self.last_dirty_indices.clear();
+            let same_topo =
+                self.last_sample_topo_key == Some(topo_key) && !self.pending_emitted_full_sync;
+            if same_topo {
+                let src_dirty_ok = if self.last_sample_pres_rev == pres_rev {
+                    true
+                } else if self.last_sample_pres_rev.wrapping_add(1) == pres_rev {
+                    if let Some(d) = engine.last_presentation_dirty_indices() {
+                        self.pending_emitted_src_dirty.extend_from_slice(d);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    !self.pending_emitted_src_dirty.is_empty()
+                };
+                if src_dirty_ok {
+                    if self.last_sample_modified_slots.is_empty()
+                        && self.pending_emitted_src_dirty.is_empty()
+                    {
+                        self.last_dirty_exact = true;
+                    } else {
+                        let stamp = self.next_stamp(n);
+                        for &slot in self
+                            .last_sample_modified_slots
+                            .iter()
+                            .chain(self.pending_emitted_src_dirty.iter())
+                        {
+                            if slot < n && self.slot_stamp[slot] != stamp {
+                                self.slot_stamp[slot] = stamp;
+                                self.last_dirty_indices.push(slot);
+                            }
+                        }
+                        self.last_dirty_exact = true;
+                    }
+                } else {
+                    self.last_dirty_exact = false;
+                }
+            } else {
+                self.last_dirty_exact = false;
+            }
+            self.last_sample_topo_key = Some(topo_key);
+            self.last_sample_pres_rev = pres_rev;
+            self.last_sample_modified_slots.clear();
+            self.pending_emitted_src_dirty.clear();
+            self.pending_emitted_full_sync = false;
+
             let matrices = if include_matrices {
-                let world = engine.world();
                 let mut cols = Vec::with_capacity(world.entity_count());
                 for &handle in world.handles() {
                     if let Some(id) = world.entity_id(handle) {
@@ -784,237 +1603,209 @@ impl DesktopVisualInterpolator {
             } else {
                 None
             };
-            return Ok((engine.presentation_ref(), matrices));
-        };
+            return Ok((src, matrices));
+        }
 
+        // Sync `reusable_entities` with `src` in O(K) (ZERO clones on same-tick 120–240 Hz sub-frames!).
+        if !self.reusable_valid || self.pending_src_full_sync || self.reusable_entities.len() != n {
+            let overlap = self.reusable_entities.len().min(n);
+            for (slot, item) in self
+                .reusable_entities
+                .iter_mut()
+                .zip(src.iter())
+                .take(overlap)
+            {
+                slot.clone_from(item);
+            }
+            if n < self.reusable_entities.len() {
+                self.reusable_entities.truncate(n);
+            } else if n > self.reusable_entities.len() {
+                self.reusable_entities.extend_from_slice(&src[overlap..]);
+            }
+            #[cfg(test)]
+            {
+                self.render_entity_clones = self.render_entity_clones.saturating_add(n as u64);
+            }
+            self.reusable_valid = true;
+            self.reusable_tick = self.curr_tick;
+            self.reusable_pres_rev = pres_rev;
+            self.reusable_modified_slots.clear();
+            self.pending_src_dirty_slots.clear();
+            self.pending_src_full_sync = false;
+        } else if self.reusable_tick != self.curr_tick || self.reusable_pres_rev != pres_rev {
+            let sync_stamp = self.next_stamp(n);
+            #[cfg(test)]
+            let mut clones = 0u64;
+            for &slot in self
+                .reusable_modified_slots
+                .iter()
+                .chain(self.pending_src_dirty_slots.iter())
+            {
+                if slot < n && self.slot_stamp[slot] != sync_stamp {
+                    self.slot_stamp[slot] = sync_stamp;
+                    self.reusable_entities[slot].clone_from(&src[slot]);
+                    #[cfg(test)]
+                    {
+                        clones += 1;
+                    }
+                }
+            }
+            #[cfg(test)]
+            {
+                self.render_entity_clones = self.render_entity_clones.saturating_add(clones);
+            }
+            self.reusable_tick = self.curr_tick;
+            self.reusable_pres_rev = pres_rev;
+            self.reusable_modified_slots.clear();
+            self.pending_src_dirty_slots.clear();
+        }
+
+        // Interpolate ONLY the K active continuous slots (never touching static entities -> 0 ULP drift!).
         let threshold = self.config.teleport_distance_threshold;
-        // Build per-entity continuity mask, also blocking skinned meshes if any bound joint/bone is discontinuous.
-        let mut continuous: BTreeMap<&str, bool> = BTreeMap::new();
-        for id in curr.transforms.keys() {
-            let ok = prev.entity_continuous(curr, id, threshold);
-            continuous.insert(id.as_str(), ok);
-        }
-        if !curr.joints.is_empty() || !prev.joints.is_empty() {
-            for id in prev.joints.keys().chain(curr.joints.keys()) {
-                let old = prev.joints.get(id);
-                let new = curr.joints.get(id);
-                let ok = old == new
-                    && continuous.get(id.as_str()).copied().unwrap_or(false)
-                    && new.is_some_and(|js| {
-                        js.iter()
-                            .all(|j| continuous.get(j.as_str()).copied().unwrap_or(false))
-                    });
-                if !ok {
-                    if let Some(entry) = continuous.get_mut(id.as_str()) {
-                        *entry = false;
-                    }
-                    for j in old.into_iter().chain(new).flatten() {
-                        if let Some(entry) = continuous.get_mut(j.as_str()) {
-                            *entry = false;
-                        }
-                    }
-                }
-            }
-        }
-        if !curr.sprite_skins.is_empty() || !prev.sprite_skins.is_empty() {
-            for id in prev.sprite_skins.keys().chain(curr.sprite_skins.keys()) {
-                let old = prev.sprite_skins.get(id);
-                let new = curr.sprite_skins.get(id);
-                let ok = old == new
-                    && continuous.get(id.as_str()).copied().unwrap_or(false)
-                    && new.is_some_and(|skin| {
-                        skin.bones
-                            .iter()
-                            .all(|b| continuous.get(b.entity.as_str()).copied().unwrap_or(false))
-                    });
-                if !ok {
-                    if let Some(entry) = continuous.get_mut(id.as_str()) {
-                        *entry = false;
-                    }
-                    for skin in old.into_iter().chain(new) {
-                        for bone in &skin.bones {
-                            if let Some(entry) = continuous.get_mut(bone.entity.as_str()) {
-                                *entry = false;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let k = self.active_interp_slots.len();
+        self.scratch_local_poses.clear();
+        self.scratch_world_mats.clear();
+        self.reusable_modified_slots.clear();
 
-        // Compose world matrices (handling arbitrary parent->child chains without shear loss).
-        let mut local_poses: BTreeMap<&str, (VisualTransform, bool)> = BTreeMap::new();
-        let mut snapped_count = 0u64;
-        for (id, curr_t) in &curr.transforms {
-            let ok = continuous.get(id.as_str()).copied().unwrap_or(false);
-            if ok && let Some(prev_t) = prev.transforms.get(id) {
-                let (pose, did_interp) = interpolate_transform(prev_t, curr_t, alpha, threshold);
+        if k > 0 {
+            let mat_stamp = self.next_stamp(n);
+            self.scratch_local_poses.reserve(k);
+            self.scratch_world_mats.reserve(k);
+            for idx in 0..k {
+                let slot = self.active_interp_slots[idx];
+                let ok = self.active_interp_continuous[idx];
+                if !ok {
+                    // Snapped entity already holds exact `src[slot]` pose in `reusable_entities[slot]`.
+                    continue;
+                }
+                let prev_t = self.prev_transforms[slot];
+                let curr_t = self.curr_transforms[slot];
+                let (pose, did_interp) =
+                    DenseVisualTransform::interpolate_pair(prev_t, curr_t, alpha, threshold);
                 if !did_interp {
-                    snapped_count += 1;
+                    continue;
                 }
-                local_poses.insert(id.as_str(), (pose, did_interp));
-            } else {
-                snapped_count += 1;
-                local_poses.insert(id.as_str(), (curr_t.clone(), false));
-            }
-        }
-
-        let mut world_mats: BTreeMap<&str, [[f32; 4]; 4]> = BTreeMap::new();
-        let mut chain: Vec<&str> = Vec::new();
-        let entity_count = curr.transforms.len();
-        for id in curr.transforms.keys() {
-            if world_mats.contains_key(id.as_str()) {
-                continue;
-            }
-            let (pose, _) = &local_poses[id.as_str()];
-            if pose.parent.is_none() {
-                world_mats.insert(
-                    id.as_str(),
-                    mat4_from_trs(pose.scale, pose.rotation, pose.translation),
-                );
-                continue;
-            }
-            chain.clear();
-            let mut cursor: Option<&str> = Some(id.as_str());
-            while let Some(cur) = cursor {
-                if world_mats.contains_key(cur) {
-                    break;
-                }
-                chain.push(cur);
-                if chain.len() > entity_count {
-                    return Err("Cyclic interpolation hierarchy".into());
-                }
-                let parent = curr.transforms.get(cur).and_then(|t| t.parent.as_deref());
-                if let Some(p) = parent
-                    && !curr.transforms.contains_key(p)
-                {
+                if pose.parent_slot == Some(MISSING_SLOT) {
                     return Err("Missing interpolation parent".into());
                 }
-                cursor = parent;
-            }
-            while let Some(cur) = chain.pop() {
-                let (cur_pose, _) = &local_poses[cur];
-                let local_m =
-                    mat4_from_trs(cur_pose.scale, cur_pose.rotation, cur_pose.translation);
-                let parent_m = cur_pose
-                    .parent
-                    .as_deref()
-                    .and_then(|p| world_mats.get(p).copied())
-                    .unwrap_or(MAT4_IDENTITY);
-                world_mats.insert(cur, mat4_mul(parent_m, local_m));
-            }
-        }
-
-        // Populate reusable entity buffer in place (preserving inner String/Vec capacities).
-        let src = engine.presentation_ref();
-        let same_len_before = self.reusable_entities.len() == src.len()
-            && self
-                .reusable_entities
-                .iter()
-                .zip(src.iter())
-                .all(|(a, b)| a.id == b.id);
-        self.last_dirty_indices.clear();
-        let overlap = self.reusable_entities.len().min(src.len());
-        for (idx, (slot, item)) in self
-            .reusable_entities
-            .iter_mut()
-            .zip(src.iter())
-            .take(overlap)
-            .enumerate()
-        {
-            let prev_world = slot.world_matrix;
-            let prev_trs = (slot.translation, slot.rotation, slot.scale);
-            let prev_active = slot.active;
-            slot.clone_from(item);
-            if same_len_before
-                && (slot.active != prev_active
-                    || slot.world_matrix != prev_world
-                    || (slot.translation, slot.rotation, slot.scale) != prev_trs)
-            {
-                self.last_dirty_indices.push(idx);
-            }
-        }
-        if src.len() < self.reusable_entities.len() {
-            self.reusable_entities.truncate(src.len());
-        } else if src.len() > self.reusable_entities.len() {
-            self.reusable_entities.extend_from_slice(&src[overlap..]);
-        }
-        for (idx, entity) in self.reusable_entities.iter_mut().enumerate() {
-            if let Some(&matrix) = world_mats.get(entity.id.as_str()) {
-                let changed = entity.world_matrix != Some(matrix);
-                entity.world_matrix = Some(matrix);
-                if let Some((local_pose, did_interp)) = local_poses.get(entity.id.as_str()) {
-                    if local_pose.parent.is_none() {
-                        entity.translation = local_pose.translation;
-                        entity.rotation = local_pose.rotation;
-                        entity.scale = local_pose.scale;
+                let local_m = mat4_from_trs(pose.scale, pose.rotation, pose.translation);
+                let world_m = if let Some(parent_slot) = pose.parent_slot {
+                    let parent_m = if self.slot_stamp[parent_slot] == mat_stamp {
+                        self.scratch_world_mats[self.slot_local_idx[parent_slot]]
                     } else {
-                        let (t, r, s) = mat4_to_trs(matrix);
-                        entity.translation = t;
-                        entity.rotation = r;
-                        entity.scale = s;
-                    }
-                    if same_len_before && (*did_interp || changed) {
-                        self.last_dirty_indices.push(idx);
-                    }
+                        entity_world_mat(&src[parent_slot])
+                    };
+                    mat4_mul(parent_m, local_m)
                 } else {
-                    let (t, r, s) = mat4_to_trs(matrix);
+                    local_m
+                };
+
+                let mat_pos = self.scratch_world_mats.len();
+                self.scratch_local_poses.push(pose);
+                self.scratch_world_mats.push(world_m);
+                self.slot_stamp[slot] = mat_stamp;
+                self.slot_local_idx[slot] = mat_pos;
+
+                let entity = &mut self.reusable_entities[slot];
+                entity.world_matrix = Some(world_m);
+                if pose.parent_slot.is_none() {
+                    entity.translation = pose.translation;
+                    entity.rotation = pose.rotation;
+                    entity.scale = pose.scale;
+                } else {
+                    let (t, r, s) = mat4_to_trs(world_m);
                     entity.translation = t;
                     entity.rotation = r;
                     entity.scale = s;
-                    if same_len_before && changed {
-                        self.last_dirty_indices.push(idx);
+                }
+                if self.topology.has_sprite_skins
+                    && let Some(skin) = &mut entity.sprite_skin
+                {
+                    let skin_idx = self.topology.sprite_skin_by_slot[slot]
+                        .ok_or("Missing interpolated sprite skin")?;
+                    let (_, bone_slots) = &self.topology.sprite_skins[skin_idx];
+                    skin.bone_world.clear();
+                    for &bs in bone_slots {
+                        if bs == MISSING_SLOT || bs >= n {
+                            return Err("Missing interpolated sprite bone".into());
+                        }
+                        let mat = if self.slot_stamp[bs] == mat_stamp {
+                            self.scratch_world_mats[self.slot_local_idx[bs]]
+                        } else {
+                            entity_world_mat(&src[bs])
+                        };
+                        skin.bone_world.push(planar_matrix_from_mat4(mat)?);
                     }
                 }
-            }
-            if let Some(skin) = &mut entity.sprite_skin {
-                let source = curr
-                    .sprite_skins
-                    .get(&entity.id)
-                    .ok_or("Missing interpolated sprite skin")?;
-                skin.bone_world = source
-                    .bones
-                    .iter()
-                    .map(|bone| {
-                        let mat = world_mats
-                            .get(bone.entity.as_str())
-                            .copied()
-                            .ok_or("Missing interpolated sprite bone")?;
-                        planar_matrix_from_mat4(mat)
-                    })
-                    .collect::<Result<_, String>>()?;
-            }
-            if let Some(skin) = &mut entity.skin {
-                let joints = curr
-                    .joints
-                    .get(&entity.id)
-                    .ok_or("Missing interpolated skin binding")?;
-                skin.joint_world_matrices = joints
-                    .iter()
-                    .map(|jid| {
-                        world_mats
-                            .get(jid.as_str())
-                            .copied()
-                            .ok_or_else(|| format!("Missing interpolated joint {jid}"))
-                    })
-                    .collect::<Result<_, _>>()?;
+                if self.topology.has_skins
+                    && let Some(skin) = &mut entity.skin
+                {
+                    let skin_idx = self.topology.skin_by_slot[slot]
+                        .ok_or("Missing interpolated skin binding")?;
+                    let (_, joint_slots) = &self.topology.skins[skin_idx];
+                    skin.joint_world_matrices.clear();
+                    for &js in joint_slots {
+                        if js == MISSING_SLOT || js >= n {
+                            return Err("Missing interpolated joint".into());
+                        }
+                        let mat = if self.slot_stamp[js] == mat_stamp {
+                            self.scratch_world_mats[self.slot_local_idx[js]]
+                        } else {
+                            entity_world_mat(&src[js])
+                        };
+                        skin.joint_world_matrices.push(mat);
+                    }
+                }
+                self.reusable_modified_slots.push(slot);
+                #[cfg(test)]
+                {
+                    self.interpolated_entity_updates =
+                        self.interpolated_entity_updates.saturating_add(1);
+                }
             }
         }
-        if same_len_before && self.last_dirty_indices.len() > 1 {
-            self.last_dirty_indices.sort_unstable();
-            self.last_dirty_indices.dedup();
+
+        // Build exact O(K) dirty index list relative to the previous `sample_entities*` call.
+        self.last_dirty_indices.clear();
+        let same_topo =
+            self.last_sample_topo_key == Some(topo_key) && !self.pending_emitted_full_sync;
+        if same_topo {
+            let dirty_stamp = self.next_stamp(n);
+            for &slot in self
+                .last_sample_modified_slots
+                .iter()
+                .chain(self.pending_emitted_src_dirty.iter())
+                .chain(self.reusable_modified_slots.iter())
+            {
+                if slot < n && self.slot_stamp[slot] != dirty_stamp {
+                    self.slot_stamp[slot] = dirty_stamp;
+                    self.last_dirty_indices.push(slot);
+                }
+            }
+            self.last_dirty_exact = true;
+        } else {
+            self.last_dirty_exact = false;
         }
+
+        self.last_sample_topo_key = Some(topo_key);
+        self.last_sample_pres_rev = pres_rev;
+        self.last_sample_modified_slots
+            .clone_from(&self.reusable_modified_slots);
+        self.pending_emitted_src_dirty.clear();
+        self.pending_emitted_full_sync = false;
         self.last_sample_interpolated = true;
-        self.last_dirty_exact = same_len_before;
 
         self.telemetry.interpolated_frames = self.telemetry.interpolated_frames.saturating_add(1);
         self.telemetry.snapped_entities = self
             .telemetry
             .snapped_entities
-            .saturating_add(snapped_count);
+            .saturating_add(self.snapped_entities_per_tick);
+
         let matrices = include_matrices.then(|| {
             presentation_matrices_from_cols(
-                world_mats.into_iter().map(|(id, m)| (id.to_owned(), m)),
+                self.reusable_entities
+                    .iter()
+                    .map(|e| (e.id.clone(), entity_world_mat(e))),
             )
         });
         Ok((&self.reusable_entities, matrices))
@@ -1032,16 +1823,10 @@ impl DesktopVisualInterpolator {
         if engine_features::camera_composition_obstruction_active(engine.world()) {
             return follow_camera_view(engine.world());
         }
-        let Some((prev, curr)) = Self::valid_bracket(
-            &self.prev,
-            &self.curr,
-            self.config.fixed_step_only,
-            engine,
-            alpha,
-        ) else {
+        if !self.has_valid_bracket(engine, alpha) {
             return follow_camera_view(engine.world());
-        };
-        let (Some(a), Some(b)) = (&prev.camera, &curr.camera) else {
+        }
+        let (Some(a), Some(b)) = (&self.prev_camera, &self.curr_camera) else {
             return follow_camera_view(engine.world());
         };
         // Non-override cameras also verify their camera & target entities did not teleport/respawn.
@@ -1050,11 +1835,13 @@ impl DesktopVisualInterpolator {
             let cam_ok = b
                 .camera_id
                 .as_deref()
-                .is_some_and(|id| prev.entity_continuous(curr, id, threshold));
+                .and_then(|id| self.topology.id_to_slot.get(id).copied())
+                .is_some_and(|slot| self.slot_continuous(slot, threshold));
             let target_ok = b
                 .camera_target
                 .as_deref()
-                .is_some_and(|id| prev.entity_continuous(curr, id, threshold));
+                .and_then(|id| self.topology.id_to_slot.get(id).copied())
+                .is_some_and(|slot| self.slot_continuous(slot, threshold));
             if !cam_ok || !target_ok {
                 self.telemetry.camera_snaps = self.telemetry.camera_snaps.saturating_add(1);
                 return Ok(Some(b.view.clone()));
@@ -1509,5 +2296,182 @@ mod tests {
         let child_mid2 = mid2.iter().find(|e| e.id == CHILD_ID).unwrap();
         approx_vec3(parent_mid2.translation, [104.0, 0.0, 0.0], 1e-5);
         approx_vec3(child_mid2.translation, [104.0, 5.0, 0.0], 1e-5);
+    }
+
+    #[test]
+    fn high_refresh_steady_state_is_ok_with_zero_static_ulp_drift_and_zero_clones() {
+        const MOVING_IDS: [&str; 4] = [
+            "b1000000-0000-4000-8000-000000000000",
+            "b1000000-0000-4000-8000-000000000001",
+            "b1000000-0000-4000-8000-000000000002",
+            "b1000000-0000-4000-8000-000000000003",
+        ];
+        let entity_id = |i: usize| format!("b1000000-0000-4000-8000-{i:012x}");
+        let static_count = 200usize;
+        let moving_count = MOVING_IDS.len();
+        let moving_ids: Vec<String> = MOVING_IDS.iter().map(|s| (*s).to_owned()).collect();
+
+        let mut entities = serde_json::Map::new();
+        for i in 0..moving_count {
+            entities.insert(
+                entity_id(i),
+                json!({
+                    "label": format!("Mover{i}"),
+                    "components": {
+                        "engine.transform3d@1": {
+                            "translation": [i as f32, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        }
+                    }
+                }),
+            );
+        }
+        for i in moving_count..(moving_count + static_count) {
+            // Non-trivial arbitrary rotation + scale to catch any 1-ULP mat4_from_trs drift!
+            let angle = (i as f32) * 0.137;
+            let q = quat_from_axis_y(angle);
+            entities.insert(
+                entity_id(i),
+                json!({
+                    "label": format!("Static{i}"),
+                    "components": {
+                        "engine.transform3d@1": {
+                            "translation": [(i as f32) * 1.33, (i as f32) * -0.71, 2.5],
+                            "rotation": q,
+                            "scale": [1.25, 0.85, 1.1]
+                        }
+                    }
+                }),
+            );
+        }
+
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin).unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("test.move_k").writes(engine_model::TRANSFORM),
+                |world, ctx| {
+                    // Move all K entities on ticks 0..3, then stop mover 0 on tick 3.
+                    let active = if ctx.tick < 3 {
+                        MOVING_IDS.as_slice()
+                    } else {
+                        &MOVING_IDS[1..]
+                    };
+                    for &id in active {
+                        if let Some(t) = world.get_mut::<Transform>(id) {
+                            t.translation[0] += 1.0;
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+        let scene: engine_model::Scene = serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "b1000000-0000-4000-8000-ffffffffffff",
+            "label": "High-Refresh O(K) Interpolation Test",
+            "entities": entities
+        }))
+        .unwrap();
+
+        let mut engine = builder.build(scene, 11).unwrap();
+        let mut interp = DesktopVisualInterpolator::new(InterpolationConfig::default());
+        interp.snap(&engine);
+
+        // Tick 0 -> Tick 1 (initializes reusable_entities once on first interpolated sample).
+        engine.step(InputState::default()).unwrap();
+        interp.observe(&engine);
+        let (_, _, used, _) = interp
+            .sample_entities_with_matrices_and_dirty(&engine, 0.25, false)
+            .unwrap();
+        assert!(used);
+
+        // Steady-state 240 Hz sub-frames on the SAME tick: ZERO RenderEntity clones, exact K updates,
+        // exact K dirty indices, and bit-for-bit identical static entities!
+        let clones_before = interp.render_entity_clones;
+        let updates_before = interp.interpolated_entity_updates;
+        for alpha in [0.5_f32, 0.75, 0.9] {
+            let (sampled, _, used, dirty) = interp
+                .sample_entities_with_matrices_and_dirty(&engine, alpha, false)
+                .unwrap();
+            assert!(used);
+            assert_eq!(dirty.map(<[usize]>::len), Some(moving_count));
+            let live = engine.presentation_ref();
+            for (a, b) in sampled.iter().zip(live.iter()) {
+                if !moving_ids.contains(&a.id) {
+                    assert_eq!(
+                        a.world_matrix, b.world_matrix,
+                        "static entity {} drifted in world_matrix",
+                        a.id
+                    );
+                    assert_eq!(a.translation, b.translation);
+                    assert_eq!(a.rotation, b.rotation);
+                    assert_eq!(a.scale, b.scale);
+                }
+            }
+        }
+        assert_eq!(
+            interp.render_entity_clones, clones_before,
+            "120-240 Hz sub-tick frames must perform ZERO RenderEntity clones"
+        );
+        assert_eq!(
+            interp.interpolated_entity_updates - updates_before,
+            (moving_count * 3) as u64,
+            "only the K moving entities may be interpolated per frame"
+        );
+
+        // Crossing tick boundary via exact frame (alpha = 1.0) -> next tick interpolated (alpha = 0.25):
+        // dirty hints stay exact (Some(dirty), NEVER None full rebuild) and clones stay O(K)!
+        let (_, _, used_exact, dirty_exact) = interp
+            .sample_entities_with_matrices_and_dirty(&engine, 1.0, false)
+            .unwrap();
+        assert!(!used_exact);
+        assert_eq!(
+            dirty_exact.map(<[usize]>::len),
+            Some(moving_count),
+            "interpolated -> exact transition must keep exact O(K) dirty hints"
+        );
+
+        engine.step(InputState::default()).unwrap();
+        interp.observe(&engine);
+        let clones_before_tick = interp.render_entity_clones;
+        let (_, _, used_next, dirty_next) = interp
+            .sample_entities_with_matrices_and_dirty(&engine, 0.25, false)
+            .unwrap();
+        assert!(used_next);
+        assert_eq!(
+            dirty_next.map(<[usize]>::len),
+            Some(moving_count),
+            "exact -> interpolated transition on next tick must keep exact O(K) dirty hints"
+        );
+        assert_eq!(
+            interp.render_entity_clones - clones_before_tick,
+            moving_count as u64,
+            "new tick must only clone the K dirty RenderEntity rows, not all N"
+        );
+
+        // Tick 2 -> 3 -> 4: mover 0 stops moving on tick 3, so it restores to exact tick pose cleanly!
+        engine.step(InputState::default()).unwrap();
+        interp.observe(&engine);
+        let _ = interp
+            .sample_entities_with_matrices_and_dirty(&engine, 0.5, false)
+            .unwrap();
+        engine.step(InputState::default()).unwrap();
+        interp.observe(&engine);
+        let (sampled, _, _, dirty_stop) = interp
+            .sample_entities_with_matrices_and_dirty(&engine, 0.5, false)
+            .unwrap();
+        // Dirty set includes the 3 still-moving entities + mover 0 which returned to exact pose!
+        assert_eq!(dirty_stop.map(<[usize]>::len), Some(moving_count));
+        let mover0_sampled = sampled.iter().find(|e| e.id == moving_ids[0]).unwrap();
+        let mover0_live = engine
+            .presentation_ref()
+            .iter()
+            .find(|e| e.id == moving_ids[0])
+            .unwrap();
+        assert_eq!(mover0_sampled.world_matrix, mover0_live.world_matrix);
+        assert_eq!(mover0_sampled.translation, mover0_live.translation);
     }
 }

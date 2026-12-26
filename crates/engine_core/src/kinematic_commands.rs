@@ -568,7 +568,7 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .unwrap()
         .descriptor["kinematic_contract"] =
         kinematic_contract_descriptor(D, crate::kinematic_batches::kinematic_batches_name::<D>());
-    b.add_restore_validator(|w| {
+    b.add_resource_gated_restore_validator::<KinematicCommands<D>>(|w| {
         let s = w
             .resource::<KinematicCommands<D>>()
             .ok_or("Missing kinematic commands")?;

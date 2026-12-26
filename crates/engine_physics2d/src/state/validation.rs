@@ -444,7 +444,47 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
         if state.contacts_dirty {
             validate_pair_slice(&state.contacts)?;
             validate_pair_slice(&state.sensors)?;
-            if !pairs_match(state) {
+            if state.contacts_delta_only {
+                for &(ia, ib) in &state.live_dirty_contact_pairs {
+                    let c1 = entries
+                        .get(ia as usize)
+                        .ok_or("2D physics missing contact link index")?
+                        .value
+                        .collider;
+                    let c2 = entries
+                        .get(ib as usize)
+                        .ok_or("2D physics missing contact link index")?
+                        .value
+                        .collider;
+                    let active = state
+                        .world
+                        .contact_pair(c1, c2)
+                        .is_some_and(|p| p.has_any_active_contact());
+                    if state.contacts.binary_search(&(ia, ib)).is_ok() != active {
+                        return Err(
+                            "2D physics checkpoint contact cache disagrees with backend".into()
+                        );
+                    }
+                }
+                for &(ia, ib) in &state.live_dirty_sensor_pairs {
+                    let c1 = entries
+                        .get(ia as usize)
+                        .ok_or("2D physics missing sensor link index")?
+                        .value
+                        .collider;
+                    let c2 = entries
+                        .get(ib as usize)
+                        .ok_or("2D physics missing sensor link index")?
+                        .value
+                        .collider;
+                    let active = state.world.intersection_pair(c1, c2) == Some(true);
+                    if state.sensors.binary_search(&(ia, ib)).is_ok() != active {
+                        return Err(
+                            "2D physics checkpoint contact cache disagrees with backend".into()
+                        );
+                    }
+                }
+            } else if !pairs_match(state) {
                 return Err("2D physics checkpoint contact cache disagrees with backend".into());
             }
         }

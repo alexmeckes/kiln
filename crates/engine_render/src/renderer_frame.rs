@@ -74,6 +74,9 @@ impl SceneRenderer {
         }
         let presence =
             self.resolve_presence_with_hint(Some((world_epoch, 0)), entities, dirty_indices);
+        if presence.environment {
+            self.ensure_scene_environments_ready(entities)?;
+        }
         self.sync_retained_from_entities(
             Some((world_epoch, 0)),
             entities,
@@ -121,6 +124,12 @@ impl SceneRenderer {
             }
         };
         self.surface_cache = surface_cache;
+        if presence.environment
+            && let Err(err) = self.ensure_scene_environments_ready(&aux_entities)
+        {
+            self.retained_scene.auxiliary_entities = aux_entities;
+            return Err(err);
+        }
         self.prepared_transforms_key = None;
         self.frame_lights = None;
         self.frame_prep.clear();
@@ -180,6 +189,53 @@ impl SceneRenderer {
         trails: &[engine_features::TrailRenderStrip],
     ) -> Result<(), RenderError> {
         self.draw_entities_with_trails_entry(None, entities, None, particles, trails)
+    }
+
+    /// Draw entities together with CPU `ParticleEmitter`s directly from `world`:
+    /// - On native/WebGPU, eligible non-colliding standard billboard `ParticleEmitter`s
+    ///   auto-offload straight to GPU compute (~5.8 KiB/emitter, zero CPU billboard uploads).
+    /// - On WebGL2 or for colliding/XY/>8-key/>64-cohort emitters, particles emit directly
+    ///   as compact 48-byte GPU instances from `ParticlePool::cohorts` with zero per-particle
+    ///   `String` clones and zero intermediate 176B/160B temporary Vecs.
+    /// - Mesh particles and custom fragment surface-program emitters seamlessly fall back
+    ///   to the existing mesh/surface pipeline.
+    pub fn draw_entities_with_world_particles(
+        &mut self,
+        entities: &[RenderEntity],
+        world: &engine_core::EngineWorld,
+        trails: &[engine_features::TrailRenderStrip],
+    ) -> Result<(), RenderError> {
+        self.draw_entities_with_world_particles_hint(None, entities, None, world, trails)
+    }
+
+    pub fn draw_entities_with_world_particles_hint(
+        &mut self,
+        world_epoch: Option<(u64, u64)>,
+        entities: &[RenderEntity],
+        dirty_indices: Option<&[usize]>,
+        world: &engine_core::EngineWorld,
+        trails: &[engine_features::TrailRenderStrip],
+    ) -> Result<(), RenderError> {
+        let (legacy_particles, has_soft_depth) =
+            self.prepare_world_particles_for_frame(entities, world)?;
+        struct SoftDepthGuard(bool);
+        impl Drop for SoftDepthGuard {
+            fn drop(&mut self) {
+                gpu_particles::set_world_particles_soft_depth(self.0);
+            }
+        }
+        let _soft_guard = SoftDepthGuard(gpu_particles::set_world_particles_soft_depth(
+            has_soft_depth,
+        ));
+        let result = self.draw_entities_with_trails_entry(
+            world_epoch,
+            entities,
+            dirty_indices,
+            &legacy_particles,
+            trails,
+        );
+        self.finish_world_particles_frame();
+        result
     }
 
     fn resolve_presence_with_hint(
@@ -267,6 +323,9 @@ impl SceneRenderer {
                 }
             };
         self.surface_cache = surface_cache;
+        if presence.environment {
+            self.ensure_scene_environments_ready(entities)?;
+        }
         let use_retained =
             self.sync_retained_from_entities(world_epoch, entities, dirty_indices, presence)?;
         self.prepared_transforms_key = None;

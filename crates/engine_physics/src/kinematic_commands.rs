@@ -492,9 +492,9 @@ pub(crate) fn step_solver(
                 .values()
                 .any(|b| !b.platform && b.rotation.is_some())
     });
-    let filter = crate::collision_exceptions::PairFilter::new(state);
+    let filter = state.pair_filter();
     if !rotating {
-        state.world.step_with_events(&filter, events);
+        state.world.step_with_events(filter.as_ref(), events);
         return;
     }
     let steps = plan
@@ -545,7 +545,7 @@ pub(crate) fn step_solver(
                 }
             }
         }
-        state.world.step_with_events(&filter, events);
+        state.world.step_with_events(filter.as_ref(), events);
     }
     // The saved integration contract remains the fixed tick, not its last slice.
     state.world.integration_parameters.dt = dt;

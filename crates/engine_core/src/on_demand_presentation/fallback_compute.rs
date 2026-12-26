@@ -486,6 +486,51 @@ impl OnDemandPresentation {
                 }
             }
         }
+        if !changes.structural.is_empty()
+            && full.is_none()
+            && (!has_active_modifiers || !rows.base_mirrors_published)
+        {
+            // Zero-clone structural patch fast path: all fallible row computations and
+            // modifiers finish here before commit moves unchanged rows in-place.
+            let mut removed_positions = Vec::new();
+            for &id in &changes.structural {
+                if !world.contains(id)
+                    && let Ok(pos) = base_rows.binary_search_by(|row| row.id.as_str().cmp(id))
+                {
+                    removed_positions.push(pos);
+                }
+            }
+            if removed_positions.len() > 1 {
+                removed_positions.sort_unstable();
+                removed_positions.dedup();
+            }
+            let (base_mirrors_published, fresh_base, fresh_published, modifiers_run) =
+                if !has_active_modifiers && rows.base_mirrors_published {
+                    (true, Vec::new(), fresh, 0)
+                } else {
+                    let mut derived = fresh.clone();
+                    let ran = if !derived.is_empty() && has_active_modifiers {
+                        world.run_presentation_modifiers(&mut derived, select)?
+                    } else {
+                        0
+                    };
+                    (false, fresh, derived, ran)
+                };
+            return Ok((
+                Commit::StructuralPatch {
+                    removed_positions,
+                    base_mirrors_published,
+                    fresh_base,
+                    fresh_published,
+                },
+                None,
+                ComputeStats {
+                    transform_patched,
+                    full_rebuilt,
+                    modifiers_run,
+                },
+            ));
+        }
         if !changes.structural.is_empty() || full.is_some() {
             // New base list in entity id order: fresh rows where dirty, the cached row
             // otherwise (by id: both lists are sorted by id).

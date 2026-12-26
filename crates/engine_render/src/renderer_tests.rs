@@ -2291,6 +2291,89 @@ fn gpu_particle_shader_has_valid_compute_and_billboard_entrypoints() {
     assert_eq!(module.entry_points[0].workgroup_size, [64, 1, 1]);
 }
 
+#[test]
+fn auto_offload_compute_and_compact_webgl2_particle_shaders_validate() {
+    // 1. Native/WebGPU auto-offload compute shader validates under strict Naga WGSL checks.
+    let compute_wgsl = gpu_particles_shader::auto_offload_compute_shader();
+    let compute_module = naga::front::wgsl::parse_str(&compute_wgsl).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&compute_module)
+    .unwrap();
+    let compute_eps: Vec<_> = compute_module
+        .entry_points
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(compute_eps, ["simulate_auto_cpu"]);
+    assert_eq!(compute_module.entry_points[0].workgroup_size, [64, 1, 1]);
+
+    // 2. 48-byte compact CPU/GPU particle render shader validates AND translates every
+    //    entrypoint cleanly to WebGL2 GLSL ES 300 (zero compute shaders required).
+    let compact_wgsl = gpu_particles_shader::compact_particle_render_shader();
+    validate_shader(&compact_wgsl);
+    assert_eq!(std::mem::size_of::<particles::CompactParticleGpu>(), 48);
+}
+
+#[test]
+fn compact_48byte_particle_assembly_sorts_merges_and_frustum_culls() {
+    use engine_features::{
+        CompactParticleBatch, CompactParticleInstance, CompactParticleSortKey, ParticleBlend,
+        ParticleDimension, ParticleFrameScratch, pack_unorm16,
+    };
+    let mut scratch = ParticleFrameScratch::default();
+    scratch
+        .compact_billboard_emitters
+        .push(CompactParticleBatch {
+            emitter: "emitter-a".into(),
+            texture: None,
+            soft_distance: 0.0,
+            dimension: ParticleDimension::Billboard,
+            blend: ParticleBlend::Alpha,
+            layer: 0,
+            start: 0,
+            end: 3,
+        });
+    let uv = [0, 0, pack_unorm16(1.0), pack_unorm16(1.0)];
+    // Two visible particles at different depths + one far offscreen particle.
+    let pts = [
+        ([0.0, 0.0, -2.0, 0.5], 0u32),
+        ([0.0, 0.0, -5.0, 0.5], 1u32),
+        ([500.0, 0.0, -2.0, 0.5], 2u32),
+    ];
+    for (idx, (pos_w, serial)) in pts.into_iter().enumerate() {
+        scratch.compact_billboards.push(CompactParticleInstance {
+            position_width: pos_w,
+            color: [1.0, 0.5, 0.25, 1.0],
+            height_angle: [0.5, 0.0],
+            uv_rect_packed: uv,
+        });
+        scratch.compact_billboard_keys.push(CompactParticleSortKey {
+            depth: 0.0,
+            emitter_index: 0,
+            serial,
+            layer: 0,
+            particle_index: idx as u32,
+        });
+    }
+    let camera = camera::Camera::default();
+    let vp = camera.matrix(1.0);
+    let frustum = gpu_bounds::FrustumPlanes::new(vp);
+    let mut out = particles::CompactFrameBuffer::default();
+    particles::assemble_compact_frame(&scratch, &camera, Some(&frustum), &mut out);
+
+    assert_eq!(out.frustum_culled, 1);
+    assert_eq!(out.billboard_instances.len(), 2);
+    assert_eq!(out.billboard_batches.len(), 1);
+    assert_eq!(out.billboard_batches[0].start, 0);
+    assert_eq!(out.billboard_batches[0].end, 2);
+    // Farther particle (-5.0) sorts before nearer particle (-2.0).
+    assert_eq!(out.billboard_instances[0].position_width[2], -5.0);
+    assert_eq!(out.billboard_instances[1].position_width[2], -2.0);
+}
+
 #[cfg(feature = "native")]
 #[test]
 fn post_shader_assembles_the_real_portable_fullscreen_interface() {

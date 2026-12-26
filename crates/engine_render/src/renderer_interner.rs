@@ -226,6 +226,13 @@ impl<K: Handle, V> AssetMap<K, V> {
             .1
     }
     #[inline]
+    pub fn by_id_mut(&mut self, id: K) -> &mut V {
+        &mut self.slots[id.index()]
+            .as_mut()
+            .expect("interned asset handle is live")
+            .1
+    }
+    #[inline]
     pub fn key_of(&self, id: K) -> &str {
         &self.slots[id.index()]
             .as_ref()

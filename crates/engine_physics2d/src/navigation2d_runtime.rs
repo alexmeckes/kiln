@@ -495,11 +495,97 @@ fn follow_with_scratch(
     let shared_on = shared::enabled(world);
     let budgeted_on = budgeted::enabled(world);
     if !shared_on && !budgeted_on {
-        if neighbors.is_empty() {
-            for (follower, prepared) in followers.iter().zip(prepared_list) {
+        // Parallel individual A* replan batch across active followers needing a route.
+        let mut replanned_mask: Vec<bool> = Vec::new();
+        if followers.len() >= budgeted::PARALLEL_NAV2D_REBUILD_THRESHOLD {
+            struct ReplanJob2d {
+                idx: usize,
+                handle: EntityHandle,
+                start: [f32; 2],
+                goal: [f32; 2],
+                max_cost: u32,
+                fresh: bool,
+            }
+            let mut replan_jobs: Vec<ReplanJob2d> = Vec::new();
+            for (idx, (follower, prepared)) in followers.iter().zip(prepared_list).enumerate() {
                 if !follower.active {
                     continue;
                 }
+                let handle = follower.handle;
+                let agent = world.get_by_handle::<NavigationAgent2d>(handle).unwrap();
+                let state = world
+                    .get_by_handle::<NavigationAgentState2d>(handle)
+                    .unwrap();
+                validation::state(state)?;
+                if !agent.enabled || agent.destination.is_none() {
+                    continue;
+                }
+                let fresh = state.sample.is_none()
+                    || state.request.revision != state.request.sampled_revision
+                    || state
+                        .sample
+                        .as_ref()
+                        .is_some_and(|sample| !sample.settings.enabled && agent.enabled);
+                let matches = !fresh && route_matches(state, agent, prepared);
+                let due = fresh
+                    || state.planned_tick.is_none_or(|tick| {
+                        context.tick.saturating_sub(tick) >= u64::from(agent.replan_interval_ticks)
+                    });
+                let blocked_replan = !fresh
+                    && state.status == NavigationStatus2d::Following
+                    && state.blocked_ticks >= agent.replan_interval_ticks
+                    && due;
+                if state.status != NavigationStatus2d::Pending
+                    && (fresh || ((!matches || blocked_replan) && due))
+                {
+                    if !fresh
+                        && state.planned_tick.is_some()
+                        && state.replan_count >= agent.max_replans
+                    {
+                        continue;
+                    }
+                    replan_jobs.push(ReplanJob2d {
+                        idx,
+                        handle,
+                        start: follower.start,
+                        goal: agent.destination.unwrap(),
+                        max_cost: agent.max_cost,
+                        fresh,
+                    });
+                }
+            }
+            if replan_jobs.len() >= budgeted::PARALLEL_NAV2D_REBUILD_THRESHOLD {
+                let min_chunk = (replan_jobs.len() / crate::parallel::worker_count()).max(1);
+                let results =
+                    crate::parallel::try_map_indexed(replan_jobs.len(), min_chunk, |k| {
+                        let job = &replan_jobs[k];
+                        prepared_list[job.idx].route(job.start, job.goal, job.max_cost)
+                    })?;
+                replanned_mask.resize(followers.len(), false);
+                for (job, result) in replan_jobs.into_iter().zip(results) {
+                    let state = world
+                        .get_mut_by_handle::<NavigationAgentState2d>(job.handle)
+                        .unwrap();
+                    if job.fresh {
+                        state.replan_count = 0;
+                        state.blocked_ticks = 0;
+                        state.waypoint = 0;
+                        state.planned_tick = None;
+                    } else if state.planned_tick.is_some() {
+                        state.replan_count += 1;
+                    }
+                    state.planned_tick = Some(context.tick);
+                    accept_route(state, result);
+                    replanned_mask[job.idx] = true;
+                }
+            }
+        }
+        if neighbors.is_empty() {
+            for (idx, (follower, prepared)) in followers.iter().zip(prepared_list).enumerate() {
+                if !follower.active {
+                    continue;
+                }
+                let already_replanned = replanned_mask.get(idx).copied().unwrap_or(false);
                 let handle = follower.handle;
                 let id = follower.id.as_str();
                 let (
@@ -530,17 +616,18 @@ fn follow_with_scratch(
                         (!settings_match).then(|| agent.clone()),
                     )
                 };
-                let mut route_changed = false;
+                let mut route_changed = already_replanned;
                 let velocity = {
                     let state = world
                         .get_mut_by_handle::<NavigationAgentState2d>(handle)
                         .unwrap();
-                    let fresh = state.sample.is_none()
-                        || state.request.revision != state.request.sampled_revision
-                        || state
-                            .sample
-                            .as_ref()
-                            .is_some_and(|sample| !sample.settings.enabled && agent_enabled);
+                    let fresh = !already_replanned
+                        && (state.sample.is_none()
+                            || state.request.revision != state.request.sampled_revision
+                            || state
+                                .sample
+                                .as_ref()
+                                .is_some_and(|sample| !sample.settings.enabled && agent_enabled));
                     if fresh {
                         state.replan_count = 0;
                         state.blocked_ticks = 0;
@@ -583,7 +670,8 @@ fn follow_with_scratch(
                         let blocked_replan = state.status == NavigationStatus2d::Following
                             && state.blocked_ticks >= agent_replan_interval_ticks
                             && due;
-                        if state.status != NavigationStatus2d::Pending
+                        if !already_replanned
+                            && state.status != NavigationStatus2d::Pending
                             && (fresh || ((!matches || blocked_replan) && due))
                         {
                             if !fresh && state.planned_tick.is_some() {
@@ -736,9 +824,10 @@ fn follow_with_scratch(
                 }
                 let id = &follower.id;
                 validation::state(world.get::<NavigationAgentState2d>(id).unwrap())?;
+                let already_replanned = replanned_mask.get(idx).copied().unwrap_or(false);
                 let mut state =
                     std::mem::take(world.get_mut::<NavigationAgentState2d>(id).unwrap());
-                let mut route_changed = false;
+                let mut route_changed = already_replanned;
                 struct CrowdPreStep {
                     next: Option<[f32; 2]>,
                     desired: [f32; 2],
@@ -747,12 +836,13 @@ fn follow_with_scratch(
                 }
                 let step_result: Result<CrowdPreStep, String> = (|| {
                     let agent = world.get::<NavigationAgent2d>(id).unwrap();
-                    let fresh = state.sample.is_none()
-                        || state.request.revision != state.request.sampled_revision
-                        || state
-                            .sample
-                            .as_ref()
-                            .is_some_and(|sample| !sample.settings.enabled && agent.enabled);
+                    let fresh = !already_replanned
+                        && (state.sample.is_none()
+                            || state.request.revision != state.request.sampled_revision
+                            || state
+                                .sample
+                                .as_ref()
+                                .is_some_and(|sample| !sample.settings.enabled && agent.enabled));
                     if fresh {
                         state.replan_count = 0;
                         state.blocked_ticks = 0;
@@ -790,7 +880,8 @@ fn follow_with_scratch(
                         let blocked_replan = state.status == NavigationStatus2d::Following
                             && state.blocked_ticks >= agent.replan_interval_ticks
                             && due;
-                        if state.status != NavigationStatus2d::Pending
+                        if !already_replanned
+                            && state.status != NavigationStatus2d::Pending
                             && (fresh || ((!matches || blocked_replan) && due))
                         {
                             plan_sync(
@@ -934,22 +1025,24 @@ fn follow_with_scratch(
             }
             return Ok(());
         }
-        for (follower, prepared) in followers.iter().zip(prepared_list) {
+        for (idx, (follower, prepared)) in followers.iter().zip(prepared_list).enumerate() {
             if !follower.active {
                 continue;
             }
+            let already_replanned = replanned_mask.get(idx).copied().unwrap_or(false);
             let id = &follower.id;
             validation::state(world.get::<NavigationAgentState2d>(id).unwrap())?;
             let mut state = std::mem::take(world.get_mut::<NavigationAgentState2d>(id).unwrap());
-            let mut route_changed = false;
+            let mut route_changed = already_replanned;
             let step_result: Result<[f32; 2], String> = (|| {
                 let agent = world.get::<NavigationAgent2d>(id).unwrap();
-                let fresh = state.sample.is_none()
-                    || state.request.revision != state.request.sampled_revision
-                    || state
-                        .sample
-                        .as_ref()
-                        .is_some_and(|sample| !sample.settings.enabled && agent.enabled);
+                let fresh = !already_replanned
+                    && (state.sample.is_none()
+                        || state.request.revision != state.request.sampled_revision
+                        || state
+                            .sample
+                            .as_ref()
+                            .is_some_and(|sample| !sample.settings.enabled && agent.enabled));
                 if fresh {
                     state.replan_count = 0;
                     state.blocked_ticks = 0;
@@ -986,7 +1079,8 @@ fn follow_with_scratch(
                     let blocked_replan = state.status == NavigationStatus2d::Following
                         && state.blocked_ticks >= agent.replan_interval_ticks
                         && due;
-                    if state.status != NavigationStatus2d::Pending
+                    if !already_replanned
+                        && state.status != NavigationStatus2d::Pending
                         && (fresh || ((!matches || blocked_replan) && due))
                     {
                         plan_sync(
