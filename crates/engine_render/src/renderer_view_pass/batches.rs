@@ -38,6 +38,132 @@ macro_rules! emit_indirect_draw {
     }};
 }
 
+macro_rules! emit_meshlet_indirect_draw {
+    (pass, $enc:expr, $renderer:expr, $culler:expr, $mslot:expr) => {{
+        if $renderer.gpu_cull_caps.multi_draw_indirect_count
+            && $renderer
+                .device
+                .features()
+                .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+        {
+            $enc.multi_draw_indexed_indirect_count(
+                $culler.meshlet_indirect_args(),
+                $mslot.indirect_offset,
+                $culler.meshlet_draw_counts(),
+                $mslot.count_offset,
+                $mslot.max_draws,
+            );
+        } else if $renderer.gpu_cull_caps.multi_draw_indirect
+            && $culler.mdi_enabled
+            && $mslot.max_draws > 1
+        {
+            $enc.multi_draw_indexed_indirect(
+                $culler.meshlet_indirect_args(),
+                $mslot.indirect_offset,
+                $mslot.max_draws,
+            );
+        } else {
+            let stride = std::mem::size_of::<gpu_cull::DrawIndexedIndirectArgs>() as u64;
+            for i in 0..$mslot.max_draws {
+                $enc.draw_indexed_indirect(
+                    $culler.meshlet_indirect_args(),
+                    $mslot.indirect_offset + u64::from(i) * stride,
+                );
+            }
+        }
+    }};
+    (bundle, $enc:expr, $_renderer:expr, $culler:expr, $mslot:expr) => {{
+        let stride = std::mem::size_of::<gpu_cull::DrawIndexedIndirectArgs>() as u64;
+        for i in 0..$mslot.max_draws {
+            $enc.draw_indexed_indirect(
+                $culler.meshlet_indirect_args(),
+                $mslot.indirect_offset + u64::from(i) * stride,
+            );
+        }
+    }};
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn camera_indirect_pipeline_key(
+    mode: CameraOpaquePass,
+    accumulation_format: wgpu::TextureFormat,
+    sample_count: u32,
+    program: Option<interner::ProgramId>,
+    programs_epoch: u64,
+    permutation: program_shader::ShaderPermutation,
+    use_tiled: bool,
+    use_bindless: bool,
+    use_culled: bool,
+    use_specialized: bool,
+) -> gpu_cull::IndirectPipelineKey {
+    let pass = match mode {
+        CameraOpaquePass::Color => gpu_cull::IndirectPassKind::Color,
+        CameraOpaquePass::ColorDepthEqual => {
+            if use_culled && program.is_none() {
+                gpu_cull::IndirectPassKind::ColorDepthEqual
+            } else {
+                gpu_cull::IndirectPassKind::Color
+            }
+        }
+        CameraOpaquePass::DepthPrepass => gpu_cull::IndirectPassKind::DepthPrepass,
+        CameraOpaquePass::SoftDepth => gpu_cull::IndirectPassKind::SoftDepth,
+        CameraOpaquePass::Outline { normals: false } => gpu_cull::IndirectPassKind::Outline,
+        CameraOpaquePass::Outline { normals: true } => gpu_cull::IndirectPassKind::OutlineNormals,
+    };
+    let is_color = matches!(
+        mode,
+        CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
+    );
+    let effective_perm = if is_color && (use_bindless || (program.is_none() && use_specialized)) {
+        permutation
+    } else {
+        program_shader::ShaderPermutation::Monolithic
+    };
+    let format = match mode {
+        CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual => accumulation_format,
+        CameraOpaquePass::SoftDepth
+        | CameraOpaquePass::Outline { .. }
+        | CameraOpaquePass::DepthPrepass => wgpu::TextureFormat::Rgba8Unorm,
+    };
+    gpu_cull::IndirectPipelineKey {
+        pass,
+        format,
+        sample_count,
+        permutation: effective_perm,
+        tiled: is_color && use_tiled,
+        bindless: is_color && use_bindless,
+        cull_back: use_culled,
+        program: program.map(|id| (id, programs_epoch)),
+    }
+}
+
+#[inline]
+fn shadow_indirect_pipeline_key(
+    depth_only: bool,
+    program: Option<interner::ProgramId>,
+    programs_epoch: u64,
+) -> gpu_cull::IndirectPipelineKey {
+    gpu_cull::IndirectPipelineKey {
+        pass: if depth_only {
+            gpu_cull::IndirectPassKind::ShadowDepthOnly
+        } else {
+            gpu_cull::IndirectPassKind::Shadow
+        },
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        sample_count: 1,
+        permutation: program_shader::ShaderPermutation::Monolithic,
+        tiled: false,
+        bindless: false,
+        cull_back: depth_only,
+        program: if depth_only {
+            None
+        } else {
+            program.map(|id| (id, programs_epoch))
+        },
+    }
+}
+
 pub(super) struct CameraGpuCullRequest<'a> {
     pub(super) batches: &'a [Batch],
     pub(super) visible_opaque: &'a [(usize, bool)],
@@ -45,6 +171,8 @@ pub(super) struct CameraGpuCullRequest<'a> {
     pub(super) dirty_aabb_slots: Option<&'a [u32]>,
     pub(super) frustum: Option<&'a gpu_bounds::FrustumPlanes>,
     pub(super) camera_eye: Vec3,
+    pub(super) camera_forward: Vec3,
+    pub(super) camera_is_perspective: bool,
     pub(super) has_outline_pass: bool,
     pub(super) target_size: [u32; 2],
     pub(super) hiz_depth_supported: bool,
@@ -179,7 +307,19 @@ macro_rules! record_opaque_ops_impl {
             );
         }
         let mut state = BatchPassState::default();
+        let mut state_is_indirect: Option<bool> = None;
+        let mut state_indirect_group3: Option<u8> = None;
+        let mut state_indirect_vbuf: Option<u8> = None;
         for (&op, &batch_index) in $ops.iter().zip($op_batches.iter()) {
+            let is_indirect = matches!(op, render_bundle::BundleDrawOp::Indirect { .. });
+            let meshlet_slot = if is_indirect {
+                $renderer
+                    .gpu_cull
+                    .as_ref()
+                    .and_then(|c| c.meshlet_draw_slot(batch_index))
+            } else {
+                None
+            };
             let (
                 program,
                 permutation,
@@ -263,191 +403,54 @@ macro_rules! record_opaque_ops_impl {
             let is_compact = pre_skinned_vertex_offset.is_none()
                 && !matches!(geometry, Geometry::Morphed(..))
                 && mesh.compact_vertices;
-            if state.program != Some(program)
+            if state_is_indirect != Some(is_indirect)
+                || state.program != Some(program)
                 || state.permutation != Some(effective_perm)
                 || state.cull_back != Some(use_culled)
                 || state.bindless != Some(use_bindless)
                 || state.compact_vertex != Some(is_compact)
             {
-                #[cfg(not(target_arch = "wasm32"))]
-                if use_bindless {
-                    let depth_equal = matches!($mode, CameraOpaquePass::ColorDepthEqual);
-                    $enc.set_pipeline($renderer.bindless_pipelines.get(
-                        $renderer.active_accumulation.format(),
-                        $sample_count,
-                        effective_perm,
-                        use_tiled,
-                        use_culled,
-                        depth_equal,
-                        is_compact,
-                    ));
-                } else if matches!(
-                    $mode,
-                    CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
-                ) && program.is_none()
-                    && $renderer.use_specialized_mesh_permutations()
-                    && effective_perm != program_shader::ShaderPermutation::Monolithic
-                    && let Some(specialized) = $renderer.specialized_pipelines.get(
-                        $renderer.active_accumulation.format(),
-                        $sample_count,
-                        effective_perm,
-                        use_tiled,
-                        use_culled,
-                        matches!($mode, CameraOpaquePass::ColorDepthEqual),
-                        is_compact,
-                    )
-                {
-                    $enc.set_pipeline(specialized);
-                } else {
-                    match $mode {
-                        CameraOpaquePass::Color => {
-                            if use_tiled {
-                                if let Some(id) = program {
-                                    let pipelines =
-                                        $programs.programs.by_id(id).surface_color_tiled(
-                                            $renderer.active_accumulation,
-                                            $sample_count,
-                                        );
-                                    $enc.set_pipeline(if use_culled {
-                                        pipelines.opaque_culled.get(is_compact)
-                                    } else {
-                                        pipelines.opaque.get(is_compact)
-                                    });
-                                } else {
-                                    let scene = $renderer.tiled_mesh_pipelines($sample_count);
-                                    $enc.set_pipeline(if use_culled {
-                                        scene.opaque_culled.get(is_compact)
-                                    } else {
-                                        scene.opaque.get(is_compact)
-                                    });
-                                }
-                            } else if let Some(id) = program {
-                                let pipelines = $programs
-                                    .programs
-                                    .by_id(id)
-                                    .surface_color($renderer.active_hdr, $sample_count);
-                                $enc.set_pipeline(if use_culled {
-                                    pipelines.opaque_culled.get(is_compact)
-                                } else {
-                                    pipelines.opaque.get(is_compact)
-                                });
-                            } else if $sample_count == 4 {
-                                let scene = $renderer.msaa_scene_pipelines();
-                                $enc.set_pipeline(if use_culled {
-                                    scene.opaque_culled.get(is_compact)
-                                } else {
-                                    scene.opaque.get(is_compact)
-                                });
-                            } else {
-                                let scene = $renderer.scene_pipelines();
-                                $enc.set_pipeline(if use_culled {
-                                    scene.opaque_culled.get(is_compact)
-                                } else {
-                                    scene.opaque.get(is_compact)
-                                });
-                            }
-                        }
-                        CameraOpaquePass::ColorDepthEqual => {
-                            if use_tiled {
-                                if let Some(id) = program {
-                                    let pipelines =
-                                        $programs.programs.by_id(id).surface_color_tiled(
-                                            $renderer.active_accumulation,
-                                            $sample_count,
-                                        );
-                                    $enc.set_pipeline(if use_culled {
-                                        pipelines.opaque_culled.get(is_compact)
-                                    } else {
-                                        pipelines.opaque.get(is_compact)
-                                    });
-                                } else if use_culled {
-                                    $enc.set_pipeline(
-                                        $renderer.z_prepass.color_equal_tiled_pipeline(
-                                            $renderer.active_accumulation,
-                                            $sample_count,
-                                            is_compact,
-                                        ),
-                                    );
-                                } else {
-                                    $enc.set_pipeline(
-                                        $renderer
-                                            .tiled_mesh_pipelines($sample_count)
-                                            .opaque
-                                            .get(is_compact),
-                                    );
-                                }
-                            } else if let Some(id) = program {
-                                let pipelines = $programs
-                                    .programs
-                                    .by_id(id)
-                                    .surface_color($renderer.active_hdr, $sample_count);
-                                $enc.set_pipeline(if use_culled {
-                                    pipelines.opaque_culled.get(is_compact)
-                                } else {
-                                    pipelines.opaque.get(is_compact)
-                                });
-                            } else if use_culled {
-                                $enc.set_pipeline($renderer.z_prepass.color_equal_pipeline(
-                                    $renderer.active_accumulation,
-                                    $sample_count,
-                                    is_compact,
-                                ));
-                            } else if $sample_count == 4 {
-                                $enc.set_pipeline(
-                                    $renderer.msaa_scene_pipelines().opaque.get(is_compact),
-                                );
-                            } else {
-                                $enc.set_pipeline(
-                                    $renderer.scene_pipelines().opaque.get(is_compact),
-                                );
-                            }
-                        }
-                        CameraOpaquePass::DepthPrepass => {
-                            $enc.set_pipeline(
-                                $renderer
-                                    .z_prepass
-                                    .depth_pipeline($sample_count, is_compact),
-                            );
-                        }
-                        CameraOpaquePass::SoftDepth => {
-                            if let Some(id) = program {
-                                $enc.set_pipeline(
-                                    $programs
-                                        .programs
-                                        .by_id(id)
-                                        .surface()
-                                        .soft_depth
-                                        .get(is_compact),
-                                );
-                            } else {
-                                $enc.set_pipeline(
-                                    $renderer.scene_pipelines().soft_depth.get(is_compact),
-                                );
-                            }
-                        }
-                        CameraOpaquePass::Outline { normals } => {
-                            if let Some(id) = program {
-                                let surface = $programs.programs.by_id(id).surface();
-                                $enc.set_pipeline(if normals {
-                                    surface.outline_normals.get(is_compact)
-                                } else {
-                                    surface.outline_depth.get(is_compact)
-                                });
-                            } else {
-                                let scene = $renderer.scene_pipelines();
-                                $enc.set_pipeline(if normals {
-                                    scene.outline_normals.get(is_compact)
-                                } else {
-                                    scene.outline_depth.get(is_compact)
-                                });
-                            }
-                        }
-                    }
+                if state_is_indirect != Some(is_indirect) {
+                    // Indirect pipelines use ObjectTable at @group(3) and 4-byte u32
+                    // object_ids at slot 1, diverging from direct skin/morph + 96B Instance.
+                    state.skin = None;
+                    state.morph = None;
+                    state_indirect_group3 = None;
+                    state_indirect_vbuf = None;
+                    state.instance_source = None;
                 }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let _ = use_bindless;
-                    if matches!(
+                if is_indirect {
+                    let culler = $renderer
+                        .gpu_cull
+                        .as_ref()
+                        .expect("indirect op requires active GPU culler");
+                    let key = camera_indirect_pipeline_key(
+                        $mode,
+                        $renderer.active_accumulation.format(),
+                        $sample_count,
+                        program,
+                        $programs.epoch,
+                        effective_perm,
+                        use_tiled,
+                        use_bindless,
+                        use_culled,
+                        $renderer.use_specialized_mesh_permutations(),
+                    );
+                    $enc.set_pipeline(culler.indirect_pipeline(key, is_compact));
+                } else {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if use_bindless {
+                        let depth_equal = matches!($mode, CameraOpaquePass::ColorDepthEqual);
+                        $enc.set_pipeline($renderer.bindless_pipelines.get(
+                            $renderer.active_accumulation.format(),
+                            $sample_count,
+                            effective_perm,
+                            use_tiled,
+                            use_culled,
+                            depth_equal,
+                            is_compact,
+                        ));
+                    } else if matches!(
                         $mode,
                         CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
                     ) && program.is_none()
@@ -610,7 +613,178 @@ macro_rules! record_opaque_ops_impl {
                             }
                         }
                     }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let _ = use_bindless;
+                        if matches!(
+                            $mode,
+                            CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
+                        ) && program.is_none()
+                            && $renderer.use_specialized_mesh_permutations()
+                            && effective_perm != program_shader::ShaderPermutation::Monolithic
+                            && let Some(specialized) = $renderer.specialized_pipelines.get(
+                                $renderer.active_accumulation.format(),
+                                $sample_count,
+                                effective_perm,
+                                use_tiled,
+                                use_culled,
+                                matches!($mode, CameraOpaquePass::ColorDepthEqual),
+                                is_compact,
+                            )
+                        {
+                            $enc.set_pipeline(specialized);
+                        } else {
+                            match $mode {
+                                CameraOpaquePass::Color => {
+                                    if use_tiled {
+                                        if let Some(id) = program {
+                                            let pipelines =
+                                                $programs.programs.by_id(id).surface_color_tiled(
+                                                    $renderer.active_accumulation,
+                                                    $sample_count,
+                                                );
+                                            $enc.set_pipeline(if use_culled {
+                                                pipelines.opaque_culled.get(is_compact)
+                                            } else {
+                                                pipelines.opaque.get(is_compact)
+                                            });
+                                        } else {
+                                            let scene =
+                                                $renderer.tiled_mesh_pipelines($sample_count);
+                                            $enc.set_pipeline(if use_culled {
+                                                scene.opaque_culled.get(is_compact)
+                                            } else {
+                                                scene.opaque.get(is_compact)
+                                            });
+                                        }
+                                    } else if let Some(id) = program {
+                                        let pipelines = $programs
+                                            .programs
+                                            .by_id(id)
+                                            .surface_color($renderer.active_hdr, $sample_count);
+                                        $enc.set_pipeline(if use_culled {
+                                            pipelines.opaque_culled.get(is_compact)
+                                        } else {
+                                            pipelines.opaque.get(is_compact)
+                                        });
+                                    } else if $sample_count == 4 {
+                                        let scene = $renderer.msaa_scene_pipelines();
+                                        $enc.set_pipeline(if use_culled {
+                                            scene.opaque_culled.get(is_compact)
+                                        } else {
+                                            scene.opaque.get(is_compact)
+                                        });
+                                    } else {
+                                        let scene = $renderer.scene_pipelines();
+                                        $enc.set_pipeline(if use_culled {
+                                            scene.opaque_culled.get(is_compact)
+                                        } else {
+                                            scene.opaque.get(is_compact)
+                                        });
+                                    }
+                                }
+                                CameraOpaquePass::ColorDepthEqual => {
+                                    if use_tiled {
+                                        if let Some(id) = program {
+                                            let pipelines =
+                                                $programs.programs.by_id(id).surface_color_tiled(
+                                                    $renderer.active_accumulation,
+                                                    $sample_count,
+                                                );
+                                            $enc.set_pipeline(if use_culled {
+                                                pipelines.opaque_culled.get(is_compact)
+                                            } else {
+                                                pipelines.opaque.get(is_compact)
+                                            });
+                                        } else if use_culled {
+                                            $enc.set_pipeline(
+                                                $renderer.z_prepass.color_equal_tiled_pipeline(
+                                                    $renderer.active_accumulation,
+                                                    $sample_count,
+                                                    is_compact,
+                                                ),
+                                            );
+                                        } else {
+                                            $enc.set_pipeline(
+                                                $renderer
+                                                    .tiled_mesh_pipelines($sample_count)
+                                                    .opaque
+                                                    .get(is_compact),
+                                            );
+                                        }
+                                    } else if let Some(id) = program {
+                                        let pipelines = $programs
+                                            .programs
+                                            .by_id(id)
+                                            .surface_color($renderer.active_hdr, $sample_count);
+                                        $enc.set_pipeline(if use_culled {
+                                            pipelines.opaque_culled.get(is_compact)
+                                        } else {
+                                            pipelines.opaque.get(is_compact)
+                                        });
+                                    } else if use_culled {
+                                        $enc.set_pipeline(
+                                            $renderer.z_prepass.color_equal_pipeline(
+                                                $renderer.active_accumulation,
+                                                $sample_count,
+                                                is_compact,
+                                            ),
+                                        );
+                                    } else if $sample_count == 4 {
+                                        $enc.set_pipeline(
+                                            $renderer.msaa_scene_pipelines().opaque.get(is_compact),
+                                        );
+                                    } else {
+                                        $enc.set_pipeline(
+                                            $renderer.scene_pipelines().opaque.get(is_compact),
+                                        );
+                                    }
+                                }
+                                CameraOpaquePass::DepthPrepass => {
+                                    $enc.set_pipeline(
+                                        $renderer
+                                            .z_prepass
+                                            .depth_pipeline($sample_count, is_compact),
+                                    );
+                                }
+                                CameraOpaquePass::SoftDepth => {
+                                    if let Some(id) = program {
+                                        $enc.set_pipeline(
+                                            $programs
+                                                .programs
+                                                .by_id(id)
+                                                .surface()
+                                                .soft_depth
+                                                .get(is_compact),
+                                        );
+                                    } else {
+                                        $enc.set_pipeline(
+                                            $renderer.scene_pipelines().soft_depth.get(is_compact),
+                                        );
+                                    }
+                                }
+                                CameraOpaquePass::Outline { normals } => {
+                                    if let Some(id) = program {
+                                        let surface = $programs.programs.by_id(id).surface();
+                                        $enc.set_pipeline(if normals {
+                                            surface.outline_normals.get(is_compact)
+                                        } else {
+                                            surface.outline_depth.get(is_compact)
+                                        });
+                                    } else {
+                                        let scene = $renderer.scene_pipelines();
+                                        $enc.set_pipeline(if normals {
+                                            scene.outline_normals.get(is_compact)
+                                        } else {
+                                            scene.outline_depth.get(is_compact)
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+                state_is_indirect = Some(is_indirect);
                 state.program = Some(program);
                 state.permutation = Some(effective_perm);
                 state.cull_back = Some(use_culled);
@@ -638,47 +812,75 @@ macro_rules! record_opaque_ops_impl {
                     state.material_slot = Some(material_slot);
                 }
             }
-            let effective_skin = if pre_skinned_vertex_offset.is_some() {
-                None
-            } else {
-                skin
-            };
-            if state.skin != Some(effective_skin) || state.morph != Some(morph) {
-                let skin_offset =
-                    effective_skin.map_or(0u32, |i| $renderer.skin_pool.dynamic_offset(i));
-                let (morph_table, morph_offset) = match morph {
-                    Some(b) => (Some(b.table_id), $renderer.morph_gpu.dynamic_offset(b.slot)),
-                    None => (None, 0u32),
-                };
-                $enc.set_bind_group(
-                    3,
-                    $renderer.morph_gpu.bind_group(morph_table),
-                    &[skin_offset, morph_offset],
-                );
-                state.skin = Some(effective_skin);
-                state.morph = Some(morph);
-            }
-            if state.instance_source != Some(source) {
-                match source {
-                    InstanceBufferSource::Dynamic => {
-                        $enc.set_vertex_buffer(1, $renderer.instance_buffer.slice(..));
-                    }
-                    InstanceBufferSource::Static(_) => {
-                        let static_buf = $batches[batch_index]
-                            .static_instances
-                            .as_ref()
-                            .expect("static batch has instance buffer");
-                        $enc.set_vertex_buffer(1, static_buf.slice(..));
-                    }
-                    InstanceBufferSource::GpuCulled => {
-                        let culler = $renderer
-                            .gpu_cull
-                            .as_ref()
-                            .expect("indirect op requires active GPU culler");
-                        $enc.set_vertex_buffer(1, culler.compacted_instances().slice(..));
-                    }
+            if is_indirect {
+                let desired_g3 = if meshlet_slot.is_some() { 2u8 } else { 1u8 };
+                if state_indirect_group3 != Some(desired_g3) {
+                    let culler = $renderer
+                        .gpu_cull
+                        .as_ref()
+                        .expect("indirect op requires active GPU culler");
+                    let bg = if meshlet_slot.is_some() {
+                        culler.meshlet_object_table_bind_group()
+                    } else {
+                        culler.camera_object_table_bind_group()
+                    };
+                    $enc.set_bind_group(3, bg, &[]);
+                    state_indirect_group3 = Some(desired_g3);
                 }
-                state.instance_source = Some(source);
+                let desired_vb = if meshlet_slot.is_some() { 2u8 } else { 1u8 };
+                if state_indirect_vbuf != Some(desired_vb) {
+                    let culler = $renderer
+                        .gpu_cull
+                        .as_ref()
+                        .expect("indirect op requires active GPU culler");
+                    let id_buf = if meshlet_slot.is_some() {
+                        culler.meshlet_visible_object_ids()
+                    } else {
+                        culler.visible_object_ids()
+                    };
+                    $enc.set_vertex_buffer(1, id_buf.slice(..));
+                    state_indirect_vbuf = Some(desired_vb);
+                    state.instance_source = Some(InstanceBufferSource::GpuCulled);
+                }
+            } else {
+                let effective_skin = if pre_skinned_vertex_offset.is_some() {
+                    None
+                } else {
+                    skin
+                };
+                if state.skin != Some(effective_skin) || state.morph != Some(morph) {
+                    let skin_offset =
+                        effective_skin.map_or(0u32, |i| $renderer.skin_pool.dynamic_offset(i));
+                    let (morph_table, morph_offset) = match morph {
+                        Some(b) => (Some(b.table_id), $renderer.morph_gpu.dynamic_offset(b.slot)),
+                        None => (None, 0u32),
+                    };
+                    $enc.set_bind_group(
+                        3,
+                        $renderer.morph_gpu.bind_group(morph_table),
+                        &[skin_offset, morph_offset],
+                    );
+                    state.skin = Some(effective_skin);
+                    state.morph = Some(morph);
+                }
+                if state.instance_source != Some(source) {
+                    match source {
+                        InstanceBufferSource::Dynamic => {
+                            $enc.set_vertex_buffer(1, $renderer.instance_buffer.slice(..));
+                        }
+                        InstanceBufferSource::Static(_) => {
+                            let static_buf = $batches[batch_index]
+                                .static_instances
+                                .as_ref()
+                                .expect("static batch has instance buffer");
+                            $enc.set_vertex_buffer(1, static_buf.slice(..));
+                        }
+                        InstanceBufferSource::GpuCulled => {
+                            unreachable!("direct op never uses GpuCulled source");
+                        }
+                    }
+                    state.instance_source = Some(source);
+                }
             }
             let mega_alloc = (pre_skinned_vertex_offset.is_none()
                 && !matches!(geometry, Geometry::Morphed(..)))
@@ -758,13 +960,17 @@ macro_rules! record_opaque_ops_impl {
                         .gpu_cull
                         .as_ref()
                         .expect("indirect op requires active GPU culler");
-                    emit_indirect_draw!(
-                        $kind,
-                        $enc,
-                        culler.indirect_args(),
-                        indirect_offset,
-                        draw_count
-                    );
+                    if let Some(mslot) = meshlet_slot {
+                        emit_meshlet_indirect_draw!($kind, $enc, $renderer, culler, mslot);
+                    } else {
+                        emit_indirect_draw!(
+                            $kind,
+                            $enc,
+                            culler.indirect_args(),
+                            indirect_offset,
+                            draw_count
+                        );
+                    }
                 }
             }
         }
@@ -775,7 +981,10 @@ macro_rules! record_shadow_ops_impl {
     ($kind:ident, $enc:expr, $renderer:expr, $programs:expr, $batches:expr, $slot:expr, $ops:expr, $op_batches:expr) => {{
         $enc.set_bind_group(0, $renderer.shadow_camera_group($slot), &[]);
         let mut state = BatchPassState::default();
+        let mut state_is_indirect: Option<bool> = None;
+        let mut state_indirect_group3: bool = false;
         for (&op, &batch_index) in $ops.iter().zip($op_batches.iter()) {
+            let is_indirect = matches!(op, render_bundle::BundleDrawOp::Indirect { .. });
             let (
                 program,
                 depth_only,
@@ -833,18 +1042,30 @@ macro_rules! record_shadow_ops_impl {
             let is_compact = pre_skinned_vertex_offset.is_none()
                 && !matches!(geometry, Geometry::Morphed(..))
                 && mesh.compact_vertices;
-            if state.program != Some(program)
+            if state_is_indirect != Some(is_indirect)
+                || state.program != Some(program)
                 || state.cull_back != Some(depth_only)
                 || state.compact_vertex != Some(is_compact)
             {
-                if state.cull_back != Some(depth_only) {
-                    // `shadow_depth_only_pipeline` omits `@group(2)`, diverging from
-                    // `shadow_pipeline` at index 2 and invalidating `@group(2)` and `@group(3)`.
+                if state.cull_back != Some(depth_only) || state_is_indirect != Some(is_indirect) {
+                    // `shadow_depth_only_pipeline` omits `@group(2)`, and indirect pipelines
+                    // replace `@group(3)` skin/morph with ObjectTable + 4B object_ids.
                     state.material_slot = None;
                     state.skin = None;
                     state.morph = None;
+                    state_indirect_group3 = false;
+                    if state_is_indirect != Some(is_indirect) {
+                        state.instance_source = None;
+                    }
                 }
-                if depth_only {
+                if is_indirect {
+                    let culler = $renderer
+                        .gpu_cull
+                        .as_ref()
+                        .expect("indirect shadow op requires active GPU culler");
+                    let key = shadow_indirect_pipeline_key(depth_only, program, $programs.epoch);
+                    $enc.set_pipeline(culler.indirect_pipeline(key, is_compact));
+                } else if depth_only {
                     $enc.set_pipeline($renderer.shadow_depth_only_pipeline.get(is_compact));
                 } else if let Some(id) = program {
                     $enc.set_pipeline(
@@ -858,6 +1079,7 @@ macro_rules! record_shadow_ops_impl {
                 } else {
                     $enc.set_pipeline($renderer.shadow_pipeline.get(is_compact));
                 }
+                state_is_indirect = Some(is_indirect);
                 state.program = Some(program);
                 state.cull_back = Some(depth_only);
                 state.compact_vertex = Some(is_compact);
@@ -866,47 +1088,62 @@ macro_rules! record_shadow_ops_impl {
                 $enc.set_bind_group(2, &$renderer.materials.binding(material_slot).group, &[]);
                 state.material_slot = Some(material_slot);
             }
-            let effective_skin = if pre_skinned_vertex_offset.is_some() {
-                None
-            } else {
-                skin
-            };
-            if state.skin != Some(effective_skin) || state.morph != Some(morph) {
-                let skin_offset =
-                    effective_skin.map_or(0u32, |i| $renderer.skin_pool.dynamic_offset(i));
-                let (morph_table, morph_offset) = match morph {
-                    Some(b) => (Some(b.table_id), $renderer.morph_gpu.dynamic_offset(b.slot)),
-                    None => (None, 0u32),
-                };
-                $enc.set_bind_group(
-                    3,
-                    $renderer.morph_gpu.bind_group(morph_table),
-                    &[skin_offset, morph_offset],
-                );
-                state.skin = Some(effective_skin);
-                state.morph = Some(morph);
-            }
-            if state.instance_source != Some(source) {
-                match source {
-                    InstanceBufferSource::Dynamic => {
-                        $enc.set_vertex_buffer(1, $renderer.instance_buffer.slice(..));
-                    }
-                    InstanceBufferSource::Static(_) => {
-                        let static_buf = $batches[batch_index]
-                            .static_instances
-                            .as_ref()
-                            .expect("static batch has instance buffer");
-                        $enc.set_vertex_buffer(1, static_buf.slice(..));
-                    }
-                    InstanceBufferSource::GpuCulled => {
-                        let culler = $renderer
-                            .gpu_cull
-                            .as_ref()
-                            .expect("indirect shadow op requires active GPU culler");
-                        $enc.set_vertex_buffer(1, culler.shadow_compacted_instances().slice(..));
-                    }
+            if is_indirect {
+                if !state_indirect_group3 {
+                    let culler = $renderer
+                        .gpu_cull
+                        .as_ref()
+                        .expect("indirect shadow op requires active GPU culler");
+                    $enc.set_bind_group(3, culler.shadow_object_table_bind_group(), &[]);
+                    state_indirect_group3 = true;
                 }
-                state.instance_source = Some(source);
+                if state.instance_source != Some(InstanceBufferSource::GpuCulled) {
+                    let culler = $renderer
+                        .gpu_cull
+                        .as_ref()
+                        .expect("indirect shadow op requires active GPU culler");
+                    $enc.set_vertex_buffer(1, culler.shadow_visible_object_ids().slice(..));
+                    state.instance_source = Some(InstanceBufferSource::GpuCulled);
+                }
+            } else {
+                let effective_skin = if pre_skinned_vertex_offset.is_some() {
+                    None
+                } else {
+                    skin
+                };
+                if state.skin != Some(effective_skin) || state.morph != Some(morph) {
+                    let skin_offset =
+                        effective_skin.map_or(0u32, |i| $renderer.skin_pool.dynamic_offset(i));
+                    let (morph_table, morph_offset) = match morph {
+                        Some(b) => (Some(b.table_id), $renderer.morph_gpu.dynamic_offset(b.slot)),
+                        None => (None, 0u32),
+                    };
+                    $enc.set_bind_group(
+                        3,
+                        $renderer.morph_gpu.bind_group(morph_table),
+                        &[skin_offset, morph_offset],
+                    );
+                    state.skin = Some(effective_skin);
+                    state.morph = Some(morph);
+                }
+                if state.instance_source != Some(source) {
+                    match source {
+                        InstanceBufferSource::Dynamic => {
+                            $enc.set_vertex_buffer(1, $renderer.instance_buffer.slice(..));
+                        }
+                        InstanceBufferSource::Static(_) => {
+                            let static_buf = $batches[batch_index]
+                                .static_instances
+                                .as_ref()
+                                .expect("static batch has instance buffer");
+                            $enc.set_vertex_buffer(1, static_buf.slice(..));
+                        }
+                        InstanceBufferSource::GpuCulled => {
+                            unreachable!("direct shadow op never uses GpuCulled source");
+                        }
+                    }
+                    state.instance_source = Some(source);
+                }
             }
             let mega_alloc = (pre_skinned_vertex_offset.is_none()
                 && !matches!(geometry, Geometry::Morphed(..)))
@@ -1353,9 +1590,154 @@ impl SceneRenderer {
         self.draw_geometry_batch_range_stateful(pass, batch, state, range);
     }
 
-    /// Prepare GPU compute frustum culling for large intersecting opaque batches in this view,
-    /// compacting visible instances and populating `DrawIndexedIndirectArgs` on GPU.
-    /// Automatically no-ops on WebGL2 or constrained adapters lacking compute/indirect support.
+    fn ensure_geometry_meshlets(&mut self, geometry: Geometry) {
+        let mesh = match geometry {
+            Geometry::Procedural(id) => self.procedural_meshes.by_id(id),
+            Geometry::Cube => &self.cube,
+            Geometry::Sphere => &self.sphere,
+            Geometry::Curved(kind) => &self.curved[kind as usize],
+            Geometry::Terrain(id, tier) => &self.terrain_meshes.by_id(id)[tier],
+            Geometry::Asset(id, index) => &self.assets.by_id(id).parts[index],
+            Geometry::Morphed(..) => return,
+        };
+        let Some(alloc) = mesh.mega_alloc else {
+            return;
+        };
+        if mesh.triangles.len() / 3 < crate::mega_buffer::MESHLET_MIN_TRIANGLES {
+            return;
+        }
+        if self.mega_buffer.meshlet_range(alloc).is_some() {
+            return;
+        }
+        self.mega_buffer.ensure_meshlets(
+            &self.device,
+            &self.queue,
+            alloc,
+            &mesh.cpu_positions,
+            &mesh.triangles,
+        );
+    }
+
+    fn ensure_indirect_pipelines_for_camera_ops(
+        &mut self,
+        mode: CameraOpaquePass,
+        sample_count: u32,
+        ops: &[render_bundle::BundleDrawOp],
+    ) {
+        let Some(mut culler) = self.gpu_cull.take() else {
+            return;
+        };
+        let is_color = matches!(
+            mode,
+            CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
+        );
+        let use_tiled = is_color && self.tiled_lighting_enabled();
+        let use_specialized = self.use_specialized_mesh_permutations();
+        let accumulation_format = self.active_accumulation.format();
+        #[cfg(not(target_arch = "wasm32"))]
+        let bindless_layout = self
+            .bindless_textures
+            .ensure_material_bind_group_layout(&self.device)
+            .cloned();
+        #[cfg(target_arch = "wasm32")]
+        let bindless_layout: Option<wgpu::BindGroupLayout> = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let bindless_capacity = self.bindless_textures.capacity();
+        #[cfg(target_arch = "wasm32")]
+        let bindless_capacity = 0u32;
+
+        let programs = self.programs.borrow();
+        let programs_epoch = programs.epoch;
+        for op in ops {
+            let render_bundle::BundleDrawOp::Indirect {
+                program,
+                permutation,
+                cull_back,
+                bindless,
+                ..
+            } = *op
+            else {
+                continue;
+            };
+            let use_culled = is_color && cull_back;
+            let use_bindless = is_color && bindless;
+            let key = camera_indirect_pipeline_key(
+                mode,
+                accumulation_format,
+                sample_count,
+                program,
+                programs_epoch,
+                permutation,
+                use_tiled,
+                use_bindless,
+                use_culled,
+                use_specialized,
+            );
+            let program_wgsl = program.map(|id| programs.programs.by_id(id).compiled.wgsl.as_str());
+            culler.ensure_indirect_pipeline(
+                gpu_cull::IndirectPipelineInputs {
+                    device: &self.device,
+                    shader_cache: &mut self.shader_cache,
+                    camera_layout: &self.camera_layout,
+                    shadow_layout: &self.shadow_layout,
+                    tiled_shadow_layout: self.tiled_shadow_layout.as_ref(),
+                    material_layout: &self.material_layout,
+                    bindless_material_layout: bindless_layout.as_ref(),
+                    bindless_capacity,
+                    pipeline_cache: self.pipeline_cache.as_ref(),
+                    program_wgsl,
+                },
+                key,
+            );
+        }
+        drop(programs);
+        self.gpu_cull = Some(culler);
+    }
+
+    fn ensure_indirect_pipelines_for_shadow_ops(&mut self, ops: &[render_bundle::BundleDrawOp]) {
+        let Some(mut culler) = self.gpu_cull.take() else {
+            return;
+        };
+        let programs = self.programs.borrow();
+        let programs_epoch = programs.epoch;
+        for op in ops {
+            let render_bundle::BundleDrawOp::Indirect {
+                program,
+                cull_back: depth_only,
+                ..
+            } = *op
+            else {
+                continue;
+            };
+            let key = shadow_indirect_pipeline_key(depth_only, program, programs_epoch);
+            let program_wgsl = if depth_only {
+                None
+            } else {
+                program.map(|id| programs.programs.by_id(id).compiled.wgsl.as_str())
+            };
+            culler.ensure_indirect_pipeline(
+                gpu_cull::IndirectPipelineInputs {
+                    device: &self.device,
+                    shader_cache: &mut self.shader_cache,
+                    camera_layout: &self.camera_layout,
+                    shadow_layout: &self.shadow_layout,
+                    tiled_shadow_layout: None,
+                    material_layout: &self.material_layout,
+                    bindless_material_layout: None,
+                    bindless_capacity: 0,
+                    pipeline_cache: self.pipeline_cache.as_ref(),
+                    program_wgsl,
+                },
+                key,
+            );
+        }
+        drop(programs);
+        self.gpu_cull = Some(culler);
+    }
+
+    /// Prepare GPU compute frustum/Hi-Z/LOD and 64-triangle MegaBuffer meshlet culling for
+    /// eligible opaque batches in this view, writing 4-byte `u32` `object_id`s and populating
+    /// `DrawIndexedIndirectArgs` on GPU. Automatically no-ops on WebGL2 or constrained adapters.
     pub(super) fn prepare_gpu_cull(
         &mut self,
         open_encoder: &mut Option<wgpu::CommandEncoder>,
@@ -1365,6 +1747,19 @@ impl SceneRenderer {
         let Some(mut culler) = self.gpu_cull.take() else {
             return;
         };
+        if culler.enabled && culler.meshlet_cull_enabled && request.frustum.is_some() {
+            for &(batch_index, _) in request.visible_opaque {
+                let b = &request.batches[batch_index];
+                if !b.blended
+                    && b.lod_chain.is_none()
+                    && b.skin.is_none()
+                    && b.morph.is_none()
+                    && b.static_instances.is_none()
+                {
+                    self.ensure_geometry_meshlets(b.geometry);
+                }
+            }
+        }
         let hiz_active = self.active_camera_slot == 0
             && request.hiz_depth_supported
             && self.hi_z.cull_binding(request.target_size).is_some();
@@ -1385,12 +1780,26 @@ impl SceneRenderer {
                     let is_mega = !has_lod
                         && self.geometry_buffer_source(b.geometry)
                             == GeometryBufferSource::MegaBuffer;
+                    let has_meshlets = culler.meshlet_cull_enabled
+                        && is_mega
+                        && b.skin.is_none()
+                        && b.morph.is_none()
+                        && b.static_instances.is_none()
+                        && self
+                            .geometry(&b.geometry)
+                            .mega_alloc
+                            .and_then(|alloc| self.mega_buffer.meshlet_range(alloc))
+                            .is_some();
                     let min_instances = if is_mega {
                         1
                     } else {
                         default_min_batch_instances
                     };
-                    (!is_inside || has_lod || hiz_active || (is_mega && culler.mdi_enabled))
+                    (has_meshlets
+                        || !is_inside
+                        || has_lod
+                        || hiz_active
+                        || (is_mega && culler.mdi_enabled))
                         && !b.blended
                         && b.morph.is_none()
                         && b.world_bounds.is_some()
@@ -1409,6 +1818,8 @@ impl SceneRenderer {
                     label: Some("Scene frame"),
                 })
         });
+        let meshlet_buffer = self.mega_buffer.meshlet_buffer();
+        let meshlet_generation = self.mega_buffer.meshlet_generation();
         culler.prepare_view(
             &self.device,
             &self.queue,
@@ -1425,11 +1836,28 @@ impl SceneRenderer {
                 },
                 frustum: request.frustum,
                 camera_eye: request.camera_eye,
+                camera_forward: request.camera_forward,
+                camera_is_perspective: request.camera_is_perspective,
                 has_outline_pass: request.has_outline_pass,
                 hiz: hiz_binding,
+                meshlet_buffer,
+                meshlet_generation,
             },
             |geometry, skin| self.geometry_draw_range(&geometry, skin),
             |geometry| self.geometry_buffer_source(geometry) == GeometryBufferSource::MegaBuffer,
+            |geometry, skin| {
+                skin.is_some()
+                    && self
+                        .pre_skinned_vertex_offset(geometry, skin, None)
+                        .is_none()
+            },
+            |geometry| {
+                if matches!(geometry, Geometry::Morphed(..)) {
+                    return None;
+                }
+                let alloc = self.geometry(&geometry).mega_alloc?;
+                self.mega_buffer.meshlet_range(alloc)
+            },
         );
         self.gpu_cull = Some(culler);
     }
@@ -1514,6 +1942,28 @@ impl SceneRenderer {
                 });
                 op_batches.push(batch_index);
             };
+            if let Some(mslot) = self
+                .gpu_cull
+                .as_ref()
+                .and_then(|culler| culler.meshlet_draw_slot(batch_index))
+            {
+                bundle_ops.push(render_bundle::BundleDrawOp::Indirect {
+                    program: batch.material.program,
+                    permutation: op_permutation,
+                    cull_back: batch.cull_back,
+                    bindless: batch_bindless,
+                    material_slot: op_material_slot,
+                    skin: batch.skin,
+                    pre_skinned_vertex_offset,
+                    geometry: batch.geometry,
+                    indirect_offset: mslot.indirect_offset,
+                    draw_count: mslot.max_draws,
+                });
+                bundle_op_batches.push(batch_index);
+                drawn_batches = drawn_batches.saturating_add(1);
+                vis_i += 1;
+                continue;
+            }
             if let Some(slots) = self
                 .gpu_cull
                 .as_ref()
@@ -1708,16 +2158,28 @@ impl SceneRenderer {
             CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
         ) && let Some(culler) = self.gpu_cull.as_mut()
         {
-            let mdi_calls = bundle_ops
-                .iter()
-                .filter(|op| {
-                    matches!(
-                        op,
-                        render_bundle::BundleDrawOp::Indirect { draw_count, .. } if *draw_count > 1
-                    )
-                })
-                .count() as u32;
+            let mut mdi_calls = 0u32;
+            let mut mdi_count_calls = 0u32;
+            let uses_mdi_count = self.gpu_cull_caps.multi_draw_indirect_count
+                && self
+                    .device
+                    .features()
+                    .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
+            for (op, &bi) in bundle_ops.iter().zip(bundle_op_batches.iter()) {
+                if let render_bundle::BundleDrawOp::Indirect { draw_count, .. } = *op {
+                    if culler.meshlet_draw_slot(bi).is_some() {
+                        if uses_mdi_count {
+                            mdi_count_calls = mdi_count_calls.saturating_add(1);
+                        }
+                    } else if draw_count > 1 {
+                        mdi_calls = mdi_calls.saturating_add(1);
+                    }
+                }
+            }
             culler.note_camera_mdi(mdi_calls, coalesced_draws);
+            if mdi_count_calls > 0 {
+                culler.note_mdi_count_calls(mdi_count_calls);
+            }
         }
         if bundle_ops.is_empty() {
             return (drawn_batches, culled_draws, culled_instances);
@@ -1843,6 +2305,7 @@ impl SceneRenderer {
                 }
             }
         }
+        self.ensure_indirect_pipelines_for_camera_ops(ctx.mode, pass_sample_count, bundle_ops);
         // When coalesced multi-draw indirect ops are present (`draw_count > 1`), bypass
         // `OpaqueBundleCache` so `RenderPass::multi_draw_indexed_indirect` executes directly
         // without unrolling into N separate `draw_indexed_indirect` commands inside a bundle.
@@ -2156,6 +2619,12 @@ impl SceneRenderer {
             },
             |geometry, skin| self.geometry_draw_range(&geometry, skin),
             |geometry| self.geometry_buffer_source(geometry) == GeometryBufferSource::MegaBuffer,
+            |geometry, skin| {
+                skin.is_some()
+                    && self
+                        .pre_skinned_vertex_offset(geometry, skin, None)
+                        .is_none()
+            },
         );
         self.gpu_cull = Some(culler);
     }
@@ -2429,6 +2898,7 @@ impl SceneRenderer {
             .depth_only_shadow_draws
             .saturating_add(depth_only_draws);
 
+        self.ensure_indirect_pipelines_for_shadow_ops(bundle_ops);
         let has_coalesced_mdi = mdi_active
             && bundle_ops.iter().any(|op| {
                 matches!(

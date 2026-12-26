@@ -198,6 +198,62 @@ impl SceneRenderer {
             "dirty_aabb_upload_ranges": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::dirty_aabb_upload_ranges),
             "full_aabb_uploads": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::full_aabb_uploads),
         });
+        if let Some(culling) = value["culling"].as_object_mut() {
+            culling.insert(
+                "multi_draw_indirect_count".into(),
+                self.gpu_cull_caps.multi_draw_indirect_count.into(),
+            );
+            culling.insert(
+                "mdi_count_draw_calls".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::mdi_count_draw_calls)
+                    .into(),
+            );
+            culling.insert(
+                "visible_object_id_bytes_allocated".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::visible_object_id_bytes_allocated)
+                    .into(),
+            );
+            culling.insert(
+                "meshlet_cull_dispatches".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::meshlet_cull_dispatches)
+                    .into(),
+            );
+            culling.insert(
+                "meshlet_cull_skipped_dispatches".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::meshlet_cull_skipped_dispatches)
+                    .into(),
+            );
+            culling.insert(
+                "meshlet_last_view_batches".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::last_view_meshlet_batches)
+                    .into(),
+            );
+            culling.insert(
+                "meshlet_last_view_tasks".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::last_view_meshlet_tasks)
+                    .into(),
+            );
+            culling.insert(
+                "mega_buffer_meshlets".into(),
+                self.mega_buffer.meshlet_count().into(),
+            );
+            culling.insert(
+                "mega_buffer_meshlet_meshes".into(),
+                self.mega_buffer.meshlet_mesh_count().into(),
+            );
+        }
         value["z_prepass"] = serde_json::json!({
             "enabled": self.z_prepass.enabled,
             "draws": self.z_prepass.draws,

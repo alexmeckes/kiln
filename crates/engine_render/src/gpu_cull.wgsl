@@ -1,6 +1,9 @@
-// Deterministic, order-preserving GPU compute frustum culling, distance-based Mesh LOD
-// selection, and DrawIndexedIndirectArgs compaction for large instanced opaque and shadow
-// batches (WebGPU / Metal / Vulkan / DX12).
+// Flat 100%-occupancy single-pass GPU compute frustum + Hi-Z occlusion + distance LOD
+// culling over a persistent GPU ObjectTable + MeshDesc storage buffer.
+//
+// Writes compact 4-byte `u32` `object_id`s into `visible_object_ids` (24x less scatter
+// bandwidth than copying 96-byte `Instance` structs) while atomically incrementing
+// `DrawIndexedIndirectArgs.instance_count` per mesh/LOD draw bucket.
 
 struct GpuFrustumPlane {
     plane: vec4<f32>,
@@ -10,10 +13,10 @@ struct GpuFrustumPlane {
 
 struct CullUniforms {
     planes: array<GpuFrustumPlane, 6>,
-    // x = batch_count, y = total_wgs, z = frustum_finite (0/1), w = wg_desc_base (in u32s)
+    // x = item_count, y = indirect_slot_count, z = frustum_finite (0/1), w = hiz_enabled (0/1)
     counts: vec4<u32>,
-    // x = wg_totals_base (in u32s), y = wg_offsets_base (in u32s), z = batch_desc_base (in u32s), w = hiz_enabled (0/1)
-    scratch_layout: vec4<u32>,
+    // x = mesh_desc_base_u32, y = indirect_template_base_u32, z = item_base_u32, w = item_start
+    layout_offsets: vec4<u32>,
     // xyz = camera world position for deterministic distance-based Mesh LOD selection, w = 0.0
     camera_pos: vec4<f32>,
     // Previous frame's primary-view projection matrix for conservative Hi-Z occlusion culling.
@@ -31,41 +34,47 @@ struct GpuAabb {
     max_pos: vec4<f32>,
 };
 
-struct DrawIndexedIndirectArgs {
+struct DrawIndexedIndirectArgsAtomic {
     index_count: u32,
-    instance_count: u32,
+    instance_count: atomic<u32>,
     first_index: u32,
     base_vertex: i32,
     first_instance: u32,
 };
 
+// Binding budget: 5 storage buffers (well under WebGPU's 6-storage-buffer floor).
+//  0: uniforms (dynamic offset per frustum / lane)
+//  1: object_table (persistent 96-byte Instance storage buffer)
+//  2: object_bounds (persistent 32-byte world AABB storage buffer)
+//  3: cull_data (packed u32 storage: MeshDesc[16 u32s], IndirectTemplate[5 u32s], CullItem[2 u32s])
+//  4: visible_object_ids (4-byte u32 output stream read by vertex shader @location(2))
+//  5: indirect_args (DrawIndexedIndirectArgs with atomic instance_count)
+//  6: hiz_pyramid (previous frame depth pyramid)
 @group(0) @binding(0) var<uniform> uniforms: CullUniforms;
-@group(0) @binding(1) var<storage, read> src_instances: array<GpuInstance>;
-@group(0) @binding(2) var<storage, read> src_aabbs: array<GpuAabb>;
-@group(0) @binding(3) var<storage, read> metadata: array<u32>;
-@group(0) @binding(4) var<storage, read_write> dst_instances: array<GpuInstance>;
-@group(0) @binding(5) var<storage, read_write> indirect_args: array<DrawIndexedIndirectArgs>;
-@group(0) @binding(6) var<storage, read_write> scratch: array<u32>;
-@group(0) @binding(7) var hiz_pyramid: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read> object_table: array<GpuInstance>;
+@group(0) @binding(2) var<storage, read> object_bounds: array<GpuAabb>;
+@group(0) @binding(3) var<storage, read> cull_data: array<u32>;
+@group(0) @binding(4) var<storage, read_write> visible_object_ids: array<u32>;
+@group(0) @binding(5) var<storage, read_write> indirect_args: array<DrawIndexedIndirectArgsAtomic>;
+@group(0) @binding(6) var hiz_pyramid: texture_2d<f32>;
 
-var<workgroup> shared_scan: array<u32, 64>;
+// MeshDesc stride in `cull_data` (16 u32 words = 64 bytes = 1 GPU cache line):
+//  0..4: indirect_slots[0..4]
+//  4..8: dst_bases[0..4] (output base in `visible_object_ids` per LOD)
+//  8..12: lod_thresholds[0..4] as f32 bits ([t1, t2, t3, FLT_MAX])
+//  12: lod_count (1..=4)
+//  13: flags (bit 0 = skip frustum test when batch is fully inside frustum)
+//  14..16: reserved
+const MESH_DESC_STRIDE: u32 = 16u;
 
-// Batch descriptor stride in `metadata` (28 u32 words = 112 bytes):
-//  0: src_start
-//  1: count
-//  2: dst_start
-//  3: wg_start
-//  4: wg_count
-//  5: scratch_start
-//  6: lod_count (1..=4)
-//  7: flags (bit 0 = skip frustum test when batch AABB is fully inside frustum)
-//  8..12: indirect_slots[0..4]
-// 12..16: index_counts[0..4]
-// 16..20: lod_thresholds[0..4] as f32 bits ([t1, t2, t3, FLT_MAX])
-// 20..24: first_indices[0..4] (u32, non-zero for shared geometry mega-buffer parts)
-// 24..28: base_vertices[0..4] (i32 bitcast to u32, non-zero for shared geometry mega-buffer parts)
-const BATCH_DESC_STRIDE: u32 = 28u;
-const MAX_LOD_LEVELS: u32 = 4u;
+// IndirectTemplate stride in `cull_data` (5 u32 words = 20 bytes):
+//  0: index_count, 1: 0, 2: first_index, 3: bitcast<u32>(base_vertex), 4: first_instance
+const INDIRECT_TEMPLATE_STRIDE: u32 = 5u;
+
+// CullItem stride in `cull_data` (2 u32 words = 8 bytes):
+//  0: object_id (index in `object_table` & `object_bounds`)
+//  1: (mesh_desc_idx << 2u) | flags (bit 0 = skip_frustum, bit 1 = inactive)
+const CULL_ITEM_STRIDE: u32 = 2u;
 
 fn aabb_finite(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
     let limit = vec3<f32>(3.4028234e38);
@@ -86,7 +95,7 @@ fn aabb_visible(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
         let extent = dot(p.abs_plane.xyz, half);
         let magnitude = dot(p.abs_sum, abs_extent4);
         // Conservative margin wider than CPU f64 test (128 * f32::EPSILON) so f32 rounding
-        // never drops a visible instance near a frustum boundary.
+        // never drops a visible object near a frustum boundary.
         let margin = 128.0 * 1.1920929e-7 * max(magnitude, 1.0);
         if center_dot + extent < -margin {
             return false;
@@ -96,12 +105,8 @@ fn aabb_visible(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
 }
 
 // Conservative previous-frame Hi-Z screen-space AABB occlusion test.
-// Projects all 8 world-space AABB corners with `prev_view_proj`, skips culling if any
-// corner lies behind or on the near plane (`w <= 0` or `ndc_z <= 0`) or outside the
-// previous screen rect, selects the mip level where the projected footprint fits in
-// <= 2x2 texels, and culls only when `min_aabb_depth > max_hiz_depth + epsilon`.
 fn aabb_hiz_visible(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
-    if uniforms.scratch_layout.w == 0u || !aabb_finite(bmin, bmax) {
+    if uniforms.counts.w == 0u || !aabb_finite(bmin, bmax) {
         return true;
     }
     var min_uv = vec2<f32>(1.0, 1.0);
@@ -186,216 +191,106 @@ fn select_lod(dist: f32, lod_count: u32, t1: f32, t2: f32, t3: f32) -> u32 {
     return lod;
 }
 
-@compute @workgroup_size(64)
-fn cull_and_local_scan(
-    @builtin(workgroup_id) wg_id_vec: vec3<u32>,
-    @builtin(local_invocation_id) lid_vec: vec3<u32>,
-) {
-    let wg_id = wg_id_vec.x;
-    let lid = lid_vec.x;
-    if wg_id >= uniforms.counts.y {
+// Initialize `indirect_args` templates and zero `instance_count` on GPU before flat culling.
+@compute @workgroup_size(64, 1, 1)
+fn reset_indirect_args(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let slot = gid.x;
+    if slot >= uniforms.counts.y {
         return;
     }
-    let wg_meta_base = uniforms.counts.w + wg_id * 2u;
-    let local_batch = metadata[wg_meta_base];
-    let local_wg = metadata[wg_meta_base + 1u];
-
-    let b_base = uniforms.scratch_layout.z + local_batch * BATCH_DESC_STRIDE;
-    let src_start = metadata[b_base + 0u];
-    let count = metadata[b_base + 1u];
-    let scratch_start = metadata[b_base + 5u];
-    let lod_count = metadata[b_base + 6u];
-    let flags = metadata[b_base + 7u];
-
-    let local_idx = local_wg * 64u + lid;
-    var vis = 0u;
-    var selected_lod = 0u;
-    if local_idx < count {
-        let skip_frustum = (flags & 1u) != 0u;
-        let hiz_enabled = uniforms.scratch_layout.w != 0u;
-        var visible = skip_frustum;
-        var aabb: GpuAabb;
-        if !visible || hiz_enabled {
-            aabb = src_aabbs[src_start + local_idx];
-        }
-        if !visible {
-            visible = aabb_visible(aabb.min_pos.xyz, aabb.max_pos.xyz);
-        }
-        if visible && hiz_enabled {
-            visible = aabb_hiz_visible(aabb.min_pos.xyz, aabb.max_pos.xyz);
-        }
-        if visible {
-            vis = 1u;
-            if lod_count > 1u {
-                let inst = src_instances[src_start + local_idx];
-                let inst_origin = vec3<f32>(inst.data[0].w, inst.data[1].w, inst.data[2].w);
-                let dist = distance(uniforms.camera_pos.xyz, inst_origin);
-                let t1 = bitcast<f32>(metadata[b_base + 16u]);
-                let t2 = bitcast<f32>(metadata[b_base + 17u]);
-                let t3 = bitcast<f32>(metadata[b_base + 18u]);
-                selected_lod = select_lod(dist, lod_count, t1, t2, t3);
-            }
-        }
-    }
-
-    if lod_count <= 1u {
-        shared_scan[lid] = vis;
-        workgroupBarrier();
-        for (var offset = 1u; offset < 64u; offset <<= 1u) {
-            var val = shared_scan[lid];
-            if lid >= offset {
-                val += shared_scan[lid - offset];
-            }
-            workgroupBarrier();
-            shared_scan[lid] = val;
-            workgroupBarrier();
-        }
-        let inclusive = shared_scan[lid];
-        let exclusive = inclusive - vis;
-        if local_idx < count {
-            scratch[scratch_start + local_idx] = (vis << 31u) | exclusive;
-        }
-        if lid == 63u {
-            scratch[uniforms.scratch_layout.x + wg_id * MAX_LOD_LEVELS] = inclusive;
-        }
-        return;
-    }
-
-    var my_local_offset = 0u;
-    for (var lod = 0u; lod < lod_count; lod += 1u) {
-        let flag = select(0u, 1u, vis == 1u && selected_lod == lod);
-        shared_scan[lid] = flag;
-        workgroupBarrier();
-        for (var offset = 1u; offset < 64u; offset <<= 1u) {
-            var val = shared_scan[lid];
-            if lid >= offset {
-                val += shared_scan[lid - offset];
-            }
-            workgroupBarrier();
-            shared_scan[lid] = val;
-            workgroupBarrier();
-        }
-        let inclusive = shared_scan[lid];
-        let exclusive = inclusive - flag;
-        if flag == 1u {
-            my_local_offset = exclusive;
-        }
-        if lid == 63u {
-            scratch[uniforms.scratch_layout.x + wg_id * MAX_LOD_LEVELS + lod] = inclusive;
-        }
-        workgroupBarrier();
-    }
-
-    if local_idx < count {
-        if vis == 1u {
-            scratch[scratch_start + local_idx] = 0x80000000u | (selected_lod << 29u) | my_local_offset;
-        } else {
-            scratch[scratch_start + local_idx] = 0u;
-        }
-    }
+    let t_base = uniforms.layout_offsets.y + slot * INDIRECT_TEMPLATE_STRIDE;
+    indirect_args[slot].index_count = cull_data[t_base + 0u];
+    atomicStore(&indirect_args[slot].instance_count, 0u);
+    indirect_args[slot].first_index = cull_data[t_base + 2u];
+    indirect_args[slot].base_vertex = bitcast<i32>(cull_data[t_base + 3u]);
+    indirect_args[slot].first_instance = cull_data[t_base + 4u];
 }
 
-@compute @workgroup_size(64)
-fn scan_batch_workgroups(
-    @builtin(workgroup_id) wg_id_vec: vec3<u32>,
-    @builtin(local_invocation_id) lid_vec: vec3<u32>,
-) {
-    let local_batch = wg_id_vec.x;
-    let lid = lid_vec.x;
-    if local_batch >= uniforms.counts.x {
+// 1 flat 100%-occupancy compute cull pass over all dispatched objects:
+// frustum + Hi-Z occlusion + hidden-instance skip + distance LOD -> writes 4-byte `object_id`s
+// into `visible_object_ids` and atomically increments `DrawIndexedIndirectArgs.instance_count`.
+@compute @workgroup_size(64, 1, 1)
+fn flat_cull_objects(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let local_idx = gid.x;
+    if local_idx >= uniforms.counts.x {
         return;
     }
-    let b_base = uniforms.scratch_layout.z + local_batch * BATCH_DESC_STRIDE;
-    let dst_start = metadata[b_base + 2u];
-    let wg_start = metadata[b_base + 3u];
-    let wg_count = metadata[b_base + 4u];
-    let lod_count = metadata[b_base + 6u];
-
-    let totals_base = uniforms.scratch_layout.x;
-    let offsets_base = uniforms.scratch_layout.y;
-
-    var lod_dst_base = dst_start;
-    for (var lod = 0u; lod < lod_count; lod += 1u) {
-        var running_total = 0u;
-        var chunk = 0u;
-        loop {
-            if chunk >= wg_count {
-                break;
-            }
-            let w = chunk + lid;
-            var val = 0u;
-            if w < wg_count {
-                val = scratch[totals_base + (wg_start + w) * MAX_LOD_LEVELS + lod];
-            }
-            shared_scan[lid] = val;
-            workgroupBarrier();
-            for (var offset = 1u; offset < 64u; offset <<= 1u) {
-                var sum = shared_scan[lid];
-                if lid >= offset {
-                    sum += shared_scan[lid - offset];
-                }
-                workgroupBarrier();
-                shared_scan[lid] = sum;
-                workgroupBarrier();
-            }
-            let inclusive = shared_scan[lid];
-            let exclusive = inclusive - val;
-            if w < wg_count {
-                scratch[offsets_base + (wg_start + w) * MAX_LOD_LEVELS + lod] =
-                    lod_dst_base + running_total + exclusive;
-            }
-            let chunk_total = shared_scan[63u];
-            workgroupBarrier();
-            running_total += chunk_total;
-            chunk += 64u;
-        }
-
-        if lid == 0u {
-            let indirect_slot = metadata[b_base + 8u + lod];
-            let index_count = metadata[b_base + 12u + lod];
-            let first_index = metadata[b_base + 20u + lod];
-            let base_vertex = bitcast<i32>(metadata[b_base + 24u + lod]);
-            indirect_args[indirect_slot] = DrawIndexedIndirectArgs(
-                index_count,
-                running_total,
-                first_index,
-                base_vertex,
-                lod_dst_base,
-            );
-        }
-        lod_dst_base += running_total;
-        workgroupBarrier();
+    let item_word = uniforms.layout_offsets.z + (uniforms.layout_offsets.w + local_idx) * CULL_ITEM_STRIDE;
+    let object_id = cull_data[item_word + 0u];
+    let mesh_and_flags = cull_data[item_word + 1u];
+    let flags = mesh_and_flags & 3u;
+    if (flags & 2u) != 0u {
+        return;
     }
+    let mesh_idx = mesh_and_flags >> 2u;
+    let m_base = uniforms.layout_offsets.x + mesh_idx * MESH_DESC_STRIDE;
+    let lod_count = cull_data[m_base + 12u];
+    let mesh_flags = cull_data[m_base + 13u];
+
+    let skip_frustum = ((flags | mesh_flags) & 1u) != 0u;
+    let hiz_enabled = uniforms.counts.w != 0u;
+
+    let aabb = object_bounds[object_id];
+    let bmin = aabb.min_pos.xyz;
+    let bmax = aabb.max_pos.xyz;
+
+    // Zero-extent AABB check for in-place deactivated retained objects (`model_rows == 0`).
+    if all(bmin == vec3<f32>(0.0)) && all(bmax == vec3<f32>(0.0)) {
+        let inst = object_table[object_id];
+        if all(inst.data[0] == vec4<f32>(0.0))
+            && all(inst.data[1] == vec4<f32>(0.0))
+            && all(inst.data[2] == vec4<f32>(0.0))
+        {
+            return;
+        }
+    }
+
+    var visible = skip_frustum || aabb_visible(bmin, bmax);
+    if visible && hiz_enabled {
+        visible = aabb_hiz_visible(bmin, bmax);
+    }
+    if !visible {
+        return;
+    }
+
+    var lod = 0u;
+    if lod_count > 1u {
+        let inst = object_table[object_id];
+        let inst_origin = vec3<f32>(inst.data[0].w, inst.data[1].w, inst.data[2].w);
+        let dist = distance(uniforms.camera_pos.xyz, inst_origin);
+        let t1 = bitcast<f32>(cull_data[m_base + 8u]);
+        let t2 = bitcast<f32>(cull_data[m_base + 9u]);
+        let t3 = bitcast<f32>(cull_data[m_base + 10u]);
+        lod = select_lod(dist, lod_count, t1, t2, t3);
+    }
+
+    let indirect_slot = cull_data[m_base + lod];
+    let dst_base = cull_data[m_base + 4u + lod];
+    let local_slot = atomicAdd(&indirect_args[indirect_slot].instance_count, 1u);
+    visible_object_ids[dst_base + local_slot] = object_id;
 }
 
-@compute @workgroup_size(64)
-fn scatter_instances(
-    @builtin(workgroup_id) wg_id_vec: vec3<u32>,
-    @builtin(local_invocation_id) lid_vec: vec3<u32>,
-) {
-    let wg_id = wg_id_vec.x;
-    let lid = lid_vec.x;
-    if wg_id >= uniforms.counts.y {
+struct CopyObjectParams {
+    // x = count, y = dst_base, z = src_base, w = 0
+    params: vec4<u32>,
+};
+
+@group(1) @binding(0) var<uniform> copy_params: CopyObjectParams;
+@group(1) @binding(1) var<storage, read> copy_src_instances: array<GpuInstance>;
+@group(1) @binding(2) var<storage, read> copy_src_aabbs: array<GpuAabb>;
+@group(1) @binding(3) var<storage, read_write> copy_dst_instances: array<GpuInstance>;
+@group(1) @binding(4) var<storage, read_write> copy_dst_aabbs: array<GpuAabb>;
+
+// One-time GPU blit of immutable InstanceSet or mixed-source slices into the persistent
+// unified ObjectTable so multi-chunk static sets share one bind group and coalesce into 1 MDI call.
+@compute @workgroup_size(64, 1, 1)
+fn copy_static_objects(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let idx = gid.x;
+    if idx >= copy_params.params.x {
         return;
     }
-    let wg_meta_base = uniforms.counts.w + wg_id * 2u;
-    let local_batch = metadata[wg_meta_base];
-    let local_wg = metadata[wg_meta_base + 1u];
-
-    let b_base = uniforms.scratch_layout.z + local_batch * BATCH_DESC_STRIDE;
-    let src_start = metadata[b_base + 0u];
-    let count = metadata[b_base + 1u];
-    let scratch_start = metadata[b_base + 5u];
-
-    let local_idx = local_wg * 64u + lid;
-    if local_idx < count {
-        let packed = scratch[scratch_start + local_idx];
-        if (packed & 0x80000000u) != 0u {
-            let lod = (packed >> 29u) & 3u;
-            let local_offset = packed & 0x1FFFFFFFu;
-            let wg_dst_base = scratch[uniforms.scratch_layout.y + wg_id * MAX_LOD_LEVELS + lod];
-            let dst_idx = wg_dst_base + local_offset;
-            dst_instances[dst_idx] = src_instances[src_start + local_idx];
-        }
-    }
+    let src_idx = copy_params.params.z + idx;
+    let dst_idx = copy_params.params.y + idx;
+    copy_dst_instances[dst_idx] = copy_src_instances[src_idx];
+    copy_dst_aabbs[dst_idx] = copy_src_aabbs[src_idx];
 }

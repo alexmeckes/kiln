@@ -2013,6 +2013,8 @@ impl SceneRenderer {
                     dirty_aabb_slots,
                     frustum: camera_frustum.as_ref(),
                     camera_eye: view_camera.eye(),
+                    camera_forward: (view_camera.target - view_camera.eye()).normalize_or_zero(),
+                    camera_is_perspective: view_camera.perspective,
                     has_outline_pass: target.outline.is_some(),
                     target_size: target.size,
                     hiz_depth_supported,

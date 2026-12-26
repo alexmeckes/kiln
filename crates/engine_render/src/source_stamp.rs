@@ -58,6 +58,7 @@ pub fn engine_shader_fingerprint() -> &'static str {
             ("ui-overlay.wgsl", include_str!("ui-overlay.wgsl")),
             ("ui-views.wgsl", include_str!("ui-views.wgsl")),
             ("vat_crowd.wgsl", include_str!("vat_crowd.wgsl")),
+            ("meshlet_cull.wgsl", include_str!("meshlet_cull.wgsl")),
         ] {
             hasher.update((name.len() as u64).to_le_bytes());
             hasher.update(name.as_bytes());
