@@ -99,7 +99,9 @@ controller, and stop it on disconnect, suspension, reset, restore or owner
 expiry. Saved intent history does not replay on load: a newly admitted host
 baselines its cursor and cancels old output. Unsupported device feedback remains
 observable. The gilrs backend does not support macOS rumble; Windows and browser
-output depend on the actual controller and API capability.
+output depend on the actual controller and API capability. For checkpointed
+deterministic rumble envelopes (`engine.haptics_state@1` / `RumblePattern`),
+see [Procedural SFX/Foley, deterministic hitstop and gamepad haptics](game-feel-foley.md#deterministic-gamepad-haptics-enginehaptics_state1).
 
 ## Scope and evidence
 

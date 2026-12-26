@@ -37,6 +37,7 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
   SCCACHE_GHA_ENABLED: 'true'
   RUSTC_WRAPPER: 'sccache'
 
@@ -58,9 +59,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: mobile-ios-downloads-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            mobile-ios-downloads-${{ runner.os }}-
+            cargo-downloads-v3-${{ runner.os }}-
       - name: Configure sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Check iOS scene host crate
@@ -97,9 +98,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: mobile-android-downloads-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            mobile-android-downloads-${{ runner.os }}-
+            cargo-downloads-v3-${{ runner.os }}-
       - name: Configure sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure fast Linux linker (lld)

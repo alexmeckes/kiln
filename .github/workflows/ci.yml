@@ -9,13 +9,19 @@ on:
 permissions:
   contents: read
 
-# Hosted runners have limited disk. Cache downloads, never accumulated native/
-# Wasm targets; debug-worker fixtures retain several executable copies per run.
-# Symbols and incremental caches are unnecessary for these disposable CI builds.
+# Hosted runners have limited disk and a 10 GiB repository cache budget.
+# - Cache Cargo downloads under a single shared OS key (never per-job or per-game)
+#   so sccache entries are not evicted by duplicate ~1 GiB registry copies.
+# - Cache pinned CLI tools (.tools) by tool version rather than Cargo.lock.
+# - Disable slow cross-crate LTO for disposable CI release/test links while keeping
+#   full opt-level and wasm-release parallel thin LTO (16 CGUs).
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_WASM_RELEASE_LTO: 'thin'
+  CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: '16'
   SCCACHE_GHA_ENABLED: 'true'
   RUSTC_WRAPPER: 'sccache'
 
@@ -24,30 +30,91 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      - name: Determine whether full code CI is required
+        id: filter
+        run: |
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            echo "Non-PR trigger (${{ github.event_name }}); running full CI."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "Base parent unavailable; defaulting to full CI."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          if [[ -z "$changed" ]]; then
+            echo "No diff detected; defaulting to full CI."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          non_doc="$(printf '%s\n' "$changed" | grep -Ev '^(docs/|examples/[^/]+/README\.md$|[^/]+\.md$)' || true)"
+          if [[ -n "$non_doc" ]]; then
+            echo "Non-documentation changes detected:"
+            printf '%s\n' "$non_doc" | head -n 20
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Documentation-only PR detected; skipping heavy Rust/browser/game jobs."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   sdk-lint:
+    needs: [changes]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Architecture layer policy
+        run: |
+          python3 scripts/check-architecture.py
+          python3 scripts/check-architecture.py --self-test
+      - name: Handbook and documentation links
+        run: |
+          python3 scripts/check-docs.py
+          python3 scripts/check-docs.py --self-test
+          python3 scripts/check-doc-examples.py --self-test
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: needs.changes.outputs.code == 'true'
         with:
           node-version: '24'
           cache: npm
       - name: Install pinned Rust toolchain
+        if: needs.changes.outputs.code == 'true'
         run: rustup show
+      - if: needs.changes.outputs.code == 'true'
+        run: npm ci
+      - if: needs.changes.outputs.code == 'true'
+        run: npm run format:check
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: needs.changes.outputs.code == 'true'
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            .tools
-          key: sdk-rust-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            sdk-rust-downloads-v2-${{ runner.os }}-
-            sdk-downloads-v2-${{ runner.os }}-
+            cargo-downloads-v3-${{ runner.os }}-
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: needs.changes.outputs.code == 'true'
+        with:
+          path: .tools/bin/cargo-deny
+          key: tools-cargo-deny-v1-${{ runner.os }}-0.22.3
       - name: Configure sccache
+        if: needs.changes.outputs.code == 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure fast Linux linker (lld)
+        if: needs.changes.outputs.code == 'true'
         run: |
           if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq clang lld >/dev/null 2>&1 || true
@@ -62,57 +129,67 @@ jobs:
             echo "lld unavailable; falling back to default linker"
           fi
       - name: Record fresh runner disk budget
+        if: needs.changes.outputs.code == 'true'
         run: df -h . "$RUNNER_TEMP"
-      - run: npm ci
       - name: Fetch Cargo dependencies
+        if: needs.changes.outputs.code == 'true'
         run: cargo fetch --locked
-      - name: Architecture layer policy
-        run: |
-          python3 scripts/check-architecture.py
-          python3 scripts/check-architecture.py --self-test
       - name: Arena isolation policy
+        if: needs.changes.outputs.code == 'true'
         run: |
           python3 scripts/check-arena-isolation.py
           python3 scripts/check-arena-isolation.py --self-test
       - name: Deterministic simulation math policy
+        if: needs.changes.outputs.code == 'true'
         run: |
           python3 scripts/check-determinism-math.py
           python3 scripts/check-determinism-math.py --self-test
       - name: Unsafe code boundary policy
+        if: needs.changes.outputs.code == 'true'
         run: |
           python3 scripts/check-unsafe-policy.py
           python3 scripts/check-unsafe-policy.py --self-test
-      - name: Handbook and documentation links
-        run: |
-          python3 scripts/check-docs.py
-          python3 scripts/check-docs.py --self-test
-          python3 scripts/check-doc-examples.py --self-test
       - name: Verification script unit tests
+        if: needs.changes.outputs.code == 'true'
         run: python3 -m unittest discover -s scripts/tests -v
       - name: Third-party license allowlist (cargo-deny)
+        if: needs.changes.outputs.code == 'true'
         run: |
           if [[ ! -x .tools/bin/cargo-deny ]] || [[ "$(.tools/bin/cargo-deny --version)" != "cargo-deny 0.22.3" ]]; then
             cargo install cargo-deny --version 0.22.3 --locked --root .tools --force
           fi
           PATH="$PWD/.tools/bin:$PATH" cargo deny check licenses
       - name: Game workflow failure paths
+        if: needs.changes.outputs.code == 'true'
         run: python3 scripts/verify/check-verify-game.py
       - name: Generated artifact cleanup guards
+        if: needs.changes.outputs.code == 'true'
         run: python3 scripts/verify/check-build-storage.py
-      - run: npm run format:check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
-      - run: npm run test:host
-      - run: node scripts/verify/check-build-publication.mjs
-      - run: node scripts/browser/check-capture-state.mjs
-      - run: python3 scripts/verify/check-performance-campaign-summary.py
-      - run: python3 scripts/campaign-evaluation/test_helpers.py
-      - run: node scripts/browser/check-player.mjs
-      - run: node scripts/host/check-verify-simulation.mjs
-      - run: cargo build -p engine_cli --example debug_faults --locked
+      - if: needs.changes.outputs.code == 'true'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: needs.changes.outputs.code == 'true'
+        run: cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
+      - if: needs.changes.outputs.code == 'true'
+        run: npm run test:host
+      - if: needs.changes.outputs.code == 'true'
+        run: node scripts/verify/check-build-publication.mjs
+      - if: needs.changes.outputs.code == 'true'
+        run: node scripts/browser/check-capture-state.mjs
+      - if: needs.changes.outputs.code == 'true'
+        run: python3 scripts/verify/check-performance-campaign-summary.py
+      - if: needs.changes.outputs.code == 'true'
+        run: python3 scripts/campaign-evaluation/test_helpers.py
+      - if: needs.changes.outputs.code == 'true'
+        run: node scripts/browser/check-player.mjs
+      - if: needs.changes.outputs.code == 'true'
+        run: node scripts/host/check-verify-simulation.mjs
+      - if: needs.changes.outputs.code == 'true'
+        run: cargo build -p engine_cli --example debug_faults --locked
       - name: Failed change evaluations never publish
+        if: needs.changes.outputs.code == 'true'
         run: 'cargo test -p engine_cli --test it --locked -- changes_evaluation:: --ignored'
       - name: Verify debugger fixture storage headroom
+        if: needs.changes.outputs.code == 'true'
         run: |
           python3 - <<'PY'
           import pathlib, shutil
@@ -123,13 +200,17 @@ jobs:
           print(f'Free disk: {free:,} bytes; worker: {worker.stat().st_size:,}; required headroom: {required:,}')
           assert free >= required, 'Insufficient disk for isolated debugger fixtures; no tests were skipped'
           PY
-      - run: python3 scripts/verify/check-debug-workflow.py
-      - run: python3 scripts/verify/check-debug-world-workflow.py
-      - run: cargo build -p engine_cli --locked
+      - if: needs.changes.outputs.code == 'true'
+        run: python3 scripts/verify/check-debug-workflow.py
+      - if: needs.changes.outputs.code == 'true'
+        run: python3 scripts/verify/check-debug-world-workflow.py
+      - if: needs.changes.outputs.code == 'true'
+        run: cargo build -p engine_cli --locked
       - name: Executable documentation CLI examples
+        if: needs.changes.outputs.code == 'true'
         run: python3 scripts/check-doc-examples.py --kiln target/debug/kiln
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: always()
+        if: always() && needs.changes.outputs.code == 'true'
         with:
           name: sdk-lint-evidence
           path: |
@@ -141,8 +222,10 @@ jobs:
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results 2>/dev/null || true
 
   sdk-tests-core:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install pinned Rust toolchain
@@ -152,11 +235,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: sdk-tests-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            sdk-rust-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-            sdk-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-            sdk-tests-downloads-v2-${{ runner.os }}-
+            cargo-downloads-v3-${{ runner.os }}-
       - name: Configure sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure fast Linux linker (lld)
@@ -175,15 +256,32 @@ jobs:
           fi
       - name: Fetch Cargo dependencies
         run: cargo fetch --locked
-      - name: Workspace tests (excluding heavy platform_host and physics3d suites)
-        run: cargo test --workspace --exclude engine_platform_host --exclude engine_physics --locked
+      - name: Workspace core tests (excluding CLI, platform_host, and physics3d suites)
+        run: >-
+          cargo test --workspace
+          --exclude engine_platform_host
+          --exclude engine_physics
+          --exclude engine_cli
+          --exclude engine_cli_core
+          --exclude engine_cli_package
+          --exclude engine_cli_toolchain
+          --exclude engine_cli_sim
+          --exclude engine_cli_playtest
+          --exclude engine_cli_network
+          --exclude engine_cli_inspect
+          --exclude engine_cli_export
+          --exclude engine_cli_authoring
+          --exclude engine_cli_changes
+          --locked
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
 
-  sdk-tests-heavy:
+  sdk-tests-cli:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install pinned Rust toolchain
@@ -193,11 +291,63 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: sdk-tests-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            sdk-rust-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-            sdk-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-            sdk-tests-downloads-v2-${{ runner.os }}-
+            cargo-downloads-v3-${{ runner.os }}-
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Configure fast Linux linker (lld)
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq clang lld >/dev/null 2>&1 || true
+          fi
+          if command -v clang >/dev/null 2>&1 && clang -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled clang + lld for x86_64-unknown-linux-gnu links"
+          elif command -v cc >/dev/null 2>&1 && cc -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled cc + lld for x86_64-unknown-linux-gnu links"
+          else
+            echo "lld unavailable; falling back to default linker"
+          fi
+      - name: Fetch Cargo dependencies
+        run: cargo fetch --locked
+      - name: CLI crate tests
+        run: >-
+          cargo test
+          -p engine_cli
+          -p engine_cli_core
+          -p engine_cli_package
+          -p engine_cli_toolchain
+          -p engine_cli_sim
+          -p engine_cli_playtest
+          -p engine_cli_network
+          -p engine_cli_inspect
+          -p engine_cli_export
+          -p engine_cli_authoring
+          -p engine_cli_changes
+          --locked
+      - name: Record final disk usage
+        if: always()
+        run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
+
+  sdk-tests-heavy:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            cargo-downloads-v3-${{ runner.os }}-
       - name: Configure sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure fast Linux linker (lld)
@@ -223,6 +373,8 @@ jobs:
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
 
   build-cli:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -234,11 +386,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: cli-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            sdk-rust-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-            sdk-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-            cli-downloads-v2-${{ runner.os }}-
+            cargo-downloads-v3-${{ runner.os }}-
       - name: Configure sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure fast Linux linker (lld)
@@ -265,11 +415,160 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  sdk-browser:
-    needs: [build-cli]
+  sdk-conformance:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # Building the examples of the 19 conformance suites takes up to an hour with a cold cache.
-    timeout-minutes: 90
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [features-a, features-b, core-physics-assets]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            cargo-downloads-v3-${{ runner.os }}-
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .tools/bin/wasm-bindgen
+          key: tools-wasm-bindgen-v1-${{ runner.os }}-0.2.129
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Configure fast Linux linker (lld)
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq clang lld >/dev/null 2>&1 || true
+          fi
+          if command -v clang >/dev/null 2>&1 && clang -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled clang + lld for x86_64-unknown-linux-gnu links"
+          elif command -v cc >/dev/null 2>&1 && cc -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled cc + lld for x86_64-unknown-linux-gnu links"
+          else
+            echo "lld unavailable; falling back to default linker"
+          fi
+      - name: Fetch Cargo dependencies
+        run: cargo fetch --locked
+      - name: Install matching Wasm binding generator
+        run: |
+          if [[ ! -x .tools/bin/wasm-bindgen ]] || [[ "$(.tools/bin/wasm-bindgen --version)" != "wasm-bindgen 0.2.129" ]]; then
+            cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools --force
+          fi
+      - name: Build conformance examples (${{ matrix.shard }})
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          build() {
+            package=$1
+            shift
+            cargo build --locked -p "$package" "${@/#/--example=}"
+            cargo build --locked -p "$package" "${@/#/--example=}" --release --target wasm32-unknown-unknown
+          }
+          case "$SHARD" in
+            features-a)
+              build engine_features feature_demo interaction_patterns navigation_demo \
+                particles_demo sprite_animation_demo audio_mixer_demo
+              ;;
+            features-b)
+              build engine_features sequence_demo prefab_composition_demo rig_camera_demo \
+                animation_blend_demo controller_conformance_demo root_motion_demo
+              cargo build --locked -p engine_features --example ik_demo --release
+              cargo build --locked -p engine_features --example ik_demo --release --target wasm32-unknown-unknown
+              ;;
+            core-physics-assets)
+              build engine_core motion_plugin
+              build engine_physics character_motion_demo navigation_character_demo root_motion_character_demo
+              build engine_assets retarget_character
+              cargo build --locked -p engine_physics2d --example physics2d_demo --release
+              cargo build --locked -p engine_physics2d --example physics2d_demo --release --target wasm32-unknown-unknown
+              ;;
+          esac
+      - name: Run native and Wasm example conformance suites (${{ matrix.shard }})
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures, os, subprocess, sys, time
+
+          shards = {
+              'features-a': [
+                  'crates/engine_features/examples/verify_features.mjs',
+                  'crates/engine_features/examples/verify_interaction_patterns.mjs',
+                  'crates/engine_features/examples/verify_navigation.mjs',
+                  'crates/engine_features/examples/verify_particles.mjs',
+                  'crates/engine_features/examples/verify_sprite_animation.mjs',
+                  'crates/engine_features/examples/verify_audio_mixer.mjs',
+              ],
+              'features-b': [
+                  'crates/engine_features/examples/verify_sequence.mjs',
+                  'crates/engine_features/examples/verify_prefab_composition.mjs',
+                  'crates/engine_features/examples/verify_rig_camera.mjs',
+                  'crates/engine_features/examples/verify_animation_blend.mjs',
+                  'crates/engine_features/examples/verify_controller_conformance.mjs',
+                  'crates/engine_features/examples/verify_root_motion.mjs',
+                  'crates/engine_features/examples/verify_ik.mjs',
+              ],
+              'core-physics-assets': [
+                  'crates/engine_core/examples/verify_motion.mjs',
+                  'crates/engine_physics/examples/verify_character_motion.mjs',
+                  'crates/engine_physics/examples/verify_navigation_character.mjs',
+                  'crates/engine_physics/examples/verify_root_motion_character.mjs',
+                  'crates/engine_assets/examples/verify_retarget.mjs',
+                  'crates/engine_physics2d/examples/verify_physics2d.mjs',
+              ],
+          }
+          scripts = shards[os.environ['SHARD']]
+
+          def run_one(script):
+              started = time.monotonic()
+              proc = subprocess.run(['node', script], capture_output=True, text=True)
+              return script, proc.returncode, time.monotonic() - started, proc.stdout, proc.stderr
+
+          failures = []
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              futures = [pool.submit(run_one, script) for script in scripts]
+              for future in concurrent.futures.as_completed(futures):
+                  script, rc, elapsed, out, err = future.result()
+                  status = 'PASS' if rc == 0 else f'FAIL (exit {rc})'
+                  print(f'=== [{status}] {script} ({elapsed:.1f}s) ===', flush=True)
+                  if out:
+                      print(out.rstrip(), flush=True)
+                  if err:
+                      print(err.rstrip(), file=sys.stderr, flush=True)
+                  if rc != 0:
+                      failures.append((script, rc))
+
+          if failures:
+              print('Failed verification scripts:', failures, file=sys.stderr, flush=True)
+              sys.exit(1)
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: sdk-conformance-${{ matrix.shard }}-evidence
+          path: target/*conformance.json
+          if-no-files-found: ignore
+      - name: Record final disk usage
+        if: always()
+        run: df -h . "$RUNNER_TEMP" && du -sh target .tools 2>/dev/null || true
+
+  sdk-browser:
+    needs: [changes, build-cli]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -283,11 +582,19 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            .tools
-          key: sdk-browser-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            sdk-browser-downloads-v2-${{ runner.os }}-
-            sdk-downloads-v2-${{ runner.os }}-
+            cargo-downloads-v3-${{ runner.os }}-
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .tools/bin/wasm-bindgen
+          key: tools-wasm-bindgen-v1-${{ runner.os }}-0.2.129
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-v1-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-v1-${{ runner.os }}-
       - name: Configure sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure fast Linux linker (lld)
@@ -330,103 +637,64 @@ jobs:
       - run: node scripts/verify/check-ui-conformance.mjs
       - name: Install browser for rendering and UI checks
         run: npx playwright install --with-deps chromium
-      - name: Player verification readiness and failure paths
-        run: node scripts/browser/check-verify-player.mjs
-      - name: Jointed mechanisms in the browser
-        run: >-
-          node scripts/browser/check-physics-joints-browser.mjs
-          --output test-results/physics-joints-browser --backend webgl --software
-      - name: Particle rendering, saturation and active saves
-        run: >-
-          node scripts/browser/check-particles-browser.mjs
-          --output test-results/particles-browser --backend webgl --software
-      - name: Responsive UI, focus, scrolling and simultaneous touch
-        run: >-
-          node scripts/browser/check-ui-browser.mjs
-          --output test-results/ui-browser --backend webgl --software
-      - name: Sprite atlas playback, flips and active saves
-        run: >-
-          node scripts/browser/check-sprites-browser.mjs
-          --output test-results/sprites-browser --backend webgl --software
-      - name: Shared sprite and map Studio authoring
-        run: >-
-          node scripts/browser/check-content2d-studio.mjs
-          --output test-results/content2d-studio --backend webgl --software
-      - name: Browser audio graph and output
-        run: node scripts/browser/check-audio-browser.mjs --output test-results/audio-browser
-      - name: Guarded mixer authoring and isolated audition
-        run: >-
-          node scripts/browser/check-audio-studio.mjs --output test-results/audio-studio
-          --backend webgl --software
-      # Suites that build for themselves queue on Cargo's build lock until their own timeouts
-      # expire. Building per package keeps the features they select, so they find fresh examples.
-      - name: Build conformance examples
-        run: |
-          build() {
-            package=$1
-            shift
-            cargo build --locked -p "$package" "${@/#/--example=}"
-            cargo build --locked -p "$package" "${@/#/--example=}" --release --target wasm32-unknown-unknown
-          }
-          build engine_core motion_plugin
-          build engine_features feature_demo interaction_patterns navigation_demo particles_demo \
-            sprite_animation_demo audio_mixer_demo sequence_demo prefab_composition_demo \
-            rig_camera_demo animation_blend_demo controller_conformance_demo root_motion_demo
-          build engine_physics character_motion_demo navigation_character_demo root_motion_character_demo
-          build engine_assets retarget_character
-          # These two suites compare release builds on both targets.
-          for example in engine_features/ik_demo engine_physics2d/physics2d_demo; do
-            cargo build --locked -p "${example%/*}" --example "${example#*/}" --release
-            cargo build --locked -p "${example%/*}" --example "${example#*/}" --release --target wasm32-unknown-unknown
-          done
-      - name: Native and Wasm example conformance suites (19 suites, parallel)
+      - name: Browser rendering, UI, Studio, and audio suites (parallel)
         run: |
           python3 - <<'PY'
           import concurrent.futures, subprocess, sys, time
 
-          scripts = [
-              'crates/engine_core/examples/verify_motion.mjs',
-              'crates/engine_features/examples/verify_features.mjs',
-              'crates/engine_features/examples/verify_interaction_patterns.mjs',
-              'crates/engine_features/examples/verify_navigation.mjs',
-              'crates/engine_features/examples/verify_particles.mjs',
-              'crates/engine_features/examples/verify_sprite_animation.mjs',
-              'crates/engine_features/examples/verify_audio_mixer.mjs',
-              'crates/engine_features/examples/verify_sequence.mjs',
-              'crates/engine_features/examples/verify_prefab_composition.mjs',
-              'crates/engine_features/examples/verify_rig_camera.mjs',
-              'crates/engine_features/examples/verify_animation_blend.mjs',
-              'crates/engine_features/examples/verify_controller_conformance.mjs',
-              'crates/engine_features/examples/verify_root_motion.mjs',
-              'crates/engine_physics/examples/verify_character_motion.mjs',
-              'crates/engine_physics/examples/verify_navigation_character.mjs',
-              'crates/engine_physics/examples/verify_root_motion_character.mjs',
-              'crates/engine_features/examples/verify_ik.mjs',
-              'crates/engine_assets/examples/verify_retarget.mjs',
-              'crates/engine_physics2d/examples/verify_physics2d.mjs',
+          suites = [
+              ('Player verification readiness and failure paths', ['node', 'scripts/browser/check-verify-player.mjs']),
+              (
+                  'Jointed mechanisms in the browser',
+                  ['node', 'scripts/browser/check-physics-joints-browser.mjs', '--output', 'test-results/physics-joints-browser', '--backend', 'webgl', '--software'],
+              ),
+              (
+                  'Particle rendering, saturation and active saves',
+                  ['node', 'scripts/browser/check-particles-browser.mjs', '--output', 'test-results/particles-browser', '--backend', 'webgl', '--software'],
+              ),
+              (
+                  'Responsive UI, focus, scrolling and simultaneous touch',
+                  ['node', 'scripts/browser/check-ui-browser.mjs', '--output', 'test-results/ui-browser', '--backend', 'webgl', '--software'],
+              ),
+              (
+                  'Sprite atlas playback, flips and active saves',
+                  ['node', 'scripts/browser/check-sprites-browser.mjs', '--output', 'test-results/sprites-browser', '--backend', 'webgl', '--software'],
+              ),
+              (
+                  'Shared sprite and map Studio authoring',
+                  ['node', 'scripts/browser/check-content2d-studio.mjs', '--output', 'test-results/content2d-studio', '--backend', 'webgl', '--software'],
+              ),
+              (
+                  'Browser audio graph and output',
+                  ['node', 'scripts/browser/check-audio-browser.mjs', '--output', 'test-results/audio-browser'],
+              ),
+              (
+                  'Guarded mixer authoring and isolated audition',
+                  ['node', 'scripts/browser/check-audio-studio.mjs', '--output', 'test-results/audio-studio', '--backend', 'webgl', '--software'],
+              ),
           ]
 
-          def run_one(script):
+          def run_one(name, cmd):
               started = time.monotonic()
-              proc = subprocess.run(['node', script], capture_output=True, text=True)
-              return script, proc.returncode, time.monotonic() - started, proc.stdout, proc.stderr
+              proc = subprocess.run(cmd, capture_output=True, text=True)
+              return name, proc.returncode, time.monotonic() - started, proc.stdout, proc.stderr
 
           failures = []
-          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-              futures = [pool.submit(run_one, script) for script in scripts]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+              futures = [pool.submit(run_one, name, cmd) for name, cmd in suites]
               for future in concurrent.futures.as_completed(futures):
-                  script, rc, elapsed, out, err = future.result()
+                  name, rc, elapsed, out, err = future.result()
                   status = 'PASS' if rc == 0 else f'FAIL (exit {rc})'
-                  print(f'=== [{status}] {script} ({elapsed:.1f}s) ===', flush=True)
+                  print(f'=== [{status}] {name} ({elapsed:.1f}s) ===', flush=True)
                   if out:
                       print(out.rstrip(), flush=True)
                   if err:
                       print(err.rstrip(), file=sys.stderr, flush=True)
                   if rc != 0:
-                      failures.append((script, rc))
+                      failures.append((name, rc))
 
           if failures:
-              print('Failed verification scripts:', failures, file=sys.stderr, flush=True)
+              print('Failed browser suites:', failures, file=sys.stderr, flush=True)
               sys.exit(1)
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -443,11 +711,10 @@ jobs:
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results 2>/dev/null || true
 
   project-workflow:
-    needs: [build-cli]
+    needs: [changes, build-cli]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # A new project shares no build output with the SDK. With a cold cache the first build takes
-    # about 25 minutes on four cores and the whole check about 50.
-    timeout-minutes: 100
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -460,12 +727,13 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            .tools
-          key: project-workflow-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            project-workflow-downloads-v2-${{ runner.os }}-
-            sdk-browser-downloads-v2-${{ runner.os }}-
-            sdk-downloads-v2-${{ runner.os }}-
+            cargo-downloads-v3-${{ runner.os }}-
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .tools/bin/wasm-bindgen
+          key: tools-wasm-bindgen-v1-${{ runner.os }}-0.2.129
       - name: Configure sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure fast Linux linker (lld)
@@ -507,11 +775,10 @@ jobs:
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools 2>/dev/null || true
 
   games:
-    needs: [build-cli]
+    needs: [changes, build-cli]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # Building and testing action-game alone takes up to 50 minutes on hosted runners.
-    # Keep enough time for every verification step after it.
-    timeout-minutes: 90
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -526,16 +793,23 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           # SDK and application targets remain separate and fresh per job.
-          # Restoring accumulated targets previously exhausted runner storage.
+          # Share one Cargo downloads cache across all Linux jobs so sccache is not evicted.
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            .tools
-          key: game-downloads-v2-${{ matrix.game }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            game-downloads-v2-${{ matrix.game }}-${{ runner.os }}-
-            sdk-browser-downloads-v2-${{ runner.os }}-
-            sdk-downloads-v2-${{ runner.os }}-
+            cargo-downloads-v3-${{ runner.os }}-
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .tools/bin/wasm-bindgen
+          key: tools-wasm-bindgen-v1-${{ runner.os }}-0.2.129
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-v1-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-v1-${{ runner.os }}-
       - name: Configure sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure fast Linux linker (lld)
@@ -572,10 +846,6 @@ jobs:
           ln -f target/debug/engine target/debug/kiln
           test -x target/debug/engine && test -x target/debug/kiln
           ls -lh target/debug/engine target/debug/kiln
-      - name: Game unit and lifecycle tests
-        env:
-          CARGO_TARGET_DIR: examples/${{ matrix.game }}/.engine/target
-        run: cargo test --manifest-path examples/${{ matrix.game }}/game/Cargo.toml --locked
       - name: Build, test and export the independent game
         env:
           GAME: ${{ matrix.game }}
@@ -589,8 +859,9 @@ jobs:
           match = re.search(r'^entry_scene\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
           assert match, f'Missing entry_scene in {project / "engine.toml"}'
           scene = match.group(1)
-          # Build once in release so `export` reuses the matching production build
-          # (zero second compile) and conformance suites run on optimized native/Wasm.
+          # Build once in release so `test` (which runs both game Rust unit/integration
+          # tests and scenario suites) and `export` reuse the matching build without
+          # a duplicate dev-profile test compilation pass.
           for args in [
               ['build', '--project', str(project), '--profile', 'release'],
               ['test', '--project', str(project)],
@@ -729,9 +1000,10 @@ jobs:
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/${{ matrix.game }}/.engine 2>/dev/null || true
 
   action-game-browser:
-    needs: [build-cli]
+    needs: [changes, build-cli]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -744,12 +1016,19 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            .tools
-          key: game-downloads-v2-action-game-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            game-downloads-v2-action-game-${{ runner.os }}-
-            sdk-browser-downloads-v2-${{ runner.os }}-
-            sdk-downloads-v2-${{ runner.os }}-
+            cargo-downloads-v3-${{ runner.os }}-
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .tools/bin/wasm-bindgen
+          key: tools-wasm-bindgen-v1-${{ runner.os }}-0.2.129
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-v1-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-v1-${{ runner.os }}-
       - name: Configure sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure fast Linux linker (lld)
@@ -805,30 +1084,86 @@ jobs:
               result = json.loads(output)
               assert result['ok'], result
           PY
-      - name: Navigation controls and overlay
-        run: >-
-          node scripts/browser/check-navigation-browser.mjs
-          --output test-results/navigation-browser --backend webgl --software
-      - name: Signal Run physical animation controls
-        run: >-
-          node scripts/browser/check-animation-controller-browser.mjs
-          --output test-results/animation-controller-browser --backend webgl --software
-      - name: Campaign browser lifecycle and save admission
-        run: >-
-          node scripts/browser/check-world-browser.mjs --project examples/action-game
-          --export test-results/player --output test-results/world-browser
-          --backend webgl --software
-      - name: Standalone audio and saved device lifecycle
-        run: >-
-          node scripts/browser/check-audio-export.mjs --package test-results/player
-          --game signal
-          --output test-results/audio-export --backend webgl --software
-      - name: Campaign debugger screenshot and rejection evidence
-        run: >-
-          node scripts/browser/performance-capture-check.mjs --project examples/action-game
-          --mode session --scene scenes/hub.scene.json --action mission_district
-          --ticks 8 --timeout-ms 10000
-          --output test-results/campaign-capture --backend webgl --software
+      - name: Action-game browser suites (parallel)
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures, subprocess, sys, time
+
+          suites = [
+              (
+                  'Campaign browser lifecycle and save admission',
+                  [
+                      'node', 'scripts/browser/check-world-browser.mjs',
+                      '--project', 'examples/action-game',
+                      '--export', 'test-results/player',
+                      '--output', 'test-results/world-browser',
+                      '--backend', 'webgl', '--software',
+                  ],
+              ),
+              (
+                  'Signal Run physical animation controls',
+                  [
+                      'node', 'scripts/browser/check-animation-controller-browser.mjs',
+                      '--output', 'test-results/animation-controller-browser',
+                      '--backend', 'webgl', '--software',
+                  ],
+              ),
+              (
+                  'Navigation controls and overlay',
+                  [
+                      'node', 'scripts/browser/check-navigation-browser.mjs',
+                      '--output', 'test-results/navigation-browser',
+                      '--backend', 'webgl', '--software',
+                  ],
+              ),
+              (
+                  'Standalone audio and saved device lifecycle',
+                  [
+                      'node', 'scripts/browser/check-audio-export.mjs',
+                      '--package', 'test-results/player',
+                      '--game', 'signal',
+                      '--output', 'test-results/audio-export',
+                      '--backend', 'webgl', '--software',
+                  ],
+              ),
+              (
+                  'Campaign debugger screenshot and rejection evidence',
+                  [
+                      'node', 'scripts/browser/performance-capture-check.mjs',
+                      '--project', 'examples/action-game',
+                      '--mode', 'session',
+                      '--scene', 'scenes/hub.scene.json',
+                      '--action', 'mission_district',
+                      '--ticks', '8', '--timeout-ms', '10000',
+                      '--output', 'test-results/campaign-capture',
+                      '--backend', 'webgl', '--software',
+                  ],
+              ),
+          ]
+
+          def run_one(name, cmd):
+              started = time.monotonic()
+              proc = subprocess.run(cmd, capture_output=True, text=True)
+              return name, proc.returncode, time.monotonic() - started, proc.stdout, proc.stderr
+
+          failures = []
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+              futures = [pool.submit(run_one, name, cmd) for name, cmd in suites]
+              for future in concurrent.futures.as_completed(futures):
+                  name, rc, elapsed, out, err = future.result()
+                  status = 'PASS' if rc == 0 else f'FAIL (exit {rc})'
+                  print(f'=== [{status}] {name} ({elapsed:.1f}s) ===', flush=True)
+                  if out:
+                      print(out.rstrip(), flush=True)
+                  if err:
+                      print(err.rstrip(), file=sys.stderr, flush=True)
+                  if rc != 0:
+                      failures.append((name, rc))
+
+          if failures:
+              print('Failed action-game browser suites:', failures, file=sys.stderr, flush=True)
+              sys.exit(1)
+          PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
@@ -840,9 +1175,10 @@ jobs:
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/action-game/.engine 2>/dev/null || true
 
   engine-lab-browser:
-    needs: [build-cli]
+    needs: [changes, build-cli]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -855,12 +1191,19 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            .tools
-          key: game-downloads-v2-engine-lab-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+          key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            game-downloads-v2-engine-lab-${{ runner.os }}-
-            sdk-browser-downloads-v2-${{ runner.os }}-
-            sdk-downloads-v2-${{ runner.os }}-
+            cargo-downloads-v3-${{ runner.os }}-
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .tools/bin/wasm-bindgen
+          key: tools-wasm-bindgen-v1-${{ runner.os }}-0.2.129
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-v1-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-v1-${{ runner.os }}-
       - name: Configure sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure fast Linux linker (lld)

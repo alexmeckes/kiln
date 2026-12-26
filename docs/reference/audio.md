@@ -9,7 +9,9 @@ Install `AudioPlugin` for focused audio, or retain `FeaturesPlugin` for the full
 bundle. `AudioTypesPlugin` provides authoring declarations only. Both paths share
 asset declarations, initialization, transport/mixer callbacks and restore checks.
 See [focused audio composition](../architecture/feature-bundles.md#add-sound-without-the-full-bundle)
-for dependencies, ordering and save identity.
+for dependencies, ordering and save identity. For zero-asset deterministic
+synthesized sound effects (`engine.foley_queue@1` / `FoleyPreset`), see
+[Procedural SFX/Foley, deterministic hitstop and gamepad haptics](game-feel-foley.md).
 
 ## Authoring contract
 

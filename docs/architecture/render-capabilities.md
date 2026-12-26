@@ -524,15 +524,24 @@ On native desktop and compute-capable adapters, Kiln layers six presentation-onl
 optimizations over the portable WebGPU/WebGL2 contract without altering
 simulation determinism, checkpoint hashes, or WebGL2 fallback behavior:
 
-1. **Non-blocking GPU timestamp pass profiler & dynamic resolution scaling (DRS)** (`crates/engine_render/src/gpu_profiler.rs`, `crates/engine_render/src/dynamic_resolution.rs`):
-   double-buffered `TIMESTAMP_QUERY` ring reading back per-pass timings
-   (`shadows_ms`, `opaque_ms`, `sky_ms`, `transparent_ms`, `post_ms`,
-   `total_ms`) via non-blocking `map_async` + `Poll` (zero-overhead no-op when
-   unsupported), paired with opt-in `DynamicResolutionController`
-   (`enabled: false` by default) that smoothly scales internal render resolution
-   toward a target frame budget. Telemetry is exposed in
-   `capabilities_json()["gpu_timings_ms"]` and
-   `capabilities_json()["dynamic_resolution"]`.
+1. **Non-blocking GPU timestamp pass profiler, `GpuFrameStats`, `flagship_gpu_bench` & dynamic resolution scaling (DRS)** (`crates/engine_render/src/gpu_profiler.rs`, `crates/engine_render/src/dynamic_resolution.rs`, `crates/engine_render/examples/flagship_gpu_bench.rs`):
+   double-buffered `TIMESTAMP_QUERY` ring using both `RenderPassTimestampWrites`
+   and `ComputePassTimestampWrites` (`GpuProfiler::begin_compute_pass`) to read
+   back per-pass compute and render timings (`cull_ms`, `z_prepass_ms`,
+   `lighting_25d_ms`, `shadows_ms`, `opaque_ms`, `sky_ms`, `transparent_ms`,
+   `post_ms`, `total_ms` in `GpuPassTimings`) via non-blocking `map_async` +
+   `Poll` (zero-overhead no-op on WebGL2 and unsupported adapters). Combined
+   with draw, indirect, culling, and meshlet counters in zero-alloc
+   `GpuFrameStats` (`draw_calls`, `indirect_draws`, `culled_instances`,
+   `meshlets_drawn`, `pass_timings`) exposed via
+   `SceneRenderer::gpu_frame_stats()`, `capabilities_json()["gpu_timings_ms"]`,
+   and `capabilities_json()["gpu_frame_stats"]`, paired with opt-in
+   `DynamicResolutionController` (`enabled: false` by default,
+   `capabilities_json()["dynamic_resolution"]`). End-to-end real-GPU benchmarks
+   across flagship scenes and 10k-object / 64-light stress workloads run via:
+   ```sh
+   cargo run --release -p engine_render --features native --example flagship_gpu_bench
+   ```
 2. **Surgical material invalidation & content-hashed shader module cache** (`crates/engine_render/src/renderer_assets.rs`, `crates/engine_render/src/shader_cache.rs`):
    updating, removing, or LRU-evicting a texture or mesh surgically removes only
    the material bind groups referencing that asset while retaining all unrelated
@@ -857,26 +866,40 @@ portable WebGL2 fallback behavior intact:
   compute; upgrades native color-grading LUTs to hardware trilinear
   `texture_3d<f32>` sampling; and fuses Tone Mapping + 3D LUT + FXAA into a
   single compute pass when targeting an intermediate storage texture.
-- **Hot/Cold SoA `OnDemandPresentation`, pre-resolved `ComponentWriteAccessor<T>` & `features.particles` off `Trusted`**
+- **Hot/Cold SoA `OnDemandPresentation`, pre-resolved `ComponentWriteAccessor<T>`, `0` `Trusted` barriers in `FeaturesPlugin` & per-component Merkle `fast_state_hash`**
   (`crates/engine_core/src/on_demand_presentation.rs`,
   `crates/engine_core/src/on_demand_presentation/hot_soa.rs`,
+  `crates/engine_core/src/canonical_hash/state.rs`,
   `crates/engine_core/src/world.rs`,
-  `crates/engine_features/src/composition/runtime.rs`):
+  `crates/engine_desktop/src/native/interpolation.rs`,
+  `crates/engine_features/src/behavior/parallel.rs`,
+  `crates/engine_features/src/composition/runtime.rs`,
+  `crates/engine_physics/src/state.rs`):
   splits hot presentation transform streams (`world_matrices: Vec<[f32; 16]>`,
   `trs: Vec<HotTrs>`, `active: Vec<bool>`) out of cold ~600-byte `RenderEntity`
   rows inside `OnDemandPresentation` so `DirtyRows` transform ticks write
   contiguous cache-hot arrays and materialize/sync `&[RenderEntity]` lazily on
   demand with zero steady-state allocations (exposing read-only
   `presentation_hot_world_matrices()`, `presentation_hot_trs()`, and
-  `presentation_hot_active()` getters); introduces pre-resolved
+  `presentation_hot_active()` getters consumed directly by
+  `DesktopVisualInterpolator` with zero cold `RenderEntity` clones on
+  transform-only ticks); introduces pre-resolved
   `ComponentWriteAccessor<'w, T>` (`world.component_write_accessor::<T>()` /
-  `world.with_component_writer::<T, R>()`) hoisting `ComponentId`, epoch flags,
-  hierarchy/change-tracking metadata, and cached `QueryState<&mut T>` once per
-  loop to eliminate per-entity `TypeId` HashMap lookups while preserving all
-  mutation epochs and `BoundedDirtyHandleLog` tracking; and migrates
-  `features.particles` to `add_parallel_write_system_when`, reducing
-  `FeaturesPlugin` `Trusted` barriers from 8 → 4 → 2 → 1 (`features.behavior`
-  only).
+  `world.with_component_writer::<T, R>()`, wired as default in `horde_bench`)
+  hoisting `ComponentId`, epoch flags, hierarchy/change-tracking metadata, and
+  cached `QueryState<&mut T>` once per loop to eliminate per-entity `TypeId`
+  HashMap lookups while preserving all mutation epochs and
+  `BoundedDirtyHandleLog` tracking; migrates both `features.particles` and
+  `features.behavior` (`crates/engine_features/src/behavior/parallel.rs`,
+  retaining seamless `add_system` fallback for custom raw-`&mut EngineWorld`
+  capabilities) to `add_parallel_write_system_when`, reducing `FeaturesPlugin`
+  `Trusted` barriers to **`0`** (`8 → 4 → 2 → 1 → 0`); and accelerates
+  per-tick checkpoint hashing via per-component Merkle leaves
+  (`engine-merkle-entity-v2` / `engine-merkle-component-v1` with closed-tick
+  leaf caching so unchanged multi-megabyte rigs and audio mixers skip
+  re-hashing) plus `EngineBuilder::register_resource_fast_merkle_hash` and
+  `PhysicsState::fast_merkle_hash` (direct binary hashing into SHA-256 while
+  keeping `state_hash()` 100% bit-identical).
 - **WebGL2 fallback parity**: on WebGL2 and constrained adapters without compute
   shaders, storage buffers, or 3D LUT/indirect extensions, Kiln seamlessly keeps
   `SceneBvh` + `RenderBundle` CPU frustum culling, standard whole-mesh static
@@ -884,3 +907,49 @@ portable WebGL2 fallback behavior intact:
   passes with 2D-unwrapped LUT sampling, and deterministic CPU skinning and
   particle simulation—producing identical simulation checkpoints and state
   hashes across native desktop, WebGPU, and WebGL2.
+
+## Opt-in AAA Visual Environment Features (Volumetric Fog, Water, Hi-Z SSR & Instanced Grass)
+
+`crates/engine_model/src/environment.rs` extends Kiln's static image-lighting
+module (`EnvironmentLighting`, `ReflectionProbe`, `Lightmap`) with four opt-in,
+presentation-only visual environment components (plus the aggregate
+`VisualEnvironmentConfig` container). Every config uses `#[serde(default)]` with
+`enabled: false` and is omitted on serialization at its default so existing
+scenes and golden images remain 100% bit-identical:
+
+- **Volumetric Fog & Directional God-Rays (`engine.volumetric_fog@1` / `VolumetricFogConfig`)**
+  (`crates/engine_render/src/renderer_volumetric_fog.rs`, `volumetric_fog.wgsl`):
+  half-resolution raymarch integrating scene depth, directional shadow maps,
+  Henyey-Greenstein forward scattering (`anisotropy` in `-0.95..=0.95`),
+  exponential `height_falloff` above `base_height`, IGN jitter, temporal
+  reprojection (`temporal_blend` in `0..=0.95`), optional edge-preserving
+  `bilateral_blur`, and HDR transmittance compositing (`steps` in `8..=64`,
+  `max_distance` in `1..=2000` m). On WebGL2 GLSL ES 300, degrades cleanly to a
+  portable analytical height-fog fallback.
+- **Procedural Animated Water Surface (`engine.water_surface@1` / `WaterSurfaceConfig`)**
+  (`crates/engine_render/src/renderer_water.rs`, `water.wgsl`):
+  4-octave Gerstner wave vertex displacement (`wave_amplitude`,
+  `wave_frequency`, `wave_speed`, `wave_steepness`, `wind_direction`,
+  `subdivisions` in `2..=256`) with analytical normals, Beer-Lambert per-channel
+  depth absorption (`shallow_color`, `deep_color`, `absorption`), Schlick
+  Fresnel sky/IBL reflections (`fresnel_bias`, `reflection_strength`) blended
+  with optional SSR (`ssr_blend`), GGX sun specular glint (`roughness`), and
+  animated shoreline contact foam & crest whitecaps (`foam_depth`,
+  `foam_intensity`). Runs natively on both WebGPU and WebGL2 GLSL ES 300.
+- **Hi-Z Screen-Space Reflections (`engine.ssr@1` / `SsrConfig`)**
+  (`crates/engine_render/src/renderer_ssr.rs`, `ssr_compute.wgsl`):
+  native/WebGPU compute pass traversing Kiln's SPD Hi-Z depth pyramid
+  (`max_distance` in `0.5..=500` m, `max_steps` in `8..=128`, `stride`,
+  `thickness` rejection, `max_roughness`, `edge_fade`) with 4-step binary
+  refinement and seamless sky/IBL miss fallback (`ibl_fallback_intensity`).
+  Degrades with zero GPU cost to analytic/prefiltered IBL reflections on WebGL2.
+- **Procedural GPU-Instanced Wind-Animated Grass Scatter (`engine.grass_scatter@1` / `GrassScatterConfig`)**
+  (`crates/engine_render/src/renderer_grass.rs`, `grass_scatter.wgsl`):
+  generates up to `max_blades` (`1..=262,144`) tapered grass blades inside
+  `[bounds_min, bounds_max]` with zero external mesh assets using deterministic
+  `wang_hash` scatter (`seed`, `density`, `blade_height`, `blade_width`,
+  `height_variation`), smooth distance LOD thinning (`fade_start`..`fade_end`),
+  multi-frequency wind waves (`wind_strength`, `wind_speed`, `wind_direction`),
+  sun tip translucency (`base_color`, `tip_color`, `translucency`), and
+  optional directional shadow reception (`receive_shadows`). Runs natively on
+  both WebGPU and WebGL2 GLSL ES 300.

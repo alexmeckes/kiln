@@ -1,6 +1,6 @@
 # Kiln Documentation Index
 
-This index organizes all **193** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
+This index organizes all **194** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
 
 - Engineering map & crate layers: [`ARCHITECTURE.md`](../ARCHITECTURE.md) · machine-readable policy: [`architecture.json`](architecture.json)
 - Project mission & non-negotiables: [`CONSTITUTION.md`](../CONSTITUTION.md) · contributor guide: [`AGENTS.md`](../AGENTS.md)
@@ -10,7 +10,7 @@ This index organizes all **193** active documentation guides under `docs/` into 
 
 - [Guides](#guides) (39) — `guides/`: Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verification, and shipping guides.
 - [Architecture & Contracts](#architecture--contracts) (35) — `architecture/`: Engine layering, determinism, ECS scheduling, persistence, multiplayer, rendering architecture, mobile ABI, and platform contracts.
-- [Subsystem & Feature Reference](#subsystem--feature-reference) (119) — `reference/`: Component schemas, benchmarks, scripting, physics, navigation, animation, UI, audio, materials, lighting, and VFX references.
+- [Subsystem & Feature Reference](#subsystem--feature-reference) (120) — `reference/`: Component schemas, benchmarks, scripting, physics, navigation, animation, UI, audio, materials, lighting, and VFX references.
 
 ## Guides
 
@@ -133,6 +133,7 @@ Component schemas, benchmarks, scripting, physics, navigation, animation, UI, au
 - [Decals and particle interactions](reference/effects-expansion.md) — `reference/effects-expansion.md`
 - [Complete-scene effects preview](reference/effects-preview.md) — `reference/effects-preview.md`
 - [Image lighting, static probes and baked lightmaps](reference/environment-lighting.md) — `reference/environment-lighting.md`
+- [Procedural SFX/Foley, deterministic hitstop and gamepad haptics](reference/game-feel-foley.md) — `reference/game-feel-foley.md`
 - [Compute-driven visual particles](reference/gpu-particles.md) — `reference/gpu-particles.md`
 - [Two-bone inverse kinematics](reference/ik.md) — `reference/ik.md`
 - [Input contexts, shared action state and buffered presses](reference/input-contexts.md) — `reference/input-contexts.md`
