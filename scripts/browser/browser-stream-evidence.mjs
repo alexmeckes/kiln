@@ -134,6 +134,12 @@ export async function installStreamObserver(page, expectedPaths) {
   };
 }
 
+function assertAppAborted(body) {
+  assert.equal(body.done, false);
+  assert.match(body.error ?? '', /^AbortError/, 'Aborted fetch settled for another reason');
+  assert(body.app_aborted_ms >= body.started_ms);
+}
+
 // CDP can report ERR_ABORTED after the fetch reader has delivered its entire
 // response. Explain only an exact request instance, correlated by document
 // loader and per-URL ordinal; this does not turn its transport outcome clean.
@@ -203,8 +209,7 @@ export function assessStreamFailures({ events, records, failures, expectedPaths,
           Math.abs(body.started_ms - request.wall * 1000) < 250,
           'Request/body start times differ',
         );
-        assert.match(body.error ?? '', /^AbortError/, 'Aborted fetch settled for another reason');
-        assert(body.app_aborted_ms >= body.started_ms);
+        assertAppAborted(body);
         result.cancelled.push({
           request_id: request.id,
           failure,
@@ -223,13 +228,18 @@ export function assessStreamFailures({ events, records, failures, expectedPaths,
       assert.equal(response.length, 1, 'Response is missing or ambiguous');
       assert.equal(response[0].status, 200);
       // Fetches of one URL that start together cannot be told apart by start time, so each of
-      // them must have delivered the whole verified payload.
+      // them must have delivered the whole verified payload or been aborted by the page, which
+      // cancels and at once repeats a preload when its plan changes.
       const overlapping = bodies.filter(
         (entry) => Math.abs(entry.started_ms - request.wall * 1000) < 250,
       );
       for (const entry of overlapping) {
         assert.equal(entry.document_url, document[0].url);
         assert.equal(entry.method, 'GET');
+        if (entry !== body && entry.app_aborted_ms !== undefined && !entry.done) {
+          assertAppAborted(entry);
+          continue;
+        }
         assert.equal(entry.status, 200);
         assert.equal(entry.readers, 1);
         assert.equal(entry.done, true);

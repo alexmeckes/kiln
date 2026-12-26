@@ -578,7 +578,8 @@ checks.push(
     assert.equal(result.explained.length, 0);
     assert.equal(result.unexplained.length, 1);
   }
-  // Identical fetches that start together are explained only when every one was delivered intact.
+  // Identical fetches that start together are explained only when every one was delivered intact
+  // or aborted by the page.
   const overlapping = structuredClone(evidence);
   const request = overlapping.events.find(
     (entry) => entry.event === 'request' && entry.type === 'Fetch',
@@ -589,7 +590,26 @@ checks.push(
   assert.equal(together.explained.length, 1);
   assert.equal(together.explained[0].overlapping_fetches, 2);
   assert.equal(together.unexplained.length, 0);
-  for (const change of [{ done: false }, { sha256: 'changed' }, { error: 'reader failed' }]) {
+  const abort = {
+    done: false,
+    status: undefined,
+    readers: 0,
+    bytes: 0,
+    sha256: undefined,
+    error: 'AbortError: signal is aborted without reason',
+    app_aborted_ms: overlapping.records[1].started_ms + 2,
+  };
+  const replaced = structuredClone(overlapping);
+  Object.assign(replaced.records[1], abort);
+  assert.equal(assessStreamFailures(replaced).explained.length, 1);
+  for (const change of [
+    { done: false },
+    { sha256: 'changed' },
+    { error: 'reader failed' },
+    // Failed without the page's own signal, or for another reason.
+    { ...abort, app_aborted_ms: undefined },
+    { ...abort, error: 'TypeError: network error' },
+  ]) {
     const invalid = structuredClone(overlapping);
     Object.assign(invalid.records[1], change);
     const result = assessStreamFailures(invalid);
