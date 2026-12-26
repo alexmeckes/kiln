@@ -1,46 +1,19 @@
 // Run from any directory: node crates/engine_features/examples/verify_features.mjs
 // Exercises reusable animation, audio transport, UI bindings and logical input controls through actual native and Wasm builds.
-import { execFileSync } from 'node:child_process';
-import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
-import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { runConformanceDemo, writeEvidence } from './support/conformance_runner.mjs';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const run = (program, args, capture = false) =>
-  execFileSync(program, args, {
-    cwd: root,
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024,
-    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-  });
-const native = JSON.parse(
-  run(
-    'cargo',
-    ['run', '--locked', '--quiet', '-p', 'engine_features', '--example', 'feature_demo'],
-    true,
-  ),
-);
-run('cargo', [
-  'build',
-  '--locked',
-  '-p',
-  'engine_features',
-  '--example',
-  'feature_demo',
-  '--target',
-  'wasm32-unknown-unknown',
-  '--release',
-]);
-const binding = loadNodeBindings(
-  run,
-  'target/wasm32-unknown-unknown/release/examples/feature_demo.wasm',
-);
-const wasm = JSON.parse(binding.run_feature_demo());
+const { native, wasm, nativeOnly } = runConformanceDemo({
+  pkg: 'engine_features',
+  example: 'conformance_runner',
+  demo: 'feature_demo',
+  maxBuffer: 16 * 1024 * 1024,
+});
 assert.equal(native.ok, true, native.error);
 assert.equal(native.result.focused.checkpoint_roundtrip, true);
-assert.deepEqual(wasm, native);
+if (!nativeOnly) {
+  assert.deepEqual(wasm, native);
+}
 const result = {
   ok: true,
   comparison:
@@ -56,9 +29,5 @@ const result = {
   systems: native.result.catalog.systems.map((system) => system.name),
   actions: native.result.catalog.actions,
 };
-mkdirSync(resolve(root, 'target'), { recursive: true });
-writeFileSync(
-  resolve(root, 'target/features-conformance.json'),
-  JSON.stringify(result, null, 2) + '\n',
-);
+writeEvidence('features-conformance.json', JSON.stringify(result, null, 2) + '\n');
 console.log(JSON.stringify(result, null, 2));

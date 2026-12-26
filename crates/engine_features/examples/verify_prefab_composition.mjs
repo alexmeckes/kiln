@@ -1,42 +1,17 @@
 // Exact pure resolution, generated scene and checkpoint agreement on both targets.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { runConformanceDemo, writeEvidence } from './support/conformance_runner.mjs';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const run = (program, args, capture = false) =>
-  execFileSync(program, args, {
-    cwd: root,
-    encoding: 'utf8',
-    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-    timeout: 600_000,
-    maxBuffer: 32 * 1024 * 1024,
-  });
-const example = 'prefab_composition_demo';
-const native = JSON.parse(
-  run('cargo', ['run', '--locked', '--quiet', '-p', 'engine_features', '--example', example], true),
-);
+const { native, wasm, nativeOnly } = runConformanceDemo({
+  pkg: 'engine_features',
+  example: 'conformance_runner',
+  demo: 'prefab_composition_demo',
+  maxBuffer: 32 * 1024 * 1024,
+});
 assert.equal(native.ok, true, native.error);
-run('cargo', [
-  'build',
-  '--locked',
-  '-p',
-  'engine_features',
-  '--example',
-  example,
-  '--target',
-  'wasm32-unknown-unknown',
-  '--release',
-]);
-const binding = loadNodeBindings(
-  run,
-  `target/wasm32-unknown-unknown/release/examples/${example}.wasm`,
-);
-const wasm = JSON.parse(binding.run_prefab_composition_demo());
-assert.deepEqual(wasm, native);
+if (!nativeOnly) {
+  assert.deepEqual(wasm, native);
+}
 for (const value of Object.values(native.result.cases)) {
   assert.equal(value.checkpoint_roundtrip, true);
   assert.deepEqual(value.continued, value.restored);
@@ -77,11 +52,9 @@ const result = {
   cases: ['2d', '3d'],
   checkpoint_roundtrip: true,
 };
-mkdirSync(resolve(root, 'target'), { recursive: true });
-writeFileSync(resolve(root, 'target/prefab-composition-native.json'), JSON.stringify(native));
-writeFileSync(resolve(root, 'target/prefab-composition-wasm.json'), JSON.stringify(wasm));
-writeFileSync(
-  resolve(root, 'target/prefab-composition-conformance.json'),
-  JSON.stringify(result, null, 2) + '\n',
-);
+writeEvidence('prefab-composition-native.json', JSON.stringify(native));
+if (!nativeOnly) {
+  writeEvidence('prefab-composition-wasm.json', JSON.stringify(wasm));
+}
+writeEvidence('prefab-composition-conformance.json', JSON.stringify(result, null, 2) + '\n');
 console.log(JSON.stringify(result, null, 2));

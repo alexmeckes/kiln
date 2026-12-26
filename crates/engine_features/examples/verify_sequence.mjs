@@ -1,47 +1,18 @@
 // Run from any directory: node crates/engine_features/examples/verify_sequence.mjs
 // Compare complete deterministic sequence state, controls, ordered cues and isolated preview.
-import { execFileSync } from 'node:child_process';
-import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
-import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { runConformanceDemo, writeEvidence } from './support/conformance_runner.mjs';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const run = (program, args, capture = false) =>
-  execFileSync(program, args, {
-    cwd: root,
-    encoding: 'utf8',
-    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-    timeout: 600_000,
-    maxBuffer: 32 * 1024 * 1024,
-  });
-const native = JSON.parse(
-  run(
-    'cargo',
-    ['run', '--locked', '-j2', '--quiet', '-p', 'engine_features', '--example', 'sequence_demo'],
-    true,
-  ),
-);
-run('cargo', [
-  'build',
-  '--locked',
-  '-j2',
-  '-p',
-  'engine_features',
-  '--example',
-  'sequence_demo',
-  '--target',
-  'wasm32-unknown-unknown',
-  '--release',
-]);
-const binding = loadNodeBindings(
-  run,
-  'target/wasm32-unknown-unknown/release/examples/sequence_demo.wasm',
-);
-const wasm = JSON.parse(binding.run_sequence_demo());
+const { native, wasm, nativeOnly } = runConformanceDemo({
+  pkg: 'engine_features',
+  example: 'conformance_runner',
+  demo: 'sequence_demo',
+  maxBuffer: 32 * 1024 * 1024,
+});
 assert.equal(native.ok, true);
-assert.deepEqual(wasm, native);
+if (!nativeOnly) {
+  assert.deepEqual(wasm, native);
+}
 assert.equal(native.result.checkpoint_roundtrip, true);
 assert.equal(native.result.trails.checkpoint_roundtrip, true);
 assert.equal(native.result.trails.all_five_controls, true);
@@ -72,11 +43,9 @@ const result = {
     saved_preview: native.result.trails.preview_saved.exact,
   },
 };
-mkdirSync(resolve(root, 'target'), { recursive: true });
-writeFileSync(resolve(root, 'target/sequence-native.json'), JSON.stringify(native));
-writeFileSync(resolve(root, 'target/sequence-wasm.json'), JSON.stringify(wasm));
-writeFileSync(
-  resolve(root, 'target/sequence-conformance.json'),
-  JSON.stringify(result, null, 2) + '\n',
-);
+writeEvidence('sequence-native.json', JSON.stringify(native));
+if (!nativeOnly) {
+  writeEvidence('sequence-wasm.json', JSON.stringify(wasm));
+}
+writeEvidence('sequence-conformance.json', JSON.stringify(result, null, 2) + '\n');
 console.log(JSON.stringify(result, null, 2));

@@ -1,54 +1,18 @@
 // Independent native/Wasm proof over the complete controller fixture result.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { runConformanceDemo, writeEvidence } from './support/conformance_runner.mjs';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const run = (program, args, capture = false) =>
-  execFileSync(program, args, {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 600_000,
-    maxBuffer: 64 * 1024 * 1024,
-    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-  });
-const native = JSON.parse(
-  run(
-    'cargo',
-    [
-      'run',
-      '--locked',
-      '--quiet',
-      '-p',
-      'engine_features',
-      '--example',
-      'controller_conformance_demo',
-    ],
-    true,
-  ),
-);
+const { native, wasm, nativeOnly } = runConformanceDemo({
+  pkg: 'engine_features',
+  example: 'conformance_runner',
+  demo: 'controller_conformance_demo',
+  maxBuffer: 64 * 1024 * 1024,
+});
 assert.equal(native.ok, true, native.error);
-run('cargo', [
-  'build',
-  '--locked',
-  '-p',
-  'engine_features',
-  '--example',
-  'controller_conformance_demo',
-  '--target',
-  'wasm32-unknown-unknown',
-  '--release',
-]);
-const binding = loadNodeBindings(
-  run,
-  'target/wasm32-unknown-unknown/release/examples/controller_conformance_demo.wasm',
-);
-const wasm = JSON.parse(binding.run_controller_conformance());
-assert.deepEqual(wasm, native);
+if (!nativeOnly) {
+  assert.deepEqual(wasm, native);
+}
 const payload = JSON.stringify(native) + '\n';
 const report = {
   ok: true,
@@ -76,14 +40,9 @@ const report = {
   },
   native_result_sha256: createHash('sha256').update(payload).digest('hex'),
 };
-mkdirSync(resolve(root, 'target'), { recursive: true });
-writeFileSync(resolve(root, 'target/controller-conformance-native.json'), payload);
-writeFileSync(
-  resolve(root, 'target/controller-conformance-wasm.json'),
-  JSON.stringify(wasm) + '\n',
-);
-writeFileSync(
-  resolve(root, 'target/controller-conformance.json'),
-  JSON.stringify(report, null, 2) + '\n',
-);
+writeEvidence('controller-conformance-native.json', payload);
+if (!nativeOnly) {
+  writeEvidence('controller-conformance-wasm.json', JSON.stringify(wasm) + '\n');
+}
+writeEvidence('controller-conformance.json', JSON.stringify(report, null, 2) + '\n');
 console.log(JSON.stringify(report, null, 2));

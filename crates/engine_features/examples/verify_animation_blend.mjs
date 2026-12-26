@@ -1,46 +1,18 @@
 // Run from any directory: node crates/engine_features/examples/verify_animation_blend.mjs
 // Exercises masked pose graphs, changing 1D weights, independent clocks and exact paused restore through native and Wasm.
-import { execFileSync } from 'node:child_process';
-import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
-import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { runConformanceDemo, writeEvidence } from './support/conformance_runner.mjs';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const run = (program, args, capture = false) =>
-  execFileSync(program, args, {
-    cwd: root,
-    encoding: 'utf8',
-    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-    timeout: 600_000,
-    maxBuffer: 32 * 1024 * 1024,
-  });
-const native = JSON.parse(
-  run(
-    'cargo',
-    ['run', '--locked', '--quiet', '-p', 'engine_features', '--example', 'animation_blend_demo'],
-    true,
-  ),
-);
-run('cargo', [
-  'build',
-  '--locked',
-  '-p',
-  'engine_features',
-  '--example',
-  'animation_blend_demo',
-  '--target',
-  'wasm32-unknown-unknown',
-  '--release',
-]);
-const binding = loadNodeBindings(
-  run,
-  'target/wasm32-unknown-unknown/release/examples/animation_blend_demo.wasm',
-);
-const wasm = JSON.parse(binding.run_animation_blend_demo());
+const { native, wasm, nativeOnly } = runConformanceDemo({
+  pkg: 'engine_features',
+  example: 'conformance_runner',
+  demo: 'animation_blend_demo',
+  maxBuffer: 32 * 1024 * 1024,
+});
 assert.equal(native.ok, true);
-assert.deepEqual(wasm, native);
+if (!nativeOnly) {
+  assert.deepEqual(wasm, native);
+}
 assert.equal(native.result.override.checkpoint_roundtrip, true);
 assert.equal(native.result.additive.checkpoint_roundtrip, true);
 assert.equal(native.result.blend_2d.checkpoint_roundtrip, true);
@@ -65,11 +37,9 @@ const result = {
   systems: native.result.override.catalog.systems.map((system) => system.name),
   actions: native.result.override.catalog.actions,
 };
-mkdirSync(resolve(root, 'target'), { recursive: true });
-writeFileSync(resolve(root, 'target/animation-blend-native.json'), JSON.stringify(native));
-writeFileSync(resolve(root, 'target/animation-blend-wasm.json'), JSON.stringify(wasm));
-writeFileSync(
-  resolve(root, 'target/animation-blend-conformance.json'),
-  JSON.stringify(result, null, 2) + '\n',
-);
+writeEvidence('animation-blend-native.json', JSON.stringify(native));
+if (!nativeOnly) {
+  writeEvidence('animation-blend-wasm.json', JSON.stringify(wasm));
+}
+writeEvidence('animation-blend-conformance.json', JSON.stringify(result, null, 2) + '\n');
 console.log(JSON.stringify(result, null, 2));

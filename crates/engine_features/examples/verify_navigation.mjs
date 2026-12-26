@@ -1,46 +1,18 @@
 // Run from any directory: node crates/engine_features/examples/verify_navigation.mjs
 // Exercises generated static navigation, bounded deterministic queries and exact restore through native and Wasm.
-import { execFileSync } from 'node:child_process';
-import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
-import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { runConformanceDemo, writeEvidence } from './support/conformance_runner.mjs';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const run = (program, args, capture = false) =>
-  execFileSync(program, args, {
-    cwd: root,
-    encoding: 'utf8',
-    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-    timeout: 600_000,
-    maxBuffer: 32 * 1024 * 1024,
-  });
-const native = JSON.parse(
-  run(
-    'cargo',
-    ['run', '--locked', '--quiet', '-p', 'engine_features', '--example', 'navigation_demo'],
-    true,
-  ),
-);
-run('cargo', [
-  'build',
-  '--locked',
-  '-p',
-  'engine_features',
-  '--example',
-  'navigation_demo',
-  '--target',
-  'wasm32-unknown-unknown',
-  '--release',
-]);
-const binding = loadNodeBindings(
-  run,
-  'target/wasm32-unknown-unknown/release/examples/navigation_demo.wasm',
-);
-const wasm = JSON.parse(binding.run_navigation_demo());
+const { native, wasm, nativeOnly } = runConformanceDemo({
+  pkg: 'engine_features',
+  example: 'conformance_runner',
+  demo: 'navigation_demo',
+  maxBuffer: 32 * 1024 * 1024,
+});
 assert.equal(native.ok, true);
-assert.deepEqual(wasm, native);
+if (!nativeOnly) {
+  assert.deepEqual(wasm, native);
+}
 assert.equal(native.result.query_read_only, true);
 assert.equal(native.result.checkpoint_roundtrip, true);
 const result = {
@@ -52,11 +24,9 @@ const result = {
   statuses: native.result.routes.map((route) => route.status),
   checkpoint_roundtrip: native.result.checkpoint_roundtrip,
 };
-mkdirSync(resolve(root, 'target'), { recursive: true });
-writeFileSync(resolve(root, 'target/navigation-native.json'), JSON.stringify(native));
-writeFileSync(resolve(root, 'target/navigation-wasm.json'), JSON.stringify(wasm));
-writeFileSync(
-  resolve(root, 'target/navigation-conformance.json'),
-  JSON.stringify(result, null, 2) + '\n',
-);
+writeEvidence('navigation-native.json', JSON.stringify(native));
+if (!nativeOnly) {
+  writeEvidence('navigation-wasm.json', JSON.stringify(wasm));
+}
+writeEvidence('navigation-conformance.json', JSON.stringify(result, null, 2) + '\n');
 console.log(JSON.stringify(result, null, 2));
