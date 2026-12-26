@@ -1148,9 +1148,10 @@ impl EngineWorld {
                     .spawn(typed_queries::RuntimeEntityId {
                         id: Arc::clone(&meta.id),
                         uuid: meta.uuid,
+                        handle: crate::EntityHandle(u32::MAX),
                     })
                     .id();
-                entities.insert(
+                let handle = entities.insert(
                     Arc::clone(&meta.id),
                     EntityMeta {
                         label: meta.label.clone(),
@@ -1160,6 +1161,9 @@ impl EngineWorld {
                         label_valid: meta.label_valid,
                     },
                 );
+                ecs.get_mut::<typed_queries::RuntimeEntityId>(entity)
+                    .expect("restored entity has RuntimeEntityId")
+                    .handle = handle;
             }
             let ordered_ecs = entities.ordered_ecs();
             let mut bindings = self.registry.components.values().enumerate();

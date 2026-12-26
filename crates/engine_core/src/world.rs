@@ -1,7 +1,8 @@
 use crate::{
     CausalScriptExecution, Component, ComponentBinding, EntityHandle, EntityMeta, FastMap,
     GameEvent, InputState, PreviousActions, Registry, ResourceBinding, ResourceScope,
-    SpriteBatches2d, activation, canonical_hash, causal_trace, change_tracking, entity_lifecycle,
+    SpriteBatches2d, activation, archetype_index, canonical_hash, causal_trace, change_tracking,
+    entity_lifecycle,
     entity_table::{EntityTable, parse_canonical_uuid},
     fast_snapshot, hierarchy, is_valid_label, scene_projection, tick_dirty, typed_queries,
     world_validation,
@@ -137,6 +138,22 @@ pub struct EntityView<'a> {
 
 impl<'a> EntityView<'a> {
     #[inline]
+    pub(crate) fn new_unchecked(
+        world: &'a EngineWorld,
+        handle: EntityHandle,
+        id: &'a str,
+        meta: &'a EntityMeta,
+        entity_ref: bevy_ecs::world::EntityRef<'a>,
+    ) -> Self {
+        Self {
+            world,
+            handle,
+            id,
+            meta,
+            entity_ref,
+        }
+    }
+    #[inline]
     pub fn handle(&self) -> EntityHandle {
         self.handle
     }
@@ -182,6 +199,7 @@ pub struct EngineWorld {
     pub(crate) validation_cache: std::sync::Mutex<world_validation::WorldValidationCache>,
     pub(crate) presentation_arch_cache:
         std::sync::Mutex<crate::world_presentation::PresentationArchCache>,
+    pub(crate) archetype_order_index: std::sync::RwLock<archetype_index::ArchetypeOrderIndex>,
     pub(crate) typed_query_cache: typed_queries::QueryCache,
     pub(crate) restore_projection: entity_lifecycle::RestoreProjection,
     pub(crate) ecs: EcsWorld,
@@ -257,6 +275,9 @@ impl EngineWorld {
             presentation_arch_cache: std::sync::Mutex::new(
                 crate::world_presentation::PresentationArchCache::default(),
             ),
+            archetype_order_index: std::sync::RwLock::new(
+                archetype_index::ArchetypeOrderIndex::default(),
+            ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
             ecs,
@@ -330,6 +351,7 @@ impl EngineWorld {
             .spawn(typed_queries::RuntimeEntityId {
                 id: Arc::clone(&id_arc),
                 uuid,
+                handle: EntityHandle(u32::MAX),
             })
             .id();
         let inserted = (|| {
@@ -348,7 +370,7 @@ impl EngineWorld {
             return Err(error);
         }
         let label_valid = is_valid_label(&definition.label);
-        self.entities.insert(
+        let handle = self.entities.insert(
             id_arc,
             EntityMeta {
                 label: definition.label,
@@ -358,6 +380,10 @@ impl EngineWorld {
                 label_valid,
             },
         );
+        self.ecs
+            .get_mut::<typed_queries::RuntimeEntityId>(entity)
+            .expect("inserted entity has RuntimeEntityId")
+            .handle = handle;
         Ok(())
     }
     /// Copy selected entities from `self.ecs` into `dst_ecs` / `dst_entities`
@@ -407,12 +433,13 @@ impl EngineWorld {
                 .spawn(typed_queries::RuntimeEntityId {
                     id: Arc::clone(id_arc),
                     uuid,
+                    handle: EntityHandle(u32::MAX),
                 })
                 .id();
             for &copy_fn in &arch_copiers[start..end] {
                 copy_fn(&self.ecs, meta.entity, dst_ecs, dst_entity);
             }
-            dst_entities.insert(
+            let handle = dst_entities.insert(
                 Arc::clone(id_arc),
                 EntityMeta {
                     label: meta.label.clone(),
@@ -422,6 +449,10 @@ impl EngineWorld {
                     label_valid: meta.label_valid,
                 },
             );
+            dst_ecs
+                .get_mut::<typed_queries::RuntimeEntityId>(dst_entity)
+                .expect("copied entity has RuntimeEntityId")
+                .handle = handle;
         }
     }
     /// Clone this live world directly in Rust memory without JSON round-trip.
@@ -457,6 +488,9 @@ impl EngineWorld {
             ),
             presentation_arch_cache: std::sync::Mutex::new(
                 crate::world_presentation::PresentationArchCache::default(),
+            ),
+            archetype_order_index: std::sync::RwLock::new(
+                archetype_index::ArchetypeOrderIndex::default(),
             ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
@@ -534,6 +568,9 @@ impl EngineWorld {
             ),
             presentation_arch_cache: std::sync::Mutex::new(
                 crate::world_presentation::PresentationArchCache::default(),
+            ),
+            archetype_order_index: std::sync::RwLock::new(
+                archetype_index::ArchetypeOrderIndex::default(),
             ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
@@ -782,52 +819,69 @@ impl EngineWorld {
         }
         Some(val)
     }
-    /// Allocation-free, canonical UUID order iteration yielding compact `Copy` [`EntityHandle`]s
-    /// alongside component `T`, touching only contiguous handle/entity slices.
-    pub fn iter_handles<T: Component>(&self) -> impl Iterator<Item = (EntityHandle, &T)> {
-        let present = self.ecs.components().get_id(TypeId::of::<T>()).is_some();
-        let handles = if present {
-            self.entities.ordered_handles()
-        } else {
-            &[]
+    #[inline]
+    pub(crate) fn cached_component_order_by_id(
+        &self,
+        comp_id: bevy_ecs::component::ComponentId,
+    ) -> Option<archetype_index::OrderedEntitySlice> {
+        archetype_index::ArchetypeOrderIndex::get_or_build(
+            &self.archetype_order_index,
+            &self.ecs,
+            &self.entities,
+            self.epochs.topology,
+            self.epochs.world_swap,
+            comp_id,
+        )
+    }
+    #[inline]
+    pub(crate) fn cached_component_order_by_type(
+        &self,
+        ty: TypeId,
+    ) -> Option<archetype_index::OrderedEntitySlice> {
+        let comp_id = self.ecs.components().get_id(ty)?;
+        self.cached_component_order_by_id(comp_id)
+    }
+    #[inline]
+    pub(crate) fn cached_component_order_for<T: Component>(
+        &self,
+    ) -> Option<archetype_index::OrderedEntitySlice> {
+        self.cached_component_order_by_type(TypeId::of::<T>())
+    }
+    #[inline]
+    fn cached_pair_order_for<A: Component, B: Component>(
+        &self,
+    ) -> (Option<archetype_index::OrderedEntitySlice>, bool) {
+        let Some(comp_a) = self.ecs.components().get_id(TypeId::of::<A>()) else {
+            return (None, true);
         };
-        let ecs_entities = if present {
-            self.entities.ordered_ecs()
-        } else {
-            &[]
+        let Some(comp_b) = self.ecs.components().get_id(TypeId::of::<B>()) else {
+            return (None, true);
         };
-        handles
-            .iter()
-            .zip(ecs_entities.iter())
-            .filter_map(|(&handle, &entity)| self.ecs.get::<T>(entity).map(|val| (handle, val)))
+        let Some(entries_a) = self.cached_component_order_by_id(comp_a) else {
+            return (None, true);
+        };
+        let Some(entries_b) = self.cached_component_order_by_id(comp_b) else {
+            return (None, true);
+        };
+        if entries_a.len() <= entries_b.len() {
+            (Some(entries_a), true)
+        } else {
+            (Some(entries_b), false)
+        }
     }
     /// Allocation-free, canonical UUID order iteration yielding compact `Copy` [`EntityHandle`]s
-    /// alongside components `A` and `B`.
+    /// alongside component `T`, touching only archetypes carrying `T`.
+    pub fn iter_handles<T: Component>(&self) -> impl Iterator<Item = (EntityHandle, &T)> {
+        let entries = self.cached_component_order_for::<T>();
+        archetype_index::ComponentHandleIter::new(&self.ecs, entries)
+    }
+    /// Allocation-free, canonical UUID order iteration yielding compact `Copy` [`EntityHandle`]s
+    /// alongside components `A` and `B`, iterating the smaller component's cached archetype slice.
     pub fn iter_pair_handles<A: Component, B: Component>(
         &self,
     ) -> impl Iterator<Item = (EntityHandle, &A, &B)> {
-        let present = self.ecs.components().get_id(TypeId::of::<A>()).is_some()
-            && self.ecs.components().get_id(TypeId::of::<B>()).is_some();
-        let handles = if present {
-            self.entities.ordered_handles()
-        } else {
-            &[]
-        };
-        let ecs_entities = if present {
-            self.entities.ordered_ecs()
-        } else {
-            &[]
-        };
-        handles
-            .iter()
-            .zip(ecs_entities.iter())
-            .filter_map(|(&handle, &entity)| {
-                Some((
-                    handle,
-                    self.ecs.get::<A>(entity)?,
-                    self.ecs.get::<B>(entity)?,
-                ))
-            })
+        let (entries, probe_b_first) = self.cached_pair_order_for::<A, B>();
+        archetype_index::ComponentPairHandleIter::new(&self.ecs, entries, probe_b_first)
     }
     /// Read-only authored registry for runtime fragment preparation. The live
     /// registry cannot be changed after the application's schedule is built.
@@ -859,96 +913,45 @@ impl EngineWorld {
         })
     }
     /// Allocation-free, stable UUID order iteration yielding a single-lookup
-    /// `EntityView` alongside component `T`, eliminating repeated `entities` map
-    /// lookups when reading multiple sibling components per entity.
+    /// `EntityView` alongside component `T`, touching only archetypes carrying `T`.
     pub fn iter_views_with<T: Component>(&self) -> impl Iterator<Item = (EntityView<'_>, &T)> {
-        let present = self.ecs.components().get_id(TypeId::of::<T>()).is_some();
-        let handles = if present {
-            self.entities.ordered_handles()
-        } else {
-            &[]
-        };
-        let ecs_entities = if present {
-            self.entities.ordered_ecs()
-        } else {
-            &[]
-        };
-        handles
-            .iter()
-            .zip(ecs_entities.iter())
-            .filter_map(|(&handle, &entity)| {
-                let entity_ref = self.ecs.entity(entity);
-                let value = entity_ref.get::<T>()?;
-                let (id, meta) = self.entities.get_by_handle(handle)?;
-                Some((
-                    EntityView {
-                        world: self,
-                        handle,
-                        id,
-                        meta,
-                        entity_ref,
-                    },
-                    value,
-                ))
-            })
+        let entries = self.cached_component_order_for::<T>();
+        archetype_index::ComponentViewIter::new(self, entries)
     }
     /// Allocation-free, stable UUID order. Collect IDs first if the caller needs
     /// to mutate this world; the iterator intentionally retains a shared borrow.
     pub fn iter<T: Component>(&self) -> impl Iterator<Item = (&str, &T)> {
         // Bevy registers a component when it first enters this world. For a
         // dormant type there is no matching UUID, even in a populated world.
-        let present = self.ecs.components().get_id(TypeId::of::<T>()).is_some();
-        let handles = if present {
-            self.entities.ordered_handles()
-        } else {
-            &[]
-        };
-        let ecs_entities = if present {
-            self.entities.ordered_ecs()
-        } else {
-            &[]
-        };
-        handles
-            .iter()
-            .zip(ecs_entities.iter())
-            .filter_map(|(&handle, &entity)| {
-                let value = self.ecs.get::<T>(entity)?;
-                let id = self.entities.id_by_handle_live(handle);
-                Some((id, value))
-            })
+        let entries = self.cached_component_order_for::<T>();
+        archetype_index::ComponentIter::new(self, entries)
     }
-    /// Read two components together without allocating or cloning UUIDs.
+    /// Read two components together without allocating or cloning UUIDs, iterating
+    /// the smaller component's cached canonical slice.
     pub fn iter_pair<A: Component, B: Component>(&self) -> impl Iterator<Item = (&str, &A, &B)> {
-        let present = self.ecs.components().get_id(TypeId::of::<A>()).is_some()
-            && self.ecs.components().get_id(TypeId::of::<B>()).is_some();
-        let handles = if present {
-            self.entities.ordered_handles()
-        } else {
-            &[]
-        };
-        let ecs_entities = if present {
-            self.entities.ordered_ecs()
-        } else {
-            &[]
-        };
-        handles
-            .iter()
-            .zip(ecs_entities.iter())
-            .filter_map(|(&handle, &entity)| {
-                let a = self.ecs.get::<A>(entity)?;
-                let b = self.ecs.get::<B>(entity)?;
-                let id = self.entities.id_by_handle_live(handle);
-                Some((id, a, b))
-            })
+        let (entries, probe_b_first) = self.cached_pair_order_for::<A, B>();
+        archetype_index::ComponentPairIter::new(self, entries, probe_b_first)
     }
     pub fn query<T: Component>(&self) -> Vec<String> {
-        self.iter::<T>().map(|(id, _)| id.to_owned()).collect()
+        let Some(entries) = self.cached_component_order_for::<T>() else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(entries.len());
+        for &(handle, _) in entries.iter() {
+            out.push(self.entities.id_by_handle_live(handle).to_owned());
+        }
+        out
     }
     /// Reusable-buffer variant of [`Self::query`], preserving `out`'s outer and
     /// inner `String` capacities across steady-state calls in ascending UUID order.
     pub fn query_into<T: Component>(&self, out: &mut Vec<String>) {
+        let Some(entries) = self.cached_component_order_for::<T>() else {
+            out.clear();
+            return;
+        };
         let mut written = 0usize;
-        for (id, _) in self.iter::<T>() {
+        for &(handle, _) in entries.iter() {
+            let id = self.entities.id_by_handle_live(handle);
             if written < out.len() {
                 let slot = &mut out[written];
                 slot.clear();
@@ -967,6 +970,22 @@ impl EngineWorld {
     #[cfg(test)]
     pub(crate) fn assert_entity_index_in_sync(&self) {
         self.entities.assert_in_sync();
+        for (&handle, &entity) in self
+            .entities
+            .ordered_handles()
+            .iter()
+            .zip(self.entities.ordered_ecs().iter())
+        {
+            let rt = self
+                .ecs
+                .get::<typed_queries::RuntimeEntityId>(entity)
+                .expect("live entity has RuntimeEntityId");
+            assert_eq!(
+                rt.handle, handle,
+                "RuntimeEntityId handle desynced for {}",
+                rt.id
+            );
+        }
     }
     pub fn presentation_epoch(&self) -> u64 {
         self.presentation_epoch

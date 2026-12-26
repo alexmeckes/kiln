@@ -32,6 +32,7 @@ pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub const CORE_VERSION: &str = "generic-kernel-v3";
 
 pub mod activation;
+mod archetype_index;
 pub mod atomic_commands;
 pub mod body_controls;
 pub mod body_influences;
