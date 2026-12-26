@@ -808,7 +808,211 @@ fn follow_with_scratch(
         any_avoidance && follower_count >= avoidance::PARALLEL_AVOIDANCE_THRESHOLD3D;
     scratch.deferred_samples.clear();
     scratch.mesh_obstacles.clear();
+
+    // Parallel individual A* / portal-route replan batch when neither shared nor
+    // budgeted planners are active and enough agents need synchronous replanning.
+    let mut replanned_mask: Vec<bool> = Vec::new();
+    if !shared::enabled(world)
+        && !budgeted::enabled(world)
+        && follower_count >= budgeted::PARALLEL_NAV_REBUILD_THRESHOLD3D
+    {
+        struct ReplanJob3d {
+            follower_idx: usize,
+            handle: EntityHandle,
+            derived: Arc<PreparedNavigation>,
+            request: NavigationRouteRequest,
+            primary: bool,
+        }
+        let mut replan_jobs: Vec<ReplanJob3d> = Vec::new();
+        for follower_idx in 0..follower_count {
+            let (handle, id, profile, foot) = {
+                let entry = &scratch.followers[follower_idx];
+                (entry.handle, entry.id.as_str(), entry.profile, entry.foot)
+            };
+            let agent = world
+                .get_by_handle::<NavigationAgent>(handle)
+                .unwrap()
+                .clone();
+            let source = &scratch
+                .bakes
+                .iter()
+                .find(|(m, _)| m == &agent.mesh)
+                .expect("cached navigation mesh bake")
+                .1;
+            let obs_pos = if let Some(pos) = scratch
+                .mesh_obstacles
+                .iter()
+                .position(|(m, _)| m == &agent.mesh)
+            {
+                pos
+            } else {
+                let sampled = obstacles::sample(world, &agent.mesh)?;
+                scratch.mesh_obstacles.push((agent.mesh.clone(), sampled));
+                scratch.mesh_obstacles.len() - 1
+            };
+            let obstacle_samples = scratch.mesh_obstacles[obs_pos].1.as_slice();
+            let cached_carve = world
+                .resource::<NavigationCache>()
+                .and_then(|c| c.carved.get(id))
+                .filter(|c| c.matches(source.bake(), profile, obstacle_samples, &agent))
+                .map(|c| c.result.clone());
+            let (derived, excluded, excluded_links) = if let Some(res) = cached_carve {
+                res
+            } else {
+                let res = obstacles::effective(
+                    source,
+                    profile,
+                    obstacle_samples,
+                    &agent.excluded_regions,
+                    &agent.excluded_links,
+                )?;
+                world
+                    .resource_mut::<NavigationCache>()
+                    .unwrap()
+                    .carved
+                    .insert(
+                        id.to_owned(),
+                        NavigationCarveCache {
+                            source_hash: source.bake().source_hash.clone(),
+                            profile,
+                            obstacles: obstacle_samples.to_vec(),
+                            excluded_regions: agent.excluded_regions.clone(),
+                            excluded_links: agent.excluded_links.clone(),
+                            result: res.clone(),
+                        },
+                    );
+                res
+            };
+            let Some(state) = world.get_by_handle::<NavigationAgentState>(handle) else {
+                continue;
+            };
+            validate_state(state)?;
+            let bake = derived.bake();
+            if let Some(route) = &state.route {
+                let fp = route_fingerprint(route);
+                let cache = world
+                    .resource::<NavigationCache>()
+                    .ok_or("Navigation cache missing")?;
+                if !(fp.is_some() && cache.routes.get(id).copied() == fp) {
+                    if route.source_hash == bake.source_hash
+                        && !shared::route_matches(world, id, &derived, route)?
+                    {
+                        return Err("Live navigation route differs from its source query".into());
+                    }
+                    if let Some(cur_fp) = fp {
+                        world
+                            .resource_mut::<NavigationCache>()
+                            .unwrap()
+                            .routes
+                            .insert(id.to_owned(), cur_fp);
+                    }
+                }
+            }
+            let state = world.get_by_handle::<NavigationAgentState>(handle).unwrap();
+            if state
+                .sample
+                .as_ref()
+                .is_some_and(|s| s.tick >= context.tick)
+            {
+                return Err("Navigation intent cannot be sampled twice in a tick".into());
+            }
+            if !agent.enabled || agent.destination.is_none() {
+                continue;
+            }
+            let controller = world.get_by_handle::<CharacterController>(handle).unwrap();
+            let request_pending = state.request.revision != state.request.sampled_revision;
+            let route_invalidated = request_pending
+                || state.route.as_ref().is_none_or(|r| {
+                    r.source_hash != bake.source_hash
+                        || r.request.profile != profile
+                        || r.request.excluded_regions != excluded
+                        || r.request.max_projection_distance != agent.projection_distance
+                        || r.request.excluded_links != excluded_links
+                        || r.request.traversal != capabilities(&agent, controller)
+                })
+                || state.settings.as_ref().is_none_or(|previous| {
+                    previous.smoothing != agent.smoothing
+                        || previous.mesh != agent.mesh
+                        || !previous.enabled
+                        || previous.arrival_radius != agent.arrival_radius
+                        || previous.blocked_ticks != agent.blocked_ticks
+                        || previous.max_replans != agent.max_replans
+                });
+            let displaced_arrival = state.status == NavigationStatus::Arrived
+                && state
+                    .route
+                    .as_ref()
+                    .and_then(|route| route.waypoints.last())
+                    .is_none_or(|goal| {
+                        !at_point(
+                            foot,
+                            *goal,
+                            agent.arrival_radius,
+                            vertical_tolerance(controller),
+                        )
+                    });
+            let goal_changed = state
+                .route
+                .as_ref()
+                .is_some_and(|r| Some(r.request.goal) != agent.destination);
+            let interval_elapsed =
+                context.tick.saturating_sub(state.planned_tick) >= u64::from(agent.replan_interval);
+            let primary =
+                route_invalidated || displaced_arrival || (goal_changed && interval_elapsed);
+            let blocked_replan = !primary
+                && state.status == NavigationStatus::Following
+                && state.traversal.is_none()
+                && state.blocked_ticks >= agent.blocked_ticks
+                && interval_elapsed
+                && state.replan_count < agent.max_replans;
+            if primary || blocked_replan {
+                let request = NavigationRouteRequest {
+                    traversal: capabilities(&agent, controller),
+                    excluded_links,
+                    start: foot,
+                    goal: agent
+                        .destination
+                        .ok_or("Cannot plan without a destination")?,
+                    profile,
+                    max_projection_distance: agent.projection_distance,
+                    max_visited: engine_features::MAX_NAVIGATION_VISITED,
+                    excluded_regions: excluded,
+                };
+                replan_jobs.push(ReplanJob3d {
+                    follower_idx,
+                    handle,
+                    derived,
+                    request,
+                    primary,
+                });
+            }
+        }
+        if replan_jobs.len() >= budgeted::PARALLEL_NAV_REBUILD_THRESHOLD3D {
+            let min_chunk = (replan_jobs.len() / crate::parallel::worker_count()).max(1);
+            let routes = crate::parallel::try_map_indexed(replan_jobs.len(), min_chunk, |k| {
+                let job = &replan_jobs[k];
+                job.derived.route(&job.request).map_err(|e| e.to_string())
+            })?;
+            replanned_mask.resize(follower_count, false);
+            for (job, route) in replan_jobs.into_iter().zip(routes) {
+                let state = world
+                    .get_mut_by_handle::<NavigationAgentState>(job.handle)
+                    .unwrap();
+                if job.primary {
+                    if state.status != NavigationStatus::Pending {
+                        state.replan_count = 0;
+                    }
+                } else {
+                    state.replan_count += 1;
+                }
+                accept_route(state, route, context.tick);
+                replanned_mask[job.follower_idx] = true;
+            }
+        }
+    }
+
     for follower_idx in 0..follower_count {
+        let already_replanned = replanned_mask.get(follower_idx).copied().unwrap_or(false);
         let (handle, id, profile, foot) = {
             let entry = &scratch.followers[follower_idx];
             (entry.handle, entry.id.as_str(), entry.profile, entry.foot)
@@ -874,7 +1078,7 @@ fn follow_with_scratch(
             .cloned()
             .unwrap_or_default();
         validate_state(&state)?;
-        if let Some(route) = &state.route {
+        if !already_replanned && let Some(route) = &state.route {
             let fp = route_fingerprint(route);
             let cache = world
                 .resource::<NavigationCache>()
@@ -992,7 +1196,9 @@ fn follow_with_scratch(
                     excluded_regions: excluded.clone(),
                 })
             };
-            if route_invalidated || displaced_arrival || (goal_changed && interval_elapsed) {
+            if already_replanned {
+                route_cached_ok = false;
+            } else if route_invalidated || displaced_arrival || (goal_changed && interval_elapsed) {
                 if state.status != NavigationStatus::Pending {
                     state.replan_count = 0;
                 }

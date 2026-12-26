@@ -21,7 +21,7 @@ pub use query::{
     NavigationDestinationFieldProgress, NavigationRouteJob, NavigationRouteJobInput,
     NavigationRouteJobOutput, NavigationRouteJobProgress, ValidatedNavigationDestinationField,
     navigation_destination_field_descriptor, navigation_route_job_descriptor, project_navigation,
-    route_navigation,
+    route_navigation, route_navigation_astar,
 };
 
 #[path = "navigation_smoothing.rs"]
@@ -136,6 +136,14 @@ impl PreparedNavigation {
         request: &NavigationRouteRequest,
     ) -> Result<NavigationRoute, NavigationError> {
         query::route_prepared(&self.bake, &self.routes, request)
+    }
+    /// Admissible consistent A* search over the portal/link graph (`g + dist(portal, goal)`),
+    /// matching [`PreparedNavigation::route`]'s exact shortest-path cost with fewer expansions.
+    pub fn route_astar(
+        &self,
+        request: &NavigationRouteRequest,
+    ) -> Result<NavigationRoute, NavigationError> {
+        query::route_prepared_astar(&self.bake, &self.routes, request)
     }
     pub fn project(
         &self,

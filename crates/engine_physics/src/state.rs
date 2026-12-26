@@ -343,6 +343,9 @@ pub(crate) struct PhysicsState {
     pub(crate) contacts_dirty: bool,
     pub(crate) all_links_enabled: bool,
     pub(crate) clean_no_motion_receipts: bool,
+    pub(crate) motion_receipt_links: Vec<u32>,
+    pub(crate) motion_receipt_links_valid: bool,
+    pub(crate) cached_pair_filter: Option<std::sync::Arc<collision_exceptions::PairFilter>>,
     pub(crate) query_cache: std::sync::OnceLock<queries::QueryIndex>,
     pub(crate) character_cache: Option<character::CharacterQueryCache>,
 }
@@ -477,6 +480,9 @@ impl<'de> Deserialize<'de> for PhysicsState {
             contacts_dirty: false,
             all_links_enabled: false,
             clean_no_motion_receipts: false,
+            motion_receipt_links: Vec::new(),
+            motion_receipt_links_valid: false,
+            cached_pair_filter: None,
             query_cache: std::sync::OnceLock::new(),
             character_cache: None,
         })
@@ -522,6 +528,9 @@ impl Default for PhysicsState {
             contacts_dirty: false,
             all_links_enabled: true,
             clean_no_motion_receipts: true,
+            motion_receipt_links: Vec::new(),
+            motion_receipt_links_valid: true,
+            cached_pair_filter: None,
             query_cache: std::sync::OnceLock::new(),
             character_cache: None,
         }
@@ -570,6 +579,9 @@ impl Clone for PhysicsState {
             contacts_dirty: false,
             all_links_enabled: empty,
             clean_no_motion_receipts: empty,
+            motion_receipt_links: Vec::new(),
+            motion_receipt_links_valid: empty,
+            cached_pair_filter: None,
             query_cache: std::sync::OnceLock::new(),
             character_cache: None,
         }
@@ -690,6 +702,20 @@ impl PhysicsState {
         self.character_cache = None;
     }
 
+    pub(crate) fn pair_filter(&mut self) -> std::sync::Arc<collision_exceptions::PairFilter> {
+        if let Some(filter) = &self.cached_pair_filter {
+            return std::sync::Arc::clone(filter);
+        }
+        let filter = std::sync::Arc::new(collision_exceptions::PairFilter::new(self));
+        self.cached_pair_filter = Some(std::sync::Arc::clone(&filter));
+        filter
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_pair_filter(&mut self) {
+        self.cached_pair_filter = None;
+    }
+
     #[inline]
     pub(crate) fn mark_body_dirty(&mut self, handle: RigidBodyHandle) {
         self.dirty_writeback_bodies.push(handle);
@@ -709,6 +735,8 @@ impl PhysicsState {
         self.collider_index_valid = false;
         self.writeback_synced = false;
         self.contacts_synced_live = false;
+        self.motion_receipt_links_valid = false;
+        self.cached_pair_filter = None;
         self.invalidate_live_validation();
     }
 

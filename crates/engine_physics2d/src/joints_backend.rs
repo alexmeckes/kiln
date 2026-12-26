@@ -152,7 +152,8 @@ pub(crate) fn validate_backend(physics: &PhysicsState) -> Result<(), String> {
 
 /// Called after *all* bodies reconcile. Replacing a body removes its Rapier
 /// joints automatically, so a surviving authored link must bind new handles.
-pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+/// Caller has already executed `joints::validate_world(world)?`.
+pub(crate) fn reconcile_validated(world: &mut EngineWorld) -> Result<(), String> {
     let has_joints = world.has_component_type::<PhysicsJoint2d>();
     if !has_joints
         && world
@@ -163,7 +164,6 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     {
         return Ok(());
     }
-    joints::validate_world(world)?;
     let (removed, updates) = {
         let physics = world
             .resource::<PhysicsState>()
@@ -437,8 +437,6 @@ pub(crate) fn complete(world: &mut EngineWorld) -> Result<(), String> {
     let physics = world
         .resource_mut::<PhysicsState>()
         .ok_or("Missing physics state")?;
-    physics.invalidate_live_validation();
-    physics.contacts_synced_live = false;
     for (id, link) in &mut physics.joints {
         if link.broken {
             continue;
@@ -446,7 +444,7 @@ pub(crate) fn complete(world: &mut EngineWorld) -> Result<(), String> {
         let joint = physics
             .world
             .impulse_joints
-            .get_mut(link.handle, false)
+            .get(link.handle)
             .ok_or("Missing joint backend")?;
         link.solver_impulse = if joint.data.is_enabled() {
             solver_impulse(joint)
@@ -461,10 +459,19 @@ pub(crate) fn complete(world: &mut EngineWorld) -> Result<(), String> {
                 || link.solver_impulse[1] >= limit.angular_impulse)
         {
             link.broken = true;
+            let joint = physics
+                .world
+                .impulse_joints
+                .get_mut(link.handle, false)
+                .ok_or("Missing joint backend")?;
             joint.data.set_enabled(false);
             joint.data.set_contacts_enabled(true);
             broken.push((id.clone(), link.config.body_b.clone()));
         }
+    }
+    if !broken.is_empty() {
+        physics.invalidate_live_validation();
+        physics.contacts_synced_live = false;
     }
     for (id, body) in broken {
         world.emit(

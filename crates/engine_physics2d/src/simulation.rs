@@ -989,15 +989,14 @@ fn publish(world: &mut EngineWorld, writeback_indices: Option<&[u32]>) -> Result
     }
     {
         let state = world.resource_mut::<PhysicsState>().unwrap();
-        let motor_changed = !motor_updates.is_empty() || !top_down_motor_updates.is_empty();
+        let mut dirty_motor_links: Vec<u32> = Vec::new();
         for (idx, motor) in motor_updates.drain(..) {
             state.links.get_index_mut(idx).value.motor = motor;
+            dirty_motor_links.push(idx as u32);
         }
         for (idx, motor) in top_down_motor_updates.drain(..) {
             state.links.get_index_mut(idx).value.top_down_motor = motor;
-        }
-        if motor_changed {
-            state.invalidate_live_validation();
+            dirty_motor_links.push(idx as u32);
         }
         state.no_motor_links = !any_motor_links;
         state.motor_link_count = seen_motor;
@@ -1053,10 +1052,14 @@ fn publish(world: &mut EngineWorld, writeback_indices: Option<&[u32]>) -> Result
             }
             state.live_dirty_links.clear();
             state.live_dirty_links.extend_from_slice(indices);
-            if !motor_changed
-                && state
-                    .full_validated_once
-                    .load(std::sync::atomic::Ordering::Relaxed)
+            if !dirty_motor_links.is_empty() {
+                state.live_dirty_links.extend_from_slice(&dirty_motor_links);
+                state.live_dirty_links.sort_unstable();
+                state.live_dirty_links.dedup();
+            }
+            if state
+                .full_validated_once
+                .load(std::sync::atomic::Ordering::Relaxed)
             {
                 state
                     .live_validate_armed
@@ -1169,7 +1172,7 @@ fn validated_gravity(world: &EngineWorld) -> Result<[f32; 2], String> {
 /// Preserve surviving body poses and published receipts; no startup/tick callbacks.
 pub(crate) fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     reconcile(world)?;
-    crate::joints_backend::reconcile(world)?;
+    crate::joints_backend::reconcile_validated(world)?;
     state::sync_physics_handles(world);
     let state = world
         .resource_mut::<PhysicsState>()
@@ -1194,7 +1197,7 @@ pub(crate) fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Resu
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     let gravity = validated_gravity(world)?;
     reconcile(world)?;
-    crate::joints_backend::reconcile(world)?;
+    crate::joints_backend::reconcile_validated(world)?;
     state::sync_physics_handles(world);
     {
         let state = world.resource_mut::<PhysicsState>().unwrap();
@@ -1228,7 +1231,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         #[cfg(test)]
         FULL_RECONCILE_CALLS_2D.with(|c| c.set(c.get() + 1));
         reconcile(world)?;
-        crate::joints_backend::reconcile(world)?;
+        crate::joints_backend::reconcile_validated(world)?;
         state::sync_physics_handles(world);
     }
     let forced = crate::body_controls::apply(world, context.dt)?;
@@ -1293,10 +1296,14 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         if !need_full_contact_diff {
             state::apply_delta_pairs(state, &delta_contacts, &delta_sensors, &mut events);
             state.contacts_dirty = !events.is_empty();
+            state.contacts_delta_only = true;
         } else {
             state::diff_pairs(state, &mut events);
             state.contacts_synced_live = true;
             state.contacts_dirty = !events.is_empty();
+            state.contacts_delta_only = false;
+            state.live_dirty_contact_pairs.clear();
+            state.live_dirty_sensor_pairs.clear();
         }
     }
     if let Some(plan) = kinematics {

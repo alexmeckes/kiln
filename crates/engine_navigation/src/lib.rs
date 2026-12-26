@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod crowd_avoidance;
+pub mod flow_field;
 pub mod grid;
 pub mod moldpack_nav;
 pub mod navigation;
@@ -16,6 +17,7 @@ pub use crowd_avoidance::{
     CrowdAgent, CrowdAvoidanceConfig, CrowdAvoidanceSolver, CrowdAvoidanceWorkspace,
     PARALLEL_CROWD_AVOIDANCE_THRESHOLD,
 };
+pub use flow_field::{FlowField2d, FlowField3d, quantize_goal_2d, quantize_goal_3d};
 pub use grid::*;
 pub use moldpack_nav::{MoldNavQuery, navmesh_to_kiln_navigation_mesh};
 pub use navigation::*;

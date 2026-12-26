@@ -188,6 +188,7 @@ impl<V> LinkMap<V> {
             .map(|i| &self.entries[i].value)
     }
 
+    #[allow(dead_code)]
     #[inline]
     pub(crate) fn get_by_handle_mut_checked(
         &mut self,
@@ -285,6 +286,7 @@ impl<V> LinkMap<V> {
         self.entries.iter().map(|entry| &entry.value)
     }
 
+    #[allow(dead_code)]
     #[inline]
     pub(crate) fn values_mut(&mut self) -> impl ExactSizeIterator<Item = &mut V> {
         self.entries.iter_mut().map(|entry| &mut entry.value)
