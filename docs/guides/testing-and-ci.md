@@ -1,0 +1,194 @@
+# Testing and CI workflow
+
+Kiln pairs a one-command local fast pre-PR loop with a **Two-Tier CI** pipeline
+so ordinary pull requests get fast, high-signal feedback (~5–8 minutes) while
+`main`, nightly runs, and explicit full-matrix PRs verify every example game,
+browser suite, and desktop/mobile export target.
+
+For game-level verification (`engine verify`), see
+[Verify a game from source to its target player](game-verification.md). For
+subsystem-specific entrypoints, see the [scripts reference](../../scripts/README.md)
+and the [code map](../../ARCHITECTURE.md).
+
+## Local fast pre-PR loop
+
+Run the one-command local fast gate from the repository root before opening or
+updating a pull request:
+
+```sh
+# Full local fast gate (mirrors Kiln's fast PR CI tier)
+python3 scripts/check-fast.py
+
+# Fast edit loop: scope Clippy and Rust tests to crates modified vs origin/main
+python3 scripts/check-fast.py --changed
+
+# Inspect stages or preview resolved commands without executing them
+python3 scripts/check-fast.py --list
+python3 scripts/check-fast.py --dry-run
+
+# Run a subset of stages (e.g. ~2s static gates only)
+python3 scripts/check-fast.py --only format,policy,lockfiles
+python3 scripts/check-fast.py --skip-rust    # skip clippy + rust-tests
+python3 scripts/check-fast.py --skip-host    # skip npm run test:host
+```
+
+`scripts/check-fast.py` executes six timed stages in canonical order and prints
+a summary table of per-stage status and elapsed time:
+
+| # | Stage | What it runs |
+| --- | --- | --- |
+| 1 | `format` | `cargo fmt --all -- --check` |
+| 2 | `policy` | Runs `scripts/check-unsafe-policy.py`, `scripts/check-determinism-math.py`, `scripts/check-architecture.py`, and `scripts/check-docs.py` in parallel |
+| 3 | `lockfiles` | Runs `python3 scripts/sync-example-lockfiles.py --check` when present, otherwise runs `cargo metadata --format-version 1 --locked` across every `examples/*/Cargo.toml` with a `Cargo.lock` |
+| 4 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings` plus `cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings` (or `-p <crates>` when `--changed` detects only modified crates) |
+| 5 | `rust-tests` | Automatically uses `cargo nextest run --locked` when `cargo-nextest` is installed (on `PATH` or `.tools/bin/cargo-nextest`), falling back cleanly to `cargo test --locked` (scoped to modified crates under `--changed`) |
+| 6 | `host-tests` | `npm run test:host` (parallel Node host/editor harnesses via `scripts/check-host.mjs`) |
+
+### Common local helpers
+
+- **Parallel Node host suite:** `npm run test:host` executes `scripts/check-host.mjs`
+  across a bounded worker pool with buffered output and a timing summary. Use
+  `node scripts/check-host.mjs --filter <substr>` to run targeted host checks,
+  `--jobs N` to adjust concurrency, or `--serial` for strict sequential debugging.
+- **Standalone example lockfiles:** Whenever root `Cargo.lock` or workspace
+  dependencies change, verify or refresh all standalone `examples/*/Cargo.lock`
+  files in one command:
+  ```sh
+  python3 scripts/sync-example-lockfiles.py --check
+  python3 scripts/sync-example-lockfiles.py --sync
+  ```
+- **Formatting across Rust and JS/Web:** `npm run format:check` checks both
+  `cargo fmt --all -- --check` and Prettier across `web/` and `scripts/**/*.mjs`;
+  `npm run format` applies fixes in place.
+- **Documentation and architecture self-tests:**
+  ```sh
+  python3 scripts/check-docs.py && python3 scripts/check-docs.py --self-test
+  python3 scripts/check-architecture.py && python3 scripts/check-architecture.py --self-test
+  ```
+
+## Two-Tier CI architecture
+
+Kiln's primary workflow ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml))
+classifies every run in its lightweight `changes` job before scheduling build,
+test, browser, and game jobs:
+
+| Trigger / scope | Tier | What runs | Target wall-clock |
+| --- | --- | --- | --- |
+| Docs-only PR (`docs/**`, `*.md`, `examples/*/README.md`) | **Docs fast-path** | `sdk-lint` policy/docs checks (`check-architecture.py`, `check-docs.py`, `check-doc-examples.py --self-test`) only | ~15–30 s |
+| Standard code PR | **PR Fast Gate** | `sdk-lint` (including `sync-example-lockfiles.py --check`), `sdk-tests-core`, `sdk-tests-cli`, `sdk-tests-heavy`, `build-cli`, `sdk-conformance`, fast-tier `sdk-browser` smoke checks, and `games` canary (`action-game` plus any `examples/<game>` modified in the PR) | ~5–8 min |
+| PR touching `web/**`, `crates/engine_web/**`, `crates/engine_render/**`, `scripts/browser/**`, or `.github/**` | **PR Fast Gate + Heavy Browser** | Everything in PR Fast Gate plus `project-workflow`, `action-game-browser`, and `engine-lab-browser` | ~15–20 min |
+| Push to `main`, nightly cron (`0 7 * * *` UTC), `workflow_dispatch`, or PR labeled `full-ci` | **Full Matrix** | 100% of jobs: full `sdk-browser` suite, all 6 example games (`action-game`, `workshop-game`, `tactics-game`, `engine-lab`, `neon-swarm`, `sky-citadel`), `project-workflow`, `action-game-browser`, and `engine-lab-browser` | ~20–28 min |
+
+Add the **`full-ci`** label to any pull request whenever you want the complete
+6-game and full browser matrix to run before merging.
+
+### Path-filtered Desktop and Mobile workflows
+
+Platform export workflows avoid burning macOS/Windows/Android/iOS runner
+minutes on unrelated pull requests while staying unconditional on `main`:
+
+- **Desktop game exports** ([`.github/workflows/desktop.yml`](../../.github/workflows/desktop.yml)):
+  Runs on PRs touching desktop, render, web, CLI/export, or workflow files, and
+  runs unconditionally on `push` to `main`, nightly schedule (`0 7 * * *`), and
+  `workflow_dispatch`. Builds `web/pkg` once on Ubuntu and shares the artifact
+  with macOS and Windows jobs.
+- **Mobile game exports** ([`.github/workflows/mobile.yml`](../../.github/workflows/mobile.yml)):
+  Runs on PRs touching mobile, desktop, render, web, CLI/export, or workflow
+  files, and runs unconditionally on `push` to `main`, nightly schedule
+  (`0 7 * * *`), and `workflow_dispatch`.
+
+## Shared CI building blocks
+
+### Local composite actions
+
+All three workflows share two repository-local composite actions so tool
+versions, SHA-pinned third-party actions, and caches stay in one place:
+
+- **`.github/actions/setup-rust`** (`.github/actions/setup-rust/action.yml`):
+  Installs the pinned Rust toolchain (`rust-toolchain.toml`), restores the single
+  unified OS-keyed Cargo downloads cache (`cargo-downloads-v3-<OS>-<lockhash>`),
+  configures `sccache` and the fast Linux `clang` + `lld` linker, runs
+  `cargo fetch --locked`, and optionally provisions version-cached CLI tools
+  (`with-nextest`, `with-wasm-bindgen`, `with-cargo-deny`, `with-node`).
+- **`.github/actions/setup-web`** (`.github/actions/setup-web/action.yml`):
+  Installs pinned Node 24, runs `npm ci`, and restores/installs cached
+  Playwright Chromium (`~/.cache/ms-playwright`).
+
+### `cargo-nextest` configuration
+
+CI test jobs (`sdk-tests-core`, `sdk-tests-cli`, `sdk-tests-heavy`) run
+`cargo nextest run --profile ci` using `.config/nextest.toml` (falling back to
+`cargo test` if `cargo-nextest` is unavailable, and running doc tests with
+`cargo test --doc` where needed). The `[profile.ci]` profile enables:
+
+- `retries = 1` for transient runner hiccups
+- `fail-fast = false` so a single failure reports all broken tests in the shard
+- `slow-timeout = { period = "60s", terminate-after = 3 }` to bound hung tests
+- `status-level = "fail"` to keep CI logs concise
+
+Locally, installing `cargo-nextest` (on `PATH` or in `.tools/bin/cargo-nextest`)
+automatically accelerates `python3 scripts/check-fast.py` without changing any
+commands.
+
+## Browser, verify, and conformance runners
+
+### Shared-browser Playwright runner
+
+Rather than cold-starting Chromium separately for each browser check, Kiln
+provides a shared Playwright runner:
+
+- **`scripts/browser/shared-runner.mjs`**: Starts a reusable Playwright Chromium
+  browser server (`KILN_SHARED_BROWSER_WS`) and optional shared static HTTP
+  server (`KILN_SHARED_STATIC_URL`). Individual browser scripts connect through
+  `scripts/browser/browser-tools.mjs` using isolated `browser.newContext()`
+  sessions and close only their context on teardown.
+- **`scripts/browser/run-suite.mjs`**: Orchestrates tiered browser runs:
+  ```sh
+  # Fast smoke checks used in the PR Fast Gate
+  node scripts/browser/run-suite.mjs --tier fast
+
+  # Full SDK browser verification suite used on main / nightly / full-ci
+  node scripts/browser/run-suite.mjs --tier full
+
+  # Filter or tune concurrency / backend
+  node scripts/browser/run-suite.mjs --tier full --jobs 4 --backend webgl --filter audio
+  ```
+- **`scripts/verify/run-verify-suite.py`**: Runs Python verification scripts
+  under `scripts/verify/` in parallel (`--tier fast|full`, `--jobs N`,
+  `--filter <substr>`, `--list`) with buffered failure output and per-script
+  timings.
+
+### Consolidated conformance runners
+
+To eliminate dozens of redundant Rust link steps across native and
+`wasm32-unknown-unknown` targets, Kiln consolidates its feature and physics
+conformance demos into two unified multi-dispatch runners (4 links total instead
+of 32):
+
+- **`conformance_runner`** (`crates/engine_features/examples/conformance_runner.rs`):
+  Dispatches all 13 `engine_features` native/Wasm conformance demos via one
+  native build and one `wasm-bindgen` build. Run the entire feature conformance
+  suite in parallel with `node crates/engine_features/examples/verify_all_features.mjs`
+  (or invoke any individual `crates/engine_features/examples/verify_*.mjs`
+  wrapper, which reuses the shared runner binaries).
+- **`physics_conformance_runner`** (`crates/engine_physics/examples/physics_conformance_runner.rs`):
+  Dispatches all 3 `engine_physics` native/Wasm conformance demos via one native
+  build and one `wasm-bindgen` build. Run all physics conformance checks with
+  `node crates/engine_physics/examples/verify_all_physics.mjs` (or any
+  individual `crates/engine_physics/examples/verify_*.mjs` wrapper).
+
+## Troubleshooting quick reference
+
+- **Stale `examples/*/Cargo.lock` failure in `lockfiles` or `sdk-lint`:**
+  Run `python3 scripts/sync-example-lockfiles.py --sync` and commit the updated
+  lockfiles alongside your `Cargo.toml`/`Cargo.lock` change.
+- **Documentation link failure in `policy`:**
+  Run `python3 scripts/check-docs.py` directly for file and line numbers. Use
+  inline code spans (not Markdown links) when referencing files that are
+  generated at build time or not yet present on the branch.
+- **Formatting mismatch:**
+  Run `cargo fmt --all` for Rust-only fixes or `npm run format` for Rust +
+  Web/JS formatting.
+- **Need full CI coverage on a PR:**
+  Apply the `full-ci` label on the GitHub PR to run the full 6-game and heavy
+  browser matrix before merge.
