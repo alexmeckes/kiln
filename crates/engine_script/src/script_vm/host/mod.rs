@@ -9,7 +9,9 @@ mod world_host;
 mod world_host_ops;
 
 #[cfg(test)]
-pub(crate) use cache::{CompiledScriptCache, cached_program_ptr};
+pub(crate) use cache::{
+    CACHE_CLEAR_TEST_LOCK, CompiledScriptCache, cached_program_arc, cached_program_ptr,
+};
 pub use cache::{ScriptCacheStats, clear_compiled_script_cache, compiled_script_cache_stats};
 pub use step::{ScriptStepScratchCaps, script_step_scratch_caps};
 
