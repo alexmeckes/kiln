@@ -1726,3 +1726,174 @@ fn wave5a_2d_joints_motors_contact_deltas_pair_filter_and_shadows_stay_warm_and_
         .len();
     assert_eq!(occ_verts, 4);
 }
+
+#[test]
+fn physics2d_epoch_skip_and_bounded_dirty_handle_reconcile_1000_bodies_bit_exact() {
+    use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};
+    use engine_model::{EntityDef, Scene};
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[derive(engine_core::Component, Clone, Debug, Default, Serialize, Deserialize)]
+    struct NonPhysMarker2d(u64);
+    const MARKER: &str = "test.non_phys_marker2d@1";
+
+    fn body_id(i: usize) -> String {
+        format!("b2d00000-0000-4000-8000-{i:012}")
+    }
+    let mut entities = BTreeMap::new();
+    for i in 0..1000usize {
+        let col = (i % 40) as f32 * 3.0;
+        let row = (i / 40) as f32 * 3.0;
+        let is_dynamic = i < 10;
+        entities.insert(
+            body_id(i),
+            EntityDef {
+                label: format!("Body2d {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [col, if is_dynamic { row + 4.0 } else { row }, 0.0],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY2D.into(),
+                        json!(RigidBody2d {
+                            kind: if is_dynamic {
+                                BodyKind2d::Dynamic
+                            } else {
+                                BodyKind2d::Fixed
+                            },
+                            ..Default::default()
+                        }),
+                    ),
+                    (COLLIDER2D.into(), json!(Collider2d::default())),
+                    (MARKER.into(), json!(NonPhysMarker2d(i as u64))),
+                ]),
+            },
+        );
+    }
+    let scene = Scene {
+        schema_version: 1,
+        id: "b2d00000-0000-4000-8000-ffffffffffff".into(),
+        label: "Physics2D 1000-body epoch + dirty-handle reconcile".into(),
+        entities,
+    };
+
+    let build = || {
+        let mut b = EngineBuilder::new();
+        b.register_component::<NonPhysMarker2d>(MARKER, json!({}), |_| Ok(()))
+            .unwrap();
+        b.add_plugin(Physics2dPlugin).unwrap();
+        b.add_system(
+            SystemDescriptor::new("test.driver2d").before("physics2d.step"),
+            |world, ctx| {
+                match ctx.tick {
+                    1..=5 => {
+                        for i in 0..50usize {
+                            world.get_mut::<NonPhysMarker2d>(&body_id(i)).unwrap().0 += 1;
+                        }
+                    }
+                    6 => {
+                        world.get_mut::<Transform>(&body_id(0)).unwrap().translation[1] += 1.5;
+                        world.get_mut::<RigidBody2d>(&body_id(1)).unwrap().velocity = [2.0, -0.5];
+                        world
+                            .get_mut::<Transform>(&body_id(500))
+                            .unwrap()
+                            .translation[0] += 0.25;
+                    }
+                    7 => {
+                        for i in 0..600usize {
+                            world.get_mut::<Transform>(&body_id(i)).unwrap().translation[0] += 0.01;
+                        }
+                    }
+                    8 => {
+                        world.get_mut::<NonPhysMarker2d>(&body_id(0)).unwrap().0 += 7;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        b.build(scene.clone(), 92).unwrap()
+    };
+
+    let mut fast = build();
+    let mut full = build();
+
+    // Tick 0: warmup.
+    simulation::set_force_full_reconcile(false);
+    fast.step(InputState::default()).unwrap();
+    simulation::set_force_full_reconcile(true);
+    full.step(InputState::default()).unwrap();
+    assert_eq!(fast.state_hash().unwrap(), full.state_hash().unwrap());
+
+    // Phase A (ticks 1..=5): non-physics mutations must trigger O(1) fast-skip every tick.
+    simulation::reset_reconcile_counters();
+    for tick in 1..=5 {
+        simulation::set_force_full_reconcile(false);
+        fast.step(InputState::default()).unwrap();
+        simulation::set_force_full_reconcile(true);
+        full.step(InputState::default()).unwrap();
+        assert_eq!(
+            fast.state_hash().unwrap(),
+            full.state_hash().unwrap(),
+            "phase A 2D mismatch at tick {tick}"
+        );
+    }
+    let (full_calls, skip_calls) = simulation::reconcile_counters();
+    let (inc_calls, inc_bodies) = simulation::incremental_reconcile_counters();
+    assert_eq!(full_calls, 5, "only forced-full reference should run full");
+    assert_eq!(skip_calls, 5, "all 5 non-physics ticks must O(1) skip");
+    assert_eq!((inc_calls, inc_bodies), (0, 0));
+
+    // Phase B (tick 6): mutating 3 bodies in 1,000-body world reconciles ONLY those 3 bodies.
+    simulation::reset_reconcile_counters();
+    simulation::set_force_full_reconcile(false);
+    fast.step(InputState::default()).unwrap();
+    let (fast_full_b, fast_skip_b) = simulation::reconcile_counters();
+    let (inc_calls_b, inc_bodies_b) = simulation::incremental_reconcile_counters();
+    assert_eq!(fast_full_b, 0, "3-body edit must not fall back to full");
+    assert_eq!(fast_skip_b, 0);
+    assert_eq!(inc_calls_b, 1, "must take O(k) incremental reconcile path");
+    assert_eq!(inc_bodies_b, 3, "must reconcile ONLY the 3 dirty bodies");
+
+    simulation::set_force_full_reconcile(true);
+    full.step(InputState::default()).unwrap();
+    assert_eq!(
+        fast.state_hash().unwrap(),
+        full.state_hash().unwrap(),
+        "O(k) incremental 2D reconcile must be bit-exact vs full"
+    );
+
+    // Phase C (tick 7): >512 dirty handles overflow falls back cleanly to full reconcile.
+    simulation::reset_reconcile_counters();
+    simulation::set_force_full_reconcile(false);
+    fast.step(InputState::default()).unwrap();
+    let (fast_full_c, _) = simulation::reconcile_counters();
+    let (inc_calls_c, _) = simulation::incremental_reconcile_counters();
+    assert_eq!(fast_full_c, 1, "overflow must fall back to full reconcile");
+    assert_eq!(inc_calls_c, 0);
+
+    simulation::set_force_full_reconcile(true);
+    full.step(InputState::default()).unwrap();
+    assert_eq!(fast.state_hash().unwrap(), full.state_hash().unwrap());
+
+    // Phase D (tick 8): back to O(1) skip after overflow recovery.
+    simulation::reset_reconcile_counters();
+    simulation::set_force_full_reconcile(false);
+    fast.step(InputState::default()).unwrap();
+    let (fast_full_d, fast_skip_d) = simulation::reconcile_counters();
+    assert_eq!((fast_full_d, fast_skip_d), (0, 1));
+    simulation::set_force_full_reconcile(true);
+    full.step(InputState::default()).unwrap();
+    simulation::set_force_full_reconcile(false);
+
+    assert_eq!(fast.state_hash().unwrap(), full.state_hash().unwrap());
+    assert_eq!(fast.checkpoint().unwrap(), full.checkpoint().unwrap());
+}

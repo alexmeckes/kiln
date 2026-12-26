@@ -191,6 +191,8 @@ impl Plugin for PerceptionPlugin {
         let mut update = SystemDescriptor::new("features.perception")
             .after("features.behavior")
             .after("features.trails")
+            .reads(engine_core::system_access::ENTITIES)
+            .reads(engine_model::TRANSFORM)
             .reads(PERCEPTION)
             .reads(PERCEPTION_TARGET)
             .writes(PERCEPTION_STATE)
@@ -215,7 +217,14 @@ impl Plugin for PerceptionPlugin {
         }
         builder.add_startup_system(initialize, |w, _| runtime::initialize(w))?;
         builder.add_reconcile_system(reconcile, |w, _| runtime::initialize(w))?;
-        builder.add_system(update, runtime::update)?;
+        builder.add_parallel_write_system_when(
+            update,
+            runtime::is_active,
+            runtime::update_parallel,
+        )?;
+        builder.add_optional_system_write("features.perception", PERCEPTION_BUDGETED_SIGHT)?;
+        builder.add_optional_system_read("features.perception", "engine.physics.state@1")?;
+        builder.add_optional_system_read("features.perception", "engine.physics2d.state@1")?;
         builder.add_restore_validator(validation::world);
         Ok(())
     }

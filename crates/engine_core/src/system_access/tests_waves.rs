@@ -570,7 +570,7 @@ fn wave45_pooled_parallel_wave_buffers_reuse_parity_and_bounded_caps() {
 
     // Bounded capacity cap enforcement after an oversized transient spike.
     let mut output = ParallelOutput::default();
-    output.writes.reserve(MAX_PARALLEL_WRITES_CAP + 128);
+    output.reserve_test_writes(MAX_PARALLEL_WRITES_CAP + 128);
     output
         .commands
         .commands
@@ -983,4 +983,153 @@ fn parallel_write_set_by_handle_updates_in_place_bumps_epochs_and_matches_set_co
         err.contains("finite") || err.contains(COMP_PLAIN),
         "expected step-end validation failure on NaN, got: {err}"
     );
+}
+
+#[test]
+fn retained_typed_write_slabs_preserve_order_capacity_and_disjoint_wave_parity() {
+    const SCENE_ID: &str = "ec000000-0000-4000-8000-000000000000";
+    const ENT_A: &str = "ec000000-0000-4000-8000-000000000001";
+    const ENT_B: &str = "ec000000-0000-4000-8000-000000000002";
+    const COMP_X: &str = "test.slab_x@1";
+    const COMP_Y: &str = "test.slab_y@1";
+    const COMP_OPT: &str = "test.slab_opt@1";
+    const RES_ACC: &str = "test.slab_res@1";
+
+    #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct SlabX(i64);
+    #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct SlabY(i64);
+    #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct SlabOpt(i64);
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct SlabRes(i64);
+
+    let scene = Scene {
+        schema_version: 1,
+        id: SCENE_ID.into(),
+        label: "Retained typed slab wave test".into(),
+        entities: BTreeMap::from([
+            (
+                ENT_A.into(),
+                EntityDef {
+                    label: "A".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (COMP_X.into(), json!(SlabX(1))),
+                        (COMP_Y.into(), json!(SlabY(10))),
+                        (COMP_OPT.into(), json!(SlabOpt(5))),
+                    ]),
+                },
+            ),
+            (
+                ENT_B.into(),
+                EntityDef {
+                    label: "B".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (COMP_X.into(), json!(SlabX(2))),
+                        (COMP_Y.into(), json!(SlabY(20))),
+                    ]),
+                },
+            ),
+        ]),
+    };
+
+    let build = |parallel: bool| {
+        let mut b = EngineBuilder::new().with_parallel_systems(parallel);
+        b.register_component::<SlabX>(COMP_X, json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<SlabY>(COMP_Y, json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<SlabOpt>(COMP_OPT, json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_resource(RES_ACC, SlabRes::default(), |_| Ok(()))
+            .unwrap();
+        // Wave system 0: dense handle writes into ComponentHandleSlab<SlabX>.
+        b.add_parallel_write_system(
+            SystemDescriptor::new("slab.x")
+                .reads(ENTITIES)
+                .writes(COMP_X),
+            |w, ctx, out| {
+                for (h, x) in w.iter_handles::<SlabX>()? {
+                    out.set_by_handle(h, SlabX(x.0 + ctx.tick as i64 + 1))?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        // Wave system 1: disjoint handle writes into ComponentHandleSlab<SlabY> + ResourceWriteSlab<SlabRes>.
+        b.add_parallel_write_system(
+            SystemDescriptor::new("slab.y_and_res")
+                .reads(ENTITIES)
+                .writes(COMP_Y)
+                .writes(RES_ACC),
+            |w, ctx, out| {
+                let mut sum = w.resource::<SlabRes>()?.unwrap().0;
+                for (h, y) in w.iter_handles::<SlabY>()? {
+                    let next = y.0 + 3;
+                    sum += next;
+                    out.set_by_handle(h, SlabY(next))?;
+                }
+                out.set_resource(SlabRes(sum + ctx.tick as i64))?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        // Wave system 2: interleaved set + remove + re-set on the same component verifies strict op ordering.
+        b.add_parallel_write_system(
+            SystemDescriptor::new("slab.interleaved")
+                .reads(ENTITIES)
+                .writes(COMP_OPT),
+            |w, ctx, out| {
+                if ctx.tick % 2 == 0 {
+                    out.set_component(ENT_A, SlabOpt(100))?;
+                    out.remove_component::<SlabOpt>(ENT_A)?;
+                    out.set_component(ENT_A, SlabOpt(ctx.tick as i64 + 7))?;
+                } else {
+                    out.set_component(ENT_A, SlabOpt(999))?;
+                    out.remove_component::<SlabOpt>(ENT_A)?;
+                }
+                let _ = w.entity_handle(ENT_A)?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        b.build(scene.clone(), 13).unwrap()
+    };
+
+    let mut seq = build(false);
+    let mut par = build(true);
+    let mut caps_tick2 = None;
+    for tick in 0..16 {
+        seq.step(InputState::default()).unwrap();
+        par.step(InputState::default()).unwrap();
+        assert_eq!(
+            seq.state_hash().unwrap(),
+            par.state_hash().unwrap(),
+            "slab wave parity diverged at tick {tick}"
+        );
+        if tick % 2 == 0 {
+            assert_eq!(
+                par.world().get::<SlabOpt>(ENT_A),
+                Some(&SlabOpt(tick as i64 + 7))
+            );
+        } else {
+            assert_eq!(par.world().get::<SlabOpt>(ENT_A), None);
+        }
+        if tick == 2 {
+            caps_tick2 = Some(par.parallel_wave_scratch_caps());
+        }
+    }
+    // Retained slab capacities warmed by tick 2 remain stable through tick 15.
+    let early = caps_tick2.unwrap();
+    let late = par.parallel_wave_scratch_caps();
+    assert_eq!(early, late);
+    // Topologically sorted order is alphabetical for independent systems:
+    // ["slab.interleaved" (2 slabs), "slab.x" (1 slab), "slab.y_and_res" (2 slabs)].
+    let mut slab_counts = par.parallel_wave_slab_counts();
+    slab_counts.sort_unstable();
+    assert_eq!(slab_counts, vec![1, 2, 2]);
 }

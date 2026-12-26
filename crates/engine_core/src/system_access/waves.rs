@@ -395,9 +395,7 @@ impl RegisteredSystem {
         tick: &TickContext,
         output: &mut ParallelOutput,
     ) -> Result<(), String> {
-        output.writes.clear();
-        output.commands.commands.clear();
-        output.commands.events.clear();
+        output.clear_for_run();
         let access = self
             .access
             .as_deref()

@@ -210,6 +210,42 @@ pub(super) fn provider_batch(
     .map(Some)
     .ok_or("Perception occlusion requires matching physics plugin".into())
 }
+pub(super) fn capacities_read(w: &engine_core::ReadWorld<'_>) -> Result<(), String> {
+    if w.iter_handles::<Perception>()?.count() > 32
+        || w.iter_handles::<PerceptionTarget>()?.count() > 128
+    {
+        return Err("Perception capacity exceeded".into());
+    }
+    Ok(())
+}
+pub(super) fn provider_read(
+    w: &engine_core::ReadWorld<'_>,
+    s: &Perception,
+) -> Result<Option<PerceptionRayQuery>, String> {
+    if !s.occlusion {
+        return Ok(None);
+    }
+    match s.dimension {
+        PerceptionDimension::Xy => w.extension::<PerceptionQuery2d>().map(|q| q.blocked),
+        PerceptionDimension::Xyz => w.extension::<PerceptionQuery3d>().map(|q| q.blocked),
+    }
+    .map(Some)
+    .ok_or("Perception occlusion requires matching physics plugin".into())
+}
+pub(super) fn provider_batch_read(
+    w: &engine_core::ReadWorld<'_>,
+    s: &Perception,
+) -> Result<Option<PerceptionRayBatchQuery>, String> {
+    if !s.occlusion {
+        return Ok(None);
+    }
+    match s.dimension {
+        PerceptionDimension::Xy => w.extension::<PerceptionQuery2d>().map(|q| q.blocked_batch),
+        PerceptionDimension::Xyz => w.extension::<PerceptionQuery3d>().map(|q| q.blocked_batch),
+    }
+    .map(Some)
+    .ok_or("Perception occlusion requires matching physics plugin".into())
+}
 pub(super) fn world(w: &EngineWorld) -> Result<(), String> {
     capacities(w)?;
     for (handle, source) in w.iter_handles::<Perception>() {

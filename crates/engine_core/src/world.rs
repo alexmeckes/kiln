@@ -986,6 +986,97 @@ impl EngineWorld {
         }
         Some(val)
     }
+
+    /// Direct dense handle-based slab commit used by `ParallelWriteBuffer` typed slabs.
+    ///
+    /// Hoists all per-type metadata lookups (`ComponentId`, epoch flags, hierarchy flag,
+    /// change-tracking metadata) once for the entire slab instead of repeating `TypeId`
+    /// `HashMap` lookups per write, while preserving exact validation, epoch, dirty-handle,
+    /// hierarchy, and change-tracking semantics.
+    pub(crate) fn commit_handle_component_slab<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        entries: impl Iterator<Item = (EntityHandle, T)>,
+    ) -> Result<(), String> {
+        let comp_id = self.ecs.components().get_id(TypeId::of::<T>());
+        let epoch_flags = self
+            .registry
+            .component_epoch_flags_by_type
+            .get(&TypeId::of::<T>())
+            .copied()
+            .unwrap_or(0);
+        let is_hierarchy = Self::is_hierarchy_component::<T>();
+        let track = self.change_tracking_enabled();
+        let fast_path =
+            comp_id.is_some() && !track && (!is_hierarchy || self.hierarchy_cache_is_empty());
+        if fast_path {
+            let has_phys3d = (epoch_flags & crate::registry::epoch_flags::PHYSICS3D) != 0;
+            let has_phys2d = (epoch_flags & crate::registry::epoch_flags::PHYSICS2D) != 0;
+            let mut bumped_epoch = false;
+            for (handle, value) in entries {
+                if let Some(entity) = self.entities.ecs_by_handle(handle)
+                    && let Some(mut slot) = self.ecs.get_mut::<T>(entity)
+                {
+                    *slot = value;
+                    self.tick_dirty.mark_hash_dirty_handle(handle);
+                    if !bumped_epoch && epoch_flags != 0 {
+                        self.epochs.bump_component_flags(epoch_flags);
+                        bumped_epoch = true;
+                    }
+                    if has_phys3d {
+                        self.physics3d_dirty_log
+                            .record(self.epochs.physics3d_mutation, handle);
+                    }
+                    if has_phys2d {
+                        self.physics2d_dirty_log
+                            .record(self.epochs.physics2d_mutation, handle);
+                    }
+                } else {
+                    self.insert_by_handle(handle, value)?;
+                    bumped_epoch = false;
+                }
+            }
+            return Ok(());
+        }
+        let tracked_name = if track {
+            self.registry
+                .component_names_by_type
+                .get(&TypeId::of::<T>())
+                .cloned()
+        } else {
+            None
+        };
+        for (handle, value) in entries {
+            let existing_entity = comp_id.and_then(|_| self.entities.ecs_by_handle(handle));
+            if let Some(entity) = existing_entity
+                && self.ecs.get::<T>(entity).is_some()
+            {
+                if is_hierarchy && !self.hierarchy_cache_is_empty() {
+                    self.invalidate_hierarchy_component_for::<T>("", entity);
+                }
+                if let Some(name) = tracked_name.as_ref() {
+                    let id = self.entities.id_by_handle_live(handle).to_owned();
+                    self.record_component_change(
+                        &id,
+                        name,
+                        change_tracking::ChangeKind::ComponentChanged {
+                            component: name.clone(),
+                        },
+                    );
+                }
+                if let Some(mut slot) = self.ecs.get_mut::<T>(entity) {
+                    *slot = value;
+                }
+                self.tick_dirty.mark_hash_dirty_handle(handle);
+                if epoch_flags != 0 {
+                    self.epochs.bump_component_flags(epoch_flags);
+                    self.record_physics_dirty_flags(epoch_flags, handle);
+                }
+            } else {
+                self.insert_by_handle(handle, value)?;
+            }
+        }
+        Ok(())
+    }
     #[inline]
     pub(crate) fn cached_component_order_by_id(
         &self,

@@ -325,13 +325,20 @@ pub fn world_localization(
     world: &EngineWorld,
     id: &str,
 ) -> Result<Option<UiLocalizationReport>, String> {
-    let Some(localized) = world.get::<UiLocalized>(id) else {
+    world_localization_read(world, id)
+}
+
+pub(crate) fn world_localization_read<W: crate::ui_world_read::UiWorldRead>(
+    world: &W,
+    id: &str,
+) -> Result<Option<UiLocalizationReport>, String> {
+    let Some(localized) = world.get::<UiLocalized>(id)? else {
         return Ok(None);
     };
     let catalog = world
-        .get::<UiLocale>(&localized.catalog)
+        .get::<UiLocale>(&localized.catalog)?
         .ok_or("Localization catalog is absent")?;
-    let state = world.get::<UiLocaleState>(&localized.catalog);
+    let state = world.get::<UiLocaleState>(&localized.catalog)?;
     resolve_localized_text(
         catalog,
         state.map_or(&catalog.initial, |state| &state.selected),
