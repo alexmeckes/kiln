@@ -91,9 +91,10 @@ const entity = (label, translation, components) => ({
   components: { 'engine.transform3d@1': transform(translation), ...components },
 });
 
+// Long enough that a slow software-rendered page still sees the audition playing.
 function tone() {
   const rate = 22050,
-    length = rate * 2;
+    length = rate * 20;
   const bytes = Buffer.alloc(44 + length * 2);
   bytes.write('RIFF');
   bytes.writeUInt32LE(bytes.length - 8, 4);
@@ -138,12 +139,12 @@ try {
       hit: {
         bus: 'effects',
         cooldown_ticks: 3,
-        variants: [{ asset: asset.asset_id, duration_ticks: 60 }],
+        variants: [{ asset: asset.asset_id, duration_ticks: 1200 }],
       },
       bed: {
         bus: 'music',
         looped: true,
-        variants: [{ asset: asset.asset_id, duration_ticks: 120 }],
+        variants: [{ asset: asset.asset_id, duration_ticks: 1200 }],
       },
     },
     ducks: [

@@ -67,6 +67,11 @@ Statements & operators:
 - Operators: `+ - * / %` (with `vec2`/`vec3` component operations and explicit
   divide-by-zero errors), `== != < <= > >=`, `&& || !`, unary `-`, and vector
   field access `.x`, `.y`, `.z`.
+- Syntax limits (reported as `line:col` parse errors): blocks, parentheses,
+  calls, and unary operators nest at most `MAX_AST_DEPTH = 64` levels; one
+  expression tree is at most `MAX_EXPR_DEPTH = 512` levels tall, where each
+  operator in a chain such as `a + b + c` adds a level (split longer chains
+  across statements); a call takes at most `MAX_CALL_ARGS = 255` arguments.
 
 ### Deterministic `libm` math builtins
 

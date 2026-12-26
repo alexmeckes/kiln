@@ -8,6 +8,15 @@ const SCENE_ID: &str = "e1000000-0000-4000-8000-000000000000";
 const ENTITY_A: &str = "e1000000-0000-4000-8000-000000000001";
 const ENTITY_B: &str = "e1000000-0000-4000-8000-000000000002";
 
+/// Serializes tests that clear the process-global compiled script cache with tests that
+/// compare cached AST addresses or hit counters. A concurrent clear frees the previous
+/// AST, letting the allocator hand the same address to its replacement.
+fn global_script_cache_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[derive(Default)]
 struct MockHost {
     id: String,
@@ -597,6 +606,7 @@ fn engine_host_builtins_pos_actions_signals_events_active_and_despawn() {
 
 #[test]
 fn compiled_ast_cache_and_hot_reload_preserve_entity_vars() {
+    let _cache_guard = global_script_cache_test_guard();
     const CACHE_ENTITY: &str = "e1000000-0000-4000-8000-000000000099";
     let scene = build_script_scene(vec![(
         CACHE_ENTITY,
@@ -3137,6 +3147,7 @@ fn scripted_gameplay_primitives_inputs_rng_spawn_visibility_and_checkpoint_parit
 
 #[test]
 fn compiled_slots_builtin_shadowing_literal_strings_and_multithread_cache_invalidation() {
+    let _cache_guard = global_script_cache_test_guard();
     // 1. User function shadowing a builtin name takes precedence over BuiltinId.
     let shadow_src = r#"
 fn sin(x) {
@@ -4397,6 +4408,306 @@ set_var("sc", sc);
     let tb = engine.world().get::<Transform>(ENTITY_B).unwrap();
     assert!((tb.translation[0] - 5.0).abs() < 1e-5);
     assert!((tb.translation[1] - 1.5).abs() < 1e-5);
+}
+
+#[test]
+fn oversized_call_argument_lists_are_parse_errors() {
+    let args = |n: usize| vec!["1"; n].join(",");
+    let params = |n: usize| {
+        let names: Vec<String> = (0..n).map(|i| format!("p{i}")).collect();
+        names.join(",")
+    };
+
+    // Every call emission path (statement, store, and nested expression) rejects 256 arguments
+    // at the first excess argument.
+    for (prefix, suffix) in [
+        ("max(", ");"),
+        ("set_pos(", ");"),
+        ("set_var(", ");"),
+        ("let x = max(", ");"),
+        ("let x = missing(", ");"),
+        ("let x = 1 + max(", ");"),
+        ("fn f() { return 1; } let x = f(", ");"),
+    ] {
+        let err = parse_program(&format!("\n{prefix}{}{suffix}", args(256))).unwrap_err();
+        assert!(err.message.contains("maximum of 255 arguments"), "{err}");
+        assert_eq!(
+            (err.line, err.col as usize),
+            (2, prefix.len() + 2 * MAX_CALL_ARGS + 1),
+            "{prefix}"
+        );
+    }
+    let p = params(256);
+    parse_program(&format!("fn f({p}) {{ return f({p}); }}")).unwrap_err();
+
+    // Exactly 255 arguments still compile and run.
+    let program = parse_program(&format!(
+        "fn f({}) {{ return p254; }} set_var(\"r\", f({}));",
+        params(255),
+        args(255)
+    ))
+    .unwrap();
+    let mut host = MockHost::default();
+    evaluate_program(&program, &mut host, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert_eq!(host.vars.get("r"), Some(&ScriptValue::Int(1)));
+}
+
+#[test]
+fn maximum_size_sources_compile_without_overflowing_bytecode_indices() {
+    let fill = |unit: &str| unit.repeat(MAX_SCRIPT_SOURCE_BYTES / unit.len());
+    let numbered = |make: &dyn Fn(usize) -> String| {
+        let mut src = String::new();
+        for i in 0.. {
+            let next = make(i);
+            if src.len() + next.len() > MAX_SCRIPT_SOURCE_BYTES {
+                break;
+            }
+            src.push_str(&next);
+        }
+        src
+    };
+    let params = numbered(&|i| format!("p{i},"));
+    let params = &params[..params[..MAX_SCRIPT_SOURCE_BYTES - 10].rfind(',').unwrap()];
+    let fused_loop = "while 1{a=a+1;break;}";
+    let sources = [
+        fill("a;"),
+        fill("-a;"),
+        fill("!!!!!!!!a;"),
+        fill("a||a;"),
+        fill("a.x;"),
+        fill("f();"),
+        fill("if a{}else{}"),
+        fill("for i in a..a{break;continue;}"),
+        format!("let a=1;{}", &fill(fused_loop)[..fused_loop.len() * 700]),
+        format!("for i in 0..1{{{}}}", &fill("break;")[..6 * 2700]),
+        numbered(&|i| format!("let v{i}=1;")),
+        numbered(&|i| format!("v{i};")),
+        numbered(&|i| format!("\"{i}\";")),
+        numbered(&|i| format!("{};", 32_768 + i)),
+        numbered(&|i| format!("{i}.5;")),
+        numbered(&|i| format!("fn f{i}(){{}}")),
+        format!("fn f({params}){{}}"),
+    ];
+    for source in sources {
+        assert!(source.len() <= MAX_SCRIPT_SOURCE_BYTES);
+        if let Err(err) = parse_program(&source) {
+            panic!("{err} in {}", &source[..40]);
+        }
+    }
+}
+
+/// Sources whose expression tree is exactly `depth` levels tall.
+fn expression_sources_of_depth(depth: usize) -> Vec<(&'static str, String)> {
+    let chain = |head: &str, link: &str, n: usize| format!("{head}{}", link.repeat(n));
+    // One loop per precedence level, each extending the operand built by the tighter level.
+    let mixed = |total: usize| {
+        let per = total / 6;
+        let mut src = chain("a", "*a", total - 5 * per);
+        for link in ["+a", "<a", "==a", "&&a", "||a"] {
+            src.push_str(&link.repeat(per));
+        }
+        src
+    };
+    let links = depth - 1;
+    vec![
+        ("or", format!("let r = {};", chain("a", "||a", links))),
+        ("and", format!("let r = {};", chain("a", "&&a", links))),
+        ("equality", format!("let r = {};", chain("a", "==a", links))),
+        (
+            "comparison",
+            format!("let r = {};", chain("a", "<a", links)),
+        ),
+        ("term", format!("let r = {};", chain("a", "+a", links))),
+        ("factor", format!("let r = {};", chain("a", "*a", links))),
+        ("field", format!("let r = {};", chain("a", ".x", links))),
+        ("mixed", format!("let r = {};", mixed(links))),
+        ("compound", format!("a += {};", chain("a", "+a", links - 1))),
+        (
+            "call",
+            format!("let r = str({});", chain("a", "+a", links - 1)),
+        ),
+        (
+            "unary",
+            format!("let r = -({});", chain("a", "+a", links - 1)),
+        ),
+        (
+            "right operand",
+            format!("let r = a+({});", chain("a", "*a", links - 1)),
+        ),
+        (
+            "grouped",
+            format!(
+                "let r = {}{}{};",
+                "(".repeat(60),
+                chain("a", "+a", links - 60),
+                "+a)".repeat(60)
+            ),
+        ),
+        ("condition", format!("if {} {{}}", chain("a", "+a", links))),
+        (
+            "nested blocks",
+            format!(
+                "{}let r = {};{}",
+                "while true {".repeat(MAX_AST_DEPTH),
+                chain("a", "+a", links),
+                "}".repeat(MAX_AST_DEPTH)
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn expression_depth_is_bounded_for_operator_and_field_chains() {
+    for (name, source) in expression_sources_of_depth(MAX_EXPR_DEPTH) {
+        let source = format!("let a = 1; {source}");
+        if let Err(err) = parse_program(&source) {
+            panic!("{name}: {err}");
+        }
+    }
+    for (name, source) in expression_sources_of_depth(MAX_EXPR_DEPTH + 1) {
+        let err = parse_program(&format!("let a = 1;\n{source}")).unwrap_err();
+        assert!(
+            err.message.contains("nesting depth exceeds maximum of 512"),
+            "{name}: {err}"
+        );
+        assert_eq!(err.line, 2, "{name}");
+    }
+
+    // Many wide-but-shallow siblings are not limited by the depth cap.
+    let call = format!("max({}1)", "a+a,".repeat(200));
+    parse_program(&format!("let a = 1; let r = {call} + {call};")).unwrap();
+
+    // The longest chain that fits in a source fails cleanly.
+    let err = parse_program(&format!("let x = 1; x = x{};", "+x".repeat(7_900))).unwrap_err();
+    assert!(err.message.contains("nesting depth"), "{err}");
+
+    // Adversarial nesting outside operator chains stays bounded by MAX_AST_DEPTH.
+    for source in [
+        format!("let r = {}1;", "-".repeat(16_000)),
+        format!("let r = {}true;", "!".repeat(16_000)),
+        format!("if a {{}}{}", " else if a {}".repeat(1_200)),
+        "if a {".repeat(2_500),
+        "while a {".repeat(1_700),
+        format!("let r = {}", "str(".repeat(4_000)),
+    ] {
+        let err = parse_program(&source).unwrap_err();
+        assert!(err.message.contains("nesting depth"), "{err}");
+    }
+}
+
+/// Run `f` after consuming `used` bytes of the current thread's stack. Requesting a smaller
+/// thread instead is unreliable: glibc may hand out a larger cached stack from a finished thread.
+fn with_stack_used(base: usize, used: usize, f: &dyn Fn()) {
+    let pad = std::hint::black_box([0u8; 4096]);
+    if base.abs_diff(pad.as_ptr() as usize) < used {
+        with_stack_used(base, used, f);
+    } else {
+        f();
+    }
+}
+
+#[test]
+fn maximum_depth_expressions_run_on_a_small_thread_stack() {
+    const THREAD_STACK_BYTES: usize = 2 * 1024 * 1024;
+    const RESERVED_BYTES: usize = 640 * 1024;
+    for (name, source) in expression_sources_of_depth(MAX_EXPR_DEPTH) {
+        std::thread::Builder::new()
+            .name(name.into())
+            .stack_size(THREAD_STACK_BYTES)
+            .spawn(move || {
+                let marker = std::hint::black_box(0u8);
+                let base = std::ptr::from_ref(&marker) as usize;
+                with_stack_used(base, RESERVED_BYTES, &|| {
+                    let program = parse_program(&format!("let a = 1; {source}")).unwrap();
+                    let copy = program.clone();
+                    assert_eq!(copy, program);
+                    let mut host = MockHost::default();
+                    // Some shapes end in a type or fuel error; only stack use matters here.
+                    let _ = evaluate_program(&program, &mut host, MAX_SCRIPT_FUEL);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    let sum = format!("let a = 1; set_var(\"sum\", a{});", "+a".repeat(400));
+    let mut host = MockHost::default();
+    evaluate_program(
+        &parse_program(&sum).unwrap(),
+        &mut host,
+        DEFAULT_SCRIPT_FUEL,
+    )
+    .unwrap();
+    assert_eq!(host.vars.get("sum"), Some(&ScriptValue::Int(401)));
+}
+
+#[test]
+fn first_activation_override_takes_effect_within_the_same_tick() {
+    const ENTITY_C: &str = "e1000000-0000-4000-8000-000000000003";
+    const ENTITY_D: &str = "e1000000-0000-4000-8000-000000000004";
+    const UNRELATED: &str = "e1000000-0000-4000-8000-0000000000ff";
+    let script = |source: String| ScriptComponent {
+        enabled: true,
+        source,
+        fuel_limit: DEFAULT_SCRIPT_FUEL,
+        params: BTreeMap::new(),
+    };
+    // A deactivates itself, C, and D's parent; B observes; C and D (later) must not run.
+    let run = |with_unrelated: bool| {
+        let toggler = format!(
+            "set_active(false); set_active(\"{ENTITY_C}\", false);
+             set_global(\"a_self\", is_active());
+             set_global(\"a_sees_c\", is_active(\"{ENTITY_C}\"));"
+        );
+        let observer = format!(
+            "set_global(\"b_self\", is_active());
+             set_global(\"b_sees_a\", is_active(\"{ENTITY_A}\"));
+             set_global(\"b_sees_c\", is_active(\"{ENTITY_C}\"));
+             set_global(\"b_sees_d\", is_active(\"{ENTITY_D}\"));"
+        );
+        let count = |name: &str| format!("game_add(\"{name}\", 1);");
+        let mut child = script_entity("D", [3.0, 0.0, 0.0], script(count("d_runs")));
+        child.parent = Some(ENTITY_C.into());
+        let mut unrelated = script_entity("Unrelated", [9.0, 0.0, 0.0], script(String::new()));
+        unrelated.components.remove(SCRIPT);
+        if with_unrelated {
+            unrelated.components.insert(
+                engine_core::activation::ACTIVATION.into(),
+                json!({ "enabled": true }),
+            );
+        }
+        let scene = build_script_scene(vec![
+            (ENTITY_A, script_entity("A", [0.0; 3], script(toggler))),
+            (
+                ENTITY_B,
+                script_entity("B", [1.0, 0.0, 0.0], script(observer)),
+            ),
+            (
+                ENTITY_C,
+                script_entity("C", [2.0, 0.0, 0.0], script(count("c_runs"))),
+            ),
+            (ENTITY_D, child),
+            (UNRELATED, unrelated),
+        ]);
+        let mut engine = build_engine(scene).unwrap();
+        let mut states = Vec::new();
+        for _ in 0..2 {
+            engine.step(InputState::default()).unwrap();
+            states.push(engine.world().resource::<ScriptState>().unwrap().clone());
+        }
+        states
+    };
+
+    let without = run(false);
+    let globals = &without[0].globals;
+    assert!(without[0].last_errors.is_empty(), "{:?}", without[0]);
+    for name in ["a_self", "a_sees_c", "b_sees_a", "b_sees_c", "b_sees_d"] {
+        assert_eq!(globals.get(name), Some(&ScriptValue::Bool(false)), "{name}");
+    }
+    assert_eq!(globals.get("b_self"), Some(&ScriptValue::Bool(true)));
+    assert!(!globals.contains_key("c_runs") && !globals.contains_key("d_runs"));
+    assert_eq!(without, run(true));
 }
 
 #[test]

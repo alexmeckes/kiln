@@ -373,7 +373,9 @@ fn handle_relay_peer_forward(
         room.last_activity = Instant::now();
         room.queue.push_back(pending);
         room.waiters.insert(req_id.clone(), Arc::clone(&waiter));
-        cv.notify_one();
+        // The condvar is shared by pullers of every room, so waking only one could
+        // hand the wakeup to a wrong-room puller that just parks again.
+        cv.notify_all();
     }
 
     let deadline = Instant::now() + PEER_RESPONSE_TIMEOUT;

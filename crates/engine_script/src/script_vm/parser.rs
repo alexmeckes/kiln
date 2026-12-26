@@ -1,12 +1,15 @@
 //! Zero-dependency lexer and recursive-descent parser for `engine.script@1`.
 //!
 //! Produces a compact AST with 1-based `(line, col)` spans and strict nesting
-//! depth limits (`MAX_AST_DEPTH`) so malformed or adversarial scripts fail cleanly
+//! depth limits (`MAX_AST_DEPTH`, `MAX_EXPR_DEPTH`) so malformed or adversarial scripts fail cleanly
 //! during scene validation.
 
 use super::bytecode::{BytecodeProgram, compile_bytecode};
 use super::compiler::compile_program;
-use super::{MAX_AST_DEPTH, MAX_SAFE_INT, MAX_SCRIPT_SOURCE_BYTES, MAX_SCRIPT_STRING_BYTES};
+use super::{
+    MAX_AST_DEPTH, MAX_CALL_ARGS, MAX_EXPR_DEPTH, MAX_SAFE_INT, MAX_SCRIPT_SOURCE_BYTES,
+    MAX_SCRIPT_STRING_BYTES,
+};
 use std::fmt;
 
 /// 1-based source position recorded on AST nodes and syntax diagnostics.
@@ -711,6 +714,8 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     depth: usize,
+    /// Tree height of the expression most recently returned by a `parse_*` expression method.
+    expr_height: usize,
 }
 
 impl Parser {
@@ -719,6 +724,7 @@ impl Parser {
             tokens,
             pos: 0,
             depth: 0,
+            expr_height: 0,
         }
     }
 
@@ -781,6 +787,19 @@ impl Parser {
 
     fn leave_depth(&mut self) {
         self.depth = self.depth.saturating_sub(1);
+    }
+
+    /// Record a new expression node whose tallest child has `child_height`. Operator and field
+    /// chains are parsed iteratively, so `enter_depth` alone does not bound the resulting tree.
+    fn grow_expr(&mut self, child_height: usize, span: Span) -> Result<(), ParseError> {
+        self.expr_height = child_height + 1;
+        if self.expr_height > MAX_EXPR_DEPTH {
+            return Err(self.error_at(
+                span,
+                format!("expression nesting depth exceeds maximum of {MAX_EXPR_DEPTH}"),
+            ));
+        }
+        Ok(())
     }
 
     fn parse_program(&mut self) -> Result<Program, ParseError> {
@@ -951,6 +970,9 @@ impl Parser {
                     let op_tok = self.advance();
                     let rhs = self.parse_expr()?;
                     self.expect(TokenKind::Semicolon, "';' after assignment")?;
+                    if op_tok.kind != TokenKind::Assign {
+                        self.grow_expr(self.expr_height, op_tok.span)?;
+                    }
                     let value = match op_tok.kind {
                         TokenKind::Assign => rhs,
                         TokenKind::PlusAssign => Expr::Binary {
@@ -1026,8 +1048,10 @@ impl Parser {
     fn parse_or(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_and()?;
         while self.peek().kind == TokenKind::OrOr {
+            let left_height = self.expr_height;
             let span = self.advance().span;
             let right = self.parse_and()?;
+            self.grow_expr(left_height.max(self.expr_height), span)?;
             left = Expr::Binary {
                 op: BinOp::Or,
                 left: Box::new(left),
@@ -1041,8 +1065,10 @@ impl Parser {
     fn parse_and(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_equality()?;
         while self.peek().kind == TokenKind::AndAnd {
+            let left_height = self.expr_height;
             let span = self.advance().span;
             let right = self.parse_equality()?;
+            self.grow_expr(left_height.max(self.expr_height), span)?;
             left = Expr::Binary {
                 op: BinOp::And,
                 left: Box::new(left),
@@ -1061,8 +1087,10 @@ impl Parser {
                 TokenKind::BangEq => BinOp::Ne,
                 _ => break,
             };
+            let left_height = self.expr_height;
             let span = self.advance().span;
             let right = self.parse_comparison()?;
+            self.grow_expr(left_height.max(self.expr_height), span)?;
             left = Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -1083,8 +1111,10 @@ impl Parser {
                 TokenKind::GtEq => BinOp::Ge,
                 _ => break,
             };
+            let left_height = self.expr_height;
             let span = self.advance().span;
             let right = self.parse_term()?;
+            self.grow_expr(left_height.max(self.expr_height), span)?;
             left = Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -1103,8 +1133,10 @@ impl Parser {
                 TokenKind::Minus => BinOp::Sub,
                 _ => break,
             };
+            let left_height = self.expr_height;
             let span = self.advance().span;
             let right = self.parse_factor()?;
+            self.grow_expr(left_height.max(self.expr_height), span)?;
             left = Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -1124,8 +1156,10 @@ impl Parser {
                 TokenKind::Percent => BinOp::Rem,
                 _ => break,
             };
+            let left_height = self.expr_height;
             let span = self.advance().span;
             let right = self.parse_unary()?;
+            self.grow_expr(left_height.max(self.expr_height), span)?;
             left = Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -1147,6 +1181,7 @@ impl Parser {
             self.enter_depth(span)?;
             let expr = self.parse_unary()?;
             self.leave_depth();
+            self.grow_expr(self.expr_height, span)?;
             return Ok(Expr::Unary {
                 op,
                 expr: Box::new(expr),
@@ -1161,6 +1196,7 @@ impl Parser {
         while self.peek().kind == TokenKind::Dot {
             let span = self.advance().span;
             let (field, _) = self.expect_ident("field name after '.'")?;
+            self.grow_expr(self.expr_height, span)?;
             expr = Expr::Field {
                 target: Box::new(expr),
                 field,
@@ -1172,6 +1208,7 @@ impl Parser {
 
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
         let tok = self.peek().clone();
+        self.expr_height = 1;
         match tok.kind {
             TokenKind::Null => {
                 self.advance();
@@ -1203,9 +1240,19 @@ impl Parser {
                     self.advance();
                     self.enter_depth(tok.span)?;
                     let mut args = Vec::new();
+                    let mut args_height = 0;
                     if self.peek().kind != TokenKind::RParen {
                         loop {
+                            if args.len() == MAX_CALL_ARGS {
+                                return Err(self.error_at(
+                                    self.peek().span,
+                                    format!(
+                                        "call to '{name}' exceeds maximum of {MAX_CALL_ARGS} arguments"
+                                    ),
+                                ));
+                            }
                             args.push(self.parse_expr()?);
+                            args_height = args_height.max(self.expr_height);
                             if self.peek().kind == TokenKind::Comma {
                                 self.advance();
                                 if self.peek().kind == TokenKind::RParen {
@@ -1218,6 +1265,7 @@ impl Parser {
                     }
                     self.expect(TokenKind::RParen, "')' after call arguments")?;
                     self.leave_depth();
+                    self.grow_expr(args_height, tok.span)?;
                     Ok(Expr::Call {
                         callee: name,
                         args,

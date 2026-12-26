@@ -401,6 +401,380 @@ fn live_cook_compresses_rig_to_krig2_rewrites_scene_and_rehydrates_cleanly() {
     );
 }
 
+/// Cook twice (dry-run, then live) and require the dry-run to be read-only and to
+/// predict the live rig report.
+fn cook_checking_dry_run(root: &Path) -> Value {
+    let before = snapshot_tree(root);
+    let dry = cook_project(&make_default_args(root, CookProfile::Web, true)).unwrap();
+    assert_eq!(before, snapshot_tree(root), "dry-run must not write");
+    let live = cook_project(&make_default_args(root, CookProfile::Web, false)).unwrap();
+    assert_eq!(dry["rig_compression"], live["rig_compression"]);
+    live
+}
+
+fn write_v1_rig(root: &Path) -> String {
+    fs::create_dir_all(root.join("assets")).unwrap();
+    let bytes = build_large_v1_rig_json(4, 30);
+    let id = digest(&bytes);
+    fs::write(root.join(format!("assets/{id}.rig")), &bytes).unwrap();
+    id
+}
+
+#[test]
+fn scenes_beyond_discovery_caps_never_keep_a_deleted_rig_reference() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let old_id = write_v1_rig(root);
+    write_scene_with_rig(root, &old_id, 4);
+    let scene = fs::read(root.join("scenes/main.scene.json")).unwrap();
+    let mut paths: Vec<String> = (0..40)
+        .map(|n| format!("scenes/s{n:02}.scene.json"))
+        .collect();
+    paths.push("scenes/a/b/c/d/e/f/deep.scene.json".into());
+    paths.push("scenes/dist/level.scene.json".into());
+    paths.push("content/world/level.scene.json".into());
+    paths.push("content/dist/level.scene.json".into());
+    for path in &paths {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, &scene).unwrap();
+    }
+
+    let report = cook_checking_dry_run(root);
+    let new_id = report["rig_compression"]["compressed"][0]["new_id"]
+        .as_str()
+        .unwrap();
+    for path in &paths {
+        let text = fs::read_to_string(root.join(path)).unwrap();
+        assert!(!text.contains(&old_id), "{path} still names the old rig");
+        assert!(text.contains(new_id), "{path} was not rewritten");
+    }
+    assert_eq!(report["rig_compression"]["retained"], json!([]));
+    assert!(!root.join(format!("assets/{old_id}.rig")).exists());
+}
+
+#[test]
+fn superseded_rig_is_retained_while_any_file_still_names_it() {
+    for path in [
+        "prefabs/broken.prefab.json",
+        "content/hero.prefab.json",
+        "asset-sources/hero.asset.json",
+        ".engine/prefabs/sources/pinned.json",
+        "game/src/lib.rs",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let old_id = write_v1_rig(root);
+        write_scene_with_rig(root, &old_id, 4);
+        let full = root.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        let content = format!("{{\"clips_asset\": \"{old_id}\", // not JSON");
+        fs::write(&full, &content).unwrap();
+
+        let report = cook_checking_dry_run(root);
+        let old_path = format!("assets/{old_id}.rig");
+        assert!(root.join(&old_path).is_file(), "{path}");
+        assert_eq!(fs::read_to_string(&full).unwrap(), content);
+        let retained = &report["rig_compression"]["retained"];
+        assert_eq!(report["rig_compression"]["retained_count"], 1);
+        assert_eq!(retained[0]["path"], old_path);
+        assert_eq!(retained[0]["reason"], "still_referenced");
+        assert_eq!(retained[0]["details"], json!([path]));
+
+        // Once the last reference is gone, the next cook removes the file.
+        fs::remove_file(&full).unwrap();
+        let report = cook_checking_dry_run(root);
+        assert_eq!(report["rig_compression"]["retained_count"], 0);
+        assert!(!root.join(&old_path).exists(), "{path}");
+    }
+}
+
+#[test]
+fn nested_project_documents_are_never_rewritten() {
+    for nested in ["backup", "demos/arena", "scenes/demo", "prefabs/demo"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let nested_root = root.join(nested);
+        let old_id = write_v1_rig(root);
+        write_scene_with_rig(root, &old_id, 4);
+        fs::write(root.join("engine.toml"), "").unwrap();
+        write_v1_rig(&nested_root);
+        write_scene_with_rig(&nested_root, &old_id, 4);
+        fs::write(nested_root.join("engine.toml"), "").unwrap();
+        fs::write(
+            nested_root.join("hero.prefab.json"),
+            format!("{{\"clips_asset\":\"{old_id}\"}}"),
+        )
+        .unwrap();
+        let before = snapshot_tree(&nested_root);
+
+        let report = cook_checking_dry_run(root);
+        assert_eq!(before, snapshot_tree(&nested_root), "{nested}");
+        assert_eq!(
+            report["rig_compression"]["scenes_updated"],
+            json!(["scenes/main.scene.json"])
+        );
+        let retained = &report["rig_compression"]["retained"][0];
+        assert_eq!(retained["reason"], "still_referenced");
+        assert_eq!(
+            retained["details"],
+            json!([
+                format!("{nested}/hero.prefab.json"),
+                format!("{nested}/scenes/main.scene.json")
+            ])
+        );
+
+        // Cooking the nested project releases its scene; its loose prefab still pins the rig.
+        cook_checking_dry_run(&nested_root);
+        fs::remove_file(nested_root.join("hero.prefab.json")).unwrap();
+        let report = cook_checking_dry_run(root);
+        assert_eq!(report["rig_compression"]["retained_count"], 0, "{nested}");
+    }
+}
+
+#[test]
+fn superseded_rig_is_retained_when_references_cannot_be_fully_scanned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let old_id = write_v1_rig(root);
+    write_scene_with_rig(root, &old_id, 4);
+    fs::File::create(root.join("huge.json"))
+        .unwrap()
+        .set_len(MAX_SCENE_BYTES + 1)
+        .unwrap();
+
+    let report = cook_checking_dry_run(root);
+    let retained = &report["rig_compression"]["retained"][0];
+    assert_eq!(retained["reason"], "reference_scan_incomplete");
+    assert!(
+        retained["details"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("huge.json: ")
+    );
+    assert!(root.join(format!("assets/{old_id}.rig")).is_file());
+
+    fs::remove_file(root.join("huge.json")).unwrap();
+    let mut scan = references::ReferenceScan::new(&[]);
+    scan.search_project(
+        root,
+        &references::ProjectFiles::list(root),
+        &BTreeSet::new(),
+        |rel| Ok((false, fs::read(root.join(rel)).unwrap())),
+        &mut Vec::new(),
+        1,
+    );
+    assert_eq!(scan.incomplete.len(), 1, "byte limit must fail safe");
+}
+
+#[cfg(unix)]
+#[test]
+fn superseded_rig_is_retained_when_a_symlink_hides_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let old_id = write_v1_rig(root);
+    write_scene_with_rig(root, &old_id, 4);
+    std::os::unix::fs::symlink(outside.path(), root.join("content")).unwrap();
+
+    let report = cook_checking_dry_run(root);
+    assert_eq!(
+        report["rig_compression"]["retained"][0]["reason"],
+        "reference_scan_incomplete"
+    );
+    assert!(root.join(format!("assets/{old_id}.rig")).is_file());
+}
+
+#[test]
+fn total_bytes_after_counts_each_remaining_file_once() {
+    let assets_on_disk = |root: &Path| -> u64 {
+        fs::read_dir(root.join("assets"))
+            .unwrap()
+            .map(|entry| entry.unwrap().metadata().unwrap().len())
+            .sum()
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let old_id = write_v1_rig(root);
+    let old_path = root.join(format!("assets/{old_id}.rig"));
+    let v1 = fs::read(&old_path).unwrap();
+    // Same clips with different whitespace: a second source for one KRIG2 output.
+    let mut twin = v1.clone();
+    twin.push(b'\n');
+    let twin_path = root.join(format!("assets/{}.rig", digest(&twin)));
+    fs::write(&twin_path, &twin).unwrap();
+    write_scene_with_rig(root, &old_id, 4);
+
+    // Two sources share one output.
+    let dry = cook_project(&make_default_args(root, CookProfile::Web, true)).unwrap();
+    let live = cook_project(&make_default_args(root, CookProfile::Web, false)).unwrap();
+    assert_eq!(live["rig_compression"]["compressed_count"], 2);
+    let cooked = assets_on_disk(root);
+    assert_eq!(live["budget_audit"]["total_bytes_after"], cooked);
+    assert_eq!(
+        dry["budget_audit"]["total_bytes_after"],
+        live["budget_audit"]["total_bytes_after"]
+    );
+
+    // The output already exists, and one superseded source is retained.
+    fs::write(&old_path, &v1).unwrap();
+    fs::write(&twin_path, &twin).unwrap();
+    fs::write(root.join("notes.txt"), &old_id).unwrap();
+    let expected = cooked + v1.len() as u64;
+    let mut args = make_default_args(root, CookProfile::Web, true);
+    args.max_bundle_mb = Some(expected as f64 / MIB as f64);
+    let dry = cook_project(&args).unwrap();
+    args.dry_run = false;
+    let live = cook_project(&args).unwrap();
+    assert_eq!(assets_on_disk(root), expected);
+    assert_eq!(live["budget_audit"]["total_bytes_after"], expected);
+    assert_eq!(live["budget_audit"]["passed"], true);
+    assert_eq!(live["rig_compression"]["bytes_saved"], twin.len());
+    assert_eq!(
+        dry["budget_audit"]["total_bytes_after"],
+        live["budget_audit"]["total_bytes_after"]
+    );
+}
+
+#[test]
+fn live_cook_keeps_v1_rig_when_quantization_would_exceed_tolerance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("assets")).unwrap();
+
+    // A 1000-unit travel quantizes in ~0.015-unit steps.
+    let mut bank: RigClipsAsset = serde_json::from_slice(&build_large_v1_rig_json(4, 60)).unwrap();
+    bank.clips.get_mut("run").unwrap().tracks[0].keys = [0.0, 333.337, 1000.0]
+        .into_iter()
+        .zip([0, 30, 60])
+        .map(|(x, tick)| Keyframe {
+            tick,
+            value: vec![x, 0.0, 0.0],
+        })
+        .collect();
+    let rig_bytes = serde_json::to_vec(&bank).unwrap();
+    let rig_id = digest(&rig_bytes);
+    fs::write(root.join(format!("assets/{rig_id}.rig")), &rig_bytes).unwrap();
+    write_scene_with_rig(root, &rig_id, 4);
+
+    let before = snapshot_tree(root);
+    let report = cook_project(&make_default_args(root, CookProfile::Web, false)).unwrap();
+    assert_eq!(before, snapshot_tree(root), "kept rig must not be touched");
+
+    let rigs = &report["rig_compression"];
+    assert_eq!(report["ok"], true);
+    assert_eq!(rigs["compressed_count"], 0);
+    assert_eq!(rigs["error_count"], 0);
+    assert_eq!(rigs["skipped_already_v2_count"], 0);
+    assert_eq!(rigs["kept_v1_count"], 1);
+    assert_eq!(rigs["scenes_updated"], json!([]));
+    assert_eq!(
+        rigs["skipped"][0]["reason"],
+        "quantization_tolerance_exceeded"
+    );
+    let detail = rigs["skipped"][0]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("'run'") && detail.contains("joint_000"),
+        "{detail}"
+    );
+
+    // Explicitly accepting a looser translation error compresses the same bank.
+    let mut loose = make_default_args(root, CookProfile::Web, true);
+    loose.rig_translation_tol = 0.05;
+    let report = cook_project(&loose).unwrap();
+    assert_eq!(report["rig_compression"]["compressed_count"], 1);
+    assert_eq!(report["rig_compression"]["kept_v1_count"], 0);
+}
+
+/// One sprite scene naming `texture`, whose `key` decides sRGB or linear encoding.
+fn texture_scene(key: &str, texture: &str) -> String {
+    let scene = json!({
+        "schema_version": 1,
+        "id": "44444444-4444-4444-8444-444444444444",
+        "label": "Texture Cook Scene",
+        "entities": {
+            "55555555-5555-4555-8555-555555555555": {
+                "label": "Banner",
+                "parent": null,
+                "components": { "engine.sprite@1": { key: texture } }
+            }
+        }
+    });
+    serde_json::to_string_pretty(&scene).unwrap() + "\n"
+}
+
+#[test]
+fn compressed_textures_follow_the_same_reference_rules_as_rigs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::create_dir_all(root.join("scenes")).unwrap();
+    let write_texture = |alpha_step: u32| {
+        let mut rgba = build_gradient_rgba(64, 64, 255);
+        rgba[0] = alpha_step as u8;
+        let png = encode_png_rgba(64, 64, &rgba).unwrap();
+        let id = digest(&png);
+        fs::write(root.join(format!("assets/{id}.png")), &png).unwrap();
+        id
+    };
+    let everywhere = write_texture(1);
+    let pinned = write_texture(2);
+    let normal = write_texture(3);
+    // More scenes than bounded discovery visits.
+    for n in 0..40 {
+        let path = root.join(format!("scenes/s{n:02}.scene.json"));
+        fs::write(path, texture_scene("texture", &everywhere)).unwrap();
+    }
+    fs::write(
+        root.join("scenes/z.scene.json"),
+        texture_scene("normal_texture", &normal),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("game/src")).unwrap();
+    fs::write(root.join("game/src/lib.rs"), format!("// {pinned}")).unwrap();
+
+    let mut args = make_default_args(root, CookProfile::Web, true);
+    args.compress_textures = true;
+    args.texture_min_dim = 32;
+    let before = snapshot_tree(root);
+    let dry = cook_project(&args).unwrap();
+    assert_eq!(before, snapshot_tree(root), "dry-run must not write");
+    args.dry_run = false;
+    let live = cook_project(&args).unwrap();
+    assert_eq!(dry["texture_compression"], live["texture_compression"]);
+
+    let textures = &live["texture_compression"];
+    let cooked = |old: &str| {
+        let entries = textures["compressed"].as_array().unwrap();
+        entries.iter().find(|e| e["old_id"] == old).unwrap().clone()
+    };
+    for n in 0..40 {
+        let text = fs::read_to_string(root.join(format!("scenes/s{n:02}.scene.json"))).unwrap();
+        assert!(!text.contains(&everywhere), "scene {n} dangles");
+        assert!(text.contains(cooked(&everywhere)["new_id"].as_str().unwrap()));
+    }
+    assert!(!root.join(format!("assets/{everywhere}.png")).exists());
+    // A normal map is linear even when only an undiscovered scene says so.
+    assert_eq!(cooked(&normal)["color_space"], "linear");
+    assert_eq!(cooked(&everywhere)["color_space"], "srgb");
+
+    assert!(root.join(format!("assets/{pinned}.png")).is_file());
+    assert_eq!(textures["retained_count"], 1);
+    assert_eq!(textures["retained"][0]["old_id"], pinned);
+    assert_eq!(textures["retained"][0]["reason"], "still_referenced");
+    assert_eq!(
+        textures["retained"][0]["details"],
+        json!(["game/src/lib.rs"])
+    );
+
+    let on_disk: u64 = fs::read_dir(root.join("assets"))
+        .unwrap()
+        .map(|entry| entry.unwrap().metadata().unwrap().len())
+        .sum();
+    assert_eq!(live["budget_audit"]["total_bytes_after"], on_disk);
+    assert_eq!(dry["budget_audit"]["total_bytes_after"], on_disk);
+}
+
 #[test]
 fn mesh_lod_generation_simplifies_high_tri_glb_into_deterministic_lod1_and_lod2() {
     let tmp = tempfile::tempdir().unwrap();

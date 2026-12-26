@@ -3,11 +3,13 @@
 //! During durable export (`kiln export`), legacy v1 JSON `.rig` clip banks are
 //! re-packed into content-addressed `KRIG2` binary assets while updating
 //! `engine.rig@1.clips_asset` references in the exported scene/world JSON and
-//! preserving source files on disk untouched.
+//! preserving source files on disk untouched. Banks whose translation or scale range is too
+//! wide for `KRIG2`'s 16-bit quantization are exported as their original v1 JSON.
 
 use engine_cli_core::{CliError, digest};
 use engine_runtime::rig_clips::{
-    RIG_CLIPS_BINARY_MAGIC, RigCompressConfig, encode_rig_clips_v2, parse_rig_clips_asset,
+    RIG_CLIPS_BINARY_MAGIC, RigCompressConfig, RigEncodeError, encode_rig_clips_v2,
+    parse_rig_clips_asset,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +30,8 @@ pub struct RepackedRigAsset {
 /// Re-pack a `.rig` asset into `KRIG2` binary format if it is legacy v1 JSON.
 ///
 /// Assets that already begin with the 5-byte `KRIG2` magic are validated and
-/// passed through byte-for-byte unchanged (never double-quantized).
+/// passed through byte-for-byte unchanged (never double-quantized). A v1 bank that `KRIG2`
+/// cannot represent within its quantization tolerance is also passed through unchanged.
 pub fn repack_rig_asset_to_krig2(id: &str, bytes: Vec<u8>) -> Result<RepackedRigAsset, CliError> {
     if bytes.starts_with(RIG_CLIPS_BINARY_MAGIC) {
         parse_rig_clips_asset(&bytes)
@@ -43,8 +46,25 @@ pub fn repack_rig_asset_to_krig2(id: &str, bytes: Vec<u8>) -> Result<RepackedRig
     }
     let parsed = parse_rig_clips_asset(&bytes)
         .map_err(|message| CliError::new("rig_clips", message, json!({ "asset_id": id })))?;
-    let krig2_bytes = encode_rig_clips_v2(&parsed, RigCompressConfig::default())
-        .map_err(|message| CliError::new("rig_clips", message, json!({ "asset_id": id })))?;
+    let krig2_bytes = match encode_rig_clips_v2(&parsed, RigCompressConfig::default()) {
+        Ok(krig2_bytes) => krig2_bytes,
+        Err(RigEncodeError::QuantizationTolerance { .. }) => {
+            return Ok(RepackedRigAsset {
+                old_id: id.to_owned(),
+                new_id: id.to_owned(),
+                bytes,
+                mime: "application/json",
+                repacked: false,
+            });
+        }
+        Err(error) => {
+            return Err(CliError::new(
+                "rig_clips",
+                error.to_string(),
+                json!({ "asset_id": id }),
+            ));
+        }
+    };
     // Sanity-verify the emitted binary parses cleanly before publishing.
     parse_rig_clips_asset(&krig2_bytes)
         .map_err(|message| CliError::new("rig_clips", message, json!({ "asset_id": id })))?;
@@ -314,5 +334,32 @@ mod tests {
         assert!(!repacked_again.repacked);
         assert_eq!(repacked_again.new_id, *krig2_id);
         assert_eq!(repacked_again.bytes, disk_bytes);
+    }
+
+    #[test]
+    fn export_keeps_v1_json_rig_when_quantization_would_exceed_tolerance() {
+        let v1_bytes = serde_json::to_vec(&json!({
+            "format": "engine-rig-clips",
+            "version": 1,
+            "clips": {
+                "drive": {
+                    "duration_ticks": 60,
+                    "looped": false,
+                    "markers": [],
+                    "tracks": [{"joint": "root", "property": "translation", "keys": [
+                        {"tick": 0, "value": [0.0, 0.0, 0.0]},
+                        {"tick": 30, "value": [333.337, 0.0, 0.0]},
+                        {"tick": 60, "value": [1000.0, 0.0, 0.0]}
+                    ]}]
+                }
+            }
+        }))
+        .unwrap();
+        let v1_id = digest(&v1_bytes);
+        let entry = (v1_id, v1_bytes, "rig", "application/json");
+        let (assets, remaps) = repack_export_assets_to_krig2(vec![entry.clone()]).unwrap();
+        assert_eq!(assets, vec![entry]);
+        assert!(remaps.is_empty());
+        assert_eq!(parse_rig_clips_asset(&assets[0].1).unwrap().version, 1);
     }
 }

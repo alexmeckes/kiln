@@ -18,9 +18,9 @@ mod tests;
 
 pub use binary::{
     RIG_CLIPS_BINARY_MAGIC, RIG_CLIPS_BINARY_VERSION, RigCompressConfig, RigCompressStats,
-    SoaJointTrack, SoaRigClip, SoaRigClipsAsset, compress_rig_clips_asset, decode_rig_clips_v2,
-    decode_rig_clips_v2_soa, encode_rig_clips_v2, encode_rig_clips_v2_with_stats, pack_quat48,
-    reduce_transform_track, unpack_quat48,
+    RigEncodeError, SoaJointTrack, SoaRigClip, SoaRigClipsAsset, compress_rig_clips_asset,
+    decode_rig_clips_v2, decode_rig_clips_v2_soa, encode_rig_clips_v2,
+    encode_rig_clips_v2_with_stats, pack_quat48, reduce_transform_track, unpack_quat48,
 };
 pub(crate) use shared_clips::CompiledSoaClip;
 pub use shared_clips::SharedRigClips;

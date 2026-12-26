@@ -1,8 +1,17 @@
 // Pure-JS KRIG2 binary `.rig` v2 decoder parity & hydrateRigClips host checks.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { decodeKrig2RigClips, hydrateRigClips, isKrig2RigBytes } from '../../web/player-runtime.js';
+import {
+  KRIG2_LIMITS,
+  decodeKrig2RigClips,
+  hydrateRigClips,
+  isKrig2RigBytes,
+} from '../../web/player-runtime.js';
+import { hydrateRigClipsJson } from '../dev/rig-clips.mjs';
 
 // Real Rust-generated `encode_rig_clips_v2` fixture (pinned in `crates/engine_web/src/lib.rs`).
 // Exercises: two clips (`long_idle` with u32 ticks > 65535 + constant rotation; `walk` with
@@ -50,6 +59,31 @@ test('decodeKrig2RigClips matches Rust decode_rig_clips_v2 byte-for-byte', () =>
   const decoded = decodeKrig2RigClips(bytes);
   assert.deepEqual(decoded, RUST_DECODED_EXPECTED);
   assert.equal(JSON.stringify(decoded), JSON.stringify(RUST_DECODED_EXPECTED));
+});
+
+// Rust-generated fixture pinned by `krig2_preserves_names_that_are_special_in_javascript` in
+// `crates/engine_animation/src/rig/tests.rs`; clips are listed in Rust `BTreeMap` order.
+const SPECIAL_NAMES_HEX =
+  '4b5249473202000005003a00000008000200313001003209005f5f70726f746f5f5f0400726f6f74040077616c6b0600efbbbf6869740700efbbbf726f6f740700efbbbf77616c6b00000a00000000010005000500010003000001010000000000003f0000803f000000c001000a00000000010005000500010003000001010000000000003f0000803f000000c002000a00000000010005000500010002000001010000000000003f0000803f000000c004000a00000000010005000500010003000001010000000000003f0000803f000000c007000a00000000010005000500010006000001010000000000003f0000803f000000c0';
+const SPECIAL_NAMES_JSON =
+  '{"format":"engine-rig-clips","version":2,"clips":{"10":{"duration_ticks":10,"looped":false,"markers":[{"name":"\\ufeffhit","tick":5}],"tracks":[{"joint":"root","keys":[{"tick":0,"value":[0.5,1.0,-2.0]}],"property":"translation"}]},"2":{"duration_ticks":10,"looped":false,"markers":[{"name":"\\ufeffhit","tick":5}],"tracks":[{"joint":"root","keys":[{"tick":0,"value":[0.5,1.0,-2.0]}],"property":"translation"}]},"__proto__":{"duration_ticks":10,"looped":false,"markers":[{"name":"\\ufeffhit","tick":5}],"tracks":[{"joint":"__proto__","keys":[{"tick":0,"value":[0.5,1.0,-2.0]}],"property":"translation"}]},"walk":{"duration_ticks":10,"looped":false,"markers":[{"name":"\\ufeffhit","tick":5}],"tracks":[{"joint":"root","keys":[{"tick":0,"value":[0.5,1.0,-2.0]}],"property":"translation"}]},"\\ufeffwalk":{"duration_ticks":10,"looped":false,"markers":[{"name":"\\ufeffhit","tick":5}],"tracks":[{"joint":"\\ufeffroot","keys":[{"tick":0,"value":[0.5,1.0,-2.0]}],"property":"translation"}]}}}';
+
+test('decodeKrig2RigClips keeps BOM-prefixed and __proto__ names like Rust', () => {
+  const decoded = decodeKrig2RigClips(hexToBytes(SPECIAL_NAMES_HEX));
+  const expected = JSON.parse(SPECIAL_NAMES_JSON);
+  assert.deepEqual(decoded, expected);
+  assert.equal(JSON.stringify(decoded), JSON.stringify(expected));
+
+  assert.ok(Object.hasOwn(decoded.clips, '__proto__'));
+  assert.equal(Object.getPrototypeOf(decoded.clips), Object.prototype);
+  assert.ok(Object.hasOwn(decoded.clips, 'walk'));
+  assert.ok(Object.hasOwn(decoded.clips, '\ufeffwalk'));
+  assert.equal(decoded.clips['\ufeffwalk'].tracks[0].joint, '\ufeffroot');
+  assert.equal(decoded.clips.walk.markers[0].name, '\ufeffhit');
+
+  // Integer-like names enumerate numerically in any JS object, including parsed Rust JSON
+  // (Rust emits "10" before "2"), so key order is not significant to consumers.
+  assert.deepEqual(Object.keys(decoded.clips).slice(0, 2), ['2', '10']);
 });
 
 test('hydrateRigClips decodes KRIG2 binary and legacy v1 JSON across scenes and worlds', async () => {
@@ -176,4 +210,49 @@ test('decodeKrig2RigClips rejects truncated, trailing, bad header, and corrupt i
   badClips[8] = 0;
   badClips[9] = 0;
   assert.throws(() => decodeKrig2RigClips(badClips), /clips/i);
+});
+
+test('Node verification helper hydrates KRIG2 binary and legacy v1 JSON rig files', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'kiln-rig-clips-'));
+  try {
+    const krig2 = hexToBytes(RUST_KRIG2_FIXTURE_HEX);
+    const v1 = Buffer.from(JSON.stringify({ ...RUST_DECODED_EXPECTED, version: 1 }));
+    for (const bytes of [krig2, v1]) {
+      const id = sha256Hex(bytes);
+      writeFileSync(join(directory, `${id}.rig`), bytes);
+      const scene = { entities: { a: { components: { 'engine.rig@1': { clips_asset: id } } } } };
+      const hydrated = JSON.parse(hydrateRigClipsJson(JSON.stringify(scene), directory));
+      assert.deepEqual(
+        hydrated.entities.a.components['engine.rig@1'].clips,
+        RUST_DECODED_EXPECTED.clips,
+      );
+    }
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test('KRIG2 limits match the native decoder', () => {
+  const source = ['rig.rs', 'rig/binary.rs']
+    .map((name) =>
+      readFileSync(new URL(`../../crates/engine_animation/src/${name}`, import.meta.url), 'utf8'),
+    )
+    .join('\n');
+  const native = (name) => {
+    const match = source.match(new RegExp(`const ${name}: \\w+ = ([\\d_ *]+);`));
+    assert.ok(match, `Missing native limit ${name}`);
+    return match[1]
+      .replaceAll('_', '')
+      .split('*')
+      .reduce((product, factor) => product * Number(factor), 1);
+  };
+  assert.deepEqual(KRIG2_LIMITS, {
+    bytes: native('MAX_RIG_CLIPS_ASSET_BYTES'),
+    joints: native('MAX_JOINTS'),
+    clips: native('MAX_RIG_CLIPS'),
+    durationTicks: native('MAX_CLIP_DURATION_TICKS'),
+    trackKeys: native('MAX_TRACK_KEYS'),
+    clipMarkers: native('MAX_CLIP_MARKERS'),
+    rigKeys: native('MAX_RIG_KEYS'),
+  });
 });

@@ -201,6 +201,30 @@ pub struct AnimationLodDecision {
     pub tier_upgraded: bool,
 }
 
+impl AnimationLodDecision {
+    /// Whether a clip step taken this tick must write its pose. The step that finishes a
+    /// non-looping clip is the last one the rig takes, so every tier except `Frozen`
+    /// (whose next upgrade re-poses) writes the final pose even off-cadence.
+    #[inline]
+    pub(crate) fn evaluates_step(&self, finished: bool) -> bool {
+        self.evaluate_pose || (finished && self.tier != AnimationLodTier::Frozen)
+    }
+
+    /// Decision to record for a rig that was not re-posed because it is inactive. An upgrade
+    /// keeps the previous tier, so the first active tick still sees it and re-poses.
+    #[inline]
+    pub(crate) fn hold_upgrade(self, previous: Option<&AnimationLodState>) -> Self {
+        match previous {
+            Some(previous) if self.tier_upgraded => Self {
+                tier: previous.tier,
+                tier_upgraded: false,
+                ..self
+            },
+            _ => self,
+        }
+    }
+}
+
 /// Telemetry snapshot aggregated across all rigs with [`AnimationLodState`] in a world.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -254,7 +278,8 @@ fn sq_f64(value: f64) -> f64 {
 ///
 /// When `previous_tier` is `Some`, degrading across a boundary `T` requires
 /// `dist_sq > (T + hysteresis)^2`, while upgrading back across `T` requires
-/// `dist_sq <= (T - hysteresis).max(0)^2`.
+/// `dist_sq <= (T - min(hysteresis, T / 2))^2`. Capping the upgrade margin at half the
+/// threshold keeps higher tiers reachable when `hysteresis` is as large as `T`.
 pub fn select_tier_with_hysteresis(
     lod: &AnimationLod,
     dist_sq: f64,
@@ -269,9 +294,9 @@ pub fn select_tier_with_hysteresis(
     let up_mid_sq = sq_f64(mid + h);
     let up_far_sq = sq_f64(far + h);
 
-    let down_near_sq = sq_f64((near - h).max(0.0));
-    let down_mid_sq = sq_f64((mid - h).max(0.0));
-    let down_far_sq = sq_f64((far - h).max(0.0));
+    let down_near_sq = sq_f64(near - h.min(near * 0.5));
+    let down_mid_sq = sq_f64(mid - h.min(mid * 0.5));
+    let down_far_sq = sq_f64(far - h.min(far * 0.5));
 
     match previous_tier {
         None => {
@@ -1045,6 +1070,67 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_margin_is_capped_at_half_the_threshold() {
+        use AnimationLodTier::{Distant, Frozen, Full, Reduced};
+        let select = |lod: &AnimationLod, distance: f64, previous| {
+            select_tier_with_hysteresis(lod, distance * distance, Some(previous))
+        };
+        // Hysteresis above every threshold still leaves an upgrade distance.
+        let small = AnimationLod {
+            near_distance: 2.0,
+            mid_distance: 4.0,
+            far_distance: 6.0,
+            hysteresis: 10.0,
+            ..Default::default()
+        };
+        validate_animation_lod(&small).unwrap();
+        for previous in [Reduced, Distant, Frozen] {
+            assert_eq!(select(&small, 1.0, previous), Full);
+        }
+        assert_eq!(select(&small, 1.01, Reduced), Reduced);
+        assert_eq!(select(&small, 2.0, Distant), Reduced);
+        assert_eq!(select(&small, 2.01, Distant), Distant);
+        assert_eq!(select(&small, 3.0, Frozen), Distant);
+        assert_eq!(select(&small, 3.01, Frozen), Frozen);
+        // Degrading still uses the whole margin.
+        assert_eq!(select(&small, 12.0, Full), Full);
+        assert_eq!(select(&small, 12.01, Full), Reduced);
+
+        // The default margin equals this near distance.
+        let near_two = AnimationLod {
+            near_distance: 2.0,
+            ..Default::default()
+        };
+        assert_eq!(select(&near_two, 1.0, Reduced), Full);
+
+        // Up to half the threshold the boundary is exactly `(T - h)^2`.
+        for (near, h) in [(25.0f32, 2.0f32), (25.0, 12.5), (0.3, 0.1), (4.0, 2.0)] {
+            let lod = AnimationLod {
+                near_distance: near,
+                hysteresis: h,
+                ..Default::default()
+            };
+            let boundary = sq_f64(f64::from(near) - f64::from(h));
+            assert_eq!(
+                select_tier_with_hysteresis(&lod, boundary, Some(Reduced)),
+                Full
+            );
+            assert_eq!(
+                select_tier_with_hysteresis(&lod, boundary.next_up(), Some(Reduced)),
+                Reduced
+            );
+        }
+
+        // A zero threshold keeps its meaning: Full only at the focus point itself.
+        let zero = AnimationLod {
+            near_distance: 0.0,
+            ..Default::default()
+        };
+        assert_eq!(select(&zero, 0.0, Reduced), Full);
+        assert_eq!(select(&zero, 1e-3, Reduced), Reduced);
+    }
+
+    #[test]
     fn staggering_distributes_reduced_and_distant_rigs_evenly_across_ticks() {
         let lod = AnimationLod::default(); // mid_step_interval=2, far_step_interval=4
         let focus = AnimationLodFocus::single([0.0, 0.0, 0.0]);
@@ -1702,6 +1788,454 @@ mod tests {
         assert_eq!(full_writes, 32 * 3 * 40);
         assert_eq!(lod_writes_a, (32 * 40 - 720) * 3);
         assert!(lod_writes_a * 2 < full_writes);
+    }
+
+    fn focused_engine(
+        use_parallel_write: bool,
+        entities: BTreeMap<String, engine_model::EntityDef>,
+    ) -> engine_core::Engine {
+        let mut builder = make_builder(use_parallel_write);
+        builder
+            .add_plugin(engine_core::activation::ActivationPlugin)
+            .unwrap();
+        builder
+            .build(
+                engine_model::Scene {
+                    schema_version: 1,
+                    id: "11000000-0000-4000-8000-00000000b004".into(),
+                    label: "lod transitions".into(),
+                    entities,
+                },
+                5,
+            )
+            .unwrap()
+            .edited_candidate(|world| {
+                *world.resource_mut::<AnimationLodFocus>().unwrap() =
+                    AnimationLodFocus::single([0.0, 0.0, 0.0]);
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    /// Full, Reduced, Distant and Frozen rigs playing the same clip.
+    fn four_tier_rigs(
+        clips: &BTreeMap<String, RigClip>,
+    ) -> (BTreeMap<String, engine_model::EntityDef>, Vec<[String; 4]>) {
+        let mut entities = BTreeMap::new();
+        let rigs = [10.0, 40.0, 90.0, 200.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, x)| {
+                let (rig, root, mid, tip) = add_three_joint_rig(
+                    &mut entities,
+                    i as u32 + 1,
+                    [x, 0.0, 0.0],
+                    clips,
+                    Some(AnimationLod::default()),
+                );
+                [rig, root, mid, tip]
+            })
+            .collect();
+        (entities, rigs)
+    }
+
+    fn joint_bits(
+        engine: &engine_core::Engine,
+        rig: &[String; 4],
+    ) -> Vec<([u32; 3], [u32; 4], [u32; 3])> {
+        rig[1..]
+            .iter()
+            .map(|id| pose_bits(engine.world().get::<Transform>(id).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn finishing_clip_writes_its_final_pose_off_cadence() {
+        // Consecutive durations cover every cadence phase of both intervals.
+        for duration in 5..=8u32 {
+            let clips = make_walk_clips(duration, false);
+            let mut hashes = Vec::new();
+            for use_parallel_write in [false, true] {
+                let (entities, rigs) = four_tier_rigs(&clips);
+                let mut engine = focused_engine(use_parallel_write, entities);
+                let initial = joint_bits(&engine, &rigs[3]);
+                for _ in 0..duration + 5 {
+                    engine.step(Default::default()).unwrap();
+                }
+                let expected = joint_bits(&engine, &rigs[0]);
+                for rig in &rigs[1..3] {
+                    assert!(!engine.world().get::<RigState>(&rig[0]).unwrap().playing);
+                    assert_eq!(
+                        joint_bits(&engine, rig),
+                        expected,
+                        "duration={duration} parallel_write={use_parallel_write}"
+                    );
+                    let lod = engine.world().get::<AnimationLodState>(&rig[0]).unwrap();
+                    assert_eq!(lod.last_evaluated_tick, Some(u64::from(duration) - 1));
+                    // Every tick before the finishing one follows the cadence.
+                    let interval = if lod.tier == AnimationLodTier::Reduced {
+                        2
+                    } else {
+                        4
+                    };
+                    let skipped = (0..u64::from(duration) - 1)
+                        .filter(|&tick| !is_cadence_tick(tick, lod.stagger_offset, interval))
+                        .count() as u64;
+                    assert_eq!(lod.pose_evals_skipped, skipped);
+                }
+                // Frozen still writes nothing; its next upgrade re-poses.
+                assert_eq!(joint_bits(&engine, &rigs[3]), initial);
+                let frozen = engine
+                    .world()
+                    .get::<AnimationLodState>(&rigs[3][0])
+                    .unwrap();
+                assert_eq!(frozen.pose_evals_skipped, u64::from(duration));
+                hashes.push(engine.state_hash().unwrap());
+            }
+            assert_eq!(hashes[0], hashes[1]);
+        }
+    }
+
+    #[test]
+    fn pausing_off_cadence_writes_the_paused_pose() {
+        let clips = make_walk_clips(30, true);
+        for steps in 5..=8 {
+            let (entities, rigs) = four_tier_rigs(&clips);
+            let mut engine = focused_engine(false, entities);
+            let initial = joint_bits(&engine, &rigs[3]);
+            for _ in 0..steps {
+                engine.step(Default::default()).unwrap();
+            }
+            engine = engine
+                .edited_candidate(|world| {
+                    for rig in &rigs {
+                        crate::pause_rig(world, &rig[0])?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            engine.step(Default::default()).unwrap();
+            let expected = joint_bits(&engine, &rigs[0]);
+            assert_eq!(joint_bits(&engine, &rigs[1]), expected, "steps={steps}");
+            assert_eq!(joint_bits(&engine, &rigs[2]), expected, "steps={steps}");
+            assert_eq!(joint_bits(&engine, &rigs[3]), initial);
+        }
+    }
+
+    /// One rig at `x` whose chain is driven by a two-bone IK modifier.
+    /// Returns the engine, the rig with its joints, and the modifier entity.
+    fn ik_engine(
+        use_parallel_write: bool,
+        x: f32,
+        clips: &BTreeMap<String, RigClip>,
+        foot: Option<FootPlant>,
+    ) -> (engine_core::Engine, [String; 4], String) {
+        let mut entities = BTreeMap::new();
+        let (rig, root, mid, tip) = add_three_joint_rig(
+            &mut entities,
+            1,
+            [x, 0.0, 0.0],
+            clips,
+            Some(AnimationLod::default()),
+        );
+        let target = make_uuid(0x5000, 1);
+        let pole = make_uuid(0x5000, 2);
+        for (id, translation) in [(&target, [11.0, 1.0, 0.5]), (&pole, [10.0, 1.0, 2.0])] {
+            entities.insert(
+                id.clone(),
+                engine_model::EntityDef {
+                    label: format!("point_{id}"),
+                    parent: None,
+                    components: BTreeMap::from([(
+                        "engine.transform3d@1".into(),
+                        serde_json::to_value(Transform {
+                            translation,
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )]),
+                },
+            );
+        }
+        let modifier = make_uuid(0x6000, 1);
+        let mut components = BTreeMap::from([(
+            TWO_BONE_IK.into(),
+            serde_json::to_value(TwoBoneIk {
+                rig: rig.clone(),
+                root_joint: root.clone(),
+                middle_joint: mid.clone(),
+                tip_joint: tip.clone(),
+                target,
+                pole,
+                weight: 1.0,
+                enabled: true,
+            })
+            .unwrap(),
+        )]);
+        if let Some(foot) = foot {
+            components.insert(
+                crate::FOOT_PLANT.into(),
+                serde_json::to_value(foot).unwrap(),
+            );
+        }
+        entities.insert(
+            modifier.clone(),
+            engine_model::EntityDef {
+                label: "modifier".into(),
+                parent: None,
+                components,
+            },
+        );
+        (
+            focused_engine(use_parallel_write, entities),
+            [rig, root, mid, tip],
+            modifier,
+        )
+    }
+
+    fn move_rig(engine: &engine_core::Engine, rig: &str, x: f32) -> engine_core::Engine {
+        engine
+            .edited_candidate(|world| {
+                world.get_mut::<Transform>(rig).unwrap().translation[0] = x;
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    fn restored(engine: &engine_core::Engine) -> engine_core::Engine {
+        let hash = engine.state_hash().unwrap();
+        let restored = engine
+            .restored_candidate(engine.checkpoint().unwrap())
+            .unwrap();
+        assert_eq!(restored.state_hash().unwrap(), hash);
+        restored
+    }
+
+    #[test]
+    fn upgrade_while_inactive_re_poses_on_first_active_tick() {
+        let clips = make_walk_clips(20, true);
+        for playing in [false, true] {
+            let mut hashes = Vec::new();
+            for use_parallel_write in [false, true] {
+                let run = |deactivate: bool| {
+                    let (mut engine, rig, modifier) =
+                        ik_engine(use_parallel_write, 40.0, &clips, None);
+                    for _ in 0..5 {
+                        engine.step(Default::default()).unwrap();
+                    }
+                    if !playing {
+                        engine = engine
+                            .edited_candidate(|world| crate::pause_rig(world, &rig[0]))
+                            .unwrap();
+                    }
+                    if deactivate {
+                        engine = engine
+                            .edited_candidate(|world| world.set_entity_active(&rig[0], false))
+                            .unwrap();
+                        engine = move_rig(&engine, &rig[0], 10.0);
+                        for _ in 0..3 {
+                            engine.step(Default::default()).unwrap();
+                            engine = restored(&engine);
+                            // The joints still hold the Reduced pose, so the tier must too.
+                            assert_eq!(
+                                engine
+                                    .world()
+                                    .get::<AnimationLodState>(&rig[0])
+                                    .unwrap()
+                                    .tier,
+                                AnimationLodTier::Reduced
+                            );
+                        }
+                        engine = engine
+                            .edited_candidate(|world| world.set_entity_active(&rig[0], true))
+                            .unwrap();
+                    } else {
+                        engine = move_rig(&engine, &rig[0], 10.0);
+                    }
+                    let tick = engine.world().tick();
+                    engine.step(Default::default()).unwrap();
+                    let world = engine.world();
+                    let lod = world.get::<AnimationLodState>(&rig[0]).unwrap();
+                    assert_eq!(lod.tier, AnimationLodTier::Full);
+                    assert_eq!(lod.last_evaluated_tick, Some(tick));
+                    assert_eq!(
+                        world.get::<TwoBoneIkState>(&modifier).unwrap().sampled_tick,
+                        tick
+                    );
+                    engine = restored(&engine);
+                    (joint_bits(&engine, &rig), engine.state_hash().unwrap())
+                };
+                let (pose, hash) = run(true);
+                assert_eq!(pose, run(false).0);
+                hashes.push(hash);
+            }
+            assert_eq!(hashes[0], hashes[1]);
+        }
+    }
+
+    fn set_contact(
+        engine: &engine_core::Engine,
+        modifier: &str,
+        contact: [f32; 3],
+    ) -> engine_core::Engine {
+        engine
+            .edited_candidate(|world| {
+                world.get_mut::<FootPlant>(modifier).unwrap().contact = Some(contact);
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn foot_plant_reacquires_after_lod_but_survives_a_pause() {
+        let clips = make_walk_clips(20, true);
+        let old = [10.5, 0.5, 0.25];
+        let new = [10.25, 0.75, -0.5];
+        let foot = FootPlant {
+            tracking: false,
+            contact: Some(old),
+            generation: 0,
+            blend_ticks: 4,
+        };
+        for paused in [false, true] {
+            let mut hashes = Vec::new();
+            for use_parallel_write in [false, true] {
+                let (mut engine, rig, modifier) =
+                    ik_engine(use_parallel_write, 10.0, &clips, Some(foot.clone()));
+                for _ in 0..6 {
+                    engine.step(Default::default()).unwrap();
+                }
+                let planted = |engine: &engine_core::Engine| {
+                    let state = engine.world().get::<FootPlantState>(&modifier).unwrap();
+                    (state.anchor_world, state.blend_position)
+                };
+                assert_eq!(planted(&engine), (Some(old), 4));
+
+                // A paused Full rig keeps its lock: resuming does not capture the new contact.
+                engine = engine
+                    .edited_candidate(|world| crate::pause_rig(world, &rig[0]))
+                    .unwrap();
+                engine = set_contact(&engine, &modifier, new);
+                for _ in 0..3 {
+                    engine.step(Default::default()).unwrap();
+                }
+                engine = restored(&engine)
+                    .edited_candidate(|world| crate::resume_rig(world, &rig[0]))
+                    .unwrap();
+                engine.step(Default::default()).unwrap();
+                assert_eq!(planted(&engine), (Some(old), 4));
+
+                // A LOD round trip while stopped re-solves the same sample.
+                engine = engine
+                    .edited_candidate(|world| crate::pause_rig(world, &rig[0]))
+                    .unwrap();
+                for x in [40.0, 10.0] {
+                    engine = move_rig(&engine, &rig[0], x);
+                    for _ in 0..2 {
+                        engine.step(Default::default()).unwrap();
+                    }
+                }
+                engine = restored(&engine)
+                    .edited_candidate(|world| crate::resume_rig(world, &rig[0]))
+                    .unwrap();
+                engine.step(Default::default()).unwrap();
+                assert_eq!(planted(&engine), (Some(old), 4));
+
+                // While playing below Full the contact is not sampled, so returning reacquires.
+                engine = move_rig(&engine, &rig[0], 40.0);
+                for _ in 0..3 {
+                    engine.step(Default::default()).unwrap();
+                }
+                engine = restored(&engine);
+                if paused {
+                    engine = engine
+                        .edited_candidate(|world| crate::pause_rig(world, &rig[0]))
+                        .unwrap();
+                }
+                engine = move_rig(&engine, &rig[0], 10.0);
+                engine.step(Default::default()).unwrap();
+                assert_eq!(planted(&engine), (Some(new), 1));
+                engine = restored(&engine)
+                    .edited_candidate(|world| crate::resume_rig(world, &rig[0]))
+                    .unwrap();
+                engine.step(Default::default()).unwrap();
+                assert_eq!(planted(&engine), (Some(new), 2));
+                hashes.push(engine.state_hash().unwrap());
+            }
+            assert_eq!(hashes[0], hashes[1]);
+        }
+    }
+
+    /// However a rig stops after playing below Full, its next solve must not reuse the anchor.
+    #[test]
+    fn foot_plant_reacquires_when_the_rig_stops_below_full() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Stop {
+            Pause,
+            Finish,
+        }
+        let old = [10.5, 0.5, 0.25];
+        let new = [10.25, 0.75, -0.5];
+        for blend_ticks in [0, 4] {
+            let foot = FootPlant {
+                tracking: false,
+                contact: Some(old),
+                generation: 0,
+                blend_ticks,
+            };
+            // Two start ticks cover both cadence phases of `Reduced`, so one of them pauses
+            // before any pose was evaluated below Full.
+            for (x, stop, start) in [
+                (40.0, Stop::Pause, 6),
+                (40.0, Stop::Pause, 7),
+                (90.0, Stop::Pause, 6),
+                (90.0, Stop::Pause, 7),
+                (200.0, Stop::Pause, 6),
+                (40.0, Stop::Finish, 6),
+                (90.0, Stop::Finish, 6),
+                (200.0, Stop::Finish, 6),
+            ] {
+                let context = format!("x={x} stop={stop:?} start={start} blend={blend_ticks}");
+                let clips = make_walk_clips(10, stop == Stop::Pause);
+                let mut hashes = Vec::new();
+                for use_parallel_write in [false, true] {
+                    let (mut engine, rig, modifier) =
+                        ik_engine(use_parallel_write, 10.0, &clips, Some(foot.clone()));
+                    for _ in 0..start {
+                        engine.step(Default::default()).unwrap();
+                    }
+                    let planted = |engine: &engine_core::Engine| {
+                        let state = engine.world().get::<FootPlantState>(&modifier).unwrap();
+                        (state.anchor_world, state.blend_position)
+                    };
+                    assert_eq!(planted(&engine), (Some(old), blend_ticks), "{context}");
+
+                    engine = move_rig(&engine, &rig[0], x);
+                    let below = if stop == Stop::Pause { 1 } else { 6 };
+                    for _ in 0..below {
+                        engine.step(Default::default()).unwrap();
+                        engine = restored(&engine);
+                    }
+                    if stop == Stop::Pause {
+                        engine = engine
+                            .edited_candidate(|world| crate::pause_rig(world, &rig[0]))
+                            .unwrap();
+                    }
+                    assert!(!engine.world().get::<RigState>(&rig[0]).unwrap().playing);
+                    engine = restored(&set_contact(&engine, &modifier, new));
+                    engine.step(Default::default()).unwrap();
+                    engine = move_rig(&engine, &rig[0], 10.0);
+                    engine.step(Default::default()).unwrap();
+                    assert_eq!(
+                        planted(&engine),
+                        (Some(new), blend_ticks.min(1)),
+                        "{context}"
+                    );
+                    hashes.push(restored(&engine).state_hash().unwrap());
+                }
+                assert_eq!(hashes[0], hashes[1], "{context}");
+            }
+        }
     }
 
     #[test]

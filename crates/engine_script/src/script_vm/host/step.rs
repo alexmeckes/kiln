@@ -609,7 +609,7 @@ fn execute_single_sequential(
     fuel_limit: u32,
     program: &Program,
     lit_var_ids: &[u16],
-    has_activation: bool,
+    has_activation: &mut bool,
     is_causal: bool,
     ran_count: &mut usize,
 ) -> Result<(), String> {
@@ -657,7 +657,7 @@ fn execute_single_sequential(
             cached_transform,
             transform_dirty: false,
             translation_dirty: false,
-            has_activation,
+            has_activation: *has_activation,
             despawn_requested: false,
         };
         let res = evaluate_program_with_scratch(
@@ -667,6 +667,8 @@ fn execute_single_sequential(
             &mut scratch.eval_scratch,
         );
         host.flush_transform();
+        // This script may have created the world's first `Activation` override.
+        *has_activation = host.has_activation;
         (res, host.despawn_requested)
     };
 
@@ -969,7 +971,7 @@ fn execute_parallel_self_only_batch(
     batch_uses_spatial: bool,
     batch_uses_label: bool,
     batch_reads_globals: bool,
-    has_activation: bool,
+    mut has_activation: bool,
     ran_count: &mut usize,
 ) -> Result<(), String> {
     if batch_uses_spatial {
@@ -1145,7 +1147,7 @@ fn execute_parallel_self_only_batch(
                     item.fuel_limit,
                     &item.program,
                     &item.lit_var_ids,
-                    has_activation,
+                    &mut has_activation,
                     false,
                     ran_count,
                 )?;
@@ -1527,7 +1529,7 @@ fn step_scripts_impl(
             std::mem::take(res)
         };
 
-        let has_activation = world.has_activation_overrides();
+        let mut has_activation = world.has_activation_overrides();
         let world_instance_id = world.world_instance_id();
         let world_swap_epoch = world.world_swap_epoch();
         let ecs_change_tick = world.ecs_change_tick();
@@ -1613,7 +1615,7 @@ fn step_scripts_impl(
                                 fuel_limit,
                                 &program,
                                 &lit_var_ids,
-                                has_activation,
+                                &mut has_activation,
                                 false,
                                 &mut ran_count,
                             )?;
@@ -1695,7 +1697,7 @@ fn step_scripts_impl(
                                     item.fuel_limit,
                                     &item.program,
                                     &item.lit_var_ids,
-                                    has_activation,
+                                    &mut has_activation,
                                     false,
                                     &mut ran_count,
                                 )?;
@@ -1734,7 +1736,7 @@ fn step_scripts_impl(
                         fuel_limit,
                         &program,
                         &lit_var_ids,
-                        has_activation,
+                        &mut has_activation,
                         is_causal,
                         &mut ran_count,
                     )?;
@@ -2075,6 +2077,59 @@ mod p2_parity_tests {
             vars_b["in_rad_0"].as_str(),
             expected_rad_b.first().map(String::as_str)
         );
+    }
+
+    #[test]
+    fn first_set_active_skips_entities_in_a_later_parallel_batch() {
+        let entity = |source: String, parent: Option<String>| EntityDef {
+            label: "E".into(),
+            parent,
+            components: BTreeMap::from([
+                (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                (
+                    SCRIPT.into(),
+                    json!(ScriptComponent {
+                        source,
+                        ..Default::default()
+                    }),
+                ),
+            ]),
+        };
+        let (off, child) = (make_uuid(2, 0), make_uuid(2, 1));
+        let mut entities = BTreeMap::from([(
+            make_uuid(1, 0),
+            entity(format!("set_active(\"{off}\", false);"), None),
+        )]);
+        for i in 0..2 * PARALLEL_SELF_ONLY_THRESHOLD {
+            entities.insert(
+                make_uuid(2, i),
+                entity(
+                    "set_var(\"runs\", get_var(\"runs\", 0) + 1);".into(),
+                    (i == 1).then(|| off.clone()),
+                ),
+            );
+        }
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(ScriptPlugin).unwrap();
+        let mut engine = builder
+            .build(
+                Scene {
+                    schema_version: 1,
+                    id: make_uuid(0, 1),
+                    label: "First override".into(),
+                    entities,
+                },
+                1,
+            )
+            .unwrap();
+        engine.step(InputState::default()).unwrap();
+        let state = engine.world().resource::<ScriptState>().unwrap();
+        assert!(state.last_errors.is_empty(), "{:?}", state.last_errors);
+        for i in 0..2 * PARALLEL_SELF_ONLY_THRESHOLD {
+            let id = make_uuid(2, i);
+            let ran = state.entity_vars.contains_key(&id);
+            assert_eq!(ran, id != off && id != child, "{id}");
+        }
     }
 
     #[test]

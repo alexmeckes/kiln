@@ -209,7 +209,9 @@ pointer** granularity:
   component, and JSON pointer from a stale base revision, the host rejects the
   conflicting write with a structured conflict diagnostic instead of silently
   clobbering either author's work. The caller inspects the updated state,
-  resolves the intent, and re-applies cleanly.
+  resolves the intent, and re-applies cleanly. A cascading `entity.delete`
+  overlaps every descendant it would remove, so it is rejected when a newer
+  commit edited, added, or moved an entity in or out of that subtree.
 
 ## Agent coordination: presence, soft claims, and MCP tools
 

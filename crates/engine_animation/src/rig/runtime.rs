@@ -707,7 +707,21 @@ fn start(
 
 pub fn pause_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
-    world.get_mut::<RigState>(id).unwrap().playing = false;
+    let state = world.get_mut::<RigState>(id).unwrap();
+    let was_playing = state.playing;
+    state.playing = false;
+    // A decimated rig may stop on a tick whose pose was skipped. Nothing re-poses a paused
+    // rig at an unchanged tier, so write the pose at the paused position now.
+    if was_playing
+        && world.get::<AnimationLodState>(id).is_some_and(|lod| {
+            matches!(
+                lod.tier,
+                AnimationLodTier::Reduced | AnimationLodTier::Distant
+            ) && !lod.evaluated_this_tick
+        })
+    {
+        sample_rig(world, id)?;
+    }
     Ok(())
 }
 
@@ -1097,6 +1111,12 @@ pub(crate) fn update_parallel_with_mode(
                 let next_lod_write = if let Some((prev_lod, decision)) = lod_eval {
                     let rig_has_modifiers = has_ik && crate::ik::has_modifiers_read(world, id)?;
                     let evaluated = !vat_promote && (freshly_initialized || force_eval);
+                    // A promoted rig needs no joint pose, and leaving promotion re-poses it.
+                    let decision = if evaluated || vat_promote {
+                        decision
+                    } else {
+                        decision.hold_upgrade(prev_lod)
+                    };
                     let next_lod = next_lod_state(
                         prev_lod,
                         decision,
@@ -1132,7 +1152,8 @@ pub(crate) fn update_parallel_with_mode(
             } else {
                 let mut step = compute_rig_step(handle, rig, state_cow.as_ref())?;
                 let evaluate_pose = !vat_promote
-                    && (vat_depromote || lod_eval.is_none_or(|(_, d)| d.evaluate_pose));
+                    && (vat_depromote
+                        || lod_eval.is_none_or(|(_, d)| d.evaluates_step(step.events.finished)));
                 step.evaluate_pose = evaluate_pose;
                 step.vat_promoted = vat_promote;
                 let next_lod_write = if let Some((prev_lod, decision)) = lod_eval {
@@ -1145,6 +1166,12 @@ pub(crate) fn update_parallel_with_mode(
                         !evaluate_pose,
                         rig_has_modifiers && !decision.evaluate_secondary_solvers,
                     );
+                    if rig_has_modifiers && !decision.tier.secondary_solvers_enabled() {
+                        let feet = crate::foot_plant::released(world, id)?;
+                        if !feet.is_empty() {
+                            out.set_components(feet)?;
+                        }
+                    }
                     (prev_lod != Some(&next_lod)).then_some(next_lod)
                 } else {
                     None
@@ -1903,6 +1930,12 @@ fn prepare_rig_step_dense(
         if let Some((id, prev_lod, decision)) = lod_eval {
             let rig_has_modifiers = flags.has_ik && crate::ik::has_modifiers_read(world, &id)?;
             let evaluated = !vat_promote && (was_uninitialized || force_eval);
+            // A promoted rig needs no joint pose, and leaving promotion re-poses it.
+            let decision = if evaluated || vat_promote {
+                decision
+            } else {
+                decision.hold_upgrade(prev_lod.as_ref())
+            };
             let next_lod = next_lod_state(
                 prev_lod.as_ref(),
                 decision,
@@ -1959,7 +1992,8 @@ fn prepare_rig_step_dense(
     let mut step = compute_rig_step(handle, rig, state)?;
     step.vat_promoted = vat_promote;
     if let Some((id, prev_lod, decision)) = lod_eval {
-        step.evaluate_pose = !vat_promote && (vat_depromote || decision.evaluate_pose);
+        step.evaluate_pose =
+            !vat_promote && (vat_depromote || decision.evaluates_step(step.events.finished));
         let rig_has_modifiers = flags.has_ik && crate::ik::has_modifiers_read(world, &id)?;
         let next_lod = next_lod_state(
             prev_lod.as_ref(),
@@ -1970,6 +2004,11 @@ fn prepare_rig_step_dense(
             rig_has_modifiers && !decision.evaluate_secondary_solvers,
         );
         write_lod_state_engine(world, handle, &id, next_lod)?;
+        if rig_has_modifiers && !decision.tier.secondary_solvers_enabled() {
+            for (foot, state) in crate::foot_plant::released(world, &id)? {
+                world.insert(&foot, state)?;
+            }
+        }
         if !step.evaluate_pose {
             let rig = world.get_by_handle::<Rig>(handle).unwrap();
             validate_rig_with_dense(rig, dense)?;

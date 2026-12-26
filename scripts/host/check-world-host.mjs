@@ -570,10 +570,6 @@ checks.push(
     (value) => {
       value.failures = [];
     },
-    (value) => {
-      value.records.push({ ...value.records[0], started_ms: 1110 });
-      value.events.push({ ...value.events[1], id: 'overlap', wall: 1.11 });
-    },
   ];
   for (const mutate of mutations) {
     const invalid = structuredClone(evidence);
@@ -582,8 +578,69 @@ checks.push(
     assert.equal(result.explained.length, 0);
     assert.equal(result.unexplained.length, 1);
   }
+  // Identical fetches that start together are explained only when every one was delivered intact
+  // or aborted by the page.
+  const overlapping = structuredClone(evidence);
+  const request = overlapping.events.find(
+    (entry) => entry.event === 'request' && entry.type === 'Fetch',
+  );
+  overlapping.events.push({ ...request, id: 'overlapping' });
+  overlapping.records.push({ ...overlapping.records[0], sequence: 99 });
+  const together = assessStreamFailures(overlapping);
+  assert.equal(together.explained.length, 1);
+  assert.equal(together.explained[0].overlapping_fetches, 2);
+  assert.equal(together.unexplained.length, 0);
+  const abort = {
+    done: false,
+    status: undefined,
+    readers: 0,
+    bytes: 0,
+    sha256: undefined,
+    error: 'AbortError: signal is aborted without reason',
+    app_aborted_ms: overlapping.records[1].started_ms + 2,
+  };
+  const replaced = structuredClone(overlapping);
+  Object.assign(replaced.records[1], abort);
+  assert.equal(assessStreamFailures(replaced).explained.length, 1);
+  for (const change of [
+    { done: false },
+    { sha256: 'changed' },
+    { error: 'reader failed' },
+    // Failed without the page's own signal, or for another reason.
+    { ...abort, app_aborted_ms: undefined },
+    { ...abort, error: 'TypeError: network error' },
+  ]) {
+    const invalid = structuredClone(overlapping);
+    Object.assign(invalid.records[1], change);
+    const result = assessStreamFailures(invalid);
+    assert.equal(result.explained.length, 0);
+    assert.equal(result.unexplained.length, 1);
+  }
+  const aborted = structuredClone(evidence);
+  Object.assign(aborted.records[0], {
+    done: false,
+    error: 'AbortError: signal is aborted without reason',
+    app_aborted_ms: aborted.records[0].started_ms + 5,
+  });
+  const cancelled = assessStreamFailures(aborted);
+  assert.equal(cancelled.cancelled.length, 1);
+  assert.equal(cancelled.unexplained.length, 0);
+  assert.equal(cancelled.transport_clean, false);
+  for (const mutate of [
+    // Aborted, but not by the page's own signal.
+    (record) => delete record.app_aborted_ms,
+    // The fetch had already failed for another reason.
+    (record) => (record.error = 'TypeError: network error'),
+    (record) => (record.started_ms = 2000),
+  ]) {
+    const invalid = structuredClone(aborted);
+    mutate(invalid.records[0]);
+    const result = assessStreamFailures(invalid);
+    assert.equal(result.cancelled.length, 0);
+    assert.equal(result.unexplained.length, 1);
+  }
   checks.push(
-    'Browser delivery evidence retains dirty transport and rejects15 partial, mismatched or ambiguously correlated observations',
+    'Browser delivery evidence retains dirty transport and rejects 14 partial or mismatched observations and any unverified overlapping fetch',
   );
 }
 console.log(

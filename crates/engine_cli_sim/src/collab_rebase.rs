@@ -5,10 +5,11 @@
 //! JSON pointer edits can be rebased cleanly onto the latest scene revision without
 //! dropping or corrupting committed work.
 
-use crate::store::{ApplyRequest, AuthoringOperation, Receipt, SceneStore};
+use crate::store::{ApplyRequest, AuthoringOperation, ChildrenPolicy, Receipt, SceneStore};
 use crate::{CliError, serialization_error};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Which entity-level metadata field an operation mutates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +286,106 @@ pub fn find_footprint_conflicts(
     conflicts
 }
 
+/// Entity ID to parent ID, the only scene state that decides what a cascade removes.
+type ParentMap = BTreeMap<String, Option<String>>;
+
+/// `root` plus all of its transitive children.
+fn subtree(parents: &ParentMap, root: &str) -> BTreeSet<String> {
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (id, parent) in parents {
+        if let Some(parent) = parent {
+            children.entry(parent).or_default().push(id);
+        }
+    }
+    let mut found = BTreeSet::from([root.to_owned()]);
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        for child in children.get(id).into_iter().flatten() {
+            if found.insert((*child).to_owned()) {
+                pending.push(child);
+            }
+        }
+    }
+    found
+}
+
+/// Apply the hierarchy effect of `op`, returning every entity it deletes.
+fn replay_hierarchy(parents: &mut ParentMap, op: &AuthoringOperation) -> BTreeSet<String> {
+    match op {
+        AuthoringOperation::EntityCreate {
+            entity_id, entity, ..
+        } => {
+            parents.insert(entity_id.clone(), entity.parent.clone());
+        }
+        AuthoringOperation::EntityReparent {
+            entity_id, value, ..
+        } => {
+            parents.insert(entity_id.clone(), value.as_str().map(str::to_owned));
+        }
+        AuthoringOperation::EntityDelete { entity_id, .. } => {
+            let deleted = subtree(parents, entity_id);
+            parents.retain(|id, _| !deleted.contains(id));
+            return deleted;
+        }
+        _ => {}
+    }
+    BTreeSet::new()
+}
+
+/// Reverse the hierarchy effect of a committed `op`. Descendants removed by a
+/// committed cascade are not recorded in history and stay absent.
+fn undo_hierarchy(parents: &mut ParentMap, op: &AuthoringOperation) {
+    match op {
+        AuthoringOperation::EntityCreate { entity_id, .. } => {
+            parents.remove(entity_id);
+        }
+        AuthoringOperation::EntityReparent {
+            entity_id,
+            expected,
+            ..
+        } => {
+            parents.insert(entity_id.clone(), expected.as_str().map(str::to_owned));
+        }
+        AuthoringOperation::EntityDelete {
+            entity_id,
+            expected,
+            ..
+        } => {
+            let parent = expected.get("parent").and_then(Value::as_str);
+            parents.insert(entity_id.clone(), parent.map(str::to_owned));
+        }
+        _ => {}
+    }
+}
+
+/// Every surviving entity that a cascade delete in `incoming` would remove now,
+/// or would have removed at the base revision its author saw. Earlier operations
+/// in the same request are replayed so each cascade sees the right hierarchy.
+fn cascade_delete_scope(
+    incoming: &[AuthoringOperation],
+    chain: &[&CommittedOpRecord],
+    mut current: ParentMap,
+) -> BTreeSet<String> {
+    let mut base = current.clone();
+    for op in chain.iter().rev().flat_map(|r| r.operations.iter().rev()) {
+        undo_hierarchy(&mut base, op);
+    }
+    let mut scope = BTreeSet::new();
+    for op in incoming {
+        let seen = replay_hierarchy(&mut base, op);
+        let removed = replay_hierarchy(&mut current, op);
+        if let AuthoringOperation::EntityDelete {
+            children: ChildrenPolicy::Cascade,
+            ..
+        } = op
+        {
+            scope.extend(seen.into_iter().filter(|id| current.contains_key(id)));
+            scope.extend(removed);
+        }
+    }
+    scope
+}
+
 /// Resolve the contiguous chain of committed records transitioning from
 /// `base_rev` to `current_rev`, walking backwards from the head of `history`.
 fn resolve_intervening_chain<'a>(
@@ -364,11 +465,44 @@ pub fn apply_with_rebase(
         ));
     };
 
+    let has_cascade = request.params.operations.iter().any(|op| {
+        matches!(
+            op,
+            AuthoringOperation::EntityDelete {
+                children: ChildrenPolicy::Cascade,
+                ..
+            }
+        )
+    });
+    let cascade_scope = if has_cascade {
+        let parents = loaded
+            .model
+            .entities
+            .into_iter()
+            .map(|(id, entity)| (id, entity.parent))
+            .collect();
+        cascade_delete_scope(&request.params.operations, &chain, parents)
+    } else {
+        BTreeSet::new()
+    };
+
     let mut conflicts = Vec::new();
     let mut conflicting_actors: Vec<String> = Vec::new();
     for record in &chain {
-        let record_conflicts =
+        let mut record_conflicts =
             find_footprint_conflicts(&request.params.operations, &record.operations);
+        for footprint in extract_footprints(&record.operations) {
+            if let Some(id) = footprint_entity_id(&footprint)
+                && cascade_scope.contains(id)
+            {
+                record_conflicts.push(ConflictDetail {
+                    entity_id: Some(id.to_owned()),
+                    component: None,
+                    pointer: None,
+                    reason: "entity_delete_conflict".into(),
+                });
+            }
+        }
         if !record_conflicts.is_empty() {
             if !conflicting_actors.contains(&record.actor_id) {
                 conflicting_actors.push(record.actor_id.clone());
@@ -422,9 +556,7 @@ pub fn apply_with_rebase(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{ApplyParams, ChildrenPolicy};
-    use serde_json::{Value, json};
-    use std::collections::BTreeMap;
+    use crate::store::ApplyParams;
     use std::fs;
     use std::path::PathBuf;
 
@@ -1133,5 +1265,224 @@ mod tests {
                 .code,
             "document_scope"
         );
+    }
+
+    /// ENEMY > PROP > LEAF, with HERO as an unrelated root.
+    const LEAF_ID: &str = "44444444-4444-4444-8444-444444444444";
+    const NEW_ID: &str = "55555555-5555-4555-8555-555555555555";
+
+    fn child_entity(label: &str, parent: &str) -> Value {
+        let mut entity = sample_entity(label, 1.0);
+        entity["parent"] = json!(parent);
+        entity
+    }
+
+    fn create(id: &str, entity: Value) -> AuthoringOperation {
+        AuthoringOperation::EntityCreate {
+            document_id: DOC_ID.into(),
+            entity_id: id.into(),
+            entity: serde_json::from_value(entity).unwrap(),
+        }
+    }
+
+    fn reparent(id: &str, expected: Value, value: Value) -> AuthoringOperation {
+        AuthoringOperation::EntityReparent {
+            document_id: DOC_ID.into(),
+            entity_id: id.into(),
+            expected,
+            value,
+        }
+    }
+
+    fn move_x(id: &str, from: f64) -> AuthoringOperation {
+        AuthoringOperation::ComponentSet {
+            document_id: DOC_ID.into(),
+            entity_id: id.into(),
+            component: "engine.transform3d@1".into(),
+            pointer: "/translation/0".into(),
+            expected: json!(from),
+            value: json!(9.0),
+        }
+    }
+
+    fn delete(id: &str, expected: Value, children: ChildrenPolicy) -> AuthoringOperation {
+        AuthoringOperation::EntityDelete {
+            document_id: DOC_ID.into(),
+            entity_id: id.into(),
+            expected,
+            children,
+        }
+    }
+
+    fn delete_enemy(children: ChildrenPolicy) -> AuthoringOperation {
+        delete(ENEMY_ID, sample_entity("Enemy", 5.0), children)
+    }
+
+    /// Commit `alice` as one record, then submit `bob` from the revision before
+    /// it. Returns the outcome and the resulting scene entities.
+    fn race(
+        alice: Vec<AuthoringOperation>,
+        bob: Vec<AuthoringOperation>,
+    ) -> (Result<RebaseApplyOutcome, CliError>, Value) {
+        let (_dir, _path, mut store, _) = setup_scene();
+        let base = commit_direct(
+            &mut store,
+            1,
+            "host",
+            "req-hierarchy",
+            vec![
+                create(PROP_ID, child_entity("Prop", ENEMY_ID)),
+                create(LEAF_ID, child_entity("Leaf", PROP_ID)),
+            ],
+        );
+        let record = commit_direct(&mut store, 2, "alice", "req-alice", alice);
+        let committed = store.read_scene().unwrap().value;
+        let request = make_req("req-bob", &base.after_revision, bob);
+        let outcome = apply_with_rebase(&mut store, &request, &[base, record]);
+        let after = store.read_scene().unwrap().value;
+        if outcome.is_err() {
+            assert_eq!(after, committed, "rejected request must not mutate");
+        }
+        (outcome, after["entities"].clone())
+    }
+
+    fn assert_cascade_conflict(
+        alice: Vec<AuthoringOperation>,
+        bob: Vec<AuthoringOperation>,
+        entity_id: &str,
+    ) {
+        let err = race(alice, bob).0.unwrap_err();
+        assert_eq!(err.code, "collab_conflict");
+        assert_eq!(err.details["reason"], "overlapping_edits");
+        assert_eq!(err.details["conflicting_actors"], json!(["alice"]));
+        assert_eq!(
+            err.details["conflicts"],
+            json!([{
+                "entity_id": entity_id,
+                "component": null,
+                "pointer": null,
+                "reason": "entity_delete_conflict",
+            }])
+        );
+    }
+
+    #[test]
+    fn cascade_delete_conflicts_with_committed_descendant_edits() {
+        for (alice, touched) in [
+            (move_x(PROP_ID, 1.0), PROP_ID),
+            (move_x(LEAF_ID, 1.0), LEAF_ID),
+            (create(NEW_ID, child_entity("New", PROP_ID)), NEW_ID),
+            (reparent(HERO_ID, Value::Null, json!(ENEMY_ID)), HERO_ID),
+        ] {
+            assert_cascade_conflict(
+                vec![alice],
+                vec![delete_enemy(ChildrenPolicy::Cascade)],
+                touched,
+            );
+        }
+    }
+
+    #[test]
+    fn cascade_delete_conflicts_when_a_descendant_moved_out() {
+        for (id, parent) in [(PROP_ID, ENEMY_ID), (LEAF_ID, PROP_ID)] {
+            assert_cascade_conflict(
+                vec![reparent(id, json!(parent), Value::Null)],
+                vec![delete_enemy(ChildrenPolicy::Cascade)],
+                id,
+            );
+        }
+        // The rescued leaf's old parent no longer exists at the current revision.
+        assert_cascade_conflict(
+            vec![
+                reparent(LEAF_ID, json!(PROP_ID), Value::Null),
+                delete(
+                    PROP_ID,
+                    child_entity("Prop", ENEMY_ID),
+                    ChildrenPolicy::Reject,
+                ),
+            ],
+            vec![delete_enemy(ChildrenPolicy::Cascade)],
+            LEAF_ID,
+        );
+    }
+
+    #[test]
+    fn cascade_delete_scope_follows_earlier_operations_in_the_request() {
+        // Bob pulls an entity Alice edited into the doomed subtree.
+        assert_cascade_conflict(
+            vec![move_x(HERO_ID, 0.0)],
+            vec![
+                reparent(HERO_ID, Value::Null, json!(ENEMY_ID)),
+                delete_enemy(ChildrenPolicy::Cascade),
+            ],
+            HERO_ID,
+        );
+        // Or attaches it beneath an entity created in the same request.
+        assert_cascade_conflict(
+            vec![move_x(HERO_ID, 0.0)],
+            vec![
+                create(NEW_ID, child_entity("New", ENEMY_ID)),
+                reparent(HERO_ID, Value::Null, json!(NEW_ID)),
+                delete_enemy(ChildrenPolicy::Cascade),
+            ],
+            HERO_ID,
+        );
+        // Bob moves the edited entity out first, so Alice's edit survives.
+        let (outcome, entities) = race(
+            vec![move_x(PROP_ID, 1.0)],
+            vec![
+                reparent(PROP_ID, json!(ENEMY_ID), Value::Null),
+                delete_enemy(ChildrenPolicy::Cascade),
+            ],
+        );
+        assert!(outcome.unwrap().rebased);
+        assert!(entities.get(ENEMY_ID).is_none());
+        assert_eq!(
+            entities[PROP_ID]["components"]["engine.transform3d@1"]["translation"][0],
+            json!(9.0)
+        );
+    }
+
+    #[test]
+    fn cascade_delete_still_rebases_over_disjoint_edits() {
+        for alice in [
+            vec![move_x(HERO_ID, 0.0)],
+            vec![create(NEW_ID, child_entity("New", HERO_ID))],
+            // Descendants Alice already removed leave nothing to lose.
+            vec![delete(
+                PROP_ID,
+                child_entity("Prop", ENEMY_ID),
+                ChildrenPolicy::Cascade,
+            )],
+            vec![
+                create(NEW_ID, child_entity("New", ENEMY_ID)),
+                delete(
+                    NEW_ID,
+                    child_entity("New", ENEMY_ID),
+                    ChildrenPolicy::Reject,
+                ),
+                move_x(HERO_ID, 0.0),
+            ],
+        ] {
+            let (outcome, entities) = race(alice, vec![delete_enemy(ChildrenPolicy::Cascade)]);
+            assert!(outcome.unwrap().rebased);
+            assert!(entities.get(HERO_ID).is_some());
+            for id in [ENEMY_ID, PROP_ID, LEAF_ID] {
+                assert!(entities.get(id).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn reject_delete_never_removes_committed_children() {
+        // Bob empties the parent he saw; Alice's new child still blocks the delete.
+        let (outcome, _) = race(
+            vec![create(NEW_ID, child_entity("New", ENEMY_ID))],
+            vec![
+                reparent(PROP_ID, json!(ENEMY_ID), Value::Null),
+                delete_enemy(ChildrenPolicy::Reject),
+            ],
+        );
+        assert_eq!(outcome.unwrap_err().code, "entity_has_children");
     }
 }

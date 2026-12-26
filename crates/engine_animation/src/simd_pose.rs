@@ -532,6 +532,9 @@ pub(crate) fn sample_4_tracks_same_property(
     let mut a_vals = [[0.0f32; 4]; 4];
     let mut b_vals = [[0.0f32; 4]; 4];
     let mut factors = [0.0f32; 4];
+    // Before the first key and from the last one on, the stored bits are used as they are. A tick
+    // on any other key still interpolates, which normalizes a rotation.
+    let mut clamped = [false; 4];
 
     for lane in 0..4 {
         let track = tracks[lane];
@@ -544,12 +547,12 @@ pub(crate) fn sample_4_tracks_same_property(
             let v = track.values[len - 1];
             a_vals[lane] = v;
             b_vals[lane] = v;
-            factors[lane] = 0.0;
+            clamped[lane] = true;
         } else if end == 0 {
             let v = track.values[0];
             a_vals[lane] = v;
             b_vals[lane] = v;
-            factors[lane] = 0.0;
+            clamped[lane] = true;
         } else {
             let t0 = track.ticks[end - 1];
             let t1 = track.ticks[end];
@@ -577,7 +580,11 @@ pub(crate) fn sample_4_tracks_same_property(
                 factors,
             );
             for lane in 0..4 {
-                translations[joint_indices[lane]] = Vec3::new(rx[lane], ry[lane], rz[lane]);
+                translations[joint_indices[lane]] = if clamped[lane] {
+                    Vec3::new(a_vals[lane][0], a_vals[lane][1], a_vals[lane][2])
+                } else {
+                    Vec3::new(rx[lane], ry[lane], rz[lane])
+                };
             }
             Ok(())
         }
@@ -598,14 +605,15 @@ pub(crate) fn sample_4_tracks_same_property(
                 factors,
             );
             for lane in 0..4 {
-                scales[joint_indices[lane]] = Vec3::new(rx[lane], ry[lane], rz[lane]);
+                scales[joint_indices[lane]] = if clamped[lane] {
+                    Vec3::new(a_vals[lane][0], a_vals[lane][1], a_vals[lane][2])
+                } else {
+                    Vec3::new(rx[lane], ry[lane], rz[lane])
+                };
             }
             Ok(())
         }
         crate::AnimationProperty::Rotation => {
-            // Preserve exact endpoint bits when factor == 0.0 (avoiding normalize rounding on
-            // uninterpolated boundary keys, matching `SoaTrack::sample_into_soa` bit-for-bit).
-            let any_exact_endpoint = factors.contains(&0.0);
             let qa = [
                 Quat::from_array(a_vals[0]),
                 Quat::from_array(a_vals[1]),
@@ -620,11 +628,7 @@ pub(crate) fn sample_4_tracks_same_property(
             ];
             let res = nlerp_quat_4wide_varying(qa, qb, factors);
             for lane in 0..4 {
-                rotations[joint_indices[lane]] = if any_exact_endpoint && factors[lane] == 0.0 {
-                    qa[lane]
-                } else {
-                    res[lane]
-                };
+                rotations[joint_indices[lane]] = if clamped[lane] { qa[lane] } else { res[lane] };
             }
             Ok(())
         }
@@ -918,6 +922,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn four_track_sampling_matches_single_tracks_bit_for_bit_on_and_between_keys() {
+        use crate::AnimationProperty::{Rotation, Scale, Translation};
+        let mut normalization_changes_a_key = false;
+        for property in [Translation, Rotation, Scale] {
+            for seed in 0..64u32 {
+                // Lanes start and end at different ticks, so one batch mixes clamped lanes with
+                // lanes on and between keys.
+                let tracks: [SoaTrack; 4] = std::array::from_fn(|lane| {
+                    let lane = lane as u32;
+                    let ticks = (0..4).map(|key| 2 + lane + key * 3).collect();
+                    let values = (0..4)
+                        .map(|key| {
+                            let q = deterministic_quat(seed * 16 + lane * 4 + key);
+                            normalization_changes_a_key |=
+                                q.normalize().to_array().map(f32::to_bits)
+                                    != q.to_array().map(f32::to_bits);
+                            match property {
+                                Rotation => q.to_array(),
+                                _ => [q.x, -0.0, q.z, 0.0],
+                            }
+                        })
+                        .collect();
+                    SoaTrack::from_raw(property, ticks, values)
+                });
+                for tick in 0..18 {
+                    let blank = || ([Vec3::ZERO; 4], [Quat::IDENTITY; 4], [Vec3::ONE; 4]);
+                    let (mut t, mut r, mut s) = blank();
+                    sample_4_tracks_same_property(
+                        tracks.each_ref(),
+                        [2, 0, 3, 1],
+                        tick,
+                        &mut t,
+                        &mut r,
+                        &mut s,
+                    )
+                    .unwrap();
+                    let (mut et, mut er, mut es) = blank();
+                    for (track, joint) in tracks.iter().zip([2, 0, 3, 1]) {
+                        track
+                            .sample_into_soa(tick, joint, &mut et, &mut er, &mut es)
+                            .unwrap();
+                    }
+                    let bits = |t: [Vec3; 4], r: [Quat; 4], s: [Vec3; 4]| {
+                        (
+                            t.map(|v| v.to_array().map(f32::to_bits)),
+                            r.map(|v| v.to_array().map(f32::to_bits)),
+                            s.map(|v| v.to_array().map(f32::to_bits)),
+                        )
+                    };
+                    assert_eq!(
+                        bits(t, r, s),
+                        bits(et, er, es),
+                        "{property:?} seed={seed} tick={tick}"
+                    );
+                }
+            }
+        }
+        assert!(normalization_changes_a_key);
     }
 
     #[test]

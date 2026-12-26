@@ -1017,3 +1017,32 @@ fn http_perf_fix_previews_applies_is_idempotent_and_enforces_origin() {
     assert_eq!(cross["ok"], false);
     assert_eq!(cross["error"]["code"], "forbidden_origin");
 }
+
+#[test]
+fn http_serves_dev_wasm_larger_than_128_mib() {
+    let (_dir, service) = create_test_service();
+    let size = 150 * 1024 * 1024u64;
+    // Sparse, so the fixture takes no real disk space.
+    std::fs::File::create(service.web.join("large.wasm"))
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+    let addr = service.address();
+    let client = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .write_all(
+                format!("GET /large.wasm HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        let mut status = [0u8; 12];
+        stream.read_exact(&mut status).unwrap();
+        let rest = std::io::copy(&mut stream, &mut std::io::sink()).unwrap();
+        (String::from_utf8(status.to_vec()).unwrap(), rest)
+    });
+    assert!(service.serve_one(Duration::from_secs(30)).unwrap());
+    let (status, received) = client.join().unwrap();
+    assert_eq!(status, "HTTP/1.1 200");
+    assert!(received >= size);
+}

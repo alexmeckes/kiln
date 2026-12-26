@@ -19,7 +19,9 @@ export async function installStreamObserver(page, expectedPaths) {
           location.href,
         );
         const expected = url.origin === location.origin && expectedPaths[url.pathname];
-        if (!expected) return originalFetch(input, options);
+        const signal = options?.signal || input?.signal;
+        // An already aborted fetch rejects without ever issuing a request.
+        if (!expected || signal?.aborted) return originalFetch(input, options);
         const record = {
           document_time_origin: performance.timeOrigin,
           document_url: location.href,
@@ -35,6 +37,13 @@ export async function installStreamObserver(page, expectedPaths) {
           overflow: false,
         };
         records.push(record);
+        signal?.addEventListener(
+          'abort',
+          () => {
+            if (!record.done) record.app_aborted_ms = Date.now();
+          },
+          { once: true },
+        );
         return originalFetch(input, options).then(
           (response) => {
             record.status = response.status;
@@ -125,6 +134,12 @@ export async function installStreamObserver(page, expectedPaths) {
   };
 }
 
+function assertAppAborted(body) {
+  assert.equal(body.done, false);
+  assert.match(body.error ?? '', /^AbortError/, 'Aborted fetch settled for another reason');
+  assert(body.app_aborted_ms >= body.started_ms);
+}
+
 // CDP can report ERR_ABORTED after the fetch reader has delivered its entire
 // response. Explain only an exact request instance, correlated by document
 // loader and per-URL ordinal; this does not turn its transport outcome clean.
@@ -132,7 +147,13 @@ export function assessStreamFailures({ events, records, failures, expectedPaths,
   const requests = events.filter((event) => event.event === 'request');
   const documents = requests.filter((event) => event.type === 'Document');
   const failed = events.filter((event) => event.event === 'failed');
-  const result = { transport_clean: false, explained: [], injected: [], unexplained: [] };
+  const result = {
+    transport_clean: false,
+    explained: [],
+    cancelled: [],
+    injected: [],
+    unexplained: [],
+  };
   const usedFailures = new Set();
   for (const failure of failures) {
     try {
@@ -181,12 +202,22 @@ export function assessStreamFailures({ events, records, failures, expectedPaths,
       assert.equal(bodies.length, requestInstances.length, 'Request/body instance counts differ');
       const index = requestInstances.findIndex((entry) => entry.id === request.id);
       const body = bodies[index];
-      assert.equal(
-        bodies.filter((entry) => Math.abs(entry.started_ms - request.wall * 1000) < 250).length,
-        1,
-        'Overlapping same-URL fetches make request/body attribution ambiguous',
-      );
-      assert.equal(body.document_url, document[0].url);
+      // The application aborted its own unfinished fetch, as preloading does when a world is
+      // replaced. The page's AbortSignal is the evidence: no server or network fault fires it.
+      if (body.app_aborted_ms !== undefined && !body.done) {
+        assert(
+          Math.abs(body.started_ms - request.wall * 1000) < 250,
+          'Request/body start times differ',
+        );
+        assertAppAborted(body);
+        result.cancelled.push({
+          request_id: request.id,
+          failure,
+          body,
+          classification: 'application_aborted_unfinished_fetch',
+        });
+        continue;
+      }
       assert(
         Math.abs(body.started_ms - request.wall * 1000) < 250,
         'Request/body start times differ',
@@ -196,21 +227,35 @@ export function assessStreamFailures({ events, records, failures, expectedPaths,
       );
       assert.equal(response.length, 1, 'Response is missing or ambiguous');
       assert.equal(response[0].status, 200);
-      assert.equal(body.method, 'GET');
-      assert.equal(body.status, 200);
-      assert.equal(body.readers, 1);
-      assert.equal(body.done, true);
-      assert.equal(body.cancelled, false);
-      assert.equal(body.overflow, false);
-      assert(!body.error && !body.hash_error, 'Reader or observer hash failed');
-      assert.equal(body.bytes, expected.bytes);
-      assert.equal(body.sha256, expected.sha256);
+      // Fetches of one URL that start together cannot be told apart by start time, so each of
+      // them must have delivered the whole verified payload or been aborted by the page, which
+      // cancels and at once repeats a preload when its plan changes.
+      const overlapping = bodies.filter(
+        (entry) => Math.abs(entry.started_ms - request.wall * 1000) < 250,
+      );
+      for (const entry of overlapping) {
+        assert.equal(entry.document_url, document[0].url);
+        assert.equal(entry.method, 'GET');
+        if (entry !== body && entry.app_aborted_ms !== undefined && !entry.done) {
+          assertAppAborted(entry);
+          continue;
+        }
+        assert.equal(entry.status, 200);
+        assert.equal(entry.readers, 1);
+        assert.equal(entry.done, true);
+        assert.equal(entry.cancelled, false);
+        assert.equal(entry.overflow, false);
+        assert(!entry.error && !entry.hash_error, 'Reader or observer hash failed');
+        assert.equal(entry.bytes, expected.bytes);
+        assert.equal(entry.sha256, expected.sha256);
+      }
       result.explained.push({
         request_id: request.id,
         failure,
         request,
         response: response[0],
         body,
+        overlapping_fetches: overlapping.length,
         expected,
         classification: 'reader_completed_verified_payload_with_CDP_abort',
       });
@@ -225,7 +270,10 @@ export function assessStreamFailures({ events, records, failures, expectedPaths,
         reason: 'CDP failure has no matching Playwright request outcome',
       });
   }
-  result.transport_clean = result.explained.length === 0 && result.unexplained.length === 0;
+  result.transport_clean =
+    result.explained.length === 0 &&
+    result.cancelled.length === 0 &&
+    result.unexplained.length === 0;
   return result;
 }
 

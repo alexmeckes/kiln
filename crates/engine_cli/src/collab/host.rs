@@ -23,6 +23,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+/// Consecutive failures of one event (or one resync) before the mirror skips it, so a
+/// permanently bad event cannot block every later one.
+pub(super) const MAX_MIRROR_ATTEMPTS: u32 = 5;
 const DEFAULT_TICKET_RELATIVE_PATH: &str = ".engine/collab.ticket";
 
 /// Running collaborative relay handle returned by [`start_relay`].
@@ -323,19 +326,19 @@ pub fn run_join_until(args: CollabJoinArgs, stop: Arc<AtomicBool>) -> Result<Val
         .or_else(|| status.entry_scene.clone())
         .or_else(|| scenes_to_sync.first().cloned());
 
-    let presence_resp = client.update_presence(&PresenceUpdateRequest {
+    client.update_presence(&PresenceUpdateRequest {
         actor: actor.clone(),
         active_scene: active_scene.clone(),
         intent: Some("Connected to collab session".to_owned()),
         leaving: false,
     })?;
 
-    let mut cursor_seq = status.seq.max(presence_resp.seq);
+    // Resume from the head seq observed before the first snapshot: a commit landing
+    // between two snapshots is then replayed, which is idempotent, not skipped.
+    let cursor_seq = status.seq;
     let mut synced_scenes = Vec::with_capacity(scenes_to_sync.len());
     for scene_path in &scenes_to_sync {
-        let report = sync_snapshot_to_mirror(&client, &mirror_root, scene_path)?;
-        cursor_seq = cursor_seq.max(report.seq);
-        synced_scenes.push(report);
+        synced_scenes.push(sync_snapshot_to_mirror(&client, &mirror_root, scene_path)?);
     }
 
     if args.once {
@@ -405,9 +408,12 @@ pub(super) struct MirrorLoopConfig {
 }
 
 pub(super) fn run_mirror_loop(cfg: MirrorLoopConfig, stop: Arc<AtomicBool>) -> (u64, u64) {
+    // Seq of the last event handled; it only moves past an event once applied or skipped.
     let mut cursor_seq = cfg.initial_seq;
     let mut events_applied = 0_u64;
     let mut last_presence = Instant::now();
+    let mut resync_pending = false;
+    let mut failed_attempts = 0_u32;
 
     while !stop.load(Ordering::Acquire) {
         if last_presence.elapsed() >= PRESENCE_REFRESH_INTERVAL {
@@ -420,54 +426,61 @@ pub(super) fn run_mirror_loop(cfg: MirrorLoopConfig, stop: Arc<AtomicBool>) -> (
             last_presence = Instant::now();
         }
 
-        match cfg.client.events(cursor_seq, cfg.poll_ms) {
-            Ok(batch) => {
-                if batch.truncated {
-                    if let Ok(fresh_status) = cfg.client.status() {
-                        for scene_path in
-                            select_scenes_to_sync(cfg.filter_scene.as_deref(), &fresh_status)
-                        {
-                            if let Ok(report) =
-                                sync_snapshot_to_mirror(&cfg.client, &cfg.mirror_root, &scene_path)
-                            {
-                                cursor_seq = cursor_seq.max(report.seq);
-                            }
-                        }
-                    }
-                    cursor_seq = cursor_seq.max(batch.seq);
-                } else {
+        let mut backoff = None;
+        if resync_pending {
+            let last_attempt = failed_attempts + 1 >= MAX_MIRROR_ATTEMPTS;
+            match resync_mirror(&cfg, last_attempt) {
+                // An unreachable hub is not a bad scene, so it does not use up attempts.
+                Err(_) => backoff = Some(cfg.error_backoff),
+                Ok(None) => {
+                    failed_attempts += 1;
+                    backoff = Some(retry_backoff(cfg.error_backoff, failed_attempts));
+                }
+                Ok(Some(fresh_seq)) => {
+                    // Assigned, not maxed: a restarted hub counts from 0 again.
+                    cursor_seq = fresh_seq;
+                    resync_pending = false;
+                    failed_attempts = 0;
+                }
+            }
+        } else {
+            match cfg.client.events(cursor_seq, cfg.poll_ms) {
+                Ok(batch) if batch.truncated => {
+                    resync_pending = true;
+                    failed_attempts = 0;
+                }
+                Ok(batch) => {
                     for event in &batch.events {
-                        if let Some(target_scene) = cfg.filter_scene.as_deref()
-                            && let CollabEvent::SceneCommitted { path, .. } = event
-                            && path != target_scene
-                        {
-                            continue;
-                        }
-                        if let Ok(report) =
-                            apply_event_to_mirror(&cfg.client, &cfg.mirror_root, event)
-                            && (report.scene_written || !report.downloaded_assets.is_empty())
-                        {
-                            events_applied = events_applied.saturating_add(1);
-                            let update = json!({
-                                "event": "collab_mirror_updated",
-                                "seq": report.seq,
-                                "scene_path": report.scene_path,
-                                "document_revision": report.document_revision,
-                                "downloaded_assets": report.downloaded_assets,
-                            });
-                            if let Ok(line) = serde_json::to_string(&update) {
-                                eprintln!("{line}");
+                        match apply_filtered_event(&cfg, event) {
+                            Ok(updated) => events_applied += u64::from(updated),
+                            Err(error) => {
+                                failed_attempts += 1;
+                                if failed_attempts < MAX_MIRROR_ATTEMPTS {
+                                    backoff =
+                                        Some(retry_backoff(cfg.error_backoff, failed_attempts));
+                                    break;
+                                }
+                                let scene_path = match event {
+                                    CollabEvent::SceneCommitted { path, .. } => Some(path.as_str()),
+                                    _ => None,
+                                };
+                                log_mirror_skip(event.seq(), scene_path, &error);
                             }
                         }
+                        cursor_seq = event.seq();
+                        failed_attempts = 0;
                     }
-                    cursor_seq = cursor_seq.max(batch.seq);
+                    if backoff.is_none() {
+                        cursor_seq = cursor_seq.max(batch.seq);
+                    }
                 }
+                Err(_) => backoff = Some(cfg.error_backoff),
             }
-            Err(_) => {
-                if !stop.load(Ordering::Acquire) {
-                    thread::sleep(cfg.error_backoff);
-                }
-            }
+        }
+        if let Some(delay) = backoff
+            && !stop.load(Ordering::Acquire)
+        {
+            thread::sleep(delay);
         }
     }
 
@@ -479,6 +492,67 @@ pub(super) fn run_mirror_loop(cfg: MirrorLoopConfig, stop: Arc<AtomicBool>) -> (
     });
 
     (cursor_seq, events_applied)
+}
+
+/// Apply one event unless it targets a scene outside `filter_scene`. Returns whether the
+/// mirror changed on disk.
+fn apply_filtered_event(cfg: &MirrorLoopConfig, event: &CollabEvent) -> Result<bool, CliError> {
+    if let Some(target_scene) = cfg.filter_scene.as_deref()
+        && let CollabEvent::SceneCommitted { path, .. } = event
+        && path != target_scene
+    {
+        return Ok(false);
+    }
+    let report = apply_event_to_mirror(&cfg.client, &cfg.mirror_root, event)?;
+    if !report.scene_written && report.downloaded_assets.is_empty() {
+        return Ok(false);
+    }
+    log_mirror_line(&json!({
+        "event": "collab_mirror_updated",
+        "seq": report.seq,
+        "scene_path": report.scene_path,
+        "document_revision": report.document_revision,
+        "downloaded_assets": report.downloaded_assets,
+    }));
+    Ok(true)
+}
+
+/// Re-snapshot every mirrored scene after the hub reported a truncated event log.
+/// Returns the head seq observed before the first snapshot, or `None` when a scene failed
+/// and should be retried; on the last attempt failed scenes are logged and skipped.
+fn resync_mirror(cfg: &MirrorLoopConfig, last_attempt: bool) -> Result<Option<u64>, CliError> {
+    let status = cfg.client.status()?;
+    let mut complete = true;
+    for scene_path in select_scenes_to_sync(cfg.filter_scene.as_deref(), &status) {
+        if let Err(error) = sync_snapshot_to_mirror(&cfg.client, &cfg.mirror_root, &scene_path) {
+            if last_attempt {
+                log_mirror_skip(status.seq, Some(&scene_path), &error);
+            } else {
+                complete = false;
+            }
+        }
+    }
+    Ok(complete.then_some(status.seq))
+}
+
+fn retry_backoff(base: Duration, failed_attempts: u32) -> Duration {
+    base.saturating_mul(1 << failed_attempts.saturating_sub(1).min(MAX_MIRROR_ATTEMPTS))
+}
+
+fn log_mirror_skip(seq: u64, scene_path: Option<&str>, error: &CliError) {
+    log_mirror_line(&json!({
+        "event": "collab_mirror_skipped",
+        "seq": seq,
+        "scene_path": scene_path,
+        "attempts": MAX_MIRROR_ATTEMPTS,
+        "error": error,
+    }));
+}
+
+fn log_mirror_line(line: &Value) {
+    if let Ok(line) = serde_json::to_string(line) {
+        eprintln!("{line}");
+    }
 }
 
 fn resolve_or_create_host_ticket(

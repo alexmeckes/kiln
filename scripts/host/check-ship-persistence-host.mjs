@@ -21,9 +21,11 @@ process.on('unhandledRejection', (error) => {
 
 const sum = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const settle = () => new Promise((resolve) => setImmediate(resolve));
-// Restores take many database round trips; wait for the condition, not a fixed number of turns.
+// Restores hash on the thread pool, which a busy machine can starve for any number of turns, so
+// bound the wait by time.
 async function until(condition, label) {
-  for (let turn = 0; turn < 500; turn++) {
+  const deadline = performance.now() + 30_000;
+  while (performance.now() < deadline) {
     if (condition()) return;
     await settle();
   }

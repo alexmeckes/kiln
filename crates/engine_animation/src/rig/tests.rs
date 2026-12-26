@@ -1293,6 +1293,125 @@ fn parse_rig_clips_asset_supports_v1_json_and_v2_krig2_and_rejects_corrupt_binar
     }
 }
 
+/// Pins the fixture shared with `scripts/host/check-rig-clips-krig2-host.mjs`: names that a
+/// JavaScript decoder can silently alter (leading U+FEFF, `__proto__`, integer-like keys).
+#[test]
+fn krig2_preserves_names_that_are_special_in_javascript() {
+    let clip = |joint: &str| RigClip {
+        duration_ticks: 10,
+        looped: false,
+        markers: vec![AnimationMarker {
+            name: "\u{feff}hit".into(),
+            tick: 5,
+        }],
+        tracks: vec![JointTrack {
+            joint: joint.into(),
+            property: AnimationProperty::Translation,
+            keys: vec![Keyframe {
+                tick: 0,
+                value: vec![0.5, 1.0, -2.0],
+            }],
+        }],
+    };
+    let asset = RigClipsAsset {
+        format: RIG_CLIPS_FORMAT.into(),
+        version: RIG_CLIPS_VERSION,
+        clips: BTreeMap::from([
+            ("10".into(), clip("root")),
+            ("2".into(), clip("root")),
+            ("__proto__".into(), clip("__proto__")),
+            ("walk".into(), clip("root")),
+            ("\u{feff}walk".into(), clip("\u{feff}root")),
+        ]),
+    };
+    let bytes = encode_rig_clips_v2(&asset, RigCompressConfig::default()).unwrap();
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        hex,
+        "4b5249473202000005003a00000008000200313001003209005f5f70726f746f5f5f0400726f6f74040077616c6b0600efbbbf6869740700efbbbf726f6f740700efbbbf77616c6b00000a00000000010005000500010003000001010000000000003f0000803f000000c001000a00000000010005000500010003000001010000000000003f0000803f000000c002000a00000000010005000500010002000001010000000000003f0000803f000000c004000a00000000010005000500010003000001010000000000003f0000803f000000c007000a00000000010005000500010006000001010000000000003f0000803f000000c0"
+    );
+    let decoded = decode_rig_clips_v2(&bytes).unwrap();
+    assert_eq!(decoded.clips, asset.clips);
+}
+
+#[test]
+fn krig2_encoder_rejects_tracks_whose_quantization_error_exceeds_tolerance() {
+    let bank = |property, values: [f32; 3]| RigClipsAsset {
+        format: RIG_CLIPS_FORMAT.into(),
+        version: RIG_CLIPS_VERSION,
+        clips: BTreeMap::from([(
+            "drive".into(),
+            RigClip {
+                duration_ticks: 60,
+                looped: false,
+                markers: Vec::new(),
+                tracks: vec![JointTrack {
+                    joint: "root".into(),
+                    property,
+                    keys: values
+                        .into_iter()
+                        .zip([0, 30, 60])
+                        .map(|(x, tick)| Keyframe {
+                            tick,
+                            value: vec![x, 1.0, 1.0],
+                        })
+                        .collect(),
+                }],
+            },
+        )]),
+    };
+    let config = |tolerance| RigCompressConfig {
+        translation_tolerance: tolerance,
+        scale_tolerance: tolerance,
+        ..RigCompressConfig::default()
+    };
+    let default = RigCompressConfig::default();
+
+    for property in [AnimationProperty::Translation, AnimationProperty::Scale] {
+        // 1000 units / 65535 steps: the middle key lands between two quantization steps.
+        let wide = bank(property, [0.001, 333.337, 1000.0]);
+        let error = encode_rig_clips_v2(&wide, default).unwrap_err();
+        assert_eq!(
+            encode_rig_clips_v2_with_stats(&wide, default).unwrap_err(),
+            error
+        );
+        let RigEncodeError::QuantizationTolerance {
+            clip,
+            joint,
+            property: reported,
+            tick,
+            error,
+            tolerance,
+        } = error
+        else {
+            panic!("expected a quantization error, got {error}");
+        };
+        assert_eq!((clip.as_str(), joint.as_str()), ("drive", "root"));
+        assert_eq!((reported, tick, tolerance), (property, 30, 0.0005));
+        assert!(error > tolerance && error < 1000.0 / 131_070.0 + 1e-4);
+
+        // A looser configured tolerance accepts the same bank.
+        encode_rig_clips_v2(&wide, config(0.05)).unwrap();
+
+        // Zero is a pruning tolerance: ordinary ranges still encode, wide ones still do not.
+        let ordinary = bank(property, [0.1, 1.2345, 3.0]);
+        let bytes = encode_rig_clips_v2(&ordinary, config(0.0)).unwrap();
+        assert_ne!(decode_rig_clips_v2(&bytes).unwrap().clips, ordinary.clips);
+        assert!(matches!(
+            encode_rig_clips_v2(&wide, config(0.0)),
+            Err(RigEncodeError::QuantizationTolerance { .. })
+        ));
+    }
+
+    // Invalid banks stay a separate error.
+    let mut invalid = bank(AnimationProperty::Translation, [0.0, 1.0, 2.0]);
+    invalid.clips.clear();
+    assert!(matches!(
+        encode_rig_clips_v2(&invalid, default),
+        Err(RigEncodeError::Invalid(_))
+    ));
+}
+
 #[test]
 fn rig_supports_over_32_clips_and_over_128_joints_in_json_and_krig2() {
     let mut clips = BTreeMap::new();

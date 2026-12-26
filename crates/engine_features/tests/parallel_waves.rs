@@ -218,10 +218,11 @@ fn builtin_features_plugin_executes_live_parallel_waves_bit_identically() {
     );
     assert!(
         summary.waves.iter().any(|w| {
-            w.systems.contains(&"features.sequence".to_string())
+            w.systems
+                .contains(&"features.animation_machine".to_string())
                 && w.systems.contains(&"features.tile_animation".to_string())
         }),
-        "Expected sequence + tile_animation in one parallel wave: {:?}",
+        "Expected animation_machine + tile_animation in one parallel wave: {:?}",
         summary.waves
     );
     assert!(
@@ -255,10 +256,10 @@ fn builtin_features_plugin_executes_live_parallel_waves_bit_identically() {
     );
     assert!(
         summary.waves.iter().any(|w| {
-            w.systems.contains(&"features.gpu_particles".to_string())
+            w.systems.contains(&"features.particles".to_string())
                 && w.systems.contains(&"features.trails".to_string())
         }),
-        "Expected gpu_particles + trails in one parallel wave: {:?}",
+        "Expected particles + trails in one parallel wave: {:?}",
         summary.waves
     );
 

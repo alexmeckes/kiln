@@ -55,6 +55,11 @@ pub const MAX_SCRIPT_STRING_BYTES: usize = 256;
 pub const MAX_SCRIPT_NAME_BYTES: usize = 64;
 pub const MAX_CALL_DEPTH: usize = 32;
 pub const MAX_AST_DEPTH: usize = 64;
+/// Maximum height of one expression tree, including left-associative operator chains. Bounds the
+/// recursion of compiling, cloning, and dropping an expression.
+pub const MAX_EXPR_DEPTH: usize = 512;
+/// Maximum arguments in one call (the bytecode argument count is a `u8`).
+pub const MAX_CALL_ARGS: usize = u8::MAX as usize;
 pub const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
 pub const MAX_SCRIPT_POSITION_ABS: f64 = 100_000.0;
 pub const MIN_SCRIPT_SCALE: f64 = 0.001;

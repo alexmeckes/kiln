@@ -1,23 +1,24 @@
 //! Stage 1: Automatic `.rig` (v1 JSON) -> `KRIG2` binary v2 compression
 //! and canonical scene/prefab `clips_asset` reference rewriting.
 
-use super::{DiscoveredAsset, MAX_SCENE_BYTES, round_2, write_content_addressed_asset};
+use super::{
+    DiscoveredAsset,
+    references::{ReferenceDocuments, RetainedEntry, asset_bytes_after},
+    round_2, write_content_addressed_asset,
+};
 use crate::{
     CliError,
-    project::confined_path,
-    store::{atomic_write, digest, read_bounded},
+    store::{digest, read_bounded},
 };
 use engine_features::rig::{
-    MAX_RIG_CLIPS_ASSET_BYTES, RIG, RIG_CLIPS_BINARY_MAGIC, RigCompressConfig,
+    MAX_RIG_CLIPS_ASSET_BYTES, RIG_CLIPS_BINARY_MAGIC, RigCompressConfig, RigEncodeError,
     encode_rig_clips_v2_with_stats, parse_rig_clips_asset,
 };
-use engine_model::Scene;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -34,12 +35,17 @@ pub(crate) struct RigCookedEntry {
     pub constant_tracks_collapsed: usize,
 }
 
+pub(crate) const RIG_SKIP_ALREADY_KRIG2: &str = "already_krig2";
+pub(crate) const RIG_SKIP_QUANTIZATION_TOLERANCE: &str = "quantization_tolerance_exceeded";
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct RigSkippedEntry {
     pub asset_id: Option<String>,
     pub path: String,
     pub bytes: u64,
     pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -53,19 +59,41 @@ pub(crate) struct RigStageOutcome {
     pub compressed: Vec<RigCookedEntry>,
     pub skipped: Vec<RigSkippedEntry>,
     pub errors: Vec<RigErrorEntry>,
+    pub retained: Vec<RetainedEntry>,
     pub scenes_updated: Vec<String>,
     pub raw_bytes_total: u64,
     pub cooked_bytes_total: u64,
+    /// Asset bytes before minus after this stage, counting each file on disk once.
     pub bytes_saved: u64,
     pub rig_joint_counts: Vec<(String, usize)>,
     pub id_remaps: BTreeMap<String, String>,
 }
 
-pub(crate) fn run_rig_compression_stage(
+impl RigStageOutcome {
+    pub fn skipped_count(&self, reason: &str) -> usize {
+        self.skipped.iter().filter(|s| s.reason == reason).count()
+    }
+
+    /// `(old_path, new_path, bytes)` for [`asset_bytes_after`].
+    pub fn cooked_files(&self) -> impl Iterator<Item = (&str, &str, u64)> + Clone {
+        cooked_files(&self.compressed)
+    }
+}
+
+fn cooked_files(entries: &[RigCookedEntry]) -> impl Iterator<Item = (&str, &str, u64)> + Clone {
+    entries.iter().map(|e| {
+        (
+            e.old_path.as_str(),
+            e.new_path.as_str(),
+            e.cooked_bytes as u64,
+        )
+    })
+}
+
+pub(super) fn run_rig_compression_stage(
     root: &Path,
     assets: &[DiscoveredAsset],
-    scenes: &[String],
-    prefabs: &[String],
+    documents: &ReferenceDocuments<'_>,
     rig_config: RigCompressConfig,
     dry_run: bool,
 ) -> Result<RigStageOutcome, CliError> {
@@ -76,7 +104,7 @@ pub(crate) fn run_rig_compression_stage(
     let mut raw_bytes_total = 0u64;
     let mut cooked_bytes_total = 0u64;
     let mut rig_id_map: BTreeMap<String, String> = BTreeMap::new();
-    let mut superseded_paths: Vec<PathBuf> = Vec::new();
+    let mut superseded: Vec<(String, &DiscoveredAsset)> = Vec::new();
     let mut rig_joint_counts: Vec<(String, usize)> = Vec::new();
 
     for asset in assets.iter().filter(|a| a.extension == "rig") {
@@ -109,7 +137,8 @@ pub(crate) fn run_rig_compression_stage(
                 asset_id: asset.asset_id.clone(),
                 path: asset.rel_path.clone(),
                 bytes: asset.bytes,
-                reason: "already_krig2".to_owned(),
+                reason: RIG_SKIP_ALREADY_KRIG2.to_owned(),
+                detail: None,
             });
             continue;
         }
@@ -127,6 +156,18 @@ pub(crate) fn run_rig_compression_stage(
 
         let (v2_bytes, stats) = match encode_rig_clips_v2_with_stats(&parsed, rig_config) {
             Ok(encoded) => encoded,
+            // Valid motion that KRIG2 cannot represent accurately: keep the v1 asset.
+            Err(err @ RigEncodeError::QuantizationTolerance { .. }) => {
+                rig_joint_counts.push((asset.rel_path.clone(), count_unique_rig_joints(&parsed)));
+                skipped.push(RigSkippedEntry {
+                    asset_id: asset.asset_id.clone(),
+                    path: asset.rel_path.clone(),
+                    bytes: asset.bytes,
+                    reason: RIG_SKIP_QUANTIZATION_TOLERANCE.to_owned(),
+                    detail: Some(err.to_string()),
+                });
+                continue;
+            }
             Err(err) => {
                 errors.push(RigErrorEntry {
                     path: asset.rel_path.clone(),
@@ -152,9 +193,9 @@ pub(crate) fn run_rig_compression_stage(
 
         if !dry_run {
             write_content_addressed_asset(root, &new_rel_path, &new_id, &v2_bytes)?;
-            if asset.rel_path != new_rel_path {
-                superseded_paths.push(asset.abs_path.clone());
-            }
+        }
+        if asset.rel_path != new_rel_path {
+            superseded.push((old_id.clone(), asset));
         }
 
         raw_bytes_total = raw_bytes_total.saturating_add(raw_bytes as u64);
@@ -175,36 +216,26 @@ pub(crate) fn run_rig_compression_stage(
         });
     }
 
-    // Rewrite `clips_asset` references across discovered scenes and prefabs before
-    // removing superseded v1 `.rig` files so references never dangle on disk.
-    let mut scenes_updated = Vec::new();
-    if !rig_id_map.is_empty() {
-        for scene_rel in scenes {
-            if rewrite_rig_references_in_scene(root, scene_rel, &rig_id_map, dry_run)? {
-                scenes_updated.push(scene_rel.clone());
-            }
-        }
-        for prefab_rel in prefabs {
-            if rewrite_rig_references_in_json_doc(root, prefab_rel, &rig_id_map, dry_run)? {
-                scenes_updated.push(prefab_rel.clone());
-            }
-        }
-    }
-
-    if !dry_run {
-        for old_path in superseded_paths {
-            let _ = fs::remove_file(&old_path);
-        }
-    }
-
-    let bytes_saved = raw_bytes_total.saturating_sub(cooked_bytes_total);
+    let update = documents.retire(
+        superseded,
+        &rig_id_map,
+        rewrite_clips_asset_recursive,
+        dry_run,
+    )?;
+    let bytes_before: u64 = assets.iter().map(|asset| asset.bytes).sum();
+    let bytes_saved = bytes_before.saturating_sub(asset_bytes_after(
+        assets,
+        cooked_files(&compressed),
+        &[&update.retained],
+    ));
 
     Ok(RigStageOutcome {
         scanned,
         compressed,
         skipped,
         errors,
-        scenes_updated,
+        retained: update.retained,
+        scenes_updated: update.scenes_updated,
         raw_bytes_total,
         cooked_bytes_total,
         bytes_saved,
@@ -221,68 +252,6 @@ fn count_unique_rig_joints(asset: &engine_features::rig::RigClipsAsset) -> usize
         }
     }
     joints.len()
-}
-
-fn rewrite_rig_references_in_scene(
-    root: &Path,
-    scene_rel: &str,
-    rig_id_map: &BTreeMap<String, String>,
-    dry_run: bool,
-) -> Result<bool, CliError> {
-    let path = confined_path(root, scene_rel, false)?;
-    let bytes = read_bounded(&path, MAX_SCENE_BYTES)?;
-    let text = std::str::from_utf8(&bytes).map_err(|err| {
-        CliError::new(
-            "invalid_scene_utf8",
-            format!("Scene {scene_rel} is not valid UTF-8: {err}"),
-            json!({ "scene": scene_rel }),
-        )
-    })?;
-
-    if let Ok(mut scene) = serde_json::from_str::<Scene>(text) {
-        let mut changed = false;
-        for entity in scene.entities.values_mut() {
-            if let Some(rig_obj) = entity
-                .components
-                .get_mut(RIG)
-                .and_then(Value::as_object_mut)
-                && let Some(old_ref) = rig_obj.get("clips_asset").and_then(Value::as_str)
-                && let Some(new_ref) = rig_id_map.get(old_ref)
-                && new_ref != old_ref
-            {
-                rig_obj.insert("clips_asset".to_owned(), Value::String(new_ref.clone()));
-                changed = true;
-            }
-        }
-        if changed && !dry_run {
-            let formatted = scene.to_pretty_json().map_err(crate::serialization_error)?;
-            atomic_write(&path, formatted.as_bytes())?;
-        }
-        return Ok(changed);
-    }
-
-    rewrite_rig_references_in_json_doc(root, scene_rel, rig_id_map, dry_run)
-}
-
-fn rewrite_rig_references_in_json_doc(
-    root: &Path,
-    doc_rel: &str,
-    rig_id_map: &BTreeMap<String, String>,
-    dry_run: bool,
-) -> Result<bool, CliError> {
-    let path = confined_path(root, doc_rel, false)?;
-    let bytes = read_bounded(&path, MAX_SCENE_BYTES)?;
-    let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(false);
-    };
-    let mut changed = false;
-    rewrite_clips_asset_recursive(&mut doc, rig_id_map, 0, &mut changed);
-    if changed && !dry_run {
-        let mut out = serde_json::to_string_pretty(&doc).map_err(crate::serialization_error)?;
-        out.push('\n');
-        atomic_write(&path, out.as_bytes())?;
-    }
-    Ok(changed)
 }
 
 fn rewrite_clips_asset_recursive(

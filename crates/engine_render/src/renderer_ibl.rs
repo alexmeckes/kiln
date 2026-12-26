@@ -553,6 +553,7 @@ pub fn prefilter_ggx_equirect_rgba8(
 }
 
 /// Embedded WGSL compute shader for GPU GGX equirectangular IBL prefiltering and SH integration.
+#[cfg(any(test, target_arch = "wasm32", feature = "native"))]
 pub(crate) const IBL_PREFILTER_WGSL: &str = include_str!("ibl_prefilter.wgsl");
 
 #[cfg(any(target_arch = "wasm32", feature = "native"))]

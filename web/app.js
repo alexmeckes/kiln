@@ -424,7 +424,7 @@ const spritesPanel = new SpritesPanel({
       report.candidate_component['engine.sprite_animation@1'];
     await commit([{ op: 'scene.replace', value: candidate }], 'Update sprite animation');
   },
-  applyShader: applySpriteShaderPreset,
+  applyShader: (request) => applySpriteShaderPreset(request),
   onError: fail,
 });
 const tilesPanel = new TilesPanel({

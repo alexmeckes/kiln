@@ -4,17 +4,20 @@
 
 pub use super::bc1::{compute_rgb_psnr_and_rms, encode_bc1_ktx2, full_mip_count};
 
-use super::{DiscoveredAsset, MAX_SCENE_BYTES, round_2, write_content_addressed_asset};
+use super::{
+    DiscoveredAsset, MAX_SCENE_BYTES,
+    references::{ReferenceDocuments, RetainedEntry},
+    round_2, write_content_addressed_asset,
+};
 use crate::{
     CliError,
     project::{MAX_ASSET_BYTES, confined_path},
-    store::{atomic_write, digest, read_bounded},
+    store::{digest, read_bounded},
 };
 use engine_assets::{
     decode_texture_rgba,
     moldpack::{CompressedTextureFormat, MAX_KTX2_DIMENSION, parse_ktx2},
 };
-use engine_model::Scene;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -59,11 +62,13 @@ pub(crate) struct TextureStageOutcome {
     pub scanned: usize,
     pub compressed: Vec<TextureCookedEntry>,
     pub skipped: Vec<TextureSkippedEntry>,
+    pub retained: Vec<RetainedEntry>,
     pub scenes_updated: Vec<String>,
     pub raw_file_bytes_total: u64,
     pub raw_rgba_bytes_total: u64,
     pub cooked_bytes_total: u64,
     pub gpu_bytes_total: u64,
+    /// Sources that no longer ship, excluding retained ones.
     pub replaced_paths: BTreeSet<String>,
     pub cooked_ktx2_dims: Vec<(String, u32, u32)>,
     pub id_remaps: BTreeMap<String, String>,
@@ -144,11 +149,23 @@ fn format_label(fmt: CompressedTextureFormat) -> &'static str {
     }
 }
 
-pub(crate) fn run_texture_compression_stage(
+impl TextureStageOutcome {
+    /// `(old_path, new_path, bytes)` for [`super::references::asset_bytes_after`].
+    pub fn cooked_files(&self) -> impl Iterator<Item = (&str, &str, u64)> + Clone {
+        self.compressed.iter().map(|e| {
+            (
+                e.old_path.as_str(),
+                e.new_path.as_str(),
+                e.cooked_bytes as u64,
+            )
+        })
+    }
+}
+
+pub(super) fn run_texture_compression_stage(
     root: &Path,
     assets: &[DiscoveredAsset],
-    scenes: &[String],
-    prefabs: &[String],
+    documents: &ReferenceDocuments<'_>,
     enabled: bool,
     min_dim_threshold: u32,
     dry_run: bool,
@@ -157,14 +174,14 @@ pub(crate) fn run_texture_compression_stage(
         return Ok(TextureStageOutcome::default());
     }
 
-    let linear_hint_ids = collect_linear_texture_ids(root, scenes, prefabs);
+    let linear_hint_ids = collect_linear_texture_ids(documents);
     let toktx_bin = find_toktx_binary();
 
     let mut outcome = TextureStageOutcome {
         enabled: true,
         ..TextureStageOutcome::default()
     };
-    let mut superseded_paths: Vec<PathBuf> = Vec::new();
+    let mut superseded: Vec<(String, &DiscoveredAsset)> = Vec::new();
 
     for asset in assets
         .iter()
@@ -295,9 +312,9 @@ pub(crate) fn run_texture_compression_stage(
         let new_rel_path = format!("assets/{new_id}.ktx2");
         if !dry_run {
             write_content_addressed_asset(root, &new_rel_path, &new_id, &ktx2_bytes)?;
-            if asset.rel_path != new_rel_path {
-                superseded_paths.push(asset.abs_path.clone());
-            }
+        }
+        if asset.rel_path != new_rel_path {
+            superseded.push((old_id.clone(), asset));
         }
 
         let raw_file_bytes = bytes.len();
@@ -345,30 +362,17 @@ pub(crate) fn run_texture_compression_stage(
         });
     }
 
-    // Rewrite scene and prefab texture references before removing superseded PNG/JPEG files.
-    if !outcome.id_remaps.is_empty() {
-        for scene_rel in scenes {
-            if rewrite_texture_references_in_scene(root, scene_rel, &outcome.id_remaps, dry_run)? {
-                outcome.scenes_updated.push(scene_rel.clone());
-            }
-        }
-        for prefab_rel in prefabs {
-            if rewrite_texture_references_in_json_doc(
-                root,
-                prefab_rel,
-                &outcome.id_remaps,
-                dry_run,
-            )? {
-                outcome.scenes_updated.push(prefab_rel.clone());
-            }
-        }
+    let update = documents.retire(
+        superseded,
+        &outcome.id_remaps,
+        rewrite_asset_id_strings_recursive,
+        dry_run,
+    )?;
+    for kept in &update.retained {
+        outcome.replaced_paths.remove(&kept.path);
     }
-
-    if !dry_run {
-        for old_path in superseded_paths {
-            let _ = fs::remove_file(&old_path);
-        }
-    }
+    outcome.scenes_updated = update.scenes_updated;
+    outcome.retained = update.retained;
 
     Ok(outcome)
 }
@@ -395,14 +399,16 @@ fn path_looks_linear(rel_path: &str) -> bool {
         || lower.contains("_orm")
 }
 
-fn collect_linear_texture_ids(
-    root: &Path,
-    scenes: &[String],
-    prefabs: &[String],
-) -> BTreeSet<String> {
+fn collect_linear_texture_ids(documents: &ReferenceDocuments<'_>) -> BTreeSet<String> {
     let mut linear_ids = BTreeSet::new();
-    for rel in scenes.iter().chain(prefabs.iter()) {
-        let Ok(path) = confined_path(root, rel, false) else {
+    let beyond_discovery = documents
+        .project
+        .into_iter()
+        .flat_map(|project| &project.files)
+        .filter(|rel| rel.ends_with(".json"));
+    let discovered = documents.scenes.iter().chain(documents.prefabs);
+    for rel in discovered.chain(beyond_discovery) {
+        let Ok(path) = confined_path(documents.root, rel, false) else {
             continue;
         };
         let Ok(bytes) = read_bounded(&path, MAX_SCENE_BYTES) else {
@@ -441,60 +447,6 @@ fn scan_linear_ids(value: &Value, depth: usize, out: &mut BTreeSet<String>) {
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
-}
-
-fn rewrite_texture_references_in_scene(
-    root: &Path,
-    scene_rel: &str,
-    id_map: &BTreeMap<String, String>,
-    dry_run: bool,
-) -> Result<bool, CliError> {
-    let path = confined_path(root, scene_rel, false)?;
-    let bytes = read_bounded(&path, MAX_SCENE_BYTES)?;
-    let text = std::str::from_utf8(&bytes).map_err(|err| {
-        CliError::new(
-            "invalid_scene_utf8",
-            format!("Scene {scene_rel} is not valid UTF-8: {err}"),
-            json!({ "scene": scene_rel }),
-        )
-    })?;
-
-    if let Ok(mut scene) = serde_json::from_str::<Scene>(text) {
-        let mut changed = false;
-        for entity in scene.entities.values_mut() {
-            for comp_val in entity.components.values_mut() {
-                rewrite_asset_id_strings_recursive(comp_val, id_map, 0, &mut changed);
-            }
-        }
-        if changed && !dry_run {
-            let formatted = scene.to_pretty_json().map_err(crate::serialization_error)?;
-            atomic_write(&path, formatted.as_bytes())?;
-        }
-        return Ok(changed);
-    }
-
-    rewrite_texture_references_in_json_doc(root, scene_rel, id_map, dry_run)
-}
-
-fn rewrite_texture_references_in_json_doc(
-    root: &Path,
-    doc_rel: &str,
-    id_map: &BTreeMap<String, String>,
-    dry_run: bool,
-) -> Result<bool, CliError> {
-    let path = confined_path(root, doc_rel, false)?;
-    let bytes = read_bounded(&path, MAX_SCENE_BYTES)?;
-    let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(false);
-    };
-    let mut changed = false;
-    rewrite_asset_id_strings_recursive(&mut doc, id_map, 0, &mut changed);
-    if changed && !dry_run {
-        let mut out = serde_json::to_string_pretty(&doc).map_err(crate::serialization_error)?;
-        out.push('\n');
-        atomic_write(&path, out.as_bytes())?;
-    }
-    Ok(changed)
 }
 
 fn rewrite_asset_id_strings_recursive(

@@ -80,6 +80,16 @@ def run(command, log, timeout=900):
         )
 
 
+def smoke_failure(path):
+    """Summarize a failed phase's report without its complete state and save."""
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+        summary = {key: value for key, value in result.items() if key not in ("snapshot", "save_json")}
+    except (OSError, ValueError, AttributeError) as error:
+        return f"Smoke report unavailable: {error}"
+    return "Smoke report: " + json.dumps(summary, indent=2)[:6000]
+
+
 def local_payload(package, relative):
     """Treat all manifest locations as bounded relative package paths."""
     require(isinstance(relative, str) and bool(relative), f"Invalid package path: {relative}")
@@ -366,10 +376,14 @@ def main():
             snapshots = []
             for phase in ["save", "restore"]:
                 result_path = output / f"native-{phase}.json"
-                run([
-                    executable, "--data-dir", storage.resolve(),
-                    "--smoke-report", result_path, "--smoke-phase", phase,
-                ], output / f"native-{phase}.log", timeout=150)
+                try:
+                    run([
+                        executable, "--data-dir", storage.resolve(),
+                        "--smoke-report", result_path, "--smoke-phase", phase,
+                    ], output / f"native-{phase}.log", timeout=150)
+                except AssertionError as error:
+                    # The app explains a failed phase in its report, not on its console.
+                    raise AssertionError(f"{error}\n{smoke_failure(result_path)}") from error
                 result = json.loads(result_path.read_text(encoding="utf-8"))
                 native_report(result, phase, app_id)
                 snapshots.append(result)

@@ -9,8 +9,12 @@ files:
    `engine-rig-clips` clip banks into compact binary v2 (`KRIG2`) assets using
    error-bounded keyframe pruning, constant-track collapsing, and 48-bit
    smallest-three quaternion quantization, then updates `clips_asset` references
-   in project scenes while preserving canonical JSON formatting. Already-`KRIG2`
-   rigs are skipped cleanly.
+   in every project scene and in discovered `prefabs/` documents while preserving
+   canonical JSON formatting. Already-`KRIG2` rigs are skipped cleanly, and rigs
+   whose motion range is too wide for `KRIG2`'s 16-bit translation/scale
+   quantization keep their v1 JSON asset (see
+   [Quantization bound](#quantization-bound)). The superseded v1 file is removed
+   only when no project file still names it (see [Retained sources](#retained-sources)).
 2. **Static mesh LOD chain generation (`LOD1`/`LOD2`)** — runs Kiln's bounded
    deterministic mesh simplifier over static opaque/masked single-primitive GLB
    meshes exceeding the target profile's triangle threshold, generating
@@ -113,15 +117,56 @@ kiln assets cook \
 - `--cook` — Run asset cooking non-destructively on the exported output bundle (source project files on disk are never modified), keep `export-manifest.json` and `assets.index.json` SHA-256 hashes consistent, and embed `cook_report` in the export JSON output and manifest.
 - `--cook-profile <web|mobile|desktop>` — Override the budget profile used by `--cook` (defaults from `--target`: `web` for web, `mobile` for Android/iOS, `desktop` for macOS/Windows/Linux). Requires `--cook`.
 
+## Quantization bound
+
+`--rig-translation-tol` bounds keyframe *pruning*. Retained animated translation
+and scale keys are additionally stored in 16 bits per axis over the track's
+range, an error of up to `extent / 131070` per axis. The cook reconstructs every
+retained key and accepts the rig only if that extra Euclidean error is at most
+the configured tolerance or the default `0.0005`, whichever is larger. The floor
+keeps ordinary rigs compressible at `--rig-translation-tol 0`, which means "prune
+only exactly reproducible keys". Total error on a cooked track is therefore at
+most the pruning tolerance plus the quantization bound.
+
+Tracks can exceed the bound once they span roughly 65 units on one axis (about
+38 on all three), or sit so far from the origin (thousands of units) that `f32`
+rounding alone exceeds it. Such a rig keeps its original v1 JSON asset and scene
+references, is not an error, and is listed in `rig_compression.skipped`. Pass a
+larger `--rig-translation-tol` to accept the extra error and compress it anyway.
+`kiln export` applies the same rule with default tolerances; both the native and
+web players load v1 JSON `.rig` assets.
+
 ## Output Schema
 
 `kiln assets cook` returns Kiln's standard JSON envelope (`{"ok": true, "result": ...}`):
 
 - `result.ok` / `result.budget_audit.passed` — `true` when zero budget violations occurred.
-- `result.rig_compression` — counts, `scenes_updated`, total byte savings, and per-rig entries (`old_id`, `new_id`, `raw_bytes`, `cooked_bytes`, `compression_ratio`, `keys_before`, `keys_after`, `constant_tracks_collapsed`).
+- `result.rig_compression` — counts, `scenes_updated`, total byte savings, and per-rig entries (`old_id`, `new_id`, `raw_bytes`, `cooked_bytes`, `compression_ratio`, `keys_before`, `keys_after`, `constant_tracks_collapsed`). `skipped` lists rigs left untouched with a `reason`: `already_krig2` (counted by `skipped_already_v2_count`) or `quantization_tolerance_exceeded` (counted by `kept_v1_count`, with the offending clip, joint, and error in `detail`). `retained_count` and `retained` (`old_id`, `path`, `bytes`, `reason`, `details`) list superseded rigs left on disk.
 - `result.mesh_lods` — generated LOD chains with per-tier `asset_id`, `triangles`, `triangles_saved`, `reduction_percent`, and `bytes_saved_vs_lod0`, plus `skipped` diagnostics.
-- `result.texture_compression` — `enabled`, counts, `scenes_updated`, `raw_file_bytes_total`, `raw_rgba_bytes_total`, `cooked_bytes_total`, `gpu_bytes_total`, `vram_bytes_saved`, per-texture entries (`old_id`, `new_id`, `width`, `height`, `mip_levels`, `color_space`, `format`, `encoder`, `vram_compression_ratio`), and `skipped` diagnostics.
-- `result.budget_audit` — `passed`, `total_bytes_before`, `total_bytes_after`, `bytes_saved`, `violations`, `warnings`, and actionable `remediation_tips`.
+- `result.texture_compression` — `enabled`, counts, `scenes_updated`, `raw_file_bytes_total`, `raw_rgba_bytes_total`, `cooked_bytes_total`, `gpu_bytes_total`, `vram_bytes_saved`, per-texture entries (`old_id`, `new_id`, `width`, `height`, `mip_levels`, `color_space`, `format`, `encoder`, `vram_compression_ratio`), `skipped` diagnostics, and `retained_count`/`retained` as for rigs.
+- `result.budget_audit` — `passed`, `total_bytes_before`, `total_bytes_after`, `bytes_saved`, `violations`, `warnings`, and actionable `remediation_tips`. Totals count each file in `assets/` once, including retained rigs and cooked output that already existed or that several sources share.
+
+## Retained sources
+
+After rewriting references, the cooker searches the raw contents of the remaining
+project files, including import recipes, source code, and pinned prefab revisions
+under `.engine/prefabs/`, for each superseded asset ID. Media files, other hidden
+directories, `target` and `node_modules`, exported packages, and top-level `dist`,
+`exports`, and `test-results` directories are not searched. A superseded
+`.rig`, PNG, or JPEG stays in `assets/` and is listed in the `retained` array of its
+stage (`result.rig_compression` or `result.texture_compression`) when:
+
+- `still_referenced` — `details` lists files that still name it, such as a prefab
+  that is not valid JSON or a recipe that pins it. Fix the reference and cook again.
+  A subdirectory with its own `engine.toml` is a separate project: its documents are
+  searched but never rewritten, so cook that project to update them.
+- `reference_scan_incomplete` — `details` lists what could not be searched: a
+  symlink, an unreadable file, a file above 16 MiB, or a project above 20,000
+  entries, 32 directory levels, or 256 MiB of searched content.
+- `remove_failed` — the file could not be deleted.
+
+`--dry-run` predicts the first two reasons. Scene undo history is not searched, so
+commit the project before cooking if you may need to restore a removed source.
 
 When `--cook` is passed to `kiln export`, the same structured report is returned
 under `result.cook_report` and persisted in `export-manifest.json`.

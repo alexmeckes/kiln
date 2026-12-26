@@ -4,7 +4,8 @@
 //! Runs a deterministic, symlink-safe, bounded 4-stage pipeline:
 //! 1. **Rig compression** ([`rig`]): converts v1 JSON `.rig` clip banks into
 //!    compact binary v2 (`KRIG2`) content-addressed assets and rewrites
-//!    `clips_asset` references in scenes and prefabs.
+//!    `clips_asset` references in scenes and prefabs. Rigs too wide-ranging for
+//!    its 16-bit quantization keep their v1 asset.
 //! 2. **Mesh LOD generation** ([`lod`]): generates deterministic simplified
 //!    `LOD1`/`LOD2`... GLB tiers via `engine_assets::simplify` for static
 //!    opaque/masked meshes above the target platform's triangle threshold.
@@ -14,10 +15,14 @@
 //! 4. **Platform budget validation** ([`budget`]): audits total bundle size,
 //!    texture dimensions and compression, mesh triangles, rig joints, and audio
 //!    sizes against `web`, `mobile`, or `desktop` defaults.
+//!
+//! Stages 1 and 3 remove a superseded source file only once no project file names
+//! it ([`references`]).
 
 mod bc1;
 mod budget;
 mod lod;
+mod references;
 mod rig;
 pub mod texture;
 
@@ -96,6 +101,8 @@ pub struct AssetCookArgs {
     #[arg(long)]
     pub max_bundle_mb: Option<f64>,
     /// Maximum allowed Euclidean translation error in rig units for KRIG2 keyframe pruning.
+    /// Quantization of retained keys may add up to this or 0.0005, whichever is larger; rigs
+    /// that would exceed it stay v1 JSON.
     #[arg(long, default_value_t = 0.0005)]
     pub rig_translation_tol: f32,
     /// Maximum allowed rotation angular error in degrees for KRIG2 keyframe pruning.
@@ -252,15 +259,17 @@ fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCoo
         discover_prefab_files(&root)
     };
 
+    let project_files = (!export_bundle).then(|| references::ProjectFiles::list(&root));
+    let documents = references::ReferenceDocuments {
+        root: &root,
+        scenes: &discovered_scenes,
+        prefabs: &prefab_files,
+        project: project_files.as_ref(),
+    };
+
     // Stage 1: Automatic `.rig` -> `KRIG2` binary v2 compression & scene reference rewrites.
-    let rig_stage = rig::run_rig_compression_stage(
-        &root,
-        &assets,
-        &discovered_scenes,
-        &prefab_files,
-        rig_config,
-        args.dry_run,
-    )?;
+    let rig_stage =
+        rig::run_rig_compression_stage(&root, &assets, &documents, rig_config, args.dry_run)?;
 
     // Stage 2: Automatic static GLB Mesh LOD chain generation.
     let mesh_stage = lod::run_mesh_lod_stage(
@@ -277,19 +286,19 @@ fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCoo
     let texture_stage = texture::run_texture_compression_stage(
         &root,
         &assets,
-        &discovered_scenes,
-        &prefab_files,
+        &documents,
         args.compress_textures,
         args.texture_min_dim,
         args.dry_run,
     )?;
 
     // Stage 4: Target platform budget validation (`web`, `mobile`, `desktop`).
-    let total_bytes_after = total_bytes_before
-        .saturating_sub(rig_stage.bytes_saved)
-        .saturating_sub(texture_stage.raw_file_bytes_total)
-        .saturating_add(texture_stage.cooked_bytes_total)
-        .saturating_add(mesh_stage.total_lod_bytes_added);
+    let total_bytes_after = references::asset_bytes_after(
+        &assets,
+        rig_stage.cooked_files().chain(texture_stage.cooked_files()),
+        &[&rig_stage.retained, &texture_stage.retained],
+    )
+    .saturating_add(mesh_stage.total_lod_bytes_added);
     let bytes_saved = total_bytes_before.saturating_sub(total_bytes_after);
     let net_bytes_delta = total_bytes_after as i64 - total_bytes_before as i64;
 
@@ -349,8 +358,10 @@ fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCoo
         "rig_compression": {
             "scanned": rig_stage.scanned,
             "compressed_count": rig_stage.compressed.len(),
-            "skipped_already_v2_count": rig_stage.skipped.len(),
+            "skipped_already_v2_count": rig_stage.skipped_count(rig::RIG_SKIP_ALREADY_KRIG2),
+            "kept_v1_count": rig_stage.skipped_count(rig::RIG_SKIP_QUANTIZATION_TOLERANCE),
             "error_count": rig_stage.errors.len(),
+            "retained_count": rig_stage.retained.len(),
             "scenes_updated": rig_stage.scenes_updated,
             "raw_bytes_total": rig_stage.raw_bytes_total,
             "cooked_bytes_total": rig_stage.cooked_bytes_total,
@@ -358,6 +369,7 @@ fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCoo
             "compressed": rig_stage.compressed,
             "skipped": rig_stage.skipped,
             "errors": rig_stage.errors,
+            "retained": rig_stage.retained,
         },
         "mesh_lods": {
             "scanned": mesh_stage.scanned,
@@ -375,6 +387,7 @@ fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCoo
             "scanned": texture_stage.scanned,
             "compressed_count": texture_stage.compressed.len(),
             "skipped_count": texture_stage.skipped.len(),
+            "retained_count": texture_stage.retained.len(),
             "scenes_updated": texture_stage.scenes_updated,
             "raw_file_bytes_total": texture_stage.raw_file_bytes_total,
             "raw_rgba_bytes_total": texture_stage.raw_rgba_bytes_total,
@@ -383,6 +396,7 @@ fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCoo
             "vram_bytes_saved": vram_bytes_saved,
             "compressed": texture_stage.compressed,
             "skipped": texture_stage.skipped,
+            "retained": texture_stage.retained,
         },
         "budget_audit": {
             "passed": budget_passed,

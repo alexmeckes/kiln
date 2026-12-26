@@ -151,6 +151,51 @@ fn reliable_queue_acks_resends_and_enforces_bound() {
 }
 
 #[test]
+fn reliable_seq_behind_the_ack_window_is_delivered_once_and_acked() {
+    let now = Instant::now();
+    let mut queue = ReliableQueue::new(Duration::from_millis(50));
+    queue.enqueue(65_530, b"chunk".to_vec(), now).unwrap();
+
+    // 65_530 is lost while far more than 32 newer packets arrive across the u16 wrap.
+    let mut tracker = AckTracker::new();
+    for step in 0..200u16 {
+        let seq = 65_500u16.wrapping_add(step);
+        if seq != 65_530 {
+            tracker.observe_inbound(seq);
+        }
+    }
+    tracker.observe_inbound(65_530);
+    assert!(tracker.observe_reliable(65_530));
+
+    // The rolling fields no longer cover it, so the ack must name it explicitly.
+    let (ack, bits) = tracker.ack_fields();
+    assert_eq!(queue.process_ack(ack, bits), 0);
+    let (ack, bits) = tracker.ack_fields_for(65_530);
+    assert_eq!(queue.process_ack(ack, bits), 1);
+
+    // A resend after a lost ack is a duplicate, however late it lands.
+    assert!(!tracker.observe_reliable(65_530));
+    for step in 0..20_000u16 {
+        tracker.observe_inbound(200u16.wrapping_add(step));
+    }
+    assert!(!tracker.observe_reliable(65_530));
+
+    // The same u16 one full lap later is a new packet, not a remembered duplicate.
+    for step in 20_000..65_331u32 {
+        tracker.observe_inbound(200u16.wrapping_add(step as u16));
+    }
+    assert_eq!(tracker.ack_fields().0, 65_530);
+    assert!(tracker.observe_reliable(65_530));
+
+    // A sequence older than the first observed packet is still deliverable.
+    let mut late_start = AckTracker::new();
+    late_start.observe_inbound(5);
+    assert!(late_start.observe_reliable(5));
+    assert!(late_start.observe_reliable(65_000));
+    assert!(!late_start.observe_reliable(65_000));
+}
+
+#[test]
 fn tickets_are_redacted_in_debug_for_messages_and_host() {
     let secret = ticket("alice");
     let msg = UdpControlMessage::JoinRequest {
@@ -791,4 +836,227 @@ fn authoritative_udp_two_clients_converge_dropout_timeout_and_rejoin_over_real_s
     }
     assert_eq!(host.connected_peers(), vec!["bob"]);
     assert_eq!(host.server().connected_peers(), vec!["bob"]);
+}
+
+/// Forwards datagrams between one client and the host over real sockets, dropping any
+/// packet `drop` selects. `drop` sees the direction (`true` = toward the client).
+struct LossyLink {
+    socket: UdpSocket,
+    host: SocketAddr,
+    client: Option<SocketAddr>,
+}
+
+impl LossyLink {
+    fn new(host: SocketAddr) -> Self {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(2)))
+            .unwrap();
+        Self {
+            socket,
+            host,
+            client: None,
+        }
+    }
+
+    fn forward(&mut self, mut drop: impl FnMut(bool, UdpHeader, &[u8]) -> bool) {
+        let mut buf = [0u8; MAX_UDP_PACKET_BYTES];
+        while let Ok((len, from)) = self.socket.recv_from(&mut buf) {
+            let to_client = from == self.host;
+            if !to_client {
+                self.client = Some(from);
+            }
+            let (header, payload) = decode_packet(&buf[..len]).unwrap();
+            if drop(to_client, header, payload) {
+                continue;
+            }
+            let target = if to_client {
+                self.client.unwrap()
+            } else {
+                self.host
+            };
+            self.socket.send_to(&buf[..len], target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn reliable_messages_lost_behind_the_ack_window_recover_in_both_directions() {
+    let alice_ticket = ticket("lossy_alice");
+    let mut host = UdpNetworkHost::bind(
+        "udp-lossy-session".into(),
+        BTreeMap::from([("alice".into(), alice_ticket.clone())]),
+        UdpTransportConfig::new(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)),
+    )
+    .unwrap();
+    let mut link = LossyLink::new(host.local_addr());
+    let mut client = UdpNetworkClient::connect(
+        link.socket.local_addr().unwrap(),
+        "alice".into(),
+        DEFAULT_RESEND_INTERVAL,
+    )
+    .unwrap();
+
+    let mut now = Instant::now();
+    client.join(&alice_ticket, now).unwrap();
+    for _ in 0..3 {
+        link.forward(|_, _, _| false);
+        host.pump_once(now).unwrap();
+        link.forward(|_, _, _| false);
+        client.pump_once(now).unwrap();
+    }
+    assert!(client.is_connected());
+    assert_eq!(host.pending_reliable_len("alice"), Some(0));
+    client.take_controls();
+
+    // Lose exactly one full-state chunk and one client request, then let more than 32
+    // newer packets overtake each of them before the resend timer fires.
+    let chunk = |chunk_index| UdpControlMessage::FullStateChunk {
+        transfer_id: 1,
+        chunk_index,
+        total_chunks: 3,
+        data_b64: "AAAA".into(),
+    };
+    let request = UdpControlMessage::ResyncRequest {
+        reason: "lost".into(),
+    };
+    for index in 0..3 {
+        host.send_control("alice", &chunk(index), now).unwrap();
+    }
+    client.send_control(&request, now).unwrap();
+    let snapshot = UdpSnapshotDatagram {
+        tick: 1,
+        state_hash: "deadbeef".into(),
+        payload: Vec::new(),
+    };
+    for _ in 0..40 {
+        host.send_snapshot("alice", &snapshot).unwrap();
+        client.send_heartbeat().unwrap();
+    }
+    let (mut lost_chunks, mut lost_requests) = (0, 0);
+    link.forward(|to_client, header, payload| {
+        if header.channel != UdpChannel::ReliableControl {
+            return false;
+        }
+        let message: UdpControlMessage = serde_json::from_slice(payload).unwrap();
+        if to_client && message == chunk(1) {
+            lost_chunks += 1;
+            return true;
+        }
+        if !to_client {
+            lost_requests += 1;
+            return true;
+        }
+        false
+    });
+    assert_eq!((lost_chunks, lost_requests), (1, 1));
+
+    // Also lose the first explicit ack in each direction so both sides redeliver.
+    let (mut lost_client_ack, mut lost_host_ack) = (false, false);
+    let mut got_chunks = Vec::new();
+    let mut got_requests = Vec::new();
+    for round in 0..6 {
+        client.pump_once(now).unwrap();
+        host.pump_once(now).unwrap();
+        got_chunks.extend(client.take_controls());
+        got_requests.extend(host.poll_controls());
+        link.forward(|to_client, header, _| {
+            let lost = if to_client {
+                &mut lost_host_ack
+            } else {
+                &mut lost_client_ack
+            };
+            let explicit_ack =
+                round > 0 && header.channel == UdpChannel::Heartbeat && header.ack_bits == 0;
+            explicit_ack && !std::mem::replace(lost, true)
+        });
+        now += DEFAULT_RESEND_INTERVAL;
+    }
+    assert_eq!(got_chunks, vec![chunk(0), chunk(2), chunk(1)]);
+    assert_eq!(got_requests, vec![("alice".to_string(), request)]);
+    assert!(lost_client_ack && lost_host_ack);
+    assert_eq!(host.pending_reliable_len("alice"), Some(0));
+    assert_eq!(client.pending_reliable_len(), 0);
+}
+
+fn shared_socket_fixture() -> (BTreeMap<String, String>, UdpTransportConfig, UdpSocket) {
+    let tickets = BTreeMap::from([
+        ("alice".to_string(), ticket("shared_alice")),
+        ("bob".to_string(), ticket("shared_bob")),
+    ]);
+    let cfg = UdpTransportConfig::new(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
+    (tickets, cfg, UdpSocket::bind("127.0.0.1:0").unwrap())
+}
+
+fn send_raw_join(socket: &UdpSocket, host: SocketAddr, peer: &str, ticket: &str, seq: u16) {
+    let payload = serde_json::to_vec(&UdpControlMessage::JoinRequest {
+        peer: peer.into(),
+        ticket: ticket.into(),
+    })
+    .unwrap();
+    let len = payload.len() as u16;
+    let header = UdpHeader::new(UdpChannel::ReliableControl, seq, 0, 0, 0, len);
+    let packet = encode_packet(header, &payload).unwrap();
+    socket.send_to(&packet, host).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+}
+
+#[test]
+fn second_join_from_one_socket_reports_the_evicted_peer_as_left() {
+    let (tickets, cfg, socket) = shared_socket_fixture();
+    let mut host = UdpNetworkHost::bind("udp-shared-addr".into(), tickets.clone(), cfg).unwrap();
+    send_raw_join(&socket, host.local_addr(), "alice", &tickets["alice"], 1);
+    send_raw_join(&socket, host.local_addr(), "bob", &tickets["bob"], 2);
+    host.pump_once(Instant::now()).unwrap();
+    let joined = |peer: &str| UdpHostEvent::PeerJoined {
+        peer: peer.into(),
+        rejoined: false,
+    };
+    let left = UdpHostEvent::PeerLeft {
+        peer: "alice".into(),
+    };
+    assert_eq!(
+        host.poll_events(),
+        vec![joined("alice"), left, joined("bob")]
+    );
+}
+
+#[test]
+fn second_join_from_one_socket_does_not_stop_the_authoritative_host() {
+    let (tickets, cfg, socket) = shared_socket_fixture();
+    let server = crate::network::NetworkServer::new(
+        authoritative_udp_fixture_sim(),
+        "udp-shared-addr".into(),
+        tickets.clone(),
+    )
+    .unwrap();
+    let mut host = AuthoritativeUdpHost::bind(server, cfg).unwrap();
+    let now = Instant::now();
+    send_raw_join(&socket, host.local_addr(), "alice", &tickets["alice"], 1);
+    host.step_and_broadcast(now).unwrap();
+    assert_eq!(host.connected_peers(), vec!["alice"]);
+    send_raw_join(&socket, host.local_addr(), "bob", &tickets["bob"], 2);
+    assert_eq!(host.step_and_broadcast(now), Ok(1));
+    assert_eq!(host.connected_peers(), vec!["bob"]);
+    assert_eq!(host.server().connected_peers(), vec!["bob"]);
+    assert_eq!(host.metrics().disconnects, 1);
+}
+
+#[test]
+fn broadcast_drops_a_peer_the_transport_lost_without_an_event() {
+    let (tickets, cfg, socket) = shared_socket_fixture();
+    let server = crate::network::NetworkServer::new(
+        authoritative_udp_fixture_sim(),
+        "udp-lost-peer".into(),
+        tickets.clone(),
+    )
+    .unwrap();
+    let mut host = AuthoritativeUdpHost::bind(server, cfg).unwrap();
+    let now = Instant::now();
+    send_raw_join(&socket, host.local_addr(), "alice", &tickets["alice"], 1);
+    host.step_and_broadcast(now).unwrap();
+    assert!(host.host.disconnect_peer("alice"));
+    assert_eq!(host.step_and_broadcast(now), Ok(0));
+    assert!(host.connected_peers().is_empty());
+    assert!(host.server().connected_peers().is_empty());
 }

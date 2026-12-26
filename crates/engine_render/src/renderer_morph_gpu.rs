@@ -830,7 +830,11 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {{ return material_defa
         .validate(&module)
         .expect("arena.wgsl with GPU morph must validate cleanly");
 
-        for entry_name in ["_engine_vertex_main", "_engine_vertex_shadow"] {
+        for entry_name in [
+            "_engine_vertex_main",
+            "_engine_vertex_shadow",
+            "_engine_vertex_shadow_depth",
+        ] {
             let mut out = String::new();
             let options = naga::back::glsl::Options {
                 version: naga::back::glsl::Version::Embedded {
@@ -866,6 +870,23 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {{ return material_defa
             assert!(
                 out.contains("gl_VertexID"),
                 "expected gl_VertexID for GPU morph in {entry_name}"
+            );
+            // ANGLE in WKWebView counts both built-ins against the 16 vertex inputs.
+            let attributes = out
+                .lines()
+                .filter(|line| line.starts_with("layout(location = ") && line.contains(") in "))
+                .count();
+            let built_ins = ["gl_VertexID", "gl_InstanceID"]
+                .iter()
+                .filter(|name| out.contains(**name))
+                .count();
+            assert!(
+                attributes >= 9,
+                "found {attributes} attributes in {entry_name}"
+            );
+            assert!(
+                attributes + built_ins <= 16,
+                "{entry_name} uses {attributes} attributes and {built_ins} built-ins; WebGL2 allows 16"
             );
         }
     }
@@ -1201,6 +1222,35 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {{ return material_defa
                     "frame {frame_idx}: GPU morph diverged from CPU reference (max_diff={max_diff}, mean_diff={mean_diff:.4})"
                 );
             }
+
+            // With every weight at zero the morph source is skinned like any other mesh.
+            let ref_hash = format!("{:064x}", 0xA210_1004_u64);
+            let ref_asset = make_pack_asset(
+                "cpu_ref_actor",
+                &geom,
+                geom.positions.clone(),
+                geom.normals.clone(),
+                Vec::new(),
+            );
+            cpu_ref_renderer
+                .import_moldpack_asset(&ref_hash, &ref_asset, 0, &[])
+                .unwrap();
+            let morph_source = [make_actor("morph-hero", &gpu_hash, 0.35, Some(vec![0.; 2]))];
+            let plain = [make_actor("morph-hero", &ref_hash, 0.35, None)];
+            gpu_renderer.draw_entities(&morph_source, &[]).unwrap();
+            cpu_ref_renderer.draw_entities(&plain, &[]).unwrap();
+            let max_diff = gpu_renderer
+                .capture_rgba()
+                .unwrap()
+                .rgba
+                .iter()
+                .zip(&cpu_ref_renderer.capture_rgba().unwrap().rgba)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            assert!(
+                max_diff <= Some(2),
+                "unmorphed source diverged from a plain mesh: {max_diff:?}"
+            );
         }
     }
 }

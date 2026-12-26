@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -14,6 +14,11 @@ import {
   withTimeout,
 } from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
+import {
+  assessStreamFailures,
+  installStreamObserver,
+  observeNetwork,
+} from './browser-stream-evidence.mjs';
 import { readSnapshot, snapshotWriter } from '../dev/verification-snapshots.mjs';
 import { hydrateRigClipsJson } from '../dev/rig-clips.mjs';
 
@@ -109,12 +114,15 @@ window.ready = (async () => {
     }
     componentChecks++;
   };
-  const draw = (target=sim) => {
+  // Software rendering queues draws far slower than ticks run, until a later screenshot or
+  // page wait times out. Submit only the frames that are observed there.
+  const sparseDraws = ${JSON.stringify(options.has('software'))};
+  const draw = (target=sim, submit=true) => {
     configureGameCamera(renderer,target);
     host.update(JSON.parse(target.game_host_state_json()), {
       simulation:target, running:true, playing:true, camera:JSON.parse(renderer.camera_json()),
     });
-    renderer.draw(target);
+    if (submit) renderer.draw(target);
   };
   const observation = () => {
     const before = state(), checkpoint = sim.checkpoint_json();
@@ -126,7 +134,7 @@ window.ready = (async () => {
   };
   const frameWorkMs = [];
   const phases = { input: [], simulation: [], presentation: [] };
-  const advance = async (ticks) => {
+  const advance = async (ticks, observe=true) => {
     const mapped=[];
     for(let tick=0;tick<ticks;tick++) {
       await new Promise(requestAnimationFrame);
@@ -136,16 +144,20 @@ window.ready = (async () => {
       const mappedAt = performance.now();
       sim.action_step(1,JSON.stringify(input));
       const steppedAt = performance.now();
-      draw();
+      draw(sim, !sparseDraws);
       const submittedAt = performance.now();
       phases.input.push(mappedAt - start);
       phases.simulation.push(steppedAt - mappedAt);
       phases.presentation.push(submittedAt - steppedAt);
       frameWorkMs.push(submittedAt - start);
     }
-    return { ...observation(), mapped };
+    if (observe) return { ...observation(), mapped };
+    // Complete snapshots are megabytes; polling needs only the two inspected entities.
+    const { tick, scene } = state();
+    const entities = { [player]:scene.entities[player], [rig]:scene.entities[rig] };
+    return { state:{ tick, scene:{ entities } }, mapped };
   };
-  const savedContinuation = (frames) => {
+  const savedContinuation = async (frames) => {
     const saved = sim.save_game('Controller interrupted transition');
     const before = state(), checkpoint = sim.checkpoint_json();
     const candidate = sim.saved_candidate(saved);
@@ -159,6 +171,8 @@ window.ready = (async () => {
       const trace=[];
       let continued=before;
       for(let tick=0;tick<frames.length;tick++) {
+        // Yield so that a slow machine never blocks the page for the whole continuation.
+        await new Promise(requestAnimationFrame);
         const frame=JSON.stringify({actions:frames[tick]});
         sim.action_step(1,frame); candidate.action_step(1,frame);
         continued=state();
@@ -190,12 +204,23 @@ window.ready = (async () => {
 })();
 window.ready.catch(()=>{});
 </script>`;
+const assetDir = resolve(project, 'assets');
+const expectedPaths = {};
+for (const name of await readdir(assetDir)) {
+  const match = name.match(/^([0-9a-f]{64})(?:\.\w+)?$/);
+  if (!match) continue;
+  const bytes = await readFile(resolve(assetDir, name));
+  assert.equal(hash(bytes), match[1], `Signal Run asset ${name} hash mismatch`);
+  const pin = { bytes: bytes.byteLength, sha256: match[1] };
+  expectedPaths[`/assets/${match[1]}`] = pin;
+  expectedPaths[`/assets/${name}`] = pin;
+}
 const server = await staticServer(build.web, {
   routes: new Map([
     ['/__controller.html', { body: document, type: 'text/html' }],
     ['/__scene.json', { body: hydratedSceneBytes, type: 'application/json' }],
   ]),
-  assets: resolve(project, 'assets'),
+  assets: assetDir,
   compression: false,
   verifyAssetHashes: true,
 });
@@ -242,14 +267,18 @@ async function capture(page, run, label, observation) {
     state_hash: observation.state.state_hash,
   });
 }
-async function advance(page, ticks = 1) {
-  return page.evaluate((ticks) => controllerProbe.advance(ticks), ticks);
+async function advance(page, ticks = 1, observe = true) {
+  return page.evaluate(
+    ([ticks, observe]) => controllerProbe.advance(ticks, observe),
+    [ticks, observe],
+  );
 }
 async function until(page, predicate, label, limit = 180) {
   let observed;
   for (let tick = 0; tick < limit; tick++) {
-    observed = await advance(page);
-    if (predicate(observed)) return observed;
+    observed = await advance(page, 1, false);
+    if (predicate(observed))
+      return { ...observed, ...(await page.evaluate(() => controllerProbe.observation())) };
   }
   throw new Error(
     `Timed out awaiting ${label}: ${JSON.stringify({ tick: observed.state.tick, motor: motor(observed), controller: controller(observed) })}`,
@@ -515,6 +544,8 @@ try {
       if (response.status() >= 400)
         run.http_failures.push({ url: response.url(), status: response.status() });
     });
+    const streams = await installStreamObserver(page, expectedPaths);
+    const network = await observeNetwork(page);
     try {
       await page.goto(`${server.url}/__controller.html?backend=${selected}`, {
         waitUntil: 'networkidle',
@@ -547,7 +578,15 @@ try {
         'Input, one Wasm step, UI and draw submission per sampled frame. Excludes RAF waits, GPU completion, screenshots and save probes. Memory is final Wasm capacity.';
       assert.deepEqual(await page.evaluate(() => window.hostErrors), []);
       assert.deepEqual(run.errors, []);
-      assert.deepEqual(run.request_failures, []);
+      // Chromium can report ERR_ABORTED for a fetch whose whole body the page received.
+      run.transport = assessStreamFailures({
+        events: network,
+        records: await streams.capture(),
+        expectedPaths,
+        failures: run.request_failures,
+        origin: new URL(server.url).origin,
+      });
+      assert.deepEqual(run.transport.unexplained, []);
       assert.deepEqual(run.http_failures, []);
       run.checks.push('no_host_browser_network_or_http_errors');
       run.passed = true;
@@ -624,7 +663,8 @@ console.log(
     {
       passed: report.passed,
       report: resolve(output, 'report.json'),
-      runs: report.runs.map(({ backend, passed }) => ({ backend, passed })),
+      failure: report.failure,
+      runs: report.runs.map(({ backend, passed, failure }) => ({ backend, passed, failure })),
     },
     null,
     2,

@@ -311,6 +311,23 @@ fn instant_long_poll_wakeup_on_peer_commit() {
 }
 
 #[test]
+fn events_cursor_ahead_of_restarted_hub_returns_truncated_immediately() {
+    let state = CollabHubState::new();
+    let start = Instant::now();
+    // Cursors kept from an earlier hub run, against an empty and a non-empty log.
+    let (seq, events, truncated) = state.wait_for_events(40, 5_000);
+    assert_eq!((seq, events.len(), truncated), (0, 0, true));
+    let head = state.record_asset_upload("a".repeat(64), 1, actor_alex());
+    let (seq, events, truncated) = state.wait_for_events(40, 5_000);
+    assert_eq!((seq, events.len(), truncated), (head, 0, true));
+    assert!(start.elapsed() < Duration::from_secs(2));
+
+    // A caller exactly at the head still long-polls and is not truncated.
+    let (seq, events, truncated) = state.wait_for_events(head, 20);
+    assert_eq!((seq, events.len(), truncated), (head, 0, false));
+}
+
+#[test]
 fn presence_claims_overlap_warnings_and_release() {
     let dir = tempfile::tempdir().unwrap();
     let scene_id = Uuid::new_v4().to_string();
@@ -1191,6 +1208,69 @@ fn relay_server_controls_redaction_and_duplicate_room_rejection() {
     assert_eq!(unreg_status, 200);
     assert_eq!(peer_handle.join().unwrap(), 503);
 
+    relay.shutdown();
+}
+
+#[test]
+fn relay_peer_request_wakes_its_own_room_despite_parked_pullers_of_another_room() {
+    let relay = CollabRelayServer::start(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .expect("start relay");
+    let relay_addr = relay.addr();
+    let send = move |method: &str, path: &str, host_token: &str| -> serde_json::Value {
+        let mut stream = TcpStream::connect(relay_addr).unwrap();
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {relay_addr}\r\nContent-Length: 0\r\nX-Kiln-Relay-Host-Token: {host_token}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let resp = read_http_response(stream, 64 * 1024).unwrap();
+        serde_json::from_slice(&resp.body).unwrap()
+    };
+    let register = |room: &str| -> String {
+        send("POST", &format!("/relay/v1/rooms/{room}/register"), "")["result"]["host_token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let busy_token = register("BUSY-01");
+    let quiet_token = register("QUIET-01");
+
+    // Several pullers of the other room park first, then the only puller of QUIET-01.
+    let wrong_room_pullers: Vec<_> = (0..4)
+        .map(|_| {
+            let token = busy_token.clone();
+            thread::spawn(move || send("GET", "/relay/v1/rooms/BUSY-01/pull?wait_ms=20000", &token))
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(300));
+    let token = quiet_token.clone();
+    let puller = thread::spawn(move || {
+        let pulled = send("GET", "/relay/v1/rooms/QUIET-01/pull?wait_ms=6000", &token);
+        (Instant::now(), pulled)
+    });
+    thread::sleep(Duration::from_millis(300));
+
+    let sent_at = Instant::now();
+    let peer = thread::spawn(move || send("GET", "/r/QUIET-01/collab/v1/status", ""));
+    let (pulled_at, pulled) = puller.join().unwrap();
+    assert_eq!(
+        pulled["result"]["request"]["path_and_query"],
+        "/collab/v1/status"
+    );
+    let lag = pulled_at.saturating_duration_since(sent_at);
+    assert!(
+        lag < Duration::from_secs(3),
+        "peer request must wake its own room's puller promptly (lag={lag:?})"
+    );
+
+    // Unregistering releases the unanswered peer and the parked pullers.
+    for (room, token) in [("QUIET-01", &quiet_token), ("BUSY-01", &busy_token)] {
+        send("POST", &format!("/relay/v1/rooms/{room}/unregister"), token);
+    }
+    peer.join().unwrap();
+    for handle in wrong_room_pullers {
+        handle.join().unwrap();
+    }
     relay.shutdown();
 }
 

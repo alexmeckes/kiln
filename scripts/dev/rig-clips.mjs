@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { decodeKrig2RigClips, isKrig2RigBytes } from '../../web/player-runtime.js';
 
 export function hydrateRigClips(parsed, assetsDir) {
   const sceneList =
@@ -38,8 +39,16 @@ export function hydrateRigClips(parsed, assetsDir) {
     const bytes = readFileSync(filePath);
     const actual = createHash('sha256').update(bytes).digest('hex');
     if (actual !== id) throw new Error(`Rig clips asset ${id} SHA-256 mismatch (got ${actual})`);
-    const asset = JSON.parse(bytes.toString('utf8'));
-    if (!asset || asset.format !== 'engine-rig-clips' || asset.version !== 1 || !asset.clips) {
+    const asset = isKrig2RigBytes(bytes)
+      ? decodeKrig2RigClips(bytes)
+      : JSON.parse(bytes.toString('utf8'));
+    if (
+      !asset ||
+      asset.format !== 'engine-rig-clips' ||
+      (asset.version !== 1 && asset.version !== 2) ||
+      !asset.clips ||
+      typeof asset.clips !== 'object'
+    ) {
       throw new Error(`Invalid rig clips asset ${id}`);
     }
     cache.set(id, asset.clips);

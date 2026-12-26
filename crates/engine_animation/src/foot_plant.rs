@@ -282,6 +282,38 @@ pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
     ik.sampled.weight *= state.blend_weight;
     Ok(Some(state))
 }
+/// Released plants for every foot of `rig` still holding a contact. Contacts are not sampled
+/// while LOD disables the solvers, so a rig that plays on without them loses its locks and the
+/// next solve begins a fresh acquisition.
+pub(crate) fn released<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    rig: &str,
+) -> Result<Vec<(String, FootPlantState)>, String> {
+    let mut feet = Vec::new();
+    if !world.has_component_type::<FootPlantState>() {
+        return Ok(feet);
+    }
+    let mut ids = Vec::new();
+    world.for_each::<TwoBoneIk>(|id, definition| {
+        if definition.rig == rig {
+            ids.push(id.to_owned());
+        }
+    })?;
+    for id in ids {
+        if let Some(state) = world.get::<FootPlantState>(&id)?
+            && state.anchor_world.is_some()
+        {
+            let mut state = state.clone();
+            state.surface = None;
+            state.sampled.contact = None;
+            state.anchor_world = None;
+            state.blend_position = 0;
+            state.blend_weight = 0.;
+            feet.push((id, state));
+        }
+    }
+    Ok(feet)
+}
 pub(crate) fn validate_sample<W: crate::world_read::AnimWorldRead>(
     world: &W,
     id: &str,
