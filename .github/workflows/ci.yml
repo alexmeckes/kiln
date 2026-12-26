@@ -353,77 +353,35 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [features-a, features-b, core-physics-assets]
+        shard: [features, core-physics-assets]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
           with-node: 'true'
           with-wasm-bindgen: 'true'
-      - name: Build conformance examples (${{ matrix.shard }})
-        env:
-          SHARD: ${{ matrix.shard }}
-        run: |
-          build() {
-            package=$1
-            shift
-            cargo build --locked -p "$package" "${@/#/--example=}"
-            cargo build --locked -p "$package" "${@/#/--example=}" --release --target wasm32-unknown-unknown
-          }
-          case "$SHARD" in
-            features-a)
-              build engine_features feature_demo interaction_patterns navigation_demo \
-                particles_demo sprite_animation_demo audio_mixer_demo
-              ;;
-            features-b)
-              build engine_features sequence_demo prefab_composition_demo rig_camera_demo \
-                animation_blend_demo controller_conformance_demo root_motion_demo
-              cargo build --locked -p engine_features --example ik_demo --release
-              cargo build --locked -p engine_features --example ik_demo --release --target wasm32-unknown-unknown
-              ;;
-            core-physics-assets)
-              build engine_core motion_plugin
-              build engine_physics character_motion_demo navigation_character_demo root_motion_character_demo
-              build engine_assets retarget_character
-              cargo build --locked -p engine_physics2d --example physics2d_demo --release
-              cargo build --locked -p engine_physics2d --example physics2d_demo --release --target wasm32-unknown-unknown
-              ;;
-          esac
       - name: Run native and Wasm example conformance suites (${{ matrix.shard }})
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          python3 - <<'PY'
-          import concurrent.futures, os, subprocess, sys, time
+          if [ "$SHARD" = "features" ]; then
+            node crates/engine_features/examples/verify_all_features.mjs
+          else
+            cargo build --locked -p engine_core --example motion_plugin
+            cargo build --locked -p engine_core --example motion_plugin --release --target wasm32-unknown-unknown
+            cargo build --locked -p engine_assets --example retarget_character
+            cargo build --locked -p engine_assets --example retarget_character --release --target wasm32-unknown-unknown
+            cargo build --locked -p engine_physics2d --example physics2d_demo --release
+            cargo build --locked -p engine_physics2d --example physics2d_demo --release --target wasm32-unknown-unknown
+            python3 - <<'PY'
+          import concurrent.futures, subprocess, sys, time
 
-          shards = {
-              'features-a': [
-                  'crates/engine_features/examples/verify_features.mjs',
-                  'crates/engine_features/examples/verify_interaction_patterns.mjs',
-                  'crates/engine_features/examples/verify_navigation.mjs',
-                  'crates/engine_features/examples/verify_particles.mjs',
-                  'crates/engine_features/examples/verify_sprite_animation.mjs',
-                  'crates/engine_features/examples/verify_audio_mixer.mjs',
-              ],
-              'features-b': [
-                  'crates/engine_features/examples/verify_sequence.mjs',
-                  'crates/engine_features/examples/verify_prefab_composition.mjs',
-                  'crates/engine_features/examples/verify_rig_camera.mjs',
-                  'crates/engine_features/examples/verify_animation_blend.mjs',
-                  'crates/engine_features/examples/verify_controller_conformance.mjs',
-                  'crates/engine_features/examples/verify_root_motion.mjs',
-                  'crates/engine_features/examples/verify_ik.mjs',
-              ],
-              'core-physics-assets': [
-                  'crates/engine_core/examples/verify_motion.mjs',
-                  'crates/engine_physics/examples/verify_character_motion.mjs',
-                  'crates/engine_physics/examples/verify_navigation_character.mjs',
-                  'crates/engine_physics/examples/verify_root_motion_character.mjs',
-                  'crates/engine_assets/examples/verify_retarget.mjs',
-                  'crates/engine_physics2d/examples/verify_physics2d.mjs',
-              ],
-          }
-          scripts = shards[os.environ['SHARD']]
+          scripts = [
+              'crates/engine_physics/examples/verify_all_physics.mjs',
+              'crates/engine_core/examples/verify_motion.mjs',
+              'crates/engine_assets/examples/verify_retarget.mjs',
+              'crates/engine_physics2d/examples/verify_physics2d.mjs',
+          ]
 
           def run_one(script):
               started = time.monotonic()
@@ -448,6 +406,7 @@ jobs:
               print('Failed verification scripts:', failures, file=sys.stderr, flush=True)
               sys.exit(1)
           PY
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
@@ -495,70 +454,11 @@ jobs:
         env:
           FULL_BROWSER: ${{ needs.changes.outputs.full_ci == 'true' || needs.changes.outputs.run_heavy_browser == 'true' }}
         run: |
-          python3 - <<'PY'
-          import concurrent.futures, os, subprocess, sys, time
-
-          smoke_suites = [
-              ('Player verification readiness and failure paths', ['node', 'scripts/browser/check-verify-player.mjs']),
-              (
-                  'Responsive UI, focus, scrolling and simultaneous touch',
-                  ['node', 'scripts/browser/check-ui-browser.mjs', '--output', 'test-results/ui-browser', '--backend', 'webgl', '--software'],
-              ),
-          ]
-          extended_suites = [
-              (
-                  'Jointed mechanisms in the browser',
-                  ['node', 'scripts/browser/check-physics-joints-browser.mjs', '--output', 'test-results/physics-joints-browser', '--backend', 'webgl', '--software'],
-              ),
-              (
-                  'Particle rendering, saturation and active saves',
-                  ['node', 'scripts/browser/check-particles-browser.mjs', '--output', 'test-results/particles-browser', '--backend', 'webgl', '--software'],
-              ),
-              (
-                  'Sprite atlas playback, flips and active saves',
-                  ['node', 'scripts/browser/check-sprites-browser.mjs', '--output', 'test-results/sprites-browser', '--backend', 'webgl', '--software'],
-              ),
-              (
-                  'Shared sprite and map Studio authoring',
-                  ['node', 'scripts/browser/check-content2d-studio.mjs', '--output', 'test-results/content2d-studio', '--backend', 'webgl', '--software'],
-              ),
-              (
-                  'Browser audio graph and output',
-                  ['node', 'scripts/browser/check-audio-browser.mjs', '--output', 'test-results/audio-browser'],
-              ),
-              (
-                  'Guarded mixer authoring and isolated audition',
-                  ['node', 'scripts/browser/check-audio-studio.mjs', '--output', 'test-results/audio-studio', '--backend', 'webgl', '--software'],
-              ),
-          ]
-
-          full = os.environ.get('FULL_BROWSER') == 'true'
-          suites = smoke_suites + extended_suites if full else smoke_suites
-          print(f"Running {'full' if full else 'PR smoke'} SDK browser suite ({len(suites)} suites)...", flush=True)
-
-          def run_one(name, cmd):
-              started = time.monotonic()
-              proc = subprocess.run(cmd, capture_output=True, text=True)
-              return name, proc.returncode, time.monotonic() - started, proc.stdout, proc.stderr
-
-          failures = []
-          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-              futures = [pool.submit(run_one, name, cmd) for name, cmd in suites]
-              for future in concurrent.futures.as_completed(futures):
-                  name, rc, elapsed, out, err = future.result()
-                  status = 'PASS' if rc == 0 else f'FAIL (exit {rc})'
-                  print(f'=== [{status}] {name} ({elapsed:.1f}s) ===', flush=True)
-                  if out:
-                      print(out.rstrip(), flush=True)
-                  if err:
-                      print(err.rstrip(), file=sys.stderr, flush=True)
-                  if rc != 0:
-                      failures.append((name, rc))
-
-          if failures:
-              print('Failed browser suites:', failures, file=sys.stderr, flush=True)
-              sys.exit(1)
-          PY
+          if [ "$FULL_BROWSER" = "true" ]; then
+            node scripts/browser/run-suite.mjs --tier full --backend webgl --software --jobs 2 --output-dir test-results
+          else
+            node scripts/browser/run-suite.mjs --tier full --filter verify-player,ui-browser --backend webgl --software --jobs 2 --output-dir test-results
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
