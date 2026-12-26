@@ -59,9 +59,193 @@ impl SceneRenderer {
     ) -> Result<(), RenderError> {
         self.draw_entities_with_trails(entities, particles, &[])
     }
+
+    /// Synchronize the persistent retained GPU scene from `&[RenderEntity]` with optional
+    /// exact `dirty_indices` (`None` = automatic sparse transform diff, `Some(indices)` =
+    /// O(K) update touching only dirty indices and skipping static scans).
+    pub fn sync_retained_scene(
+        &mut self,
+        world_epoch: u64,
+        entities: &[RenderEntity],
+        dirty_indices: Option<&[usize]>,
+    ) -> Result<(), RenderError> {
+        if let Some(message) = self.lost_message() {
+            return Err(error(message));
+        }
+        let presence =
+            self.resolve_presence_with_hint(Some((world_epoch, 0)), entities, dirty_indices);
+        self.sync_retained_from_entities(
+            Some((world_epoch, 0)),
+            entities,
+            dirty_indices,
+            presence,
+        )?;
+        Ok(())
+    }
+
+    /// Draw the currently synchronized persistent retained GPU scene (`sync_retained_scene`
+    /// or `begin_retained_delta` / `upsert_retained_entity` / `update_retained_transform` /
+    /// `remove_retained_entity`) without rescanning or passing the full `&[RenderEntity]` slice.
+    pub fn draw_retained_scene(
+        &mut self,
+        particles: &[engine_features::ParticleRenderInstance],
+        trails: &[engine_features::TrailRenderStrip],
+    ) -> Result<(), RenderError> {
+        if let Some(message) = self.lost_message() {
+            return Err(error(message));
+        }
+        if !self.retained_scene.active {
+            return Err(error(
+                "Retained scene is not populated; call sync_retained_scene or upsert_retained_entity first",
+            ));
+        }
+        if self.retained_scene.explicit_mode {
+            self.finalize_explicit_retained();
+        }
+        self.texture_lru_clock = self.texture_lru_clock.wrapping_add(1).max(1);
+        let aux_entities = std::mem::take(&mut self.retained_scene.auxiliary_entities);
+        let presence = EntityPresence::scan(&aux_entities);
+        let mut surface_cache = std::mem::take(&mut self.surface_cache);
+        surface_cache.clear();
+        let has_vertex_program = match self.validate_environment_cached(
+            &aux_entities,
+            presence,
+            Some(&mut surface_cache),
+        ) {
+            Ok(has_vertex) => has_vertex,
+            Err(err) => {
+                surface_cache.clear();
+                self.surface_cache = surface_cache;
+                self.retained_scene.auxiliary_entities = aux_entities;
+                return Err(err);
+            }
+        };
+        self.surface_cache = surface_cache;
+        self.prepared_transforms_key = None;
+        self.frame_lights = None;
+        self.frame_prep.clear();
+        self.gpu_pre_skinning.begin_frame();
+        self.pre_skinned_slices.clear();
+        self.cpu_staging.clear_preserved_meshes();
+        self.view_containers.recycle();
+        let result = self.draw_entities_with_trails_inner(
+            &aux_entities,
+            particles,
+            trails,
+            presence,
+            has_vertex_program,
+            true,
+        );
+        self.retained_scene.auxiliary_entities = aux_entities;
+        self.prepared_transforms_key = None;
+        self.frame_lights = None;
+        self.frame_prep.clear();
+        self.pre_skinned_slices.clear();
+        self.cpu_staging.clear_preserved_meshes();
+        self.view_containers.recycle();
+        if self.prepared_transforms.capacity() * std::mem::size_of::<PreparedTransform>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.prepared_transforms = Vec::new();
+        }
+        self.surface_cache.clear();
+        result
+    }
+
+    /// Host bridge entry point (used by `engine_desktop`) that forwards `EngineWorld`'s
+    /// `(world_epoch, topology_epoch)` and optional exact `dirty_indices` to the internal
+    /// `RetainedScene` while remaining 100% transparent to games and agents.
+    pub fn draw_entities_with_trails_hint(
+        &mut self,
+        world_epoch: u64,
+        topology_epoch: u64,
+        entities: &[RenderEntity],
+        dirty_indices: Option<&[usize]>,
+        particles: &[engine_features::ParticleRenderInstance],
+        trails: &[engine_features::TrailRenderStrip],
+    ) -> Result<(), RenderError> {
+        self.draw_entities_with_trails_entry(
+            Some((world_epoch, topology_epoch)),
+            entities,
+            dirty_indices,
+            particles,
+            trails,
+        )
+    }
+
     pub fn draw_entities_with_trails(
         &mut self,
         entities: &[RenderEntity],
+        particles: &[engine_features::ParticleRenderInstance],
+        trails: &[engine_features::TrailRenderStrip],
+    ) -> Result<(), RenderError> {
+        self.draw_entities_with_trails_entry(None, entities, None, particles, trails)
+    }
+
+    fn resolve_presence_with_hint(
+        &self,
+        world_epoch: Option<(u64, u64)>,
+        entities: &[RenderEntity],
+        dirty_indices: Option<&[usize]>,
+    ) -> EntityPresence {
+        if let (Some((we, te)), Some(dirty)) = (world_epoch, dirty_indices)
+            && self.retained_scene.enabled
+            && self.retained_scene.active
+            && !self.retained_scene.explicit_mode
+            && self.retained_scene.has_world_epochs
+            && self.retained_scene.world_epoch == we
+            && self.retained_scene.topology_epoch == te
+            && self.retained_scene.source_len == entities.len()
+        {
+            let dirty_has_special = dirty.iter().any(|&idx| {
+                entities.get(idx).is_none_or(|e| {
+                    e.lod.is_some()
+                        || e.mesh_lod.is_some()
+                        || e.skin.is_some()
+                        || e.morph_weights.is_some()
+                        || e.debug_draw.is_some()
+                        || e.gpu_particle_emitter.is_some()
+                        || e.gpu_particle_state.is_some()
+                        || e.procedural_mesh.is_some()
+                        || e.terrain.is_some()
+                        || e.render_pipeline.is_some()
+                        || e.view_texture.is_some()
+                        || e.decal.is_some()
+                        || e.instance_set.is_some()
+                        || e.instance_burst.is_some()
+                        || e.vat_crowd.is_some()
+                        || e.light.is_some()
+                        || e.light2d.is_some()
+                        || e.light2d_environment.is_some()
+                        || e.light2d_occluder.is_some()
+                        || e.light2d_receiver.is_some()
+                        || e.sprite.is_some()
+                        || e.tilemap.is_some()
+                        || e.sprite_skin.is_some()
+                        || e.environment_lighting.is_some()
+                        || e.reflection_probe.is_some()
+                        || e.lightmap.is_some()
+                        || e.surface.is_some()
+                        || e.pixel_snap.is_some()
+                        || e.material_features.as_deref().is_some_and(|f| {
+                            f.outline.is_some()
+                                || f.toon.is_some()
+                                || f.shading == engine_model::MaterialShading::Toon
+                        })
+                })
+            });
+            if !dirty_has_special {
+                return self.retained_scene.cached_presence;
+            }
+        }
+        EntityPresence::scan(entities)
+    }
+
+    fn draw_entities_with_trails_entry(
+        &mut self,
+        world_epoch: Option<(u64, u64)>,
+        entities: &[RenderEntity],
+        dirty_indices: Option<&[usize]>,
         particles: &[engine_features::ParticleRenderInstance],
         trails: &[engine_features::TrailRenderStrip],
     ) -> Result<(), RenderError> {
@@ -70,7 +254,7 @@ impl SceneRenderer {
             return Err(error(message));
         }
         self.texture_lru_clock = self.texture_lru_clock.wrapping_add(1).max(1);
-        let presence = EntityPresence::scan(entities);
+        let presence = self.resolve_presence_with_hint(world_epoch, entities, dirty_indices);
         let mut surface_cache = std::mem::take(&mut self.surface_cache);
         surface_cache.clear();
         let has_vertex_program =
@@ -83,6 +267,8 @@ impl SceneRenderer {
                 }
             };
         self.surface_cache = surface_cache;
+        let use_retained =
+            self.sync_retained_from_entities(world_epoch, entities, dirty_indices, presence)?;
         self.prepared_transforms_key = None;
         self.frame_lights = None;
         self.frame_prep.clear();
@@ -96,6 +282,7 @@ impl SceneRenderer {
             trails,
             presence,
             has_vertex_program,
+            use_retained,
         );
         self.prepared_transforms_key = None;
         self.frame_lights = None;
@@ -118,6 +305,7 @@ impl SceneRenderer {
         trails: &[engine_features::TrailRenderStrip],
         presence: EntityPresence,
         has_vertex_program: bool,
+        use_retained: bool,
     ) -> Result<(), RenderError> {
         if (!particles.is_empty() || !trails.is_empty()) && presence.surface {
             let has_mesh_particles = particles.iter().any(|p| p.mesh.is_some());
@@ -442,6 +630,7 @@ impl SceneRenderer {
                         presence,
                         multi_view,
                         preserve_for_next_view: true,
+                        use_retained,
                     },
                     &mut open_encoder,
                 )?;
@@ -565,6 +754,7 @@ impl SceneRenderer {
                     presence,
                     multi_view,
                     preserve_for_next_view: false,
+                    use_retained,
                 },
                 &mut open_encoder,
             );

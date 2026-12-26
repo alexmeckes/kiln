@@ -30,6 +30,7 @@ pub(super) struct ViewDrawRequest<'a> {
     pub(super) presence: EntityPresence,
     pub(super) multi_view: bool,
     pub(super) preserve_for_next_view: bool,
+    pub(super) use_retained: bool,
 }
 
 impl SceneRenderer {
@@ -82,6 +83,7 @@ impl SceneRenderer {
             presence,
             multi_view,
             preserve_for_next_view,
+            use_retained,
         } = request;
         let mut prior_view_in_encoder = open_encoder.is_some();
         #[cfg(feature = "allocation-tracing")]
@@ -924,7 +926,10 @@ impl SceneRenderer {
             && entities
                 .iter()
                 .any(|e| e.mesh_lod.is_some() && e.instance_set.is_none());
-        let can_share_mesh_prep = multi_view
+        let retained_active =
+            use_retained && mesh_particles.is_empty() && self.retained_scene.active;
+        let can_share_mesh_prep = !retained_active
+            && multi_view
             && !has_entity_mesh_lod
             && !presence.lod
             && !presence.terrain
@@ -950,6 +955,7 @@ impl SceneRenderer {
         } else {
             selection::Selection::borrowed(entities)
         };
+        let mut retained_transparent = Vec::new();
         let mut transparent: BorrowedVecLease<
             '_,
             TransparentPending<'static>,
@@ -960,13 +966,83 @@ impl SceneRenderer {
         let camera_frustum = (!view_camera.flat_2d).then_some(view_frustum).flatten();
         #[cfg(feature = "allocation-tracing")]
         work.stage(2);
+        let mut retained_lease: Option<retained_scene::RetainedScene> = None;
         let (
             static_count,
             opaque_instance_end,
             opaque_batch_end,
             opaque_bounds_end,
             transparent_range_start,
-        ) = if mesh_prep_hit {
+        ) = if retained_active {
+            staging.uploads.meshes.clear();
+            self.environment_receipts.begin_view();
+            self.mesh_lod_receipts.clear();
+            self.terrain_receipts.clear();
+            self.ensure_retained_materials_admitted(
+                &mut staging.containers.material_keys,
+                open_encoder,
+                &mut prior_view_in_encoder,
+            )?;
+            let mut ret = std::mem::take(&mut self.retained_scene);
+            ret.truncate_view_transparent();
+            let opaque_instance_end = ret.opaque_instance_count;
+            let opaque_batch_end = ret.opaque_batch_count;
+            let opaque_bounds_end = ret.render_world_bounds.len();
+            retained_transparent = std::mem::take(&mut ret.transparent_entries);
+            if !retained_transparent.is_empty() {
+                let cam_eye = view_camera.eye();
+                let view_direction = (view_camera.target - cam_eye).normalize();
+                transparent.reserve(retained_transparent.len());
+                for entry in &retained_transparent {
+                    if !entry.alive {
+                        continue;
+                    }
+                    transparent.push((
+                        (entry.draw_center - cam_eye).dot(view_direction),
+                        (
+                            entry.geometry,
+                            entry.material,
+                            None,
+                            None,
+                            entry.instance,
+                            entry.entity_id.as_str(),
+                            entry.part_index,
+                        ),
+                    ));
+                }
+            }
+            let view_transparent_count = transparent.len();
+            let transparent_range_start = if !prior_view_in_encoder
+                || self.frame_prep.live_instance_end < opaque_instance_end
+                || self.frame_prep.live_instance_end + view_transparent_count > 50_000
+            {
+                if prior_view_in_encoder && view_transparent_count > 0 {
+                    self.flush_open_encoder(open_encoder);
+                    prior_view_in_encoder = false;
+                }
+                self.frame_prep.live_instance_end = opaque_instance_end;
+                opaque_instance_end
+            } else {
+                self.frame_prep.live_instance_end
+            };
+            if multi_view {
+                #[cfg(test)]
+                if self.frame_prep.mesh_key == Some(mesh_key) {
+                    self.frame_prep.mesh_prep_hits += 1;
+                } else if preserve_for_next_view {
+                    self.frame_prep.mesh_key = Some(mesh_key);
+                    self.frame_prep.mesh_prep_builds += 1;
+                }
+            }
+            retained_lease = Some(ret);
+            (
+                0usize,
+                opaque_instance_end,
+                opaque_batch_end,
+                opaque_bounds_end,
+                transparent_range_start,
+            )
+        } else if mesh_prep_hit {
             #[cfg(test)]
             {
                 self.frame_prep.mesh_prep_hits += 1;
@@ -1117,683 +1193,824 @@ impl SceneRenderer {
         };
         #[cfg(feature = "allocation-tracing")]
         work.stage(4);
-        let view_transparent_mesh_count = transparent.len();
-        let mut transparent_order: BorrowedVecLease<
-            '_,
-            particles::TransparentEntry<'static>,
-            particles::TransparentEntry<'_>,
-        > = BorrowedVecLease::new(&mut staging.containers.transparent_order);
-        let mut transparent_draws: BorrowedVecLease<
-            '_,
-            TransparentDraw<'static>,
-            TransparentDraw<'_>,
-        > = BorrowedVecLease::new(&mut staging.containers.transparent_draws);
-        let weighted = target.oit.is_some();
-        if (static_billboard_particle_hit || same_view_billboard_hit) && transparent.is_empty() {
-            let source_draws = if same_view_billboard_hit {
-                &self.frame_prep.same_view_xy_draws
-            } else {
-                &self.static_particle_cache.draws
-            };
-            transparent_draws.extend(source_draws.iter().map(|d| {
-                TransparentDraw::Particles(sprites::QuadBatch {
-                    surface: d.surface_idx.map(|i| effect_surfaces[i as usize].1),
-                    normal_texture: None,
-                    emissive_texture: None,
-                    receiver_material: sprites::SpriteReceiverMaterial::default(),
-                    texture: if d.sample_particle_idx == u32::MAX {
-                        None
-                    } else {
-                        particle_instances[d.sample_particle_idx as usize]
-                            .texture
-                            .as_deref()
-                    },
-                    linear: true,
-                    additive: d.additive,
-                    start: d.start,
-                    end: d.end,
-                })
-            }));
-            self.trail_batch_count = 0;
-            self.particle_batch_count = transparent_draws.len();
-        } else {
-            let transparent_was_empty = transparent.is_empty();
-            self.build_transparent_draws(
-                &mut TransparentBuildBuffers {
-                    entities,
-                    gpu_visible: &gpu_visible,
-                    transparent: &mut transparent,
-                    transparent_order: &mut transparent_order,
-                    transparent_sort_order: &mut staging.containers.transparent_sort_order,
-                    transparent_draws: &mut transparent_draws,
-                    batches: &mut staging.containers.batches,
-                    instances: &mut staging.uploads.meshes,
-                    instance_world_bounds: &mut staging.containers.instance_world_bounds,
-                    billboards: &particle_frame.billboards,
-                    billboard_instances: &mut staging.uploads.billboards,
-                    trail_chunks: &trail_chunks,
-                    xy_draws: &xy_draws,
-                    weighted,
-                },
-                open_encoder,
-                &mut prior_view_in_encoder,
-            )?;
-            if billboard_only_particle_eligible
-                && transparent_was_empty
-                && particle_frame.xy.is_empty()
-                && !particle_frame.billboards.is_empty()
-                && effect_surfaces.len() <= u16::MAX as usize
-                && particle_instances.len() <= u32::MAX as usize
-                && !weighted
+        let mut retained_gpu_outcome = retained_scene::RetainedGpuSyncOutcome::default();
+        let view_result: Result<(), RenderError> = (|| {
+            let view_transparent_mesh_count = transparent.len();
+            let mut transparent_order: BorrowedVecLease<
+                '_,
+                particles::TransparentEntry<'static>,
+                particles::TransparentEntry<'_>,
+            > = BorrowedVecLease::new(&mut staging.containers.transparent_order);
+            let mut transparent_draws: BorrowedVecLease<
+                '_,
+                TransparentDraw<'static>,
+                TransparentDraw<'_>,
+            > = BorrowedVecLease::new(&mut staging.containers.transparent_draws);
+            let weighted = target.oit.is_some();
+            if (static_billboard_particle_hit || same_view_billboard_hit) && transparent.is_empty()
             {
-                self.static_particle_cache.scratch_draws.clear();
-                let mut all_mappable = true;
-                for draw in transparent_draws.iter() {
-                    let TransparentDraw::Particles(batch) = draw else {
-                        all_mappable = false;
-                        break;
-                    };
-                    let sample_particle_idx = match batch.texture {
-                        None => u32::MAX,
-                        Some(tex) => {
-                            let Some(pos) = particle_instances
-                                .iter()
-                                .position(|p| p.texture.as_deref() == Some(tex))
-                            else {
-                                all_mappable = false;
-                                break;
-                            };
-                            pos as u32
-                        }
-                    };
-                    let surface_idx = match batch.surface {
-                        None => None,
-                        Some(surf) => {
-                            let Some(pos) = effect_surfaces
-                                .iter()
-                                .position(|&(_, s)| std::ptr::eq(s, surf))
-                            else {
-                                all_mappable = false;
-                                break;
-                            };
-                            Some(pos as u16)
-                        }
-                    };
-                    self.static_particle_cache
-                        .scratch_draws
-                        .push(CachedParticleBatchDraw {
-                            sample_particle_idx,
-                            surface_idx,
-                            additive: batch.additive,
-                            start: batch.start,
-                            end: batch.end,
-                        });
+                let source_draws = if same_view_billboard_hit {
+                    &self.frame_prep.same_view_xy_draws
+                } else {
+                    &self.static_particle_cache.draws
+                };
+                transparent_draws.extend(source_draws.iter().map(|d| {
+                    TransparentDraw::Particles(sprites::QuadBatch {
+                        surface: d.surface_idx.map(|i| effect_surfaces[i as usize].1),
+                        normal_texture: None,
+                        emissive_texture: None,
+                        receiver_material: sprites::SpriteReceiverMaterial::default(),
+                        texture: if d.sample_particle_idx == u32::MAX {
+                            None
+                        } else {
+                            particle_instances[d.sample_particle_idx as usize]
+                                .texture
+                                .as_deref()
+                        },
+                        linear: true,
+                        additive: d.additive,
+                        start: d.start,
+                        end: d.end,
+                    })
+                }));
+                self.trail_batch_count = 0;
+                self.particle_batch_count = transparent_draws.len();
+            } else {
+                let transparent_was_empty = transparent.is_empty();
+                let (tb_batches, tb_bounds, tb_offset) = if let Some(ret) = retained_lease.as_mut()
+                {
+                    (
+                        &mut ret.render_batches,
+                        &mut ret.render_world_bounds,
+                        transparent_range_start as u32,
+                    )
+                } else {
+                    (
+                        &mut staging.containers.batches,
+                        &mut staging.containers.instance_world_bounds,
+                        0u32,
+                    )
+                };
+                self.build_transparent_draws(
+                    &mut TransparentBuildBuffers {
+                        entities,
+                        gpu_visible: &gpu_visible,
+                        transparent: &mut transparent,
+                        transparent_order: &mut transparent_order,
+                        transparent_sort_order: &mut staging.containers.transparent_sort_order,
+                        transparent_draws: &mut transparent_draws,
+                        batches: tb_batches,
+                        instances: &mut staging.uploads.meshes,
+                        instance_index_offset: tb_offset,
+                        instance_world_bounds: tb_bounds,
+                        billboards: &particle_frame.billboards,
+                        billboard_instances: &mut staging.uploads.billboards,
+                        trail_chunks: &trail_chunks,
+                        xy_draws: &xy_draws,
+                        weighted,
+                    },
+                    open_encoder,
+                    &mut prior_view_in_encoder,
+                )?;
+                if billboard_only_particle_eligible
+                    && transparent_was_empty
+                    && particle_frame.xy.is_empty()
+                    && !particle_frame.billboards.is_empty()
+                    && effect_surfaces.len() <= u16::MAX as usize
+                    && particle_instances.len() <= u32::MAX as usize
+                    && !weighted
+                {
+                    self.static_particle_cache.scratch_draws.clear();
+                    let mut all_mappable = true;
+                    for draw in transparent_draws.iter() {
+                        let TransparentDraw::Particles(batch) = draw else {
+                            all_mappable = false;
+                            break;
+                        };
+                        let sample_particle_idx = match batch.texture {
+                            None => u32::MAX,
+                            Some(tex) => {
+                                let Some(pos) = particle_instances
+                                    .iter()
+                                    .position(|p| p.texture.as_deref() == Some(tex))
+                                else {
+                                    all_mappable = false;
+                                    break;
+                                };
+                                pos as u32
+                            }
+                        };
+                        let surface_idx = match batch.surface {
+                            None => None,
+                            Some(surf) => {
+                                let Some(pos) = effect_surfaces
+                                    .iter()
+                                    .position(|&(_, s)| std::ptr::eq(s, surf))
+                                else {
+                                    all_mappable = false;
+                                    break;
+                                };
+                                Some(pos as u16)
+                            }
+                        };
+                        self.static_particle_cache
+                            .scratch_draws
+                            .push(CachedParticleBatchDraw {
+                                sample_particle_idx,
+                                surface_idx,
+                                additive: batch.additive,
+                                start: batch.start,
+                                end: batch.end,
+                            });
+                    }
+                    if all_mappable {
+                        let store_lookup = StaticParticleLookup {
+                            buffer_write_gen: self.particle_buffer_write_gen,
+                            ..static_billboard_particle_lookup
+                        };
+                        self.static_particle_cache.store_from_scratch(
+                            false,
+                            particle_instances,
+                            &store_lookup,
+                            (
+                                staging.uploads.billboards.len() as u32,
+                                self.particle_culled,
+                                self.culled_particles,
+                                self.particle_hidden,
+                            ),
+                        );
+                    }
                 }
-                if all_mappable {
-                    let store_lookup = StaticParticleLookup {
-                        buffer_write_gen: self.particle_buffer_write_gen,
-                        ..static_billboard_particle_lookup
-                    };
-                    self.static_particle_cache.store_from_scratch(
-                        false,
-                        particle_instances,
-                        &store_lookup,
-                        (
-                            staging.uploads.billboards.len() as u32,
+            }
+            #[cfg(feature = "allocation-tracing")]
+            work.stage(5);
+            let mesh_only_this_view = xy_draws.is_empty()
+                && cutout_batches.is_empty()
+                && settings.effects.is_empty()
+                && !transparent_draws
+                    .iter()
+                    .any(|d| !matches!(d, TransparentDraw::Mesh(_)));
+            if let Some(ret) = retained_lease.as_mut() {
+                if mesh_only_this_view {
+                    for batch in &mut ret.render_batches[opaque_batch_end..] {
+                        batch.material_slot = self.materials.slot(&batch.material);
+                    }
+                    staging
+                        .containers
+                        .transparent_materials
+                        .resize(transparent_draws.len(), None);
+                } else {
+                    self.resolve_view_materials(
+                        settings,
+                        &mut MaterialResolveBuffers {
+                            batches: &mut ret.render_batches[opaque_batch_end..],
+                            instances: &mut staging.uploads.meshes,
+                            xy_draws: &xy_draws,
+                            cutout_batches: &cutout_batches,
+                            transparent_draws: &transparent_draws,
+                            sprite_materials,
+                            sprite_material_used,
+                            sprite_material_cache,
+                            xy_materials: &mut staging.containers.xy_materials,
+                            cutout_materials: &mut staging.containers.cutout_materials,
+                            transparent_materials: &mut staging.containers.transparent_materials,
+                            material_keys: &mut staging.containers.material_keys,
+                            post_materials: &mut staging.containers.post_materials,
+                            sprite_material_slots: &mut staging.containers.sprite_material_slots,
+                            post_material_slots: &mut staging.containers.post_material_slots,
+                        },
+                        open_encoder,
+                        &mut prior_view_in_encoder,
+                    )?;
+                }
+                let batch_count = ret.render_batches.len();
+                self.mesh_instance_count = opaque_instance_end + view_transparent_mesh_count;
+                self.mesh_batch_count = batch_count;
+                // Temporarily return retained_scene to upload ONLY dirty instance ranges.
+                self.retained_scene = retained_lease.take().expect("retained lease");
+                retained_gpu_outcome = self.upload_retained_instances(
+                    &staging.uploads.meshes,
+                    transparent_range_start,
+                    open_encoder,
+                    &mut prior_view_in_encoder,
+                )?;
+                self.frame_prep.live_instance_end =
+                    transparent_range_start + staging.uploads.meshes.len();
+                retained_lease = Some(std::mem::take(&mut self.retained_scene));
+            } else {
+                let can_skip_mesh_materials = mesh_prep_hit
+                    && self.frame_prep.mesh_only_materials
+                    && mesh_only_this_view
+                    && self.materials.generation() == self.frame_prep.materials_generation;
+                let can_skip_same_view_xy_materials = same_view_xy_materials_reused
+                    && staging.containers.batches.is_empty()
+                    && cutout_batches.is_empty()
+                    && settings.effects.is_empty()
+                    && self.materials.generation()
+                        == self.frame_prep.same_view_materials_generation
+                    && ((same_view_xy_hit && transparent_draws.is_empty())
+                        || (same_view_billboard_hit && xy_draws.is_empty()));
+                if can_skip_mesh_materials {
+                    for batch in &mut staging.containers.batches[opaque_batch_end..] {
+                        batch.material_slot = self.materials.slot(&batch.material);
+                    }
+                    staging
+                        .containers
+                        .transparent_materials
+                        .resize(transparent_draws.len(), None);
+                } else if can_skip_same_view_xy_materials {
+                    staging
+                        .containers
+                        .xy_materials
+                        .extend_from_slice(&self.frame_prep.same_view_xy_materials);
+                    staging
+                        .containers
+                        .transparent_materials
+                        .extend_from_slice(&self.frame_prep.same_view_transparent_materials);
+                    sprite_materials.extend_from_slice(&self.frame_prep.same_view_sprite_materials);
+                    staging
+                        .containers
+                        .sprite_material_slots
+                        .extend_from_slice(&self.frame_prep.same_view_sprite_material_slots);
+                } else {
+                    self.resolve_view_materials(
+                        settings,
+                        &mut MaterialResolveBuffers {
+                            batches: &mut staging.containers.batches,
+                            instances: &mut staging.uploads.meshes,
+                            xy_draws: &xy_draws,
+                            cutout_batches: &cutout_batches,
+                            transparent_draws: &transparent_draws,
+                            sprite_materials,
+                            sprite_material_used,
+                            sprite_material_cache,
+                            xy_materials: &mut staging.containers.xy_materials,
+                            cutout_materials: &mut staging.containers.cutout_materials,
+                            transparent_materials: &mut staging.containers.transparent_materials,
+                            material_keys: &mut staging.containers.material_keys,
+                            post_materials: &mut staging.containers.post_materials,
+                            sprite_material_slots: &mut staging.containers.sprite_material_slots,
+                            post_material_slots: &mut staging.containers.post_material_slots,
+                        },
+                        open_encoder,
+                        &mut prior_view_in_encoder,
+                    )?;
+                    let can_cache_same_view = preserve_for_next_view
+                        && xy_only_particle_eligible
+                        && staging.containers.batches.is_empty()
+                        && cutout_batches.is_empty()
+                        && settings.effects.is_empty()
+                        && self.static_particle_cache.valid
+                        && ((self.static_particle_cache.is_xy_only
+                            && transparent_draws.is_empty())
+                            || (!self.static_particle_cache.is_xy_only && xy_draws.is_empty()));
+                    if can_cache_same_view {
+                        self.frame_prep.same_view_xy_key = Some(same_view_xy_key);
+                        self.frame_prep.same_view_particle_is_xy =
+                            self.static_particle_cache.is_xy_only;
+                        self.frame_prep.same_view_xy_draws.clear();
+                        self.frame_prep
+                            .same_view_xy_draws
+                            .extend_from_slice(&self.static_particle_cache.draws);
+                        self.frame_prep.same_view_xy_materials.clear();
+                        self.frame_prep
+                            .same_view_xy_materials
+                            .extend_from_slice(&staging.containers.xy_materials);
+                        self.frame_prep.same_view_transparent_materials.clear();
+                        self.frame_prep
+                            .same_view_transparent_materials
+                            .extend_from_slice(&staging.containers.transparent_materials);
+                        self.frame_prep.same_view_sprite_materials.clear();
+                        self.frame_prep
+                            .same_view_sprite_materials
+                            .extend_from_slice(sprite_materials);
+                        self.frame_prep.same_view_sprite_material_slots.clear();
+                        self.frame_prep
+                            .same_view_sprite_material_slots
+                            .extend_from_slice(&staging.containers.sprite_material_slots);
+                        self.frame_prep.same_view_materials_generation =
+                            self.materials.generation();
+                        self.frame_prep.same_view_sprite_count = self.sprite_count;
+                        self.frame_prep.same_view_sprite_batch_count = self.sprite_batch_count;
+                        self.frame_prep.same_view_particle_counts = (
+                            self.particle_count,
                             self.particle_culled,
                             self.culled_particles,
                             self.particle_hidden,
-                        ),
+                        );
+                    }
+                }
+                let instances = &staging.uploads.meshes;
+                let batches = &staging.containers.batches;
+                if opaque_instance_end + view_transparent_mesh_count > 50_000 {
+                    return Err(error(
+                        "Renderer exceeds the 50,000 primitive-instance budget",
+                    ));
+                }
+                self.mesh_instance_count =
+                    opaque_instance_end + view_transparent_mesh_count + static_count;
+                self.mesh_batch_count = batches.len();
+                let mut instance_resized = false;
+                if instances.len() > self.instance_capacity {
+                    if prior_view_in_encoder {
+                        self.flush_open_encoder(open_encoder);
+                        prior_view_in_encoder = false;
+                    }
+                    self.instance_capacity = instances.len().next_power_of_two();
+                    self.instance_buffer = instance_buffer(
+                        &self.device,
+                        self.instance_capacity,
+                        self.gpu_cull.is_some(),
                     );
+                    self.instance_buffer_generation =
+                        self.instance_buffer_generation.wrapping_add(1);
+                    instance_resized = true;
+                }
+                if mesh_prep_hit && !instance_resized {
+                    if self.instance_upload_cache.write_tail_if_changed(
+                        &self.queue,
+                        &self.instance_buffer,
+                        instances,
+                        transparent_range_start,
+                        false,
+                    ) {
+                        self.instance_data_revision = self.instance_data_revision.wrapping_add(1);
+                    }
+                    self.frame_prep.live_instance_end = instances.len();
+                } else {
+                    if prior_view_in_encoder
+                        && self
+                            .instance_upload_cache
+                            .would_write(instances, instance_resized)
+                    {
+                        self.flush_open_encoder(open_encoder);
+                        prior_view_in_encoder = false;
+                    }
+                    let (instances_changed, opaque_instances_changed) =
+                        self.instance_upload_cache.write_if_changed_with_prefix(
+                            &self.queue,
+                            &self.instance_buffer,
+                            instances,
+                            opaque_instance_end,
+                            instance_resized,
+                        );
+                    if instances_changed {
+                        self.instance_data_revision = self.instance_data_revision.wrapping_add(1);
+                    }
+                    if opaque_instances_changed {
+                        self.opaque_instance_data_revision =
+                            self.opaque_instance_data_revision.wrapping_add(1);
+                        self.dynamic_opaque_instance_data_revision =
+                            self.dynamic_opaque_instance_data_revision.wrapping_add(1);
+                        if batches[..opaque_batch_end]
+                            .iter()
+                            .any(|b| !b.is_dynamic && b.static_instances.is_none())
+                        {
+                            self.static_opaque_instance_data_revision =
+                                self.static_opaque_instance_data_revision.wrapping_add(1);
+                        }
+                    }
+                    if can_share_mesh_prep && preserve_for_next_view && !mesh_prep_hit {
+                        self.frame_prep.mesh_key = Some(mesh_key);
+                        self.frame_prep.opaque_instance_end = opaque_instance_end;
+                        self.frame_prep.opaque_batch_end = opaque_batch_end;
+                        self.frame_prep.opaque_bounds_end = opaque_bounds_end;
+                        self.frame_prep.live_instance_end = instances.len();
+                        self.frame_prep.opaque_batches_final = true;
+                        self.frame_prep.has_lod_chain = batches[..opaque_batch_end]
+                            .iter()
+                            .any(|b| b.lod_chain.is_some());
+                        self.frame_prep.static_count = static_count;
+                        self.frame_prep.dither_skipped = self.dither_skipped;
+                        self.frame_prep.toon_row_clamped = self.toon_row_clamped.get();
+                        self.frame_prep.materials_generation = self.materials.generation();
+                        self.frame_prep.mesh_only_materials = mesh_only_this_view;
+                        #[cfg(test)]
+                        {
+                            self.frame_prep.mesh_prep_builds += 1;
+                        }
+                    } else if mesh_prep_hit {
+                        self.frame_prep.live_instance_end = instances.len();
+                    }
                 }
             }
-        }
-        #[cfg(feature = "allocation-tracing")]
-        work.stage(5);
-        let mesh_only_this_view = xy_draws.is_empty()
-            && cutout_batches.is_empty()
-            && settings.effects.is_empty()
-            && !transparent_draws
-                .iter()
-                .any(|d| !matches!(d, TransparentDraw::Mesh(_)));
-        let can_skip_mesh_materials = mesh_prep_hit
-            && self.frame_prep.mesh_only_materials
-            && mesh_only_this_view
-            && self.materials.generation() == self.frame_prep.materials_generation;
-        let can_skip_same_view_xy_materials = same_view_xy_materials_reused
-            && staging.containers.batches.is_empty()
-            && cutout_batches.is_empty()
-            && settings.effects.is_empty()
-            && self.materials.generation() == self.frame_prep.same_view_materials_generation
-            && ((same_view_xy_hit && transparent_draws.is_empty())
-                || (same_view_billboard_hit && xy_draws.is_empty()));
-        if can_skip_mesh_materials {
-            for batch in &mut staging.containers.batches[opaque_batch_end..] {
-                batch.material_slot = self.materials.slot(&batch.material);
-            }
-            staging
-                .containers
-                .transparent_materials
-                .resize(transparent_draws.len(), None);
-        } else if can_skip_same_view_xy_materials {
-            staging
-                .containers
-                .xy_materials
-                .extend_from_slice(&self.frame_prep.same_view_xy_materials);
-            staging
-                .containers
-                .transparent_materials
-                .extend_from_slice(&self.frame_prep.same_view_transparent_materials);
-            sprite_materials.extend_from_slice(&self.frame_prep.same_view_sprite_materials);
-            staging
-                .containers
-                .sprite_material_slots
-                .extend_from_slice(&self.frame_prep.same_view_sprite_material_slots);
-        } else {
-            self.resolve_view_materials(
-                settings,
-                &mut MaterialResolveBuffers {
-                    batches: &mut staging.containers.batches,
-                    instances: &mut staging.uploads.meshes,
-                    xy_draws: &xy_draws,
-                    cutout_batches: &cutout_batches,
-                    transparent_draws: &transparent_draws,
-                    sprite_materials,
-                    sprite_material_used,
-                    sprite_material_cache,
-                    xy_materials: &mut staging.containers.xy_materials,
-                    cutout_materials: &mut staging.containers.cutout_materials,
-                    transparent_materials: &mut staging.containers.transparent_materials,
-                    material_keys: &mut staging.containers.material_keys,
-                    post_materials: &mut staging.containers.post_materials,
-                    sprite_material_slots: &mut staging.containers.sprite_material_slots,
-                    post_material_slots: &mut staging.containers.post_material_slots,
+
+            let instances = &staging.uploads.meshes;
+            let (
+                batches,
+                world_bounds,
+                retained_instances,
+                promoted_old_aabbs,
+                retained_scene_bounds,
+                static_bvh_token,
+            ) = if let Some(ret) = retained_lease.as_ref() {
+                (
+                    ret.render_batches.as_slice(),
+                    ret.render_world_bounds.as_slice(),
+                    Some((
+                        ret.static_instances.as_slice(),
+                        ret.dynamic_instances.as_slice(),
+                    )),
+                    ret.promoted_old_aabbs_this_frame.as_slice(),
+                    Some(ret.scene_bounds()),
+                    Some((
+                        self.static_opaque_instance_data_revision,
+                        self.static_promotion_revision,
+                        ret.static_batch_count,
+                    )),
+                )
+            } else {
+                (
+                    staging.containers.batches.as_slice(),
+                    staging.containers.instance_world_bounds.as_slice(),
+                    None,
+                    &[][..],
+                    None,
+                    None,
+                )
+            };
+
+            self.prepare_vat_crowds(
+                entities,
+                exclude_view_textures,
+                presence,
+                open_encoder,
+                &mut prior_view_in_encoder,
+            )?;
+            let shadow_plan = self.prepare_lighting_and_uniforms(
+                entities,
+                mesh_particles,
+                batches,
+                shadows::ViewLightingInputs {
+                    exclude_view_textures,
+                    presence,
+                    lighting2d_active,
+                    lighting2d_scratch: staging.containers.lighting2d_scratch.as_deref(),
+                    retained_scene_bounds,
                 },
                 open_encoder,
                 &mut prior_view_in_encoder,
             )?;
-            let can_cache_same_view = preserve_for_next_view
-                && xy_only_particle_eligible
-                && staging.containers.batches.is_empty()
-                && cutout_batches.is_empty()
-                && settings.effects.is_empty()
-                && self.static_particle_cache.valid
-                && ((self.static_particle_cache.is_xy_only && transparent_draws.is_empty())
-                    || (!self.static_particle_cache.is_xy_only && xy_draws.is_empty()));
-            if can_cache_same_view {
-                self.frame_prep.same_view_xy_key = Some(same_view_xy_key);
-                self.frame_prep.same_view_particle_is_xy = self.static_particle_cache.is_xy_only;
-                self.frame_prep.same_view_xy_draws.clear();
-                self.frame_prep
-                    .same_view_xy_draws
-                    .extend_from_slice(&self.static_particle_cache.draws);
-                self.frame_prep.same_view_xy_materials.clear();
-                self.frame_prep
-                    .same_view_xy_materials
-                    .extend_from_slice(&staging.containers.xy_materials);
-                self.frame_prep.same_view_transparent_materials.clear();
-                self.frame_prep
-                    .same_view_transparent_materials
-                    .extend_from_slice(&staging.containers.transparent_materials);
-                self.frame_prep.same_view_sprite_materials.clear();
-                self.frame_prep
-                    .same_view_sprite_materials
-                    .extend_from_slice(sprite_materials);
-                self.frame_prep.same_view_sprite_material_slots.clear();
-                self.frame_prep
-                    .same_view_sprite_material_slots
-                    .extend_from_slice(&staging.containers.sprite_material_slots);
-                self.frame_prep.same_view_materials_generation = self.materials.generation();
-                self.frame_prep.same_view_sprite_count = self.sprite_count;
-                self.frame_prep.same_view_sprite_batch_count = self.sprite_batch_count;
-                self.frame_prep.same_view_particle_counts = (
-                    self.particle_count,
-                    self.particle_culled,
-                    self.culled_particles,
-                    self.particle_hidden,
-                );
+            let lines = &mut staging.containers.lines;
+            let grid_count = self.fill_editor_lines(entities, exclude_view_textures, lines);
+            // This legacy bound applies only to editor grid/selection controls.
+            // Explicit runtime diagnostics are admitted separately and never truncated.
+            if lines.len() > 4096 {
+                lines.truncate(4096);
             }
-        }
-        let instances = &staging.uploads.meshes;
-        let batches = &staging.containers.batches;
-        if opaque_instance_end + view_transparent_mesh_count > 50_000 {
-            return Err(error(
-                "Renderer exceeds the 50,000 primitive-instance budget",
-            ));
-        }
-        self.mesh_instance_count = opaque_instance_end + view_transparent_mesh_count + static_count;
-        self.mesh_batch_count = batches.len();
-        let mut instance_resized = false;
-        if instances.len() > self.instance_capacity {
-            if prior_view_in_encoder {
-                self.flush_open_encoder(open_encoder);
-                prior_view_in_encoder = false;
-            }
-            self.instance_capacity = instances.len().next_power_of_two();
-            self.instance_buffer = instance_buffer(
-                &self.device,
-                self.instance_capacity,
-                self.gpu_cull.is_some(),
-            );
-            self.instance_buffer_generation = self.instance_buffer_generation.wrapping_add(1);
-            instance_resized = true;
-        }
-        if mesh_prep_hit && !instance_resized {
-            if self.instance_upload_cache.write_tail_if_changed(
-                &self.queue,
-                &self.instance_buffer,
-                instances,
-                transparent_range_start,
-                false,
-            ) {
-                self.instance_data_revision = self.instance_data_revision.wrapping_add(1);
-            }
-            self.frame_prep.live_instance_end = instances.len();
-        } else {
-            if prior_view_in_encoder
-                && self
-                    .instance_upload_cache
-                    .would_write(instances, instance_resized)
-            {
-                self.flush_open_encoder(open_encoder);
-                prior_view_in_encoder = false;
-            }
-            let (instances_changed, opaque_instances_changed) =
-                self.instance_upload_cache.write_if_changed_with_prefix(
+            let editor_count = lines.len() as u32;
+            let extracted_debug;
+            let debug = match pre_debug {
+                Some(frame) => frame,
+                None => {
+                    extracted_debug = debug::extract(entities).map_err(error)?;
+                    &extracted_debug
+                }
+            };
+            lines.extend_from_slice(&debug.depth);
+            let debug_depth_end = lines.len() as u32;
+            lines.extend_from_slice(&debug.overlay);
+            let has_debug_lines = !debug.depth.is_empty() || !debug.overlay.is_empty();
+            if self.line_upload_cache.would_write(lines, false) {
+                if prior_view_in_encoder {
+                    self.flush_open_encoder(open_encoder);
+                    prior_view_in_encoder = false;
+                }
+                self.line_upload_cache.write_if_changed(
                     &self.queue,
-                    &self.instance_buffer,
-                    instances,
-                    opaque_instance_end,
-                    instance_resized,
+                    &self.line_buffer,
+                    lines,
+                    false,
                 );
-            if instances_changed {
-                self.instance_data_revision = self.instance_data_revision.wrapping_add(1);
             }
-            if opaque_instances_changed {
-                self.opaque_instance_data_revision =
-                    self.opaque_instance_data_revision.wrapping_add(1);
+            let line_counts = OverlayLineCounts {
+                grid_count,
+                editor_count,
+                debug_depth_end,
+                total_lines: lines.len() as u32,
+            };
+            if !mesh_prep_hit {
+                self.scene_bvh
+                    .sync_partitioned(batches, world_bounds, static_bvh_token);
             }
-            if can_share_mesh_prep && preserve_for_next_view && !mesh_prep_hit {
-                self.frame_prep.mesh_key = Some(mesh_key);
-                self.frame_prep.opaque_instance_end = opaque_instance_end;
-                self.frame_prep.opaque_batch_end = opaque_batch_end;
-                self.frame_prep.opaque_bounds_end = opaque_bounds_end;
-                self.frame_prep.live_instance_end = instances.len();
-                self.frame_prep.opaque_batches_final = true;
-                self.frame_prep.has_lod_chain = batches[..opaque_batch_end]
-                    .iter()
-                    .any(|b| b.lod_chain.is_some());
-                self.frame_prep.static_count = static_count;
-                self.frame_prep.dither_skipped = self.dither_skipped;
-                self.frame_prep.toon_row_clamped = self.toon_row_clamped.get();
-                self.frame_prep.materials_generation = self.materials.generation();
-                self.frame_prep.mesh_only_materials = mesh_only_this_view;
-                #[cfg(test)]
-                {
-                    self.frame_prep.mesh_prep_builds += 1;
+            staging.containers.skin_shadow_frustums.clear();
+            if !pending_skins.is_empty() {
+                let shadow_frustums = &mut staging.containers.skin_shadow_frustums;
+                if self.shadows && shadow_plan.casters {
+                    shadow_frustums
+                        .push(gpu_bounds::FrustumPlanes::new(shadow_plan.light_projection));
+                    if shadow_plan.cascade_count == 2 {
+                        shadow_frustums.push(gpu_bounds::FrustumPlanes::new(
+                            shadow_plan.light_projection_far,
+                        ));
+                    }
+                    for index in 0..self.local_shadow_faces {
+                        let proj =
+                            Mat4::from_cols_array_2d(&shadow_plan.local_plan.projections[index]);
+                        shadow_frustums.push(gpu_bounds::FrustumPlanes::new(proj));
+                    }
                 }
-            } else if mesh_prep_hit {
-                self.frame_prep.live_instance_end = instances.len();
+                self.finalize_and_upload_visible_skins(
+                    &pending_skins,
+                    camera_frustum.as_ref(),
+                    shadow_frustums,
+                    &mut staging.containers.skin_scratch,
+                    open_encoder,
+                    &mut prior_view_in_encoder,
+                )?;
             }
-        }
-        self.prepare_vat_crowds(
-            entities,
-            exclude_view_textures,
-            presence,
-            open_encoder,
-            &mut prior_view_in_encoder,
-        )?;
-        let shadow_plan = self.prepare_lighting_and_uniforms(
-            entities,
-            mesh_particles,
-            batches,
-            shadows::ViewLightingInputs {
-                exclude_view_textures,
-                presence,
-                lighting2d_active,
-                lighting2d_scratch: staging.containers.lighting2d_scratch.as_deref(),
-            },
-            open_encoder,
-            &mut prior_view_in_encoder,
-        )?;
-        let lines = &mut staging.containers.lines;
-        let grid_count = self.fill_editor_lines(entities, exclude_view_textures, lines);
-        // This legacy bound applies only to editor grid/selection controls.
-        // Explicit runtime diagnostics are admitted separately and never truncated.
-        if lines.len() > 4096 {
-            lines.truncate(4096);
-        }
-        let editor_count = lines.len() as u32;
-        let extracted_debug;
-        let debug = match pre_debug {
-            Some(frame) => frame,
-            None => {
-                extracted_debug = debug::extract(entities).map_err(error)?;
-                &extracted_debug
-            }
-        };
-        lines.extend_from_slice(&debug.depth);
-        let debug_depth_end = lines.len() as u32;
-        lines.extend_from_slice(&debug.overlay);
-        let has_debug_lines = !debug.depth.is_empty() || !debug.overlay.is_empty();
-        if self.line_upload_cache.would_write(lines, false) {
-            if prior_view_in_encoder {
-                self.flush_open_encoder(open_encoder);
-                prior_view_in_encoder = false;
-            }
-            self.line_upload_cache
-                .write_if_changed(&self.queue, &self.line_buffer, lines, false);
-        }
-        let line_counts = OverlayLineCounts {
-            grid_count,
-            editor_count,
-            debug_depth_end,
-            total_lines: lines.len() as u32,
-        };
-        if !mesh_prep_hit {
-            self.scene_bvh
-                .sync(batches, &staging.containers.instance_world_bounds);
-        }
-        staging.containers.skin_shadow_frustums.clear();
-        if !pending_skins.is_empty() {
-            let shadow_frustums = &mut staging.containers.skin_shadow_frustums;
-            if self.shadows && shadow_plan.casters {
-                shadow_frustums.push(gpu_bounds::FrustumPlanes::new(shadow_plan.light_projection));
-                if shadow_plan.cascade_count == 2 {
-                    shadow_frustums.push(gpu_bounds::FrustumPlanes::new(
-                        shadow_plan.light_projection_far,
-                    ));
-                }
-                for index in 0..self.local_shadow_faces {
-                    let proj = Mat4::from_cols_array_2d(&shadow_plan.local_plan.projections[index]);
-                    shadow_frustums.push(gpu_bounds::FrustumPlanes::new(proj));
-                }
-            }
-            self.finalize_and_upload_visible_skins(
-                &pending_skins,
+            self.finalize_and_upload_gpu_morphs(batches, open_encoder, &mut prior_view_in_encoder);
+            self.prepare_gpu_pre_skinning(
+                batches,
+                !pending_skins.is_empty(),
                 camera_frustum.as_ref(),
-                shadow_frustums,
-                &mut staging.containers.skin_scratch,
+                &staging.containers.skin_shadow_frustums,
                 open_encoder,
                 &mut prior_view_in_encoder,
-            )?;
-        }
-        self.finalize_and_upload_gpu_morphs(batches, open_encoder, &mut prior_view_in_encoder);
-        self.prepare_gpu_pre_skinning(
-            batches,
-            !pending_skins.is_empty(),
-            camera_frustum.as_ref(),
-            &staging.containers.skin_shadow_frustums,
-            open_encoder,
-            &mut prior_view_in_encoder,
-        );
-        self.encode_shadow_passes(
-            open_encoder,
-            &mut prior_view_in_encoder,
-            &shadow_plan,
-            shadows::ShadowSceneData {
-                batches,
-                instances,
-                instance_world_bounds: &staging.containers.instance_world_bounds,
-                precomputed_frustums: &staging.containers.skin_shadow_frustums,
-            },
-            shadows::ShadowPassScratch {
-                visible_shadow: &mut staging.containers.visible_shadow_batches,
-                shadow_frustum_visible: &mut staging.containers.shadow_frustum_visible,
-                shadow_frustums: &mut staging.containers.shadow_frustums,
-                shadow_cull_frustums: &mut staging.containers.shadow_cull_frustums,
-                visible_instances: &mut staging.containers.visible_instances,
-                bundle_ops: &mut staging.containers.bundle_ops,
-                bundle_op_batches: &mut staging.containers.bundle_op_batches,
-            },
-        );
-        target.soft.update(
-            &self.queue,
-            &self.effective_camera(),
-            target.size,
-            self.soft_depth_projection(target.size),
-        );
-        let visible_opaque = &mut staging.containers.visible_opaque;
-        let (bvh_culled_draws, bvh_culled_instances) =
-            if let Some(frustum) = camera_frustum.as_ref() {
-                let culled = self
-                    .scene_bvh
-                    .query_camera_batches(frustum, batches, visible_opaque);
-                order_visible_opaque_batches_front_to_back_with_scratch(
-                    batches,
-                    view_camera.eye(),
-                    visible_opaque,
-                    &mut staging.containers.opaque_sort_keys,
-                );
-                culled
-            } else {
-                visible_opaque.clear();
-                visible_opaque.extend(
-                    batches
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, batch)| (!batch.blended).then_some((index, false))),
-                );
-                (0, 0)
-            };
-        self.prepare_gpu_cull(
-            open_encoder,
-            &mut prior_view_in_encoder,
-            batches::CameraGpuCullRequest {
-                batches,
-                visible_opaque,
-                instance_world_bounds: &staging.containers.instance_world_bounds,
-                frustum: camera_frustum.as_ref(),
-                camera_eye: view_camera.eye(),
-                has_outline_pass: target.outline.is_some(),
-                target_size: target.size,
-                has_msaa: target.depth_msaa.is_some(),
-            },
-        );
-        if self.tiled_lighting_enabled() {
-            let pass_samples = if target.color_msaa.is_some() { 4 } else { 1 };
-            self.ensure_tiled_mesh_pipelines(
-                self.active_accumulation,
-                pass_samples,
-                weighted,
-                batches,
             );
-            if prior_view_in_encoder {
+            self.encode_shadow_passes(
+                open_encoder,
+                &mut prior_view_in_encoder,
+                &shadow_plan,
+                shadows::ShadowSceneData {
+                    batches,
+                    instances,
+                    retained_instances,
+                    instance_world_bounds: world_bounds,
+                    precomputed_frustums: &staging.containers.skin_shadow_frustums,
+                    promoted_old_aabbs,
+                    static_promotion_only: retained_gpu_outcome.static_promotion_written
+                        && !retained_gpu_outcome.static_structural_written,
+                },
+                shadows::ShadowPassScratch {
+                    visible_shadow: &mut staging.containers.visible_shadow_batches,
+                    shadow_frustum_visible: &mut staging.containers.shadow_frustum_visible,
+                    shadow_frustums: &mut staging.containers.shadow_frustums,
+                    shadow_cull_frustums: &mut staging.containers.shadow_cull_frustums,
+                    visible_instances: &mut staging.containers.visible_instances,
+                    bundle_ops: &mut staging.containers.bundle_ops,
+                    bundle_op_batches: &mut staging.containers.bundle_op_batches,
+                },
+            );
+            target.soft.update(
+                &self.queue,
+                &self.effective_camera(),
+                target.size,
+                self.soft_depth_projection(target.size),
+            );
+            let visible_opaque = &mut staging.containers.visible_opaque;
+            let (bvh_culled_draws, bvh_culled_instances) =
+                if let Some(frustum) = camera_frustum.as_ref() {
+                    let culled =
+                        self.scene_bvh
+                            .query_camera_batches(frustum, batches, visible_opaque);
+                    order_visible_opaque_batches_front_to_back_with_scratch(
+                        batches,
+                        view_camera.eye(),
+                        visible_opaque,
+                        &mut staging.containers.opaque_sort_keys,
+                    );
+                    culled
+                } else {
+                    visible_opaque.clear();
+                    visible_opaque.extend(
+                        batches.iter().enumerate().filter_map(|(index, batch)| {
+                            (!batch.blended).then_some((index, false))
+                        }),
+                    );
+                    (0, 0)
+                };
+            self.prepare_gpu_cull(
+                open_encoder,
+                &mut prior_view_in_encoder,
+                batches::CameraGpuCullRequest {
+                    batches,
+                    visible_opaque,
+                    instance_world_bounds: world_bounds,
+                    frustum: camera_frustum.as_ref(),
+                    camera_eye: view_camera.eye(),
+                    has_outline_pass: target.outline.is_some(),
+                    target_size: target.size,
+                    has_msaa: target.depth_msaa.is_some(),
+                },
+            );
+            if self.tiled_lighting_enabled() {
+                let pass_samples = if target.color_msaa.is_some() { 4 } else { 1 };
+                self.ensure_tiled_mesh_pipelines(
+                    self.active_accumulation,
+                    pass_samples,
+                    weighted,
+                    batches,
+                );
+                if prior_view_in_encoder {
+                    self.flush_open_encoder(open_encoder);
+                    prior_view_in_encoder = false;
+                }
+                let view_mat = view_camera.view_matrix();
+                let base_proj = view_camera.projection_matrix(view_aspect);
+                let [vx, vy, vw, vh] = self.world_viewport(target.size);
+                let effective_proj = if vx == 0.
+                    && vy == 0.
+                    && vw == target.size[0] as f32
+                    && vh == target.size[1] as f32
+                {
+                    base_proj
+                } else {
+                    let tx = (2.0 * vx + vw) / target.size[0] as f32 - 1.0;
+                    let ty = 1.0 - (2.0 * vy + vh) / target.size[1] as f32;
+                    Mat4::from_translation(Vec3::new(tx, ty, 0.0))
+                        * Mat4::from_scale(Vec3::new(
+                            vw / target.size[0] as f32,
+                            vh / target.size[1] as f32,
+                            1.0,
+                        ))
+                        * base_proj
+                };
+                let inv_proj = effective_proj.inverse();
+                let encoder = open_encoder.get_or_insert_with(|| {
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Scene frame"),
+                        })
+                });
+                if let Some(mut culler) = self.tiled_culler.take() {
+                    culler.dispatch(
+                        &self.device,
+                        &self.queue,
+                        encoder,
+                        crate::tiled_lighting::LightCullDispatch {
+                            view: view_mat,
+                            inv_projection: inv_proj,
+                            viewport: target.size,
+                            lights: &shadow_plan.tiled_lights,
+                        },
+                    );
+                    self.tiled_culler = Some(culler);
+                }
+                self.ensure_tiled_shadow_group();
+            }
+            if presence.gpu_particles && prior_view_in_encoder {
                 self.flush_open_encoder(open_encoder);
                 prior_view_in_encoder = false;
             }
-            let view_mat = view_camera.view_matrix();
-            let base_proj = view_camera.projection_matrix(view_aspect);
-            let [vx, vy, vw, vh] = self.world_viewport(target.size);
-            let effective_proj = if vx == 0.
-                && vy == 0.
-                && vw == target.size[0] as f32
-                && vh == target.size[1] as f32
-            {
-                base_proj
-            } else {
-                let tx = (2.0 * vx + vw) / target.size[0] as f32 - 1.0;
-                let ty = 1.0 - (2.0 * vy + vh) / target.size[1] as f32;
-                Mat4::from_translation(Vec3::new(tx, ty, 0.0))
-                    * Mat4::from_scale(Vec3::new(
-                        vw / target.size[0] as f32,
-                        vh / target.size[1] as f32,
-                        1.0,
-                    ))
-                    * base_proj
-            };
-            let inv_proj = effective_proj.inverse();
-            let encoder = open_encoder.get_or_insert_with(|| {
+            if self.sky_settings.enabled && prior_view_in_encoder {
+                let sky_params = sky::SkyParams {
+                    sky: &self.sky_settings,
+                    light_direction: self.light_direction,
+                    light_color: self.light_color,
+                    fog_sun_scatter: self.fog_sun_scatter,
+                    view_projection: self.view_projection,
+                    eye: self.effective_camera().eye(),
+                    time_seconds: self.presentation_time,
+                };
+                if self.sky_pass.would_upload(&sky_params) {
+                    self.flush_open_encoder(open_encoder);
+                    prior_view_in_encoder = false;
+                }
+            }
+            let _ = prior_view_in_encoder;
+            let mut encoder = open_encoder.take().unwrap_or_else(|| {
                 self.device
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                         label: Some("Scene frame"),
                     })
             });
-            if let Some(mut culler) = self.tiled_culler.take() {
-                culler.dispatch(
-                    &self.device,
-                    &self.queue,
-                    encoder,
-                    crate::tiled_lighting::LightCullDispatch {
-                        view: view_mat,
-                        inv_projection: inv_proj,
-                        viewport: target.size,
-                        lights: &shadow_plan.tiled_lights,
-                    },
-                );
-                self.tiled_culler = Some(culler);
-            }
-            self.ensure_tiled_shadow_group();
-        }
-        if presence.gpu_particles && prior_view_in_encoder {
-            self.flush_open_encoder(open_encoder);
-            prior_view_in_encoder = false;
-        }
-        if self.sky_settings.enabled && prior_view_in_encoder {
-            let sky_params = sky::SkyParams {
-                sky: &self.sky_settings,
-                light_direction: self.light_direction,
-                light_color: self.light_color,
-                fog_sun_scatter: self.fog_sun_scatter,
-                view_projection: self.view_projection,
-                eye: self.effective_camera().eye(),
-                time_seconds: self.presentation_time,
-            };
-            if self.sky_pass.would_upload(&sky_params) {
-                self.flush_open_encoder(open_encoder);
-                prior_view_in_encoder = false;
-            }
-        }
-        let _ = prior_view_in_encoder;
-        let mut encoder = open_encoder.take().unwrap_or_else(|| {
-            self.device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Scene frame"),
-                })
-        });
-        let needs_soft_depth_post = passes::needs_soft_depth_for_post(settings, target);
-        let needs_soft_depth_transparent = passes::needs_soft_depth_for_transparent(
-            trail_needs_soft_depth,
-            particle_instances,
-            &gpu_visible,
-            entities,
-        );
-        let needs_msaa_depth_resolve =
-            target.depth_msaa.is_some() && (has_debug_lines || target.oit.is_some());
-        let needs_soft_depth_or_resolve =
-            needs_soft_depth_post || needs_soft_depth_transparent || needs_msaa_depth_resolve;
-        let use_depth_blit = self.soft_depth_blit_active(target);
-        self.encode_opaque_prepass(
-            &mut encoder,
-            &PrepassContext {
-                target,
-                needs_soft_depth_geometry_pass: needs_soft_depth_or_resolve && !use_depth_blit,
-                batches,
-                visible_opaque,
-                instances,
-                instance_world_bounds: &staging.containers.instance_world_bounds,
-                camera_frustum: camera_frustum.as_ref(),
-                cutout_batches: &cutout_batches,
-                has_debug_lines,
-            },
-            &mut staging.containers.visible_instances,
-            &mut staging.containers.bundle_ops,
-            &mut staging.containers.bundle_op_batches,
-        );
-        if presence.gpu_particles {
-            self.compute_gpu_particles(&mut encoder, entities, &gpu_visible)?;
-        } else {
-            self.gpu_particle_receipts.clear();
-        }
-        let transparent_ctx = TransparentPassContext {
-            target,
-            entities,
-            gpu_visible: &gpu_visible,
-            batches,
-            instance_world_bounds: &staging.containers.instance_world_bounds,
-            camera_frustum: camera_frustum.as_ref(),
-            transparent_draws: &transparent_draws,
-            transparent_materials: &staging.containers.transparent_materials,
-            sprite_materials,
-            sprite_material_slots: &staging.containers.sprite_material_slots,
-            weighted,
-        };
-        let can_merge_transparent = target.outline.is_none()
-            && target.oit.is_none()
-            && !(use_depth_blit && needs_soft_depth_transparent);
-        let (opaque_front_to_back_draws, mut main_culled_draws, mut main_culled_instances) = self
-            .encode_lit_scene_pass(
+            let needs_soft_depth_post = passes::needs_soft_depth_for_post(settings, target);
+            let needs_soft_depth_transparent = passes::needs_soft_depth_for_transparent(
+                trail_needs_soft_depth,
+                particle_instances,
+                &gpu_visible,
+                entities,
+            );
+            let needs_msaa_depth_resolve =
+                target.depth_msaa.is_some() && (has_debug_lines || target.oit.is_some());
+            let needs_soft_depth_or_resolve =
+                needs_soft_depth_post || needs_soft_depth_transparent || needs_msaa_depth_resolve;
+            let use_depth_blit = self.soft_depth_blit_active(target);
+            self.encode_opaque_prepass(
                 &mut encoder,
-                &LitSceneContext {
+                &PrepassContext {
                     target,
-                    grid_count,
+                    needs_soft_depth_geometry_pass: needs_soft_depth_or_resolve && !use_depth_blit,
                     batches,
                     visible_opaque,
                     instances,
-                    instance_world_bounds: &staging.containers.instance_world_bounds,
+                    instance_world_bounds: world_bounds,
                     camera_frustum: camera_frustum.as_ref(),
                     cutout_batches: &cutout_batches,
-                    cutout_materials: &staging.containers.cutout_materials,
-                    sprite_materials,
-                    sprite_material_slots: &staging.containers.sprite_material_slots,
                     has_debug_lines,
                 },
                 &mut staging.containers.visible_instances,
                 &mut staging.containers.bundle_ops,
                 &mut staging.containers.bundle_op_batches,
-                can_merge_transparent.then_some((
+            );
+            if presence.gpu_particles {
+                self.compute_gpu_particles(&mut encoder, entities, &gpu_visible)?;
+            } else {
+                self.gpu_particle_receipts.clear();
+            }
+            let transparent_ctx = TransparentPassContext {
+                target,
+                entities,
+                gpu_visible: &gpu_visible,
+                batches,
+                instance_world_bounds: world_bounds,
+                camera_frustum: camera_frustum.as_ref(),
+                transparent_draws: &transparent_draws,
+                transparent_materials: &staging.containers.transparent_materials,
+                sprite_materials,
+                sprite_material_slots: &staging.containers.sprite_material_slots,
+                weighted,
+            };
+            let can_merge_transparent = target.outline.is_none()
+                && target.oit.is_none()
+                && !(use_depth_blit && needs_soft_depth_transparent);
+            let (opaque_front_to_back_draws, mut main_culled_draws, mut main_culled_instances) =
+                self.encode_lit_scene_pass(
+                    &mut encoder,
+                    &LitSceneContext {
+                        target,
+                        grid_count,
+                        batches,
+                        visible_opaque,
+                        instances,
+                        instance_world_bounds: world_bounds,
+                        camera_frustum: camera_frustum.as_ref(),
+                        cutout_batches: &cutout_batches,
+                        cutout_materials: &staging.containers.cutout_materials,
+                        sprite_materials,
+                        sprite_material_slots: &staging.containers.sprite_material_slots,
+                        has_debug_lines,
+                    },
+                    &mut staging.containers.visible_instances,
+                    &mut staging.containers.bundle_ops,
+                    &mut staging.containers.bundle_op_batches,
+                    can_merge_transparent.then_some((
+                        &transparent_ctx,
+                        &mut xy_draws,
+                        staging.containers.xy_materials.as_slice(),
+                    )),
+                );
+            main_culled_draws = main_culled_draws.saturating_add(bvh_culled_draws);
+            main_culled_instances = main_culled_instances.saturating_add(bvh_culled_instances);
+            if use_depth_blit && needs_soft_depth_or_resolve {
+                self.encode_depth_to_soft_depth_blit(
+                    &mut encoder,
+                    target,
+                    needs_msaa_depth_resolve,
+                );
+            }
+            if !can_merge_transparent {
+                let (oit_cd, oit_ci) = self.encode_oit_passes(&mut encoder, &transparent_ctx);
+                main_culled_draws = main_culled_draws.saturating_add(oit_cd);
+                main_culled_instances = main_culled_instances.saturating_add(oit_ci);
+                let (sorted_cd, sorted_ci) = self.encode_sorted_transparent_and_xy_pass(
+                    &mut encoder,
                     &transparent_ctx,
                     &mut xy_draws,
-                    staging.containers.xy_materials.as_slice(),
-                )),
-            );
-        main_culled_draws = main_culled_draws.saturating_add(bvh_culled_draws);
-        main_culled_instances = main_culled_instances.saturating_add(bvh_culled_instances);
-        if use_depth_blit && needs_soft_depth_or_resolve {
-            self.encode_depth_to_soft_depth_blit(&mut encoder, target, needs_msaa_depth_resolve);
-        }
-        if !can_merge_transparent {
-            let (oit_cd, oit_ci) = self.encode_oit_passes(&mut encoder, &transparent_ctx);
-            main_culled_draws = main_culled_draws.saturating_add(oit_cd);
-            main_culled_instances = main_culled_instances.saturating_add(oit_ci);
-            let (sorted_cd, sorted_ci) = self.encode_sorted_transparent_and_xy_pass(
-                &mut encoder,
-                &transparent_ctx,
-                &mut xy_draws,
-                &staging.containers.xy_materials,
-            );
-            main_culled_draws = main_culled_draws.saturating_add(sorted_cd);
-            main_culled_instances = main_culled_instances.saturating_add(sorted_ci);
-        }
-        self.main_culled_draws = main_culled_draws;
-        self.main_culled_instances = main_culled_instances;
-        self.opaque_front_to_back_draws = opaque_front_to_back_draws;
-        if self.active_camera_slot == 0
-            && self.hi_z.enabled()
-            && self.gpu_cull.as_ref().is_some_and(|c| c.enabled)
-        {
-            if target.depth_msaa.is_none() {
-                self.hi_z.build(
-                    &self.device,
-                    &mut encoder,
-                    &target.depth,
-                    target.size,
-                    self.view_projection,
+                    &staging.containers.xy_materials,
                 );
-            } else {
-                self.hi_z.invalidate();
+                main_culled_draws = main_culled_draws.saturating_add(sorted_cd);
+                main_culled_instances = main_culled_instances.saturating_add(sorted_ci);
             }
+            self.main_culled_draws = main_culled_draws;
+            self.main_culled_instances = main_culled_instances;
+            self.opaque_front_to_back_draws = opaque_front_to_back_draws;
+            if self.active_camera_slot == 0
+                && self.hi_z.enabled()
+                && self.gpu_cull.as_ref().is_some_and(|c| c.enabled)
+            {
+                if target.depth_msaa.is_none() {
+                    self.hi_z.build(
+                        &self.device,
+                        &mut encoder,
+                        &target.depth,
+                        target.size,
+                        self.view_projection,
+                    );
+                } else {
+                    self.hi_z.invalidate();
+                }
+            }
+            self.encode_post_and_overlay_passes(
+                &mut encoder,
+                target,
+                settings,
+                &staging.containers.post_materials,
+                &staging.containers.post_material_slots,
+                line_counts,
+            );
+            *open_encoder = Some(encoder);
+            Ok(())
+        })();
+        drop(transparent);
+        drop(pending_skins);
+        if let Some(mut ret) = retained_lease {
+            ret.transparent_entries = retained_transparent;
+            ret.truncate_view_transparent();
+            self.retained_scene = ret;
         }
-        self.encode_post_and_overlay_passes(
-            &mut encoder,
-            target,
-            settings,
-            &staging.containers.post_materials,
-            &staging.containers.post_material_slots,
-            line_counts,
-        );
-        *open_encoder = Some(encoder);
-        Ok(())
+        view_result
     }
 
     /// Compute, validate, and upload compact active-joint palettes ONLY for skinned characters

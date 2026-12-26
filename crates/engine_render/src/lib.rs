@@ -68,6 +68,11 @@ mod renderer_tests;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 pub use platform::{Admission, RenderError};
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
+pub use renderer::retained_scene::{
+    RetainedMobility, RetainedSceneStats, coalesce_dirty_ranges, entity_id_key,
+    is_likely_dynamic_role,
+};
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
 pub use renderer::{
     BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose,
     MOLD_Z_UP_TO_KILN_Y_UP, MoldPackAnimBlender, MoldPackBatchCache, MoldPackBoneSockets,

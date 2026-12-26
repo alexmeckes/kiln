@@ -207,6 +207,8 @@ use containers::*;
 mod frame;
 #[path = "renderer_mesh_lod.rs"]
 mod mesh_lod;
+#[path = "retained_scene.rs"]
+pub(crate) mod retained_scene;
 #[path = "renderer_ui_views.rs"]
 mod ui_views;
 #[path = "renderer_view_pass/mod.rs"]
@@ -671,6 +673,10 @@ pub struct SceneRenderer {
     instance_buffer_generation: u64,
     instance_data_revision: u64,
     opaque_instance_data_revision: u64,
+    static_opaque_instance_data_revision: u64,
+    static_promotion_revision: u64,
+    dynamic_opaque_instance_data_revision: u64,
+    retained_scene: retained_scene::RetainedScene,
     skin_pool_generation: u64,
     morph_pool_generation: u64,
     morph_data_revision: u64,
@@ -1022,6 +1028,39 @@ impl SceneRenderer {
     /// Cumulative local shadow-atlas faces skipped via static shadow-map cache hits.
     pub fn local_shadow_faces_skipped_cached(&self) -> u64 {
         self.shadow_cache.local_shadow_faces_skipped_cached
+    }
+
+    /// Cumulative static shadow faces/cascades preserved via cache hits while dynamic actors moved.
+    pub fn static_shadow_faces_preserved(&self) -> u64 {
+        self.shadow_cache.static_shadow_faces_preserved
+    }
+
+    /// Enable or disable the persistent retained GPU scene fast-path behind `SceneRenderer`.
+    pub fn set_retained_scene_enabled(&mut self, enabled: bool) {
+        if self.retained_scene.enabled != enabled {
+            self.retained_scene.enabled = enabled;
+            self.retained_scene.stats.enabled = enabled;
+            if !enabled {
+                self.retained_scene.clear();
+            }
+            self.shadow_cache.invalidate_all();
+        }
+    }
+
+    /// Whether the persistent retained GPU scene is enabled.
+    pub fn retained_scene_enabled(&self) -> bool {
+        self.retained_scene.enabled
+    }
+
+    /// Clear all cached entity slots and static/dynamic GPU layout in the retained scene.
+    pub fn clear_retained_scene(&mut self) {
+        self.retained_scene.clear();
+        self.shadow_cache.invalidate_all();
+    }
+
+    /// Current telemetry snapshot for the persistent retained GPU scene.
+    pub fn retained_scene_stats(&self) -> retained_scene::RetainedSceneStats {
+        self.retained_scene.stats()
     }
 
     /// Enable or disable GPU compute frustum culling when supported by the adapter.

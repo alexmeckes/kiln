@@ -128,6 +128,7 @@ impl SceneRenderer {
                         static_bounds: None,
                         lod_chain: None,
                         casts_shadow: true,
+                        is_dynamic: true,
                         world_bounds,
                         skin: None,
                         morph: None,

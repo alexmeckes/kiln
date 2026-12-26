@@ -757,6 +757,7 @@ impl Player {
         self.particle_trail_cache.clear_retaining_capacity();
         self.last_validated_input_key = None;
         self.last_ui_views_key = None;
+        self.last_retained_sync_key = None;
         self.audio.reset()?;
         self.audio.commit(devices.audio)?;
         self.reset_capture();

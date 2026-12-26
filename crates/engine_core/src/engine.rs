@@ -392,6 +392,17 @@ impl Engine {
     pub fn presentation_ref(&self) -> &[RenderEntity] {
         self.presentation.published()
     }
+    /// Monotonic counter incremented every time `presentation_ref()` is updated by a step,
+    /// restore, or rebuild. Host-side observation only; never enters checkpoints or `state_hash`.
+    pub fn presentation_revision(&self) -> u64 {
+        self.presentation.revision()
+    }
+    /// Exact row indices into `presentation_ref()` modified by the latest incremental step
+    /// (`None` when the latest update performed a full rebuild or `PresentationMode::PerTick`).
+    /// Host-side observation only; never enters checkpoints or `state_hash`.
+    pub fn last_presentation_dirty_indices(&self) -> Option<&[usize]> {
+        self.presentation.last_dirty_indices()
+    }
     /// Choose how steps maintain `presentation_ref`. Host configuration, never catalog
     /// identity or state, inherited by every engine built from this one. `DirtyRows` (the
     /// default) and `PerTick` publish identical bytes; `PerTick` is the legacy full

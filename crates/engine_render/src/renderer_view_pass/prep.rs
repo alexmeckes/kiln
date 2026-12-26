@@ -35,6 +35,9 @@ pub(super) struct TransparentBuildBuffers<'a, 'b> {
     pub(super) transparent_draws: &'a mut Vec<TransparentDraw<'b>>,
     pub(super) batches: &'a mut Vec<Batch>,
     pub(super) instances: &'a mut Vec<Instance>,
+    /// Base GPU instance offset for transparent instances pushed into `instances`
+    /// (`0` in immediate mode, `retained.opaque_instance_count` in retained mode).
+    pub(super) instance_index_offset: u32,
     pub(super) instance_world_bounds: &'a mut Vec<(Vec3, Vec3)>,
     pub(super) billboards: &'a [particles::ParticleQuad<'b>],
     pub(super) billboard_instances: &'a mut Vec<sprites::Instance>,
@@ -1219,6 +1222,7 @@ impl SceneRenderer {
                 static_bounds: None,
                 lod_chain: None,
                 casts_shadow: true,
+                is_dynamic: true,
                 world_bounds,
                 skin,
                 morph,
@@ -1393,7 +1397,7 @@ impl SceneRenderer {
                             Mat4::from_cols_array_2d(&instance.model),
                         ))
                     };
-                    let pos = buffers.instances.len() as u32;
+                    let pos = buffers.instance_index_offset + buffers.instances.len() as u32;
                     buffers.instances.push(instance);
                     if let Some(&TransparentDraw::Mesh(prev_idx)) = buffers.transparent_draws.last()
                     {
@@ -1433,6 +1437,7 @@ impl SceneRenderer {
                         static_bounds: None,
                         lod_chain: None,
                         casts_shadow: true,
+                        is_dynamic: true,
                         world_bounds: inst_bounds,
                         geometry,
                         material,
