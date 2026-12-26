@@ -49,8 +49,10 @@ mod decals;
 mod environment;
 pub use decals::{DECAL, DecalDefinition, MAX_DECALS};
 pub use environment::{
-    ENVIRONMENT_LIGHTING, EnvironmentLighting, LIGHTMAP, Lightmap, MAX_REFLECTION_PROBES,
-    REFLECTION_PROBE, ReflectionProbe,
+    ENVIRONMENT_LIGHTING, EnvironmentLighting, GRASS_SCATTER, GrassScatterConfig, LIGHTMAP,
+    Lightmap, MAX_REFLECTION_PROBES, REFLECTION_PROBE, ReflectionProbe, SSR, SsrConfig,
+    VOLUMETRIC_FOG, VisualEnvironmentConfig, VolumetricFogConfig, WATER_SURFACE,
+    WaterSurfaceConfig,
 };
 mod terrain;
 pub use terrain::{

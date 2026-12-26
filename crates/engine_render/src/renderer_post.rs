@@ -1131,6 +1131,12 @@ pub(super) struct Passes {
     pub compose: compose::Compose,
     pub outline: outline::Passes,
     pub depth_pack: Option<DepthPack>,
+    /// Opt-in AAA visual environment passes & configuration (all disabled by default).
+    pub visual_env: engine_model::VisualEnvironmentConfig,
+    pub volumetric_fog: crate::volumetric_fog::VolumetricFogRenderer,
+    pub ssr: crate::ssr::SsrRenderer,
+    pub water: crate::water::WaterRenderer,
+    pub grass: crate::grass::GrassRenderer,
     /// Lazily compiled 4x MSAA scene pipelines (zero startup cost when msaa == 1).
     pub msaa_ldr: Option<Box<super::pipelines::MsaaScenePipelines>>,
     pub msaa_hdr: Option<Box<super::pipelines::MsaaScenePipelines>>,
@@ -1151,6 +1157,8 @@ impl Passes {
         oit_layout: wgpu::BindGroupLayout,
         pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
+        let compute_supported =
+            compute_post_supported(device, hdr_filterable, depth_blit_1x_supported);
         Self {
             effects: super::effects::layout(device),
             soft_layout,
@@ -1161,7 +1169,7 @@ impl Passes {
                 surface,
                 hdr_supported,
                 hdr_filterable,
-                compute_post_supported(device, hdr_filterable, depth_blit_1x_supported),
+                compute_supported,
                 depth_blit_4x_supported,
                 pipeline_cache,
             ),
@@ -1169,6 +1177,21 @@ impl Passes {
             outline: outline::Passes::new(device, hdr_supported, pipeline_cache),
             depth_pack: depth_blit_1x_supported
                 .then(|| DepthPack::new(device, depth_blit_4x_supported, pipeline_cache)),
+            visual_env: engine_model::VisualEnvironmentConfig::default(),
+            volumetric_fog: crate::volumetric_fog::VolumetricFogRenderer::new(
+                device,
+                hdr_supported && hdr_filterable,
+                depth_blit_1x_supported,
+                pipeline_cache,
+            ),
+            ssr: crate::ssr::SsrRenderer::new(
+                device,
+                hdr_supported,
+                compute_supported,
+                pipeline_cache,
+            ),
+            water: crate::water::WaterRenderer::new(device, hdr_supported, pipeline_cache),
+            grass: crate::grass::GrassRenderer::new(device, hdr_supported, pipeline_cache),
             msaa_ldr: None,
             msaa_hdr: None,
             active_msaa_samples: 1,

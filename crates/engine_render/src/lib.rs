@@ -10,6 +10,8 @@ pub mod dynamic_resolution;
 pub mod gpu_mipmaps;
 pub mod gpu_profiler;
 pub mod gpu_skinning;
+#[path = "renderer_grass.rs"]
+pub mod grass;
 #[path = "renderer_ibl.rs"]
 pub mod ibl;
 pub mod material_table;
@@ -21,9 +23,15 @@ pub mod shader_cache;
 mod source_stamp;
 #[path = "renderer_sprite_programs.rs"]
 pub(crate) mod sprite_programs;
+#[path = "renderer_ssr.rs"]
+pub mod ssr;
 pub mod tiled_lighting;
 #[path = "renderer_vat.rs"]
 pub mod vat;
+#[path = "renderer_volumetric_fog.rs"]
+pub mod volumetric_fog;
+#[path = "renderer_water.rs"]
+pub mod water;
 
 pub use bindless_textures::{
     BindlessSupport, BindlessTextureStats, BindlessTextureTable, FALLBACK_TEXTURE_SLOT,
@@ -35,6 +43,12 @@ pub use gpu_profiler::GpuPassTimings;
 pub use gpu_skinning::{
     GpuPreSkinner, GpuPreSkinningStats, GpuSkinVertex, PreSkinnedSlice, SKIN_COMPUTE_WGSL,
     SKIN_VERTEX_STRIDE, SKIN_WORKGROUP_SIZE, SkinDispatchHeader,
+};
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+pub use grass::GrassRenderer;
+pub use grass::{
+    GRASS_SCATTER_WGSL, GrassBladeVertex, GrassFrameParams, GrassStats, GrassUniforms,
+    build_grass_blade_mesh, compute_grass_grid_dims,
 };
 pub use material_table::{
     GpuMaterialEntry, GpuMaterialTable, GpuMaterialTableStats, MAX_MATERIAL_TABLE_ENTRIES,
@@ -49,6 +63,9 @@ pub use morph_gpu::{
 pub use shader_cache::{DEFAULT_SHADER_CACHE_CAPACITY, ShaderModuleCache, ShaderModuleCacheStats};
 pub use source_stamp::engine_shader_fingerprint;
 pub use sprite_programs::{DEFAULT_SPRITE_PIPELINE_CACHE_CAPACITY, SpritePipelineCacheStats};
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+pub use ssr::SsrRenderer;
+pub use ssr::{SSR_COMPUTE_WGSL, SsrFrameParams, SsrStats, SsrUniforms};
 pub use tiled_lighting::{MAX_LIGHTS_PER_TILE, MAX_TILED_LIGHTS, TILE_SIZE, TiledLightingStats};
 pub use vat::{
     MAX_VAT_ASSET_BYTES, VAT_ATLAS_BINARY_MAGIC, VAT_ATLAS_BINARY_VERSION, VAT_CROWD_WGSL,
@@ -56,6 +73,16 @@ pub use vat::{
     VatClipSpec, VatCrowdInstance, VatCrowdPipeline, VatDeformedClip, VatGpuAtlas, VatGpuMesh,
     VatGpuVertex, VatInstanceBuffer, VatMeshVertex, VatPackedClip, VatPrecision, VatVertexFrame,
     decode_vat_atlas_v1, encode_vat_atlas_v1,
+};
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+pub use volumetric_fog::VolumetricFogRenderer;
+pub use volumetric_fog::{
+    VOLUMETRIC_FOG_WGSL, VolumetricFogFrameParams, VolumetricFogStats, VolumetricFogUniforms,
+};
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+pub use water::WaterRenderer;
+pub use water::{
+    WATER_WGSL, WaterFrameParams, WaterGridVertex, WaterStats, WaterUniforms, build_water_grid_mesh,
 };
 
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
