@@ -20,8 +20,8 @@ use std::cell::Cell;
 /// Default vertex stride in bytes matching `renderer::containers::Vertex` (88 bytes).
 pub const DEFAULT_VERTEX_STRIDE: usize = 88;
 
-/// Default shared vertex buffer capacity on desktop adapters (32 MiB).
-pub const DEFAULT_VERTEX_CAPACITY_BYTES: usize = 32 * 1024 * 1024;
+/// Default shared vertex buffer capacity on desktop adapters (64 MiB).
+pub const DEFAULT_VERTEX_CAPACITY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Default shared index buffer capacity on desktop adapters (16 MiB).
 pub const DEFAULT_INDEX_CAPACITY_BYTES: usize = 16 * 1024 * 1024;

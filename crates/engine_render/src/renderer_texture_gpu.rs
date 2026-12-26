@@ -300,6 +300,25 @@ pub(super) fn upload_rgba8_mips(
     mips: &[(u32, u32, Vec<u8>)],
     label: &str,
 ) -> wgpu::TextureView {
+    upload_rgba8_mips_encoded(device, queue, mips, label, false)
+}
+
+pub(super) fn upload_srgb_rgba8_mips(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mips: &[(u32, u32, Vec<u8>)],
+    label: &str,
+) -> wgpu::TextureView {
+    upload_rgba8_mips_encoded(device, queue, mips, label, true)
+}
+
+fn upload_rgba8_mips_encoded(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mips: &[(u32, u32, Vec<u8>)],
+    label: &str,
+    srgb: bool,
+) -> wgpu::TextureView {
     let (width, height, _) = &mips[0];
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
@@ -311,7 +330,11 @@ pub(super) fn upload_rgba8_mips(
         mip_level_count: mips.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format: if srgb {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        },
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });

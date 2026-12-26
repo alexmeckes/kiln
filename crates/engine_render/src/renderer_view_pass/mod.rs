@@ -8,11 +8,13 @@ mod shadows;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-pub(super) use batches::order_opaque_batches_front_to_back;
 pub(super) use batches::{
     batch_cull_back, compute_batch_world_bounds, is_depth_only_shadow_batch,
-    order_visible_opaque_batches_front_to_back_with_scratch,
+    order_visible_opaque_batches_bucketed_with_scratch,
+};
+#[cfg(test)]
+pub(super) use batches::{
+    order_opaque_batches_front_to_back, order_visible_opaque_batches_front_to_back_with_scratch,
 };
 use passes::{LitSceneContext, OverlayLineCounts, PrepassContext, TransparentPassContext};
 use prep::{
@@ -1764,11 +1766,15 @@ impl SceneRenderer {
                     let culled =
                         self.scene_bvh
                             .query_camera_batches(frustum, batches, visible_opaque);
-                    order_visible_opaque_batches_front_to_back_with_scratch(
+                    order_visible_opaque_batches_bucketed_with_scratch(
                         batches,
                         view_camera.eye(),
                         visible_opaque,
                         &mut staging.containers.opaque_sort_keys,
+                        |geometry| {
+                            self.geometry_buffer_source(geometry)
+                                == GeometryBufferSource::MegaBuffer
+                        },
                     );
                     culled
                 } else {

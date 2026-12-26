@@ -1226,15 +1226,17 @@ impl GpuCuller {
     /// batches eligible for GPU compute frustum culling & distance LOD selection, upload
     /// changed metadata/AABBs, and record one compute pass that deterministically compacts
     /// visible instances and populates contiguous `DrawIndexedIndirectArgs`.
-    pub(super) fn prepare_view<F>(
+    pub(super) fn prepare_view<F, M>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         input: ViewCullInput<'_>,
         draw_range_for: F,
+        is_mega_buffer: M,
     ) where
         F: Fn(Geometry, Option<usize>) -> (u32, u32, i32),
+        M: Fn(Geometry) -> bool,
     {
         let ViewCullInput {
             batches,
@@ -1266,7 +1268,7 @@ impl GpuCuller {
         };
 
         let hiz_active = hiz.is_some();
-        let min_batch_instances = if hiz_active {
+        let default_min_batch_instances = if hiz_active {
             1
         } else {
             GPU_CULL_MIN_BATCH_INSTANCES
@@ -1281,7 +1283,13 @@ impl GpuCuller {
         for (draw_order, &(batch_index, is_inside)) in visible_opaque.iter().enumerate() {
             let batch = &batches[batch_index];
             let has_lod = batch.lod_chain.is_some();
-            if is_inside && !has_lod && !hiz_active {
+            let is_mega = !has_lod && is_mega_buffer(batch.geometry);
+            let min_batch_instances = if is_mega {
+                1
+            } else {
+                default_min_batch_instances
+            };
+            if is_inside && !has_lod && !hiz_active && !(is_mega && self.mdi_enabled) {
                 continue;
             }
             if batch.blended || batch.morph.is_some() || batch.world_bounds.is_none() {

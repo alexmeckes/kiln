@@ -107,6 +107,34 @@ impl PrefilteredEnvironment {
             })
             .collect()
     }
+
+    /// Pack all prefiltered mip levels into sRGB-encoded `Rgba8UnormSrgb` byte slices for
+    /// 1-tap LDR equirectangular environment specular sampling across all backends (including WebGL2).
+    pub fn to_srgb_rgba8_mips(&self) -> Vec<(u32, u32, Vec<u8>)> {
+        let to_srgb = |v: f32| -> u8 {
+            let x = if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let s = if x <= 0.003_130_8 {
+                x * 12.92
+            } else {
+                1.055 * x.powf(1.0 / 2.4) - 0.055
+            };
+            (s.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        self.levels
+            .iter()
+            .map(|mip| {
+                let mut bytes = Vec::with_capacity(mip.rgb.len() * 4);
+                for &[r, g, b] in &mip.rgb {
+                    bytes.extend_from_slice(&[to_srgb(r), to_srgb(g), to_srgb(b), 255]);
+                }
+                (mip.width, mip.height, bytes)
+            })
+            .collect()
+    }
 }
 
 #[inline]
@@ -479,6 +507,44 @@ pub fn prefilter_ggx_equirect_rgba8(
             ((x + 0.055) / 1.055).powf(2.4)
         }
     };
+    // Cap LDR prefilter input at 256x128 so large 2K/4K 2:1 PNG skyboxes prefilter in ~2 ms
+    // without allocating multi-megabyte intermediate HDR buffers.
+    const MAX_LDR_ENV_WIDTH: u32 = 256;
+    const MAX_LDR_ENV_HEIGHT: u32 = 128;
+    if width > MAX_LDR_ENV_WIDTH || height > MAX_LDR_ENV_HEIGHT {
+        let dst_w = width.min(MAX_LDR_ENV_WIDTH) as usize;
+        let dst_h = height.min(MAX_LDR_ENV_HEIGHT) as usize;
+        let src_w = width as usize;
+        let src_h = height as usize;
+        let mut rgb = Vec::with_capacity(dst_w * dst_h);
+        for y in 0..dst_h {
+            let sy0 = y * src_h / dst_h;
+            let sy1 = ((y + 1) * src_h / dst_h).max(sy0 + 1).min(src_h);
+            for x in 0..dst_w {
+                let sx0 = x * src_w / dst_w;
+                let sx1 = ((x + 1) * src_w / dst_w).max(sx0 + 1).min(src_w);
+                let mut sum = [0.0f32; 3];
+                let mut count = 0.0f32;
+                for sy in sy0..sy1 {
+                    let row = sy * src_w;
+                    for sx in sx0..sx1 {
+                        let px = (row + sx) * 4;
+                        sum[0] += to_linear(rgba[px]);
+                        sum[1] += to_linear(rgba[px + 1]);
+                        sum[2] += to_linear(rgba[px + 2]);
+                        count += 1.0;
+                    }
+                }
+                let inv = 1.0 / count.max(1.0);
+                rgb.push([sum[0] * inv, sum[1] * inv, sum[2] * inv]);
+            }
+        }
+        return Ok(prefilter_ggx_equirect(&HdrImage {
+            width: dst_w as u32,
+            height: dst_h as u32,
+            rgb,
+        }));
+    }
     let mut rgb = Vec::with_capacity((width * height) as usize);
     for px in rgba.as_chunks::<4>().0 {
         rgb.push([to_linear(px[0]), to_linear(px[1]), to_linear(px[2])]);

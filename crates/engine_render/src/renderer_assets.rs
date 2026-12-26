@@ -437,6 +437,7 @@ impl SceneRenderer {
                     1,
                 ),
             },
+            prefiltered_env: None,
             #[cfg(not(target_arch = "wasm32"))]
             default_sampler: false,
             sprite_nearest,
@@ -444,18 +445,24 @@ impl SceneRenderer {
             last_used_frame: std::cell::Cell::new(self.texture_lru_clock),
         };
         let existing_id = self.textures.get_id(id);
-        let bindless_view = asset.maps.srgb.clone();
+        let bindless_view = asset.maps.linear.clone();
         let tex_handle = self.textures.insert(id.to_owned(), asset);
+        let bindless_key = crate::bindless_textures::BindlessTextureKey::External(tex_handle.0);
         if existing_id.is_some() {
+            let _ = self.bindless_textures.unregister_key(
+                crate::bindless_textures::BindlessTextureKey::EnvPrefiltered(tex_handle.0),
+            );
             if self
                 .bindless_textures
-                .update(tex_handle.0, bindless_view.clone())
+                .update_with_flags(bindless_key, bindless_view.clone(), true, true)
                 .is_none()
             {
-                self.bindless_textures.register(tex_handle.0, bindless_view);
+                self.bindless_textures
+                    .register_with_flags(bindless_key, bindless_view, true, true);
             }
         } else {
-            self.bindless_textures.register(tex_handle.0, bindless_view);
+            self.bindless_textures
+                .register_with_flags(bindless_key, bindless_view, true, true);
         }
         self.textures_generation = self.textures_generation.wrapping_add(1);
         self.material_alpha_test_generation = self.material_alpha_test_generation.wrapping_add(1);
@@ -758,6 +765,12 @@ impl SceneRenderer {
         self.instance_sets.retain(|_, c| {
             references.instance_tables.contains(&c.table) && references.meshes.contains(&c.mesh)
         });
+        let removed_mesh_handles: Vec<MeshId> = self
+            .assets
+            .iter()
+            .filter(|(id, _)| !references.meshes.contains(*id))
+            .filter_map(|(id, _)| self.assets.get_id(id))
+            .collect();
         let mega = &mut self.mega_buffer;
         self.assets.retain(|id, asset| {
             let keep = references.meshes.contains(id);
@@ -770,6 +783,9 @@ impl SceneRenderer {
             }
             keep
         });
+        for mesh_id in removed_mesh_handles {
+            self.bindless_textures.unregister_mesh(mesh_id.0);
+        }
         let prev_textures = self.textures.len();
         let removed_texture_handles: Vec<TextureId> = self
             .textures
@@ -779,7 +795,7 @@ impl SceneRenderer {
             .collect();
         self.textures
             .retain(|id, _| references.textures.contains(id));
-        if self.textures.is_empty() {
+        if self.textures.is_empty() && self.assets.is_empty() {
             self.bindless_textures.clear();
         } else {
             for handle in removed_texture_handles {
@@ -962,6 +978,7 @@ impl SceneRenderer {
         let existing_id = self.assets.get_id(asset_id);
         self.instance_sets.retain(|_, c| c.mesh != asset_id);
         if let Some(mesh_id) = existing_id {
+            self.bindless_textures.unregister_mesh(mesh_id.0);
             self.invalidate_materials_for_mesh(mesh_id);
         }
         if let Some(mut removed) = self.assets.remove(asset_id) {
@@ -1355,28 +1372,269 @@ impl SceneRenderer {
             && used.iter().all(|key| self.materials.contains_key(key))
     }
 
+    /// Ensure linear views and lazy prefiltered LDR environment slots are registered in
+    /// `bindless_textures` for a single PBR material before building a `GpuMaterialEntry`.
+    pub(super) fn prepare_bindless_material_textures(&mut self, mat: &MaterialKey) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = mat;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.bindless_textures.is_enabled() || !self.material_table.is_supported() {
+                return;
+            }
+            if mat.program.is_some()
+                || mat.parameters[4] == 2.0f32.to_bits()
+                || mat.parameters[9] != 0
+            {
+                return;
+            }
+            use crate::bindless_textures::BindlessTextureKey;
+            for linear_tex in [mat.textures[1], mat.textures[2], mat.textures[4]] {
+                if let TextureKey::External(id) = linear_tex {
+                    let asset = self.textures.by_id(id);
+                    if asset.default_sampler {
+                        let _ = self
+                            .bindless_textures
+                            .ensure_linear_view(BindlessTextureKey::External(id.0), || {
+                                asset.maps.linear.clone()
+                            });
+                    }
+                }
+            }
+            if let TextureKey::External(id) = mat.environment_texture {
+                let asset = self.textures.by_id(id);
+                if let Some((view, _)) = &asset.prefiltered_env {
+                    let env_key = BindlessTextureKey::EnvPrefiltered(id.0);
+                    if self.bindless_textures.slot_for_key(env_key).is_none() {
+                        let _ = self.bindless_textures.register_with_flags(
+                            env_key,
+                            view.clone(),
+                            false,
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ensure linear views and lazy prefiltered LDR environment slots are registered in
+    /// `bindless_textures` for all PBR batches before building `GpuMaterialEntry` records.
+    pub(super) fn prepare_bindless_texture_slots(&mut self, batches: &[Batch]) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = batches;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.bindless_textures.is_enabled() || !self.material_table.is_supported() {
+                return;
+            }
+            for batch in batches {
+                if batch.blended
+                    || batch.has_splatmap
+                    || matches!(batch.geometry, Geometry::Terrain(..))
+                {
+                    continue;
+                }
+                self.prepare_bindless_material_textures(&batch.material);
+            }
+        }
+    }
+
+    #[inline]
+    fn bindless_key_for_texture(
+        &self,
+        tex: TextureKey,
+    ) -> Option<crate::bindless_textures::BindlessTextureKey> {
+        use crate::bindless_textures::BindlessTextureKey;
+        match tex {
+            TextureKey::External(id) => Some(BindlessTextureKey::External(id.0)),
+            TextureKey::Embedded(mesh_id, idx) => {
+                Some(BindlessTextureKey::Embedded(mesh_id.0, idx))
+            }
+            TextureKey::White | TextureKey::View(_) => None,
+        }
+    }
+
+    #[inline]
+    fn bindless_key_for_environment(
+        &self,
+        tex: TextureKey,
+    ) -> Option<crate::bindless_textures::BindlessTextureKey> {
+        use crate::bindless_textures::BindlessTextureKey;
+        match tex {
+            TextureKey::External(id) => {
+                if self.textures.by_id(id).prefiltered_env.is_some() {
+                    Some(BindlessTextureKey::EnvPrefiltered(id.0))
+                } else {
+                    Some(BindlessTextureKey::External(id.0))
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn build_gpu_material_entry(
         &self,
         key: &MaterialKey,
     ) -> crate::material_table::GpuMaterialEntry {
-        let slot_for = |tex: TextureKey| -> u32 {
-            match tex {
-                TextureKey::External(id) => self.bindless_textures.slot_or_fallback(Some(id.0)),
-                _ => crate::bindless_textures::FALLBACK_TEXTURE_SLOT,
+        use crate::material_table::*;
+        let resolve = |tex: TextureKey| -> (u32, bool, bool) {
+            let Some(bkey) = self.bindless_key_for_texture(tex) else {
+                return (
+                    crate::bindless_textures::FALLBACK_TEXTURE_SLOT,
+                    false,
+                    false,
+                );
+            };
+            match self.bindless_textures.slot_for_key(bkey) {
+                Some(slot) => (slot, true, self.bindless_textures.needs_srgb_decode(bkey)),
+                None => (
+                    crate::bindless_textures::FALLBACK_TEXTURE_SLOT,
+                    false,
+                    false,
+                ),
             }
         };
-        crate::material_table::GpuMaterialEntry::with_textures(
-            key.parameters,
-            key.toon_parameters,
-            [
-                slot_for(key.textures[0]),
-                slot_for(key.textures[1]),
-                slot_for(key.textures[2]),
-                slot_for(key.textures[3]),
-            ],
-            slot_for(key.textures[4]),
-            0,
-        )
+        let (base_slot, has_base, srgb_base) = resolve(key.textures[0]);
+        let (norm_slot, has_norm, _) = resolve(key.textures[1]);
+        let (mr_slot, has_mr, _) = resolve(key.textures[2]);
+        let (emis_slot, has_emis, srgb_emis) = resolve(key.textures[3]);
+        let (occ_slot, has_occ, _) = resolve(key.textures[4]);
+        let (lm_slot, has_lm, srgb_lm) = resolve(key.lightmap_texture);
+        let (env_slot, has_env, srgb_env) =
+            match self.bindless_key_for_environment(key.environment_texture) {
+                Some(ekey) => match self.bindless_textures.slot_for_key(ekey) {
+                    Some(slot) => (slot, true, self.bindless_textures.needs_srgb_decode(ekey)),
+                    None => (
+                        crate::bindless_textures::FALLBACK_TEXTURE_SLOT,
+                        false,
+                        false,
+                    ),
+                },
+                None => (
+                    crate::bindless_textures::FALLBACK_TEXTURE_SLOT,
+                    false,
+                    false,
+                ),
+            };
+        let mut flags = 0u32;
+        if has_base {
+            flags |= MATERIAL_FLAG_HAS_BASE_COLOR;
+            if srgb_base {
+                flags |= MATERIAL_FLAG_SRGB_BASE_COLOR;
+            }
+        }
+        if has_norm {
+            flags |= MATERIAL_FLAG_HAS_NORMAL;
+        }
+        if has_mr {
+            flags |= MATERIAL_FLAG_HAS_MR;
+        }
+        if has_emis {
+            flags |= MATERIAL_FLAG_HAS_EMISSIVE;
+            if srgb_emis {
+                flags |= MATERIAL_FLAG_SRGB_EMISSIVE;
+            }
+        }
+        if has_occ {
+            flags |= MATERIAL_FLAG_HAS_OCCLUSION;
+        }
+        if has_env {
+            flags |= MATERIAL_FLAG_HAS_ENV;
+            if srgb_env {
+                flags |= MATERIAL_FLAG_SRGB_ENV;
+            }
+        }
+        if has_lm {
+            flags |= MATERIAL_FLAG_HAS_LIGHTMAP;
+            if srgb_lm {
+                flags |= MATERIAL_FLAG_SRGB_LIGHTMAP;
+            }
+        }
+        // PBR materials share the 56-word toon_parameters block for 52-word IBL/lightmap uniforms.
+        if key.parameters[9] == 0 {
+            GpuMaterialEntry::with_bindless_pbr(
+                key.parameters,
+                key.environment_parameters,
+                [base_slot, norm_slot, mr_slot, emis_slot],
+                occ_slot,
+                flags,
+                env_slot,
+                lm_slot,
+            )
+        } else {
+            GpuMaterialEntry::with_textures(
+                key.parameters,
+                key.toon_parameters,
+                [base_slot, norm_slot, mr_slot, emis_slot],
+                occ_slot,
+                flags,
+            )
+        }
+    }
+
+    pub(super) fn is_material_bindless_eligible(&self, mat: &MaterialKey) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = mat;
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.bindless_textures.is_enabled() || !self.material_table.is_supported() {
+                return false;
+            }
+            // Support full opaque + alpha-mask PBR (parameters[4] == 0 or 1, parameters[9] == 0),
+            // including normal/MR/emissive/occlusion maps, IBL, and lightmaps.
+            if mat.program.is_some()
+                || mat.parameters[4] == 2.0f32.to_bits()
+                || mat.parameters[9] != 0
+            {
+                return false;
+            }
+            let valid_texture = |tex: TextureKey| -> bool {
+                match tex {
+                    TextureKey::White => true,
+                    TextureKey::External(id) => {
+                        self.bindless_textures.slot_for(id.0).is_some()
+                            && self.textures.by_id(id).default_sampler
+                    }
+                    TextureKey::Embedded(mesh_id, idx) => {
+                        let asset = self.assets.by_id(mesh_id);
+                        asset.embedded_default_sampler.contains(&(idx as usize))
+                            && self
+                                .bindless_textures
+                                .slot_for_key(
+                                    crate::bindless_textures::BindlessTextureKey::Embedded(
+                                        mesh_id.0, idx,
+                                    ),
+                                )
+                                .is_some()
+                    }
+                    TextureKey::View(_) => false,
+                }
+            };
+            if !mat.textures.iter().all(|&t| valid_texture(t)) {
+                return false;
+            }
+            if !valid_texture(mat.lightmap_texture) {
+                return false;
+            }
+            if mat.environment_texture != TextureKey::White {
+                let Some(env_key) = self.bindless_key_for_environment(mat.environment_texture)
+                else {
+                    return false;
+                };
+                if self.bindless_textures.slot_for_key(env_key).is_none() {
+                    return false;
+                }
+            }
+            true
+        }
     }
 
     pub(super) fn is_batch_bindless_eligible(&self, batch: &Batch) -> bool {
@@ -1387,45 +1645,51 @@ impl SceneRenderer {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if !self.bindless_textures.is_enabled() || !self.material_table.is_supported() {
-                return false;
-            }
             if batch.blended
-                || batch.static_instances.is_some()
+                || batch.has_splatmap
                 || matches!(batch.geometry, Geometry::Terrain(..))
             {
                 return false;
             }
-            let mat = &batch.material;
-            // Require standard opaque PBR without custom surface programs, toon, alpha-mask/blend,
-            // image-based lighting probes, or lightmaps.
-            if mat.program.is_some()
-                || mat.parameters[4] != 0
-                || mat.parameters[9] != 0
-                || mat.environment_texture != TextureKey::White
-                || mat.lightmap_texture != TextureKey::White
-            {
+            if batch.static_instances.is_some() && batch.baked_bindless_slot.is_none() {
                 return false;
             }
-            // Linear data maps (normal, metallic-roughness, occlusion) must be White fallback so
-            // sRGB-view texture sampling in the bindless descriptor array matches standard PBR.
-            if mat.textures[1] != TextureKey::White
-                || mat.textures[2] != TextureKey::White
-                || mat.textures[4] != TextureKey::White
-            {
-                return false;
-            }
-            let valid_srgb_bindless = |tex: TextureKey| -> bool {
-                match tex {
-                    TextureKey::White => true,
-                    TextureKey::External(id) => {
-                        self.bindless_textures.slot_for(id.0).is_some()
-                            && self.textures.by_id(id).default_sampler
-                    }
-                    TextureKey::Embedded(_, _) | TextureKey::View(_) => false,
-                }
-            };
-            valid_srgb_bindless(mat.textures[0]) && valid_srgb_bindless(mat.textures[3])
+            self.is_material_bindless_eligible(&batch.material)
+        }
+    }
+
+    /// Classify the specialized shader permutation for `batch` from its material/geometry state.
+    pub(super) fn batch_shader_permutation(batch: &Batch) -> program_shader::ShaderPermutation {
+        let mat = &batch.material;
+        if mat.program.is_some() {
+            return program_shader::ShaderPermutation::Monolithic;
+        }
+        if matches!(batch.geometry, Geometry::Terrain(..)) || batch.has_splatmap {
+            return program_shader::ShaderPermutation::SplatmapTerrain;
+        }
+        if mat.parameters[9] == 1.0f32.to_bits() {
+            return program_shader::ShaderPermutation::Unlit;
+        }
+        if mat.parameters[9] == 2.0f32.to_bits() {
+            return program_shader::ShaderPermutation::Toon;
+        }
+        let p = &mat.parameters;
+        let translucency = (f32::from_bits(p[18]).abs().round() as u32) >> 1;
+        let transmission = (f32::from_bits(p[26]).abs().round() as u32) >> 1;
+        let ior = (f32::from_bits(p[34]).abs().round() as u32) >> 1;
+        let clearcoat = f32::from_bits(p[19]);
+        let sheen = f32::from_bits(p[35]);
+        let rim = f32::from_bits(p[51]);
+        if translucency != 0
+            || transmission != 0
+            || ior != 0
+            || clearcoat > 0.0
+            || sheen > 0.0
+            || rim > 0.0
+        {
+            program_shader::ShaderPermutation::PbrAdvanced
+        } else {
+            program_shader::ShaderPermutation::PbrBasic
         }
     }
 
@@ -1501,7 +1765,12 @@ impl SceneRenderer {
                     &map.sampler,
                 )
             });
-            let values = key.parameters.map(f32::from_bits);
+            let mut encoded_params = key.parameters;
+            material::encode_texture_skip_mask(
+                &mut encoded_params,
+                key.textures.map(|t| t != TextureKey::White),
+            );
+            let values = encoded_params.map(f32::from_bits);
             let program_maps = std::array::from_fn(|index| {
                 let map = self.texture_maps(key.program_textures[index]);
                 (
@@ -1513,7 +1782,17 @@ impl SceneRenderer {
                     &map.sampler,
                 )
             });
-            let environment_map = self.texture_maps(key.environment_texture);
+            let environment_view = match key.environment_texture {
+                TextureKey::External(id) => {
+                    let asset = self.textures.by_id(id);
+                    asset.last_used_frame.set(self.texture_lru_clock);
+                    asset
+                        .prefiltered_env
+                        .as_ref()
+                        .map_or(&asset.maps.srgb, |(view, _)| view)
+                }
+                other => &self.texture_maps(other).srgb,
+            };
             let lightmap = self.texture_maps(key.lightmap_texture);
             let binding = material_gpu::bind(
                 &self.device,
@@ -1540,7 +1819,7 @@ impl SceneRenderer {
                     },
                     environment: material_gpu::EnvironmentBinding {
                         maps: [
-                            (&environment_map.srgb, &self.environment_sampler),
+                            (environment_view, &self.environment_sampler),
                             (&lightmap.srgb, &lightmap.sampler),
                         ],
                         parameters: key.environment_parameters.map(f32::from_bits),
@@ -1697,22 +1976,29 @@ impl SceneRenderer {
         let mut values = [0.; 52];
         if let Some(selected) = selected {
             key.environment_texture = self.external_texture(Some(selected.texture))?;
-            let image = &self.textures.get(selected.texture).unwrap().environment;
+            let asset = self.textures.get(selected.texture).unwrap();
+            let image = &asset.environment;
             for i in 0..9 {
                 values[i * 4..i * 4 + 4].copy_from_slice(&image.coefficients[i]);
             }
             values[3] = 1.; // Presence is distinct from intensity zero.
+            let (max_mip, prefilter_mode) = if let Some((_, ldr_max_mip)) = asset.prefiltered_env {
+                (ldr_max_mip, 1.0)
+            } else if image.prefiltered_ggx {
+                (
+                    image.max_mip,
+                    if image.rgbm_range > 0.0 { 2.0 } else { 1.0 },
+                )
+            } else {
+                (image.max_mip, 0.0)
+            };
             values[36..40].copy_from_slice(&[
                 selected.intensity,
                 selected.rotation.cos(),
                 selected.rotation.sin(),
-                image.max_mip,
+                max_mip,
             ]);
-            values[42] = if image.prefiltered_ggx {
-                if image.rgbm_range > 0.0 { 2.0 } else { 1.0 }
-            } else {
-                0.0
-            };
+            values[42] = prefilter_mode;
             values[43] = image.rgbm_range;
         }
         if let Some(map) = &entity.lightmap {

@@ -26,6 +26,22 @@ pub const TOON_PARAMETER_WORDS: usize = 56;
 /// (16-byte WGSL storage stride aligned and 256-byte uniform/storage offset aligned).
 pub const MATERIAL_RESERVED_WORDS: usize = 12;
 
+/// Number of `u32` words in `MaterialKey::environment_parameters` (208 bytes).
+pub const ENVIRONMENT_PARAMETER_WORDS: usize = 52;
+
+/// Bindless material feature & sRGB-decode bitmask flags packed in `GpuMaterialEntry::tex_aux[1]`.
+pub const MATERIAL_FLAG_HAS_BASE_COLOR: u32 = 1 << 0;
+pub const MATERIAL_FLAG_HAS_NORMAL: u32 = 1 << 1;
+pub const MATERIAL_FLAG_HAS_MR: u32 = 1 << 2;
+pub const MATERIAL_FLAG_HAS_EMISSIVE: u32 = 1 << 3;
+pub const MATERIAL_FLAG_HAS_OCCLUSION: u32 = 1 << 4;
+pub const MATERIAL_FLAG_HAS_ENV: u32 = 1 << 5;
+pub const MATERIAL_FLAG_HAS_LIGHTMAP: u32 = 1 << 6;
+pub const MATERIAL_FLAG_SRGB_BASE_COLOR: u32 = 1 << 8;
+pub const MATERIAL_FLAG_SRGB_EMISSIVE: u32 = 1 << 9;
+pub const MATERIAL_FLAG_SRGB_ENV: u32 = 1 << 10;
+pub const MATERIAL_FLAG_SRGB_LIGHTMAP: u32 = 1 << 11;
+
 /// Packed 512-byte GPU material parameter entry (16-byte and 256-byte aligned).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Pod, Zeroable)]
@@ -88,6 +104,31 @@ impl GpuMaterialEntry {
             toon_parameters,
             tex_slots,
             tex_aux: [occlusion_slot, flags, 0, 0],
+            reserved: [0; MATERIAL_RESERVED_WORDS],
+        }
+    }
+
+    /// Build a bindless full-PBR material table entry packing `parameters`, 52-word IBL/lightmap
+    /// `environment_parameters` (stored in the first 52 words of `toon_parameters`, which are
+    /// unused by PBR materials), `[base_color, normal, metallic_roughness, emissive]` slots, and
+    /// `[occlusion_slot, flags, env_slot, lightmap_slot]`.
+    #[inline]
+    pub fn with_bindless_pbr(
+        parameters: [u32; MATERIAL_PARAMETER_WORDS],
+        environment_parameters: [u32; ENVIRONMENT_PARAMETER_WORDS],
+        tex_slots: [u32; 4],
+        occlusion_slot: u32,
+        flags: u32,
+        env_slot: u32,
+        lightmap_slot: u32,
+    ) -> Self {
+        let mut toon_or_env = [0u32; TOON_PARAMETER_WORDS];
+        toon_or_env[..ENVIRONMENT_PARAMETER_WORDS].copy_from_slice(&environment_parameters);
+        Self {
+            parameters,
+            toon_parameters: toon_or_env,
+            tex_slots,
+            tex_aux: [occlusion_slot, flags, env_slot, lightmap_slot],
             reserved: [0; MATERIAL_RESERVED_WORDS],
         }
     }

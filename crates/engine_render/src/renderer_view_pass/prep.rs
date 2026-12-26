@@ -1216,6 +1216,9 @@ impl SceneRenderer {
             };
             let cull_back =
                 batch_cull_back(&material, &buffers.instances[start as usize..end as usize]);
+            let has_splatmap = buffers.instances[start as usize..end as usize]
+                .iter()
+                .any(|inst| (inst.material[3].round() as u32 & 16) != 0);
             buffers.batches.push(Batch {
                 static_instances: None,
                 static_buffer_id: 0,
@@ -1229,6 +1232,8 @@ impl SceneRenderer {
                 material,
                 material_slot: 0,
                 bindless_material_slot: None,
+                baked_bindless_slot: None,
+                has_splatmap,
                 blended: false,
                 cull_back,
                 geometry,
@@ -1443,6 +1448,8 @@ impl SceneRenderer {
                         material,
                         material_slot: 0,
                         bindless_material_slot: None,
+                        baked_bindless_slot: None,
+                        has_splatmap: (instance.material[3].round() as u32 & 16) != 0,
                         skin,
                         morph,
                         blended: true,
@@ -1704,6 +1711,7 @@ impl SceneRenderer {
             self.flush_open_encoder(open_encoder);
             *prior_view_in_encoder = false;
         }
+        self.prepare_bindless_texture_slots(buffers.batches);
         self.admit_materials(buffers.material_keys)?;
         let mut last_batch_slot = 0usize;
         for idx in 0..buffers.batches.len() {
@@ -1724,13 +1732,23 @@ impl SceneRenderer {
                         buffers.material_keys,
                     )
                 });
-                buffers.batches[idx].bindless_material_slot = table_slot;
-                if let Some(mat_idx) = table_slot {
-                    let start = buffers.batches[idx].start as usize;
-                    let end = buffers.batches[idx].end as usize;
-                    let encoded = mat_idx as f32;
-                    for inst in &mut buffers.instances[start..end] {
-                        inst.normal[2][3] = encoded;
+                if buffers.batches[idx].static_instances.is_some() {
+                    buffers.batches[idx].bindless_material_slot = if table_slot.is_some()
+                        && table_slot == buffers.batches[idx].baked_bindless_slot
+                    {
+                        table_slot
+                    } else {
+                        None
+                    };
+                } else {
+                    buffers.batches[idx].bindless_material_slot = table_slot;
+                    if let Some(mat_idx) = table_slot {
+                        let start = buffers.batches[idx].start as usize;
+                        let end = buffers.batches[idx].end as usize;
+                        let encoded = mat_idx as f32;
+                        for inst in &mut buffers.instances[start..end] {
+                            inst.normal[2][3] = encoded;
+                        }
                     }
                 }
             } else {

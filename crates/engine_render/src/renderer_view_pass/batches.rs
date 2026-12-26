@@ -84,6 +84,7 @@ pub(super) struct TransparentDrawTarget<'a> {
 struct IndirectDrawSpec {
     batch_index: usize,
     program: Option<interner::ProgramId>,
+    permutation: program_shader::ShaderPermutation,
     cull_back: bool,
     bindless: bool,
     material_slot: usize,
@@ -105,6 +106,7 @@ fn push_indirect_op(
     let IndirectDrawSpec {
         batch_index,
         program,
+        permutation,
         cull_back,
         bindless,
         material_slot,
@@ -117,6 +119,7 @@ fn push_indirect_op(
     if mdi_active
         && let Some(render_bundle::BundleDrawOp::Indirect {
             program: prev_program,
+            permutation: prev_permutation,
             cull_back: prev_cull_back,
             bindless: prev_bindless,
             material_slot: prev_material_slot,
@@ -127,6 +130,7 @@ fn push_indirect_op(
             draw_count,
         }) = ops.last_mut()
         && *prev_program == program
+        && *prev_permutation == permutation
         && *prev_cull_back == cull_back
         && *prev_bindless == bindless
         && *prev_material_slot == material_slot
@@ -141,6 +145,7 @@ fn push_indirect_op(
     }
     ops.push(render_bundle::BundleDrawOp::Indirect {
         program,
+        permutation,
         cull_back,
         bindless,
         material_slot,
@@ -175,6 +180,7 @@ macro_rules! record_opaque_ops_impl {
         for (&op, &batch_index) in $ops.iter().zip($op_batches.iter()) {
             let (
                 program,
+                permutation,
                 cull_back,
                 bindless,
                 material_slot,
@@ -186,6 +192,7 @@ macro_rules! record_opaque_ops_impl {
             ) = match op {
                 render_bundle::BundleDrawOp::Direct {
                     program,
+                    permutation,
                     cull_back,
                     bindless,
                     material_slot,
@@ -197,6 +204,7 @@ macro_rules! record_opaque_ops_impl {
                     ..
                 } => (
                     program,
+                    permutation,
                     cull_back,
                     bindless,
                     material_slot,
@@ -212,6 +220,7 @@ macro_rules! record_opaque_ops_impl {
                 ),
                 render_bundle::BundleDrawOp::Indirect {
                     program,
+                    permutation,
                     cull_back,
                     bindless,
                     material_slot,
@@ -221,6 +230,7 @@ macro_rules! record_opaque_ops_impl {
                     ..
                 } => (
                     program,
+                    permutation,
                     cull_back,
                     bindless,
                     material_slot,
@@ -238,9 +248,17 @@ macro_rules! record_opaque_ops_impl {
             let use_bindless = matches!(
                 $mode,
                 CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
-            ) && bindless
-                && !use_tiled;
+            ) && bindless;
+            let effective_perm = if matches!(
+                $mode,
+                CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
+            ) {
+                permutation
+            } else {
+                program_shader::ShaderPermutation::Monolithic
+            };
             if state.program != Some(program)
+                || state.permutation != Some(effective_perm)
                 || state.cull_back != Some(use_culled)
                 || state.bindless != Some(use_bindless)
             {
@@ -250,9 +268,27 @@ macro_rules! record_opaque_ops_impl {
                     $enc.set_pipeline($renderer.bindless_pipelines.get(
                         $renderer.active_accumulation.format(),
                         $sample_count,
+                        effective_perm,
+                        use_tiled,
                         use_culled,
                         depth_equal,
                     ));
+                } else if matches!(
+                    $mode,
+                    CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
+                ) && program.is_none()
+                    && $renderer.use_specialized_mesh_permutations()
+                    && effective_perm != program_shader::ShaderPermutation::Monolithic
+                    && let Some(specialized) = $renderer.specialized_pipelines.get(
+                        $renderer.active_accumulation.format(),
+                        $sample_count,
+                        effective_perm,
+                        use_tiled,
+                        use_culled,
+                        matches!($mode, CameraOpaquePass::ColorDepthEqual),
+                    )
+                {
+                    $enc.set_pipeline(specialized);
                 } else {
                     match $mode {
                         CameraOpaquePass::Color => {
@@ -382,132 +418,153 @@ macro_rules! record_opaque_ops_impl {
                 #[cfg(target_arch = "wasm32")]
                 {
                     let _ = use_bindless;
-                    match $mode {
-                        CameraOpaquePass::Color => {
-                            if use_tiled {
-                                if let Some(id) = program {
-                                    let pipelines =
-                                        $programs.programs.by_id(id).surface_color_tiled(
-                                            $renderer.active_accumulation,
-                                            $sample_count,
-                                        );
+                    if matches!(
+                        $mode,
+                        CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
+                    ) && program.is_none()
+                        && $renderer.use_specialized_mesh_permutations()
+                        && effective_perm != program_shader::ShaderPermutation::Monolithic
+                        && let Some(specialized) = $renderer.specialized_pipelines.get(
+                            $renderer.active_accumulation.format(),
+                            $sample_count,
+                            effective_perm,
+                            use_tiled,
+                            use_culled,
+                            matches!($mode, CameraOpaquePass::ColorDepthEqual),
+                        )
+                    {
+                        $enc.set_pipeline(specialized);
+                    } else {
+                        match $mode {
+                            CameraOpaquePass::Color => {
+                                if use_tiled {
+                                    if let Some(id) = program {
+                                        let pipelines =
+                                            $programs.programs.by_id(id).surface_color_tiled(
+                                                $renderer.active_accumulation,
+                                                $sample_count,
+                                            );
+                                        $enc.set_pipeline(if use_culled {
+                                            &pipelines.opaque_culled
+                                        } else {
+                                            &pipelines.opaque
+                                        });
+                                    } else {
+                                        let scene = $renderer.tiled_mesh_pipelines($sample_count);
+                                        $enc.set_pipeline(if use_culled {
+                                            &scene.opaque_culled
+                                        } else {
+                                            &scene.opaque
+                                        });
+                                    }
+                                } else if let Some(id) = program {
+                                    let pipelines = $programs
+                                        .programs
+                                        .by_id(id)
+                                        .surface_color($renderer.active_hdr, $sample_count);
                                     $enc.set_pipeline(if use_culled {
                                         &pipelines.opaque_culled
                                     } else {
                                         &pipelines.opaque
                                     });
+                                } else if $sample_count == 4 {
+                                    let scene = $renderer.msaa_scene_pipelines();
+                                    $enc.set_pipeline(if use_culled {
+                                        &scene.opaque_culled
+                                    } else {
+                                        &scene.opaque
+                                    });
                                 } else {
-                                    let scene = $renderer.tiled_mesh_pipelines($sample_count);
+                                    let scene = $renderer.scene_pipelines();
                                     $enc.set_pipeline(if use_culled {
                                         &scene.opaque_culled
                                     } else {
                                         &scene.opaque
                                     });
                                 }
-                            } else if let Some(id) = program {
-                                let pipelines = $programs
-                                    .programs
-                                    .by_id(id)
-                                    .surface_color($renderer.active_hdr, $sample_count);
-                                $enc.set_pipeline(if use_culled {
-                                    &pipelines.opaque_culled
-                                } else {
-                                    &pipelines.opaque
-                                });
-                            } else if $sample_count == 4 {
-                                let scene = $renderer.msaa_scene_pipelines();
-                                $enc.set_pipeline(if use_culled {
-                                    &scene.opaque_culled
-                                } else {
-                                    &scene.opaque
-                                });
-                            } else {
-                                let scene = $renderer.scene_pipelines();
-                                $enc.set_pipeline(if use_culled {
-                                    &scene.opaque_culled
-                                } else {
-                                    &scene.opaque
-                                });
                             }
-                        }
-                        CameraOpaquePass::ColorDepthEqual => {
-                            if use_tiled {
-                                if let Some(id) = program {
-                                    let pipelines =
-                                        $programs.programs.by_id(id).surface_color_tiled(
-                                            $renderer.active_accumulation,
-                                            $sample_count,
+                            CameraOpaquePass::ColorDepthEqual => {
+                                if use_tiled {
+                                    if let Some(id) = program {
+                                        let pipelines =
+                                            $programs.programs.by_id(id).surface_color_tiled(
+                                                $renderer.active_accumulation,
+                                                $sample_count,
+                                            );
+                                        $enc.set_pipeline(if use_culled {
+                                            &pipelines.opaque_culled
+                                        } else {
+                                            &pipelines.opaque
+                                        });
+                                    } else if use_culled {
+                                        $enc.set_pipeline(
+                                            $renderer.z_prepass.color_equal_tiled_pipeline(
+                                                $renderer.active_accumulation,
+                                                $sample_count,
+                                            ),
                                         );
+                                    } else {
+                                        $enc.set_pipeline(
+                                            &$renderer.tiled_mesh_pipelines($sample_count).opaque,
+                                        );
+                                    }
+                                } else if let Some(id) = program {
+                                    let pipelines = $programs
+                                        .programs
+                                        .by_id(id)
+                                        .surface_color($renderer.active_hdr, $sample_count);
                                     $enc.set_pipeline(if use_culled {
                                         &pipelines.opaque_culled
                                     } else {
                                         &pipelines.opaque
                                     });
                                 } else if use_culled {
-                                    $enc.set_pipeline(
-                                        $renderer.z_prepass.color_equal_tiled_pipeline(
-                                            $renderer.active_accumulation,
-                                            $sample_count,
-                                        ),
-                                    );
+                                    $enc.set_pipeline($renderer.z_prepass.color_equal_pipeline(
+                                        $renderer.active_accumulation,
+                                        $sample_count,
+                                    ));
+                                } else if $sample_count == 4 {
+                                    $enc.set_pipeline(&$renderer.msaa_scene_pipelines().opaque);
                                 } else {
-                                    $enc.set_pipeline(
-                                        &$renderer.tiled_mesh_pipelines($sample_count).opaque,
-                                    );
+                                    $enc.set_pipeline(&$renderer.scene_pipelines().opaque);
                                 }
-                            } else if let Some(id) = program {
-                                let pipelines = $programs
-                                    .programs
-                                    .by_id(id)
-                                    .surface_color($renderer.active_hdr, $sample_count);
-                                $enc.set_pipeline(if use_culled {
-                                    &pipelines.opaque_culled
-                                } else {
-                                    &pipelines.opaque
-                                });
-                            } else if use_culled {
-                                $enc.set_pipeline($renderer.z_prepass.color_equal_pipeline(
-                                    $renderer.active_accumulation,
-                                    $sample_count,
-                                ));
-                            } else if $sample_count == 4 {
-                                $enc.set_pipeline(&$renderer.msaa_scene_pipelines().opaque);
-                            } else {
-                                $enc.set_pipeline(&$renderer.scene_pipelines().opaque);
                             }
-                        }
-                        CameraOpaquePass::DepthPrepass => {
-                            $enc.set_pipeline($renderer.z_prepass.depth_pipeline($sample_count));
-                        }
-                        CameraOpaquePass::SoftDepth => {
-                            if let Some(id) = program {
+                            CameraOpaquePass::DepthPrepass => {
                                 $enc.set_pipeline(
-                                    &$programs.programs.by_id(id).surface().soft_depth,
+                                    $renderer.z_prepass.depth_pipeline($sample_count),
                                 );
-                            } else {
-                                $enc.set_pipeline(&$renderer.scene_pipelines().soft_depth);
                             }
-                        }
-                        CameraOpaquePass::Outline { normals } => {
-                            if let Some(id) = program {
-                                let surface = $programs.programs.by_id(id).surface();
-                                $enc.set_pipeline(if normals {
-                                    &surface.outline_normals
+                            CameraOpaquePass::SoftDepth => {
+                                if let Some(id) = program {
+                                    $enc.set_pipeline(
+                                        &$programs.programs.by_id(id).surface().soft_depth,
+                                    );
                                 } else {
-                                    &surface.outline_depth
-                                });
-                            } else {
-                                let scene = $renderer.scene_pipelines();
-                                $enc.set_pipeline(if normals {
-                                    &scene.outline_normals
+                                    $enc.set_pipeline(&$renderer.scene_pipelines().soft_depth);
+                                }
+                            }
+                            CameraOpaquePass::Outline { normals } => {
+                                if let Some(id) = program {
+                                    let surface = $programs.programs.by_id(id).surface();
+                                    $enc.set_pipeline(if normals {
+                                        &surface.outline_normals
+                                    } else {
+                                        &surface.outline_depth
+                                    });
                                 } else {
-                                    &scene.outline_depth
-                                });
+                                    let scene = $renderer.scene_pipelines();
+                                    $enc.set_pipeline(if normals {
+                                        &scene.outline_normals
+                                    } else {
+                                        &scene.outline_depth
+                                    });
+                                }
                             }
                         }
                     }
                 }
                 state.program = Some(program);
+                state.permutation = Some(effective_perm);
                 state.cull_back = Some(use_culled);
                 state.bindless = Some(use_bindless);
             }
@@ -966,6 +1023,78 @@ fn batch_nearest_dist_sq(bounds: Option<(Vec3, Vec3)>, eye: Vec3) -> f32 {
     }
 }
 
+/// Bucketed front-to-back sort grouping bindless mega-buffer opaque batches into contiguous
+/// pipeline/cull buckets (`opaque_culled`, `opaque_double_sided`, `alpha_mask` × `PbrBasic` /
+/// `PbrAdvanced`), sorted front-to-back within each bucket so distinct meshes with different
+/// PBR materials coalesce into 1–3 `multi_draw_indexed_indirect` calls total.
+pub(in crate::renderer) fn order_visible_opaque_batches_bucketed_with_scratch(
+    batches: &[Batch],
+    eye: Vec3,
+    visible: &mut [(usize, bool)],
+    sort_keys: &mut Vec<u64>,
+    is_mega_buffer: impl Fn(Geometry) -> bool,
+) {
+    if visible.len() <= 1 {
+        return;
+    }
+    let bindless_mega_count = visible
+        .iter()
+        .filter(|&&(batch_idx, _)| {
+            let b = &batches[batch_idx];
+            b.bindless_material_slot.is_some()
+                && b.lod_chain.is_none()
+                && b.skin.is_none()
+                && b.morph.is_none()
+                && is_mega_buffer(b.geometry)
+        })
+        .count();
+    if bindless_mega_count < 2 {
+        order_visible_opaque_batches_front_to_back_with_scratch(batches, eye, visible, sort_keys);
+        return;
+    }
+    debug_assert!(batches.len() < (1usize << 29));
+    sort_keys.clear();
+    sort_keys.reserve(visible.len());
+    for &(batch_idx, is_inside) in visible.iter() {
+        let batch = &batches[batch_idx];
+        let bucket: u64 = if batch.bindless_material_slot.is_some()
+            && batch.lod_chain.is_none()
+            && batch.skin.is_none()
+            && batch.morph.is_none()
+            && is_mega_buffer(batch.geometry)
+        {
+            let adv = u64::from(
+                SceneRenderer::batch_shader_permutation(batch)
+                    == program_shader::ShaderPermutation::PbrAdvanced,
+            );
+            if batch.cull_back {
+                adv // 0: opaque_culled PbrBasic, 1: opaque_culled PbrAdvanced
+            } else if batch.material.parameters[4] == 1.0f32.to_bits() {
+                4 + adv // 4: alpha_mask PbrBasic, 5: alpha_mask PbrAdvanced
+            } else {
+                2 + adv // 2: opaque_double_sided PbrBasic, 3: opaque_double_sided PbrAdvanced
+            }
+        } else {
+            6
+        };
+        let mut d = batch_nearest_dist_sq(batch.world_bounds, eye);
+        if batch.skin.is_some() && d.is_finite() {
+            let band = (d.sqrt() * 0.25).floor();
+            d = band * band * 16.0;
+        }
+        // Non-negative f32 bits (`0..=0x7FFF_FFFF`) preserve exact IEEE-754 total_cmp order.
+        let dist_key = u64::from(d.max(0.0).to_bits() & 0x7FFF_FFFF);
+        let packed =
+            (bucket << 61) | (dist_key << 30) | ((batch_idx as u64) << 1) | u64::from(is_inside);
+        sort_keys.push(packed);
+    }
+    sort_keys.sort_unstable();
+    for (dst, &packed) in visible.iter_mut().zip(sort_keys.iter()) {
+        let low = packed & ((1u64 << 30) - 1);
+        *dst = ((low >> 1) as usize, (low & 1) != 0);
+    }
+}
+
 /// Sort a pre-culled visible opaque batch list front-to-back by squared distance from `eye`
 /// to each batch's nearest AABB point, preserving original batch index order on ties.
 /// Precomputes compact 64-bit sort keys `(f32_total_key(dist) << 32) | (batch_idx << 1) | inside`
@@ -1161,7 +1290,7 @@ impl SceneRenderer {
         let hiz_active = self.active_camera_slot == 0
             && !request.has_msaa
             && self.hi_z.cull_binding(request.target_size).is_some();
-        let min_batch_instances = if hiz_active {
+        let default_min_batch_instances = if hiz_active {
             1
         } else {
             gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES
@@ -1174,11 +1303,20 @@ impl SceneRenderer {
                 .iter()
                 .any(|&(batch_index, is_inside)| {
                     let b = &request.batches[batch_index];
-                    (!is_inside || b.lod_chain.is_some() || hiz_active)
+                    let has_lod = b.lod_chain.is_some();
+                    let is_mega = !has_lod
+                        && self.geometry_buffer_source(b.geometry)
+                            == GeometryBufferSource::MegaBuffer;
+                    let min_instances = if is_mega {
+                        1
+                    } else {
+                        default_min_batch_instances
+                    };
+                    (!is_inside || has_lod || hiz_active || (is_mega && culler.mdi_enabled))
                         && !b.blended
                         && b.morph.is_none()
                         && b.world_bounds.is_some()
-                        && b.end.saturating_sub(b.start) >= min_batch_instances
+                        && b.end.saturating_sub(b.start) >= min_instances
                 })
         {
             self.flush_open_encoder(open_encoder);
@@ -1212,6 +1350,7 @@ impl SceneRenderer {
                 hiz: hiz_binding,
             },
             |geometry, skin| self.geometry_draw_range(&geometry, skin),
+            |geometry| self.geometry_buffer_source(geometry) == GeometryBufferSource::MegaBuffer,
         );
         self.gpu_cull = Some(culler);
     }
@@ -1237,11 +1376,12 @@ impl SceneRenderer {
                 .as_ref()
                 .is_some_and(|culler| culler.enabled && culler.mdi_enabled);
         let is_depth_prepass = matches!(ctx.mode, CameraOpaquePass::DepthPrepass);
-        #[cfg(not(target_arch = "wasm32"))]
-        let use_bindless_pass = matches!(
+        let is_color_pass = matches!(
             ctx.mode,
             CameraOpaquePass::Color | CameraOpaquePass::ColorDepthEqual
-        ) && !self.tiled_lighting_enabled()
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let use_bindless_pass = is_color_pass
             && self.bindless_textures.is_enabled()
             && self.material_table.is_supported();
         #[cfg(target_arch = "wasm32")]
@@ -1262,10 +1402,15 @@ impl SceneRenderer {
             let pre_skinned_vertex_offset =
                 self.pre_skinned_vertex_offset(batch.geometry, batch.skin, batch.morph);
             let batch_bindless = use_bindless_pass && batch.bindless_material_slot.is_some();
-            let op_material_slot = if batch_bindless {
+            let op_material_slot = if is_depth_prepass || batch_bindless {
                 usize::MAX
             } else {
                 batch.material_slot
+            };
+            let op_permutation = if is_color_pass {
+                Self::batch_shader_permutation(batch)
+            } else {
+                program_shader::ShaderPermutation::Monolithic
             };
             let push_direct = |ops: &mut Vec<render_bundle::BundleDrawOp>,
                                op_batches: &mut Vec<usize>,
@@ -1275,6 +1420,7 @@ impl SceneRenderer {
                 }
                 ops.push(render_bundle::BundleDrawOp::Direct {
                     program: batch.material.program,
+                    permutation: op_permutation,
                     cull_back: batch.cull_back,
                     bindless: batch_bindless,
                     material_slot: op_material_slot,
@@ -1339,15 +1485,21 @@ impl SceneRenderer {
                             );
                             let run_bindless =
                                 use_bindless_pass && run_batch.bindless_material_slot.is_some();
+                            let run_permutation = if is_color_pass {
+                                Self::batch_shader_permutation(run_batch)
+                            } else {
+                                program_shader::ShaderPermutation::Monolithic
+                            };
                             push_indirect_op(
                                 bundle_ops,
                                 bundle_op_batches,
                                 IndirectDrawSpec {
                                     batch_index: run_batch_idx,
                                     program: run_batch.material.program,
+                                    permutation: run_permutation,
                                     cull_back: run_batch.cull_back,
                                     bindless: run_bindless,
-                                    material_slot: if run_bindless {
+                                    material_slot: if is_depth_prepass || run_bindless {
                                         usize::MAX
                                     } else {
                                         run_batch.material_slot
@@ -1373,6 +1525,7 @@ impl SceneRenderer {
                     IndirectDrawSpec {
                         batch_index,
                         program: batch.material.program,
+                        permutation: op_permutation,
                         cull_back: batch.cull_back,
                         bindless: batch_bindless,
                         material_slot: op_material_slot,
@@ -1505,26 +1658,51 @@ impl SceneRenderer {
         } else {
             1
         };
+        let use_tiled = is_color_pass && self.tiled_lighting_enabled();
+        let need_equal = matches!(ctx.mode, CameraOpaquePass::ColorDepthEqual);
         #[cfg(not(target_arch = "wasm32"))]
         if use_bindless_pass {
-            let bindless_draws: u64 = bundle_ops
-                .iter()
-                .filter_map(|op| match *op {
-                    render_bundle::BundleDrawOp::Direct { bindless: true, .. } => Some(1u64),
+            let mut bindless_draws = 0u64;
+            let mut need_basic = false;
+            let mut need_advanced = false;
+            for op in bundle_ops.iter() {
+                match *op {
+                    render_bundle::BundleDrawOp::Direct {
+                        bindless: true,
+                        permutation,
+                        ..
+                    } => {
+                        bindless_draws += 1;
+                        if permutation == program_shader::ShaderPermutation::PbrAdvanced {
+                            need_advanced = true;
+                        } else {
+                            need_basic = true;
+                        }
+                    }
                     render_bundle::BundleDrawOp::Indirect {
                         bindless: true,
+                        permutation,
                         draw_count,
                         ..
-                    } => Some(u64::from(draw_count)),
-                    _ => None,
-                })
-                .sum();
+                    } => {
+                        bindless_draws += u64::from(draw_count);
+                        if permutation == program_shader::ShaderPermutation::PbrAdvanced {
+                            need_advanced = true;
+                        } else {
+                            need_basic = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if bindless_draws > 0 {
-                let need_equal = matches!(ctx.mode, CameraOpaquePass::ColorDepthEqual);
                 let ready = self.ensure_bindless_material_pass_resources(
                     self.active_accumulation.format(),
                     pass_sample_count,
+                    use_tiled,
                     need_equal,
+                    need_basic,
+                    need_advanced,
                 );
                 debug_assert!(
                     ready,
@@ -1535,7 +1713,68 @@ impl SceneRenderer {
                 }
             }
         }
-        if self.opaque_bundles.enabled {
+        if is_color_pass && self.use_specialized_mesh_permutations() {
+            let mut spec_mask = 0u8;
+            for op in bundle_ops.iter() {
+                let (program, bindless, permutation) = match *op {
+                    render_bundle::BundleDrawOp::Direct {
+                        program,
+                        bindless,
+                        permutation,
+                        ..
+                    }
+                    | render_bundle::BundleDrawOp::Indirect {
+                        program,
+                        bindless,
+                        permutation,
+                        ..
+                    } => (program, bindless, permutation),
+                };
+                if program.is_none() && !bindless {
+                    let bit = match permutation {
+                        program_shader::ShaderPermutation::PbrBasic => 1 << 0,
+                        program_shader::ShaderPermutation::PbrAdvanced => 1 << 1,
+                        program_shader::ShaderPermutation::SplatmapTerrain => 1 << 2,
+                        program_shader::ShaderPermutation::Toon => 1 << 3,
+                        program_shader::ShaderPermutation::Unlit => 1 << 4,
+                        program_shader::ShaderPermutation::Monolithic => 0,
+                    };
+                    spec_mask |= bit;
+                }
+            }
+            if spec_mask != 0 {
+                let perms = [
+                    program_shader::ShaderPermutation::PbrBasic,
+                    program_shader::ShaderPermutation::PbrAdvanced,
+                    program_shader::ShaderPermutation::SplatmapTerrain,
+                    program_shader::ShaderPermutation::Toon,
+                    program_shader::ShaderPermutation::Unlit,
+                ];
+                let fmt = self.active_accumulation.format();
+                for (bit_idx, perm) in perms.into_iter().enumerate() {
+                    if (spec_mask & (1 << bit_idx)) != 0 {
+                        self.ensure_specialized_mesh_pipeline(
+                            fmt,
+                            pass_sample_count,
+                            perm,
+                            use_tiled,
+                            need_equal,
+                        );
+                    }
+                }
+            }
+        }
+        // When coalesced multi-draw indirect ops are present (`draw_count > 1`), bypass
+        // `OpaqueBundleCache` so `RenderPass::multi_draw_indexed_indirect` executes directly
+        // without unrolling into N separate `draw_indexed_indirect` commands inside a bundle.
+        let has_coalesced_mdi = mdi_active
+            && bundle_ops.iter().any(|op| {
+                matches!(
+                    op,
+                    render_bundle::BundleDrawOp::Indirect { draw_count, .. } if *draw_count > 1
+                )
+            });
+        if self.opaque_bundles.enabled && !has_coalesced_mdi {
             let pass_mode = match ctx.mode {
                 CameraOpaquePass::Color => {
                     render_bundle::BundlePassMode::Color(self.active_accumulation)
@@ -1889,6 +2128,7 @@ impl SceneRenderer {
                 }
                 ops.push(render_bundle::BundleDrawOp::Direct {
                     program: batch.material.program,
+                    permutation: program_shader::ShaderPermutation::Monolithic,
                     cull_back: depth_only,
                     bindless: false,
                     material_slot: op_material_slot,
@@ -1952,6 +2192,7 @@ impl SceneRenderer {
                                 IndirectDrawSpec {
                                     batch_index: run_batch_idx,
                                     program: run_batch.material.program,
+                                    permutation: program_shader::ShaderPermutation::Monolithic,
                                     cull_back: run_depth_only,
                                     bindless: false,
                                     material_slot: if run_depth_only {
@@ -1979,6 +2220,7 @@ impl SceneRenderer {
                     IndirectDrawSpec {
                         batch_index,
                         program: batch.material.program,
+                        permutation: program_shader::ShaderPermutation::Monolithic,
                         cull_back: depth_only,
                         bindless: false,
                         material_slot: op_material_slot,
@@ -2094,7 +2336,14 @@ impl SceneRenderer {
             .depth_only_shadow_draws
             .saturating_add(depth_only_draws);
 
-        if self.opaque_bundles.enabled {
+        let has_coalesced_mdi = mdi_active
+            && bundle_ops.iter().any(|op| {
+                matches!(
+                    op,
+                    render_bundle::BundleDrawOp::Indirect { draw_count, .. } if *draw_count > 1
+                )
+            });
+        if self.opaque_bundles.enabled && !has_coalesced_mdi {
             let pass_mode = render_bundle::BundlePassMode::Shadow(work.slot);
             let camera_slot = if matches!(
                 work.slot,
@@ -2254,7 +2503,7 @@ impl SceneRenderer {
     }
 
     #[inline]
-    fn geometry_buffer_source(&self, geometry: Geometry) -> GeometryBufferSource {
+    pub(super) fn geometry_buffer_source(&self, geometry: Geometry) -> GeometryBufferSource {
         if !matches!(geometry, Geometry::Morphed(..))
             && self.geometry(&geometry).mega_alloc.is_some()
         {
