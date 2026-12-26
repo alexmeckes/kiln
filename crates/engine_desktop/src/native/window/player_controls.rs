@@ -300,6 +300,7 @@ impl Player {
         self.particle_trail_cache.clear_retaining_capacity();
         self.last_validated_input_key = None;
         self.last_ui_views_key = None;
+        self.last_retained_sync_key = None;
         self.ui_upload.invalidate();
         self.audio.reset()?;
         self.resources.release("warm");
@@ -536,6 +537,7 @@ impl Player {
         self.gpu_ui = Some(gpu_ui::GpuUiRenderer::for_renderer(&self.renderer));
         self.gpu_ui_active = false;
         self.last_ui_views_key = None;
+        self.last_retained_sync_key = None;
         self.pixel_fit_stale = true;
         self.recovery_clock_reset = true;
         if was_async {
@@ -610,13 +612,15 @@ impl Player {
             self.interpolator
                 .sprite_batches_bracket(engine, self.presentation_alpha)?
         };
-        let (entities, local_matrices): (
+        let (entities, local_matrices, interp_used, interp_dirty): (
             &[engine_core::RenderEntity],
             Option<engine_runtime::presentation::PresentationMatrices>,
+            bool,
+            Option<&[usize]>,
         ) = if let Some(sampled) = coop_entities.as_deref() {
-            (sampled, None)
+            (sampled, None, false, None)
         } else {
-            self.interpolator.sample_entities_with_matrices(
+            self.interpolator.sample_entities_with_matrices_and_dirty(
                 engine,
                 self.presentation_alpha,
                 has_anchors,
@@ -818,11 +822,71 @@ impl Player {
             self.pixel_fit_stale = true;
         }
         let presented = self.renderer.frame_count();
-        let result = self.renderer.draw_entities_with_trails(
+        let retained_world_epoch = {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for word in [
+                world.world_instance_id(),
+                world.world_swap_epoch(),
+                world.presentation_reset_epoch(),
+            ] {
+                h = (h ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            h
+        };
+        let retained_topology_epoch = world.topology_epoch();
+        let pres_rev = engine.presentation_revision();
+        let was_interpolated = coop_entities.is_none() && interp_used;
+        let current_sync_key = (
+            world.world_instance_id(),
+            world.world_swap_epoch(),
+            retained_topology_epoch,
+            pres_rev,
+            was_interpolated,
+        );
+        let retained_dirty_indices: Option<&[usize]> = if coop_entities.is_some() {
+            None
+        } else if was_interpolated {
+            match self.last_retained_sync_key {
+                Some((wid, swap, topo, _, true))
+                    if wid == current_sync_key.0
+                        && swap == current_sync_key.1
+                        && topo == current_sync_key.2 =>
+                {
+                    interp_dirty
+                }
+                _ => None,
+            }
+        } else {
+            match self.last_retained_sync_key {
+                Some((wid, swap, topo, prev_rev, false))
+                    if wid == current_sync_key.0
+                        && swap == current_sync_key.1
+                        && topo == current_sync_key.2 =>
+                {
+                    if prev_rev == pres_rev {
+                        Some(&[][..])
+                    } else if prev_rev.wrapping_add(1) == pres_rev {
+                        engine.last_presentation_dirty_indices()
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        };
+        let result = self.renderer.draw_entities_with_trails_hint(
+            retained_world_epoch,
+            retained_topology_epoch,
             entities,
+            retained_dirty_indices,
             self.particle_trail_cache.particles(),
             self.particle_trail_cache.trails(),
         );
+        if result.is_ok() {
+            self.last_retained_sync_key = Some(current_sync_key);
+        } else {
+            self.last_retained_sync_key = None;
+        }
         if pixel_fit_refresh_due(
             self.pixel_fit_stale,
             result.is_ok(),

@@ -686,6 +686,7 @@ impl SceneRenderer {
                                 static_bounds: part.bounds_buffer.clone(),
                                 lod_chain: Some(chain),
                                 casts_shadow: set.shadows == InstanceShadows::Cast,
+                                is_dynamic: false,
                                 world_bounds,
                             });
                         } else if let (Some(cpu_insts), Some(cpu_bnds)) = (
@@ -747,6 +748,7 @@ impl SceneRenderer {
                                     static_bounds: None,
                                     lod_chain: None,
                                     casts_shadow: set.shadows == InstanceShadows::Cast,
+                                    is_dynamic: true,
                                     world_bounds: (!has_vertex_program).then_some((bmin, bmax)),
                                 });
                             }
@@ -768,6 +770,7 @@ impl SceneRenderer {
                             static_bounds: part.bounds_buffer.clone(),
                             lod_chain: None,
                             casts_shadow: set.shadows == InstanceShadows::Cast,
+                            is_dynamic: false,
                             world_bounds,
                         });
                     }

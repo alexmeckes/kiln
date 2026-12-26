@@ -293,6 +293,9 @@ pub(crate) struct OnDemandPresentation {
     modifiers_run_last_step: usize,
     full_passes: u64,
     last_full_reason: Option<FullPresentationReason>,
+    presentation_revision: u64,
+    last_dirty_indices: Vec<usize>,
+    last_dirty_indices_exact: bool,
     /// Test hook: drop this id from every dirty set (proves the debug divergence check).
     #[cfg(test)]
     pub(crate) suppress_dirty: Option<String>,
@@ -307,6 +310,13 @@ impl OnDemandPresentation {
     }
     pub(crate) fn published(&self) -> &[RenderEntity] {
         &self.published
+    }
+    pub(crate) fn revision(&self) -> u64 {
+        self.presentation_revision
+    }
+    pub(crate) fn last_dirty_indices(&self) -> Option<&[usize]> {
+        self.last_dirty_indices_exact
+            .then_some(self.last_dirty_indices.as_slice())
     }
     pub(crate) fn mode(&self) -> PresentationMode {
         self.mode
@@ -329,6 +339,9 @@ impl OnDemandPresentation {
                 self.transform_patched_last_step = 0;
                 self.full_rebuilt_last_step = 0;
                 self.modifiers_run_last_step = 0;
+                self.last_dirty_indices.clear();
+                self.last_dirty_indices_exact = false;
+                self.presentation_revision = self.presentation_revision.wrapping_add(1);
             }
         }
     }
@@ -480,6 +493,11 @@ impl OnDemandPresentation {
                 self.modifiers_run_last_step = 0;
                 self.full_passes += 1;
                 self.last_full_reason = Some(FullPresentationReason::Restore);
+                self.last_dirty_indices.clear();
+                self.last_dirty_indices
+                    .extend(positions.iter().map(|&p| p as usize));
+                self.last_dirty_indices_exact = true;
+                self.presentation_revision = self.presentation_revision.wrapping_add(1);
                 #[cfg(debug_assertions)]
                 check_divergence(
                     world,
@@ -501,6 +519,9 @@ impl OnDemandPresentation {
                 self.modifiers_run_last_step = 0;
                 self.full_passes += 1;
                 self.last_full_reason = Some(FullPresentationReason::Restore);
+                self.last_dirty_indices.clear();
+                self.last_dirty_indices_exact = false;
+                self.presentation_revision = self.presentation_revision.wrapping_add(1);
                 #[cfg(debug_assertions)]
                 check_divergence(
                     world,
@@ -606,6 +627,9 @@ impl OnDemandPresentation {
         self.modifiers_run_last_step = modifiers_run;
         self.full_passes += 1;
         self.last_full_reason = Some(reason);
+        self.last_dirty_indices.clear();
+        self.last_dirty_indices_exact = false;
+        self.presentation_revision = self.presentation_revision.wrapping_add(1);
         Ok(())
     }
 
@@ -733,8 +757,13 @@ impl OnDemandPresentation {
                 rows.topology_token = Arc::clone(&world.topology_token);
                 self.published = published;
                 self.scratch.clear_and_cap(next_count);
+                self.last_dirty_indices.clear();
+                self.last_dirty_indices_exact = false;
+                self.presentation_revision = self.presentation_revision.wrapping_add(1);
             }
             Commit::PatchScratch => {
+                self.last_dirty_indices.clear();
+                let mut exact_dirty = true;
                 let reuse_cap = entity_count
                     .saturating_mul(2)
                     .clamp(64, engine_model::MAX_ENTITIES * 2);
@@ -749,6 +778,7 @@ impl OnDemandPresentation {
                         && self.published.len() >= PARALLEL_COMMIT_THRESHOLD
                         && parallel::worker_count() > 1
                     {
+                        exact_dirty = false;
                         let transforms = &self.scratch.transforms;
                         let _ = parallel::try_for_each_chunk_mut(
                             &mut self.published,
@@ -769,10 +799,14 @@ impl OnDemandPresentation {
                         self.scratch.transforms.clear();
                     } else {
                         for patch in self.scratch.transforms.drain(..) {
+                            self.last_dirty_indices.push(patch.position);
                             patch.apply(&mut self.published[patch.position]);
                         }
                     }
                     for (position, _base, published) in self.scratch.full_patches.drain(..) {
+                        if exact_dirty {
+                            self.last_dirty_indices.push(position);
+                        }
                         let old_pub = std::mem::replace(&mut self.published[position], published);
                         if self.scratch.reuse_pool.len() < reuse_cap {
                             self.scratch.reuse_pool.push(old_pub);
@@ -780,10 +814,12 @@ impl OnDemandPresentation {
                     }
                 } else {
                     for patch in self.scratch.transforms.drain(..) {
+                        self.last_dirty_indices.push(patch.position);
                         patch.apply(&mut rows.base[patch.position]);
                         patch.apply(&mut self.published[patch.position]);
                     }
                     for (position, base, published) in self.scratch.full_patches.drain(..) {
+                        self.last_dirty_indices.push(position);
                         let next_base = base.unwrap_or_else(|| published.clone());
                         let old_base = std::mem::replace(&mut rows.base[position], next_base);
                         if self.scratch.reuse_pool.len() < reuse_cap {
@@ -795,6 +831,8 @@ impl OnDemandPresentation {
                         }
                     }
                 }
+                self.last_dirty_indices_exact = exact_dirty;
+                self.presentation_revision = self.presentation_revision.wrapping_add(1);
                 self.scratch.clear_and_cap(entity_count);
             }
         }
@@ -826,6 +864,9 @@ impl OnDemandPresentation {
             modifiers_run_last_step: 0,
             full_passes: self.full_passes,
             last_full_reason: self.last_full_reason.clone(),
+            presentation_revision: self.presentation_revision,
+            last_dirty_indices: Vec::new(),
+            last_dirty_indices_exact: false,
             #[cfg(test)]
             suppress_dirty: self.suppress_dirty.clone(),
         }

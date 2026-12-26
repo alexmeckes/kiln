@@ -5,9 +5,9 @@ use super::{Geometry, post};
 use std::hash::{Hash, Hasher};
 
 /// Bounded LRU capacity: accommodates primary + up to 4 secondary views, prepass/outline
-/// bundles, 2 directional shadow cascades, and up to 12 local shadow-atlas faces without
-/// cache thrashing in shadowed multi-view frames.
-const MAX_CACHED_BUNDLES: usize = 32;
+/// bundles, partitioned static + dynamic directional shadow cascades, and up to 12 local
+/// shadow-atlas faces without cache thrashing in shadowed multi-view frames.
+const MAX_CACHED_BUNDLES: usize = 48;
 
 /// Identifies which light/camera bind group 0 is encoded inside a cached shadow `RenderBundle`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

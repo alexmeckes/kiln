@@ -55,7 +55,7 @@ const _: () = assert!(
 );
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub(super) struct Instance {
+pub(crate) struct Instance {
     pub(super) model: [[f32; 4]; 4],
     pub(super) normal: [[f32; 4]; 3],
     pub(super) color: [f32; 4],
@@ -174,7 +174,7 @@ pub(super) struct Asset {
     pub(super) texture_bytes: usize,
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum Geometry {
+pub(crate) enum Geometry {
     Cube,
     Sphere,
     Curved(CurvedKind),
@@ -184,7 +184,7 @@ pub(super) enum Geometry {
     Procedural(ProceduralId),
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum TextureKey {
+pub(crate) enum TextureKey {
     White,
     External(TextureId),
     Embedded(MeshId, u32),
@@ -196,7 +196,7 @@ pub(super) struct GpuTexture {
     pub(super) sampler: wgpu::Sampler,
 }
 #[derive(Clone, Copy, Eq, PartialOrd, Ord)]
-pub(super) struct MaterialKey {
+pub(crate) struct MaterialKey {
     pub(super) textures: [TextureKey; 5],
     pub(super) parameters: [u32; 52],
     pub(super) program: Option<ProgramId>,
@@ -567,7 +567,7 @@ pub(super) struct BatchLodChain {
     pub(super) thresholds: [f32; MAX_BATCH_LODS],
 }
 
-pub(super) struct Batch {
+pub(crate) struct Batch {
     pub(super) static_instances: Option<wgpu::Buffer>,
     /// Monotonic identifier for `static_instances` (`0` for dynamic batches).
     pub(super) static_buffer_id: u64,
@@ -576,6 +576,9 @@ pub(super) struct Batch {
     /// Optional multi-LOD chain (`2..=4` levels) resolved per-instance on GPU when supported.
     pub(super) lod_chain: Option<BatchLodChain>,
     pub(super) casts_shadow: bool,
+    /// `true` when this batch holds moving/dynamic entities (or deformed/burst meshes),
+    /// `false` for stationary static batches and immutable `InstanceSet`s.
+    pub(super) is_dynamic: bool,
     /// Conservative world AABB `(min, max)` for main-camera and shadow frustum culling.
     /// `None` for skinned, morphed, or vertex-deformed batches (never culled).
     pub(super) world_bounds: Option<(Vec3, Vec3)>,
@@ -720,7 +723,7 @@ pub(super) struct TerrainReceipt {
 /// Single-pass presence summary over a frame's entity slice so absent 3D/2D
 /// subsystems skip redundant full-scene scans without altering validation semantics.
 #[derive(Clone, Copy, Default)]
-pub(super) struct EntityPresence {
+pub(crate) struct EntityPresence {
     pub(super) lod: bool,
     pub(super) mesh_lod: bool,
     pub(super) skin: bool,
@@ -950,24 +953,52 @@ pub(super) struct ShadowProgramCasterDesc {
     pub(super) presentation_time_bits: u32,
 }
 
-/// Exact, collision-free invalidation key for one cached directional shadow cascade
-/// or local shadow-atlas face tile.
+/// Static shadow-caster signature shared across all tiles in a frame.
+/// Remains unchanged when only dynamic actors move so static shadow maps and
+/// unaffected local shadow-atlas faces are never invalidated!
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ShadowTileKey {
-    pub(super) projection_bits: [[u32; 4]; 4],
-    pub(super) scene_caster_revision: u64,
-    pub(super) opaque_instance_data_revision: u64,
+pub(super) struct ShadowStaticSignature {
+    pub(super) static_caster_revision: u64,
+    pub(super) static_opaque_instance_revision: u64,
     pub(super) instance_buffer_generation: u64,
-    pub(super) target_generation: u64,
-    pub(super) target_dims: [u32; 2],
-    pub(super) cascade_count: u32,
     pub(super) geometry_generation: u64,
     pub(super) material_alpha_test_generation: u64,
+    pub(super) instance_set_generation: u64,
+    pub(super) programs_epoch: u64,
+}
+
+/// Per-tile dynamic shadow-caster signature computed ONLY over dynamic shadow
+/// casters whose world AABB intersects this tile's frustum (plus unbounded dynamic
+/// casters). Equals [`Self::EMPTY`] when zero dynamic casters overlap the tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ShadowDynamicTileSignature {
+    pub(super) overlapping_instances: u32,
+    pub(super) content_hash: [u64; 2],
     pub(super) skin_pool_generation: u64,
     pub(super) morph_pool_generation: u64,
     pub(super) morph_data_revision: u64,
-    pub(super) instance_set_generation: u64,
-    pub(super) programs_epoch: u64,
+}
+
+impl ShadowDynamicTileSignature {
+    pub(super) const EMPTY: Self = Self {
+        overlapping_instances: 0,
+        content_hash: [0, 0],
+        skin_pool_generation: 0,
+        morph_pool_generation: 0,
+        morph_data_revision: 0,
+    };
+}
+
+/// Exact, collision-free invalidation key for one cached directional shadow cascade
+/// or local shadow-atlas face tile, partitioned into static vs per-tile dynamic signatures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ShadowTileKey {
+    pub(super) projection_bits: [[u32; 4]; 4],
+    pub(super) static_signature: ShadowStaticSignature,
+    pub(super) dynamic_signature: ShadowDynamicTileSignature,
+    pub(super) target_generation: u64,
+    pub(super) target_dims: [u32; 2],
+    pub(super) cascade_count: u32,
     pub(super) gpu_cull_active: bool,
 }
 
@@ -976,6 +1007,7 @@ pub(super) struct CachedShadowTile {
     pub(super) key: ShadowTileKey,
     pub(super) culled_draws: u32,
     pub(super) culled_instances: u32,
+    pub(super) last_dynamic_revision: u64,
 }
 
 /// Persistent cross-frame and cross-view cache for directional shadow cascades and
@@ -989,17 +1021,19 @@ pub(super) struct ShadowMapCache {
     pub(super) local_target_generation: u64,
     pub(super) directional_cascades: [Option<CachedShadowTile>; 2],
     pub(super) local_faces: [Option<CachedShadowTile>; local_shadows::MAX_FACES],
-    pub(super) scene_caster_revision: u64,
-    pub(super) cached_scene_batches: Vec<ShadowCasterBatchDesc>,
-    pub(super) cached_scene_programs: Vec<ShadowProgramCasterDesc>,
-    pub(super) scratch_scene_batches: Vec<ShadowCasterBatchDesc>,
-    pub(super) scratch_scene_programs: Vec<ShadowProgramCasterDesc>,
+    pub(super) static_caster_revision: u64,
+    pub(super) cached_static_batches: Vec<ShadowCasterBatchDesc>,
+    pub(super) cached_static_programs: Vec<ShadowProgramCasterDesc>,
+    pub(super) scratch_static_batches: Vec<ShadowCasterBatchDesc>,
+    pub(super) scratch_static_programs: Vec<ShadowProgramCasterDesc>,
+    pub(super) scratch_dynamic_visible: Vec<(usize, bool)>,
     pub(super) shadow_passes_rendered: u64,
     pub(super) shadow_passes_skipped_cached: u64,
     pub(super) directional_cascades_rendered: u64,
     pub(super) directional_cascades_skipped_cached: u64,
     pub(super) local_shadow_faces_rendered: u64,
     pub(super) local_shadow_faces_skipped_cached: u64,
+    pub(super) static_shadow_faces_preserved: u64,
     pub(super) shadow_uniform_uploads: u64,
     pub(super) shadow_uniform_uploads_skipped: u64,
 }
@@ -1014,17 +1048,19 @@ impl Default for ShadowMapCache {
             local_target_generation: 0,
             directional_cascades: [None; 2],
             local_faces: [None; local_shadows::MAX_FACES],
-            scene_caster_revision: 0,
-            cached_scene_batches: Vec::new(),
-            cached_scene_programs: Vec::new(),
-            scratch_scene_batches: Vec::new(),
-            scratch_scene_programs: Vec::new(),
+            static_caster_revision: 0,
+            cached_static_batches: Vec::new(),
+            cached_static_programs: Vec::new(),
+            scratch_static_batches: Vec::new(),
+            scratch_static_programs: Vec::new(),
+            scratch_dynamic_visible: Vec::new(),
             shadow_passes_rendered: 0,
             shadow_passes_skipped_cached: 0,
             directional_cascades_rendered: 0,
             directional_cascades_skipped_cached: 0,
             local_shadow_faces_rendered: 0,
             local_shadow_faces_skipped_cached: 0,
+            static_shadow_faces_preserved: 0,
             shadow_uniform_uploads: 0,
             shadow_uniform_uploads_skipped: 0,
         }
@@ -1035,9 +1071,9 @@ impl ShadowMapCache {
     pub(super) fn invalidate_all(&mut self) {
         self.directional_cascades = [None; 2];
         self.local_faces = [None; local_shadows::MAX_FACES];
-        self.cached_scene_batches.clear();
-        self.cached_scene_programs.clear();
-        self.scene_caster_revision = self.scene_caster_revision.wrapping_add(1);
+        self.cached_static_batches.clear();
+        self.cached_static_programs.clear();
+        self.static_caster_revision = self.static_caster_revision.wrapping_add(1);
     }
 
     pub(super) fn invalidate_directional(&mut self, reallocated: bool) {
