@@ -159,23 +159,44 @@ impl Binding {
         old: &super::MaterialKey,
         new: &super::MaterialKey,
     ) -> u64 {
+        let mut old_params = old.parameters;
+        super::material::encode_texture_skip_mask(
+            &mut old_params,
+            old.textures.map(|t| t != super::TextureKey::White),
+        );
+        let mut new_params = new.parameters;
+        super::material::encode_texture_skip_mask(
+            &mut new_params,
+            new.textures.map(|t| t != super::TextureKey::White),
+        );
         let old_blocks: [&[u32]; 4] = [
-            &old.parameters,
+            &old_params,
             &old.program_parameters,
             &old.environment_parameters,
             &old.toon_parameters,
         ];
         let new_blocks: [&[u32]; 4] = [
-            &new.parameters,
+            &new_params,
             &new.program_parameters,
             &new.environment_parameters,
             &new.toon_parameters,
         ];
         let mut bytes = 0;
-        for ((buffer, old), new) in self.buffers.iter().zip(old_blocks).zip(new_blocks) {
-            if old != new {
+        for (i, ((buffer, old_b), new_b)) in self
+            .buffers
+            .iter()
+            .zip(old_blocks)
+            .zip(new_blocks)
+            .enumerate()
+        {
+            let changed = if i == 0 {
+                old.parameters != new.parameters
+            } else {
+                old_b != new_b
+            };
+            if changed {
                 // Keys contain the exact IEEE bits uploaded by initial admission.
-                let data: &[u8] = bytemuck::cast_slice(new);
+                let data: &[u8] = bytemuck::cast_slice(new_b);
                 queue.write_buffer(buffer, 0, data);
                 bytes += data.len() as u64;
             }

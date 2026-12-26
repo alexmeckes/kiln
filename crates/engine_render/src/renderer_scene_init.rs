@@ -1480,6 +1480,7 @@ impl SceneRenderer {
             material_table,
             material_table_flushed_dirty_this_frame: false,
             bindless_textures,
+            specialized_pipelines: pipelines::SpecializedMeshPipelines::default(),
             #[cfg(not(target_arch = "wasm32"))]
             bindless_pipelines: pipelines::BindlessMaterialPipelines::default(),
             mega_buffer,

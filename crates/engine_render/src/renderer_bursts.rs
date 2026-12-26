@@ -135,6 +135,8 @@ impl SceneRenderer {
                         material,
                         material_slot: 0,
                         bindless_material_slot: None,
+                        baked_bindless_slot: None,
+                        has_splatmap: features.terrain_splatmap,
                         blended: false,
                         cull_back,
                         geometry: Geometry::Asset(mesh_id, index),

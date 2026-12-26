@@ -823,6 +823,9 @@ mod gpu {
                 if spec.start == spec.end {
                     continue;
                 }
+                let has_splatmap = self.static_instances[spec.start as usize..spec.end as usize]
+                    .iter()
+                    .any(|inst| (inst.material[3].round() as u32 & 16) != 0);
                 self.render_batches.push(Batch {
                     static_instances: None,
                     static_buffer_id: 0,
@@ -836,6 +839,8 @@ mod gpu {
                     material: spec.material,
                     material_slot: spec.material_slot,
                     bindless_material_slot: spec.bindless_material_slot,
+                    baked_bindless_slot: spec.baked_bindless_slot,
+                    has_splatmap,
                     blended: false,
                     cull_back: spec.cull_back,
                     geometry: spec.geometry,
@@ -850,6 +855,9 @@ mod gpu {
                 if spec.start == spec.end {
                     continue;
                 }
+                let has_splatmap = self.dynamic_instances[spec.start as usize..spec.end as usize]
+                    .iter()
+                    .any(|inst| (inst.material[3].round() as u32 & 16) != 0);
                 self.render_batches.push(Batch {
                     static_instances: None,
                     static_buffer_id: 0,
@@ -863,6 +871,8 @@ mod gpu {
                     material: spec.material,
                     material_slot: spec.material_slot,
                     bindless_material_slot: spec.bindless_material_slot,
+                    baked_bindless_slot: spec.baked_bindless_slot,
+                    has_splatmap,
                     blended: false,
                     cull_back: spec.cull_back,
                     geometry: spec.geometry,
@@ -2216,6 +2226,10 @@ mod gpu {
                     continue;
                 }
                 spec.material_slot = self.materials.slot(&spec.material);
+                let has_splatmap = retained.static_instances
+                    [spec.start as usize..spec.end as usize]
+                    .iter()
+                    .any(|inst| (inst.material[3].round() as u32 & 16) != 0);
                 let probe = Batch {
                     static_instances: None,
                     static_buffer_id: 0,
@@ -2229,6 +2243,8 @@ mod gpu {
                     material: spec.material,
                     material_slot: spec.material_slot,
                     bindless_material_slot: None,
+                    baked_bindless_slot: spec.baked_bindless_slot,
+                    has_splatmap,
                     blended: false,
                     cull_back: spec.cull_back,
                     geometry: spec.geometry,
@@ -2265,6 +2281,10 @@ mod gpu {
                     continue;
                 }
                 spec.material_slot = self.materials.slot(&spec.material);
+                let has_splatmap = retained.dynamic_instances
+                    [spec.start as usize..spec.end as usize]
+                    .iter()
+                    .any(|inst| (inst.material[3].round() as u32 & 16) != 0);
                 let probe = Batch {
                     static_instances: None,
                     static_buffer_id: 0,
@@ -2278,6 +2298,8 @@ mod gpu {
                     material: spec.material,
                     material_slot: spec.material_slot,
                     bindless_material_slot: None,
+                    baked_bindless_slot: spec.baked_bindless_slot,
+                    has_splatmap,
                     blended: false,
                     cull_back: spec.cull_back,
                     geometry: spec.geometry,

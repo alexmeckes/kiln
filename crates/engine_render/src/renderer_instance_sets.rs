@@ -18,6 +18,8 @@ pub(super) struct CachedPart {
     pub cpu_lod_instances: Option<Vec<Instance>>,
     pub cpu_lod_bounds: Option<Vec<(Vec3, Vec3)>>,
     pub cull_back: bool,
+    pub has_splatmap: bool,
+    pub baked_bindless_slot: Option<u32>,
 }
 pub(super) struct CachedSet {
     pub table: String,
@@ -432,12 +434,14 @@ impl SceneRenderer {
             if sets > 32 {
                 return Err(error("At most 32 instance sets per scene"));
             }
-            let table = self
+            let table_len = self
                 .instance_tables
                 .get(&set.table)
-                .ok_or_else(|| error("Instance table is not admitted"))?;
+                .ok_or_else(|| error("Instance table is not admitted"))?
+                .records
+                .len();
             total = total
-                .checked_add(table.records.len())
+                .checked_add(table_len)
                 .ok_or_else(|| error("Instance count overflow"))?;
             if total > engine_model::instances::MAX_INSTANCES {
                 return Err(error("Instance scene exceeds 65536 table instances"));
@@ -445,7 +449,7 @@ impl SceneRenderer {
             let end = set.visible[0]
                 .checked_add(set.visible[1])
                 .ok_or_else(|| error("Invalid visible range"))?;
-            if end as usize > table.records.len() {
+            if end as usize > table_len {
                 return Err(error("Visible instance range exceeds table count"));
             }
             let (mesh_id, asset) = self
@@ -474,7 +478,7 @@ impl SceneRenderer {
             if needs_rebuild {
                 let lod_chains = self.resolve_instance_set_lod_chains(e, set, part_count)?;
                 let bytes = part_count
-                    .checked_mul(table.records.len())
+                    .checked_mul(table_len)
                     .and_then(|n| n.checked_mul(std::mem::size_of::<Instance>()))
                     .ok_or_else(|| error("Instance buffer size overflow"))?;
                 let retained: usize = self
@@ -486,6 +490,13 @@ impl SceneRenderer {
                 if retained + bytes > 64 * 1024 * 1024 {
                     return Err(error("Explicit instance buffers exceed 64 MiB"));
                 }
+                let part_indices: Vec<usize> = asset
+                    .parts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.node == Some(set.mesh_node as usize))
+                    .map(|(idx, _)| idx)
+                    .collect();
                 let mut cached = Vec::with_capacity(part_count);
                 let radius = self.instance_vertex_radius(e);
                 let radius_vec = Vec3::splat(radius);
@@ -493,45 +504,66 @@ impl SceneRenderer {
                 let mut local_hi = Vec3::splat(f32::NEG_INFINITY);
                 let mut lo = Vec3::splat(f32::INFINITY);
                 let mut hi = Vec3::splat(f32::NEG_INFINITY);
-                let mut data = Vec::with_capacity(table.records.len());
-                let build_gpu_bounds = self.gpu_cull.is_some()
-                    && table.records.len() >= gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES as usize;
+                let mut data = Vec::with_capacity(table_len);
                 let has_lod_chains = lod_chains.is_some();
-                let mut aabbs = if build_gpu_bounds {
-                    Vec::with_capacity(table.records.len())
-                } else {
-                    Vec::new()
-                };
+                let selected_env_for_bake =
+                    environment.select(entity_mat.transform_point3(Vec3::ZERO));
+                let mut aabbs = Vec::new();
                 let mut cpu_bounds_buf = if has_lod_chains {
-                    Vec::with_capacity(table.records.len())
+                    Vec::with_capacity(table_len)
                 } else {
                     Vec::new()
                 };
-                for (part_ordinal, (index, part)) in asset
-                    .parts
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| p.node == Some(set.mesh_node as usize))
-                    .enumerate()
-                {
-                    let (features, material, color, roughness, metallic) =
-                        self.instance_part_material(e, mesh_id, part)?;
+                for (part_ordinal, index) in part_indices.into_iter().enumerate() {
+                    let (features, material, color, roughness, metallic, local_bounds, is_mega) = {
+                        let part = &self.assets.by_id(mesh_id).parts[index];
+                        let (features, material, color, roughness, metallic) =
+                            self.instance_part_material(e, mesh_id, part)?;
+                        (
+                            features,
+                            material,
+                            color,
+                            roughness,
+                            metallic,
+                            part.local_bounds,
+                            part.mega_alloc.is_some(),
+                        )
+                    };
                     if features.blended() {
                         return Err(error(
                             "Instance sets require opaque or cutout mesh materials",
                         ));
                     }
+                    let build_gpu_bounds = self.gpu_cull.is_some()
+                        && (is_mega
+                            || table_len >= gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES as usize);
+                    if build_gpu_bounds {
+                        aabbs.reserve(table_len.saturating_sub(aabbs.capacity()));
+                    }
+                    let attached_for_bake =
+                        self.attach_environment(material, e, selected_env_for_bake)?;
+                    let baked_bindless_slot =
+                        if !features.terrain_splatmap && attached_for_bake.parameters[9] == 0 {
+                            self.prepare_bindless_material_textures(&attached_for_bake);
+                            if self.is_material_bindless_eligible(&attached_for_bake) {
+                                let entry = self.build_gpu_material_entry(&attached_for_bake);
+                                self.material_table.intern(entry)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
                     let (part_lod_chain, (base_lmin, base_lmax)) =
-                        lod_chains
-                            .as_ref()
-                            .map_or((None, part.local_bounds), |chains| {
-                                let (chain, union_bounds) = chains[part_ordinal];
-                                (Some(chain), union_bounds)
-                            });
+                        lod_chains.as_ref().map_or((None, local_bounds), |chains| {
+                            let (chain, union_bounds) = chains[part_ordinal];
+                            (Some(chain), union_bounds)
+                        });
                     let part_corners = corners(base_lmin - radius_vec, base_lmax + radius_vec);
                     data.clear();
                     aabbs.clear();
                     cpu_bounds_buf.clear();
+                    let table = &self.instance_tables[&set.table];
                     for record in &table.records {
                         let local = Mat4::from_scale_rotation_translation(
                             Vec3::splat(record.scale),
@@ -568,7 +600,8 @@ impl SceneRenderer {
                         } else {
                             0.
                         };
-                        value.normal[2][3] = record.palette_row as f32;
+                        value.normal[2][3] = baked_bindless_slot
+                            .map_or(record.palette_row as f32, |slot| slot as f32);
                         data.push(value);
                     }
                     let cull_back = view_pass::batch_cull_back(&material, &data);
@@ -608,6 +641,8 @@ impl SceneRenderer {
                         cpu_lod_instances,
                         cpu_lod_bounds,
                         cull_back,
+                        has_splatmap: features.terrain_splatmap,
+                        baked_bindless_slot,
                     });
                 }
                 self.instance_set_uploads += 1;
@@ -676,6 +711,8 @@ impl SceneRenderer {
                                 material: attached_material,
                                 material_slot: 0,
                                 bindless_material_slot: None,
+                                baked_bindless_slot: part.baked_bindless_slot,
+                                has_splatmap: part.has_splatmap,
                                 blended: false,
                                 cull_back,
                                 geometry: chain.geometries[0],
@@ -738,6 +775,8 @@ impl SceneRenderer {
                                     material: attached_material,
                                     material_slot: 0,
                                     bindless_material_slot: None,
+                                    baked_bindless_slot: None,
+                                    has_splatmap: part.has_splatmap,
                                     blended: false,
                                     cull_back,
                                     geometry: chain.geometries[lod],
@@ -760,6 +799,8 @@ impl SceneRenderer {
                             material: attached_material,
                             material_slot: 0,
                             bindless_material_slot: None,
+                            baked_bindless_slot: part.baked_bindless_slot,
+                            has_splatmap: part.has_splatmap,
                             blended: false,
                             cull_back,
                             geometry: part.geometry,
@@ -781,7 +822,7 @@ impl SceneRenderer {
                     slot.entity.clear();
                     slot.entity.push_str(&e.id);
                 }
-                slot.table_count = table.records.len();
+                slot.table_count = table_len;
                 slot.visible = set.visible;
                 slot.parts = cached.parts.len();
                 slot.static_buffer_bytes = cached.bytes;
@@ -789,7 +830,7 @@ impl SceneRenderer {
             } else {
                 self.instance_set_receipts.push(InstanceSetReceipt {
                     entity: e.id.clone(),
-                    table_count: table.records.len(),
+                    table_count: table_len,
                     visible: set.visible,
                     parts: cached.parts.len(),
                     static_buffer_bytes: cached.bytes,

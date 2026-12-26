@@ -115,6 +115,7 @@ pub(super) fn hash_mat4(m: glam::Mat4) -> u64 {
 pub(super) enum BundleDrawOp {
     Direct {
         program: Option<ProgramId>,
+        permutation: super::program_shader::ShaderPermutation,
         cull_back: bool,
         bindless: bool,
         material_slot: usize,
@@ -131,6 +132,7 @@ pub(super) enum BundleDrawOp {
     },
     Indirect {
         program: Option<ProgramId>,
+        permutation: super::program_shader::ShaderPermutation,
         cull_back: bool,
         bindless: bool,
         material_slot: usize,
@@ -422,6 +424,7 @@ mod tests {
 
         let op_a = BundleDrawOp::Direct {
             program: None,
+            permutation: crate::renderer::program_shader::ShaderPermutation::PbrBasic,
             cull_back: true,
             bindless: false,
             material_slot: 0,
