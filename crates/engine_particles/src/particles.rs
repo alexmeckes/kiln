@@ -10,6 +10,8 @@ pub use attached_trails::{
     ParticleTrail, ParticleTrailHistory, ParticleTrailPoint, ParticleTrails,
 };
 
+#[path = "particles_compact.rs"]
+mod compact;
 #[path = "particles_dynamics.rs"]
 mod dynamics;
 #[path = "particles_pool.rs"]
@@ -22,8 +24,15 @@ mod preview;
 mod runtime;
 #[path = "particles_sampling.rs"]
 mod sampling;
+pub use compact::{
+    AutoOffloadGpuBatch, AutoOffloadGpuEmitter, CompactCameraBasis, CompactParticleBatch,
+    CompactParticleInstance, CompactParticleSortKey, ParticleFrameScratch,
+    emit_compact_emitter_particles, extract_particle_frame_with_scratch,
+    is_gpu_auto_offload_eligible, pack_unorm16, try_extract_auto_offload_emitter,
+};
 pub use dynamics::{
     ParticleCollisionHit, ParticleCollisionQuery, ParticleQuery2d, ParticleQuery3d,
+    ParticleQueryRead2d, ParticleQueryRead3d, ParticleQueryReadFn,
 };
 pub use pool::{ParticlePool, ParticlePoolIter};
 #[path = "particles_validation.rs"]
@@ -37,7 +46,7 @@ pub use runtime::{
     emit_particles, pause_particles, play_particles, restart_particles, stop_particles,
     try_emit_particles,
 };
-pub(crate) use runtime::{emit_particles_on_state, initialize, update};
+pub(crate) use runtime::{emit_particles_on_state, initialize, is_active, update, update_parallel};
 pub(crate) use validation::validate_world;
 pub use validation::{particle_source_hash, validate_particle_emitter, validate_particle_state};
 

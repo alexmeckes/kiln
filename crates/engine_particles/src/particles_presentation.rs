@@ -453,6 +453,40 @@ fn write_particle_with_frame(
     Ok(())
 }
 #[inline]
+pub(super) fn size_at_pub(keys: &[ParticleSizeKey], phase: f32) -> f32 {
+    size_at(keys, phase)
+}
+#[inline]
+pub(super) fn color_at_pub(keys: &[ParticleColorKey], phase: f32) -> [f32; 4] {
+    color_at(keys, phase)
+}
+pub(super) fn append_emitter_legacy_instances(
+    id: &str,
+    source: &ParticleEmitter,
+    state: &ParticleState,
+    local_frame: Option<Mat4>,
+    out: &mut Vec<ParticleRenderInstance>,
+) -> Result<(), String> {
+    let start = out.len();
+    let count = state.particles.len();
+    if count == 0 {
+        return Ok(());
+    }
+    out.resize_with(start + count, empty_render_instance);
+    let work = EmitterExtractWork {
+        id,
+        source,
+        state,
+        local_frame,
+        meta: HoistedEmitterMeta::from_source(source),
+    };
+    if let Err(err) = fill_particle_slice(&work, 0, &mut out[start..start + count]) {
+        out.truncate(start);
+        return Err(err);
+    }
+    Ok(())
+}
+#[inline]
 fn size_at(keys: &[ParticleSizeKey], phase: f32) -> f32 {
     if keys.len() == 2 && keys[0].time == 0. && keys[1].time == 1. {
         let blend = phase.clamp(0., 1.);

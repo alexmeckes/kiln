@@ -793,6 +793,207 @@ pub(super) fn fill_meshes_sorted_into(
     Ok(())
 }
 
+/// 48-byte GPU vertex instance for CPU-simulated and auto-offloaded particles.
+///
+/// Emitted straight from `ParticlePool::cohorts` without intermediate 176-byte
+/// `ParticleRenderInstance` or 160-byte `sprites::Instance` conversions and
+/// with zero per-particle `String` clones.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    any(target_arch = "wasm32", feature = "native", test),
+    derive(bytemuck::Pod, bytemuck::Zeroable)
+)]
+pub(super) struct CompactParticleGpu {
+    pub position_width: [f32; 4],
+    pub color: [f32; 4],
+    pub height_angle: [f32; 2],
+    pub uv_rect_packed: [u16; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<CompactParticleGpu>() == 48);
+
+impl CompactParticleGpu {
+    #[inline]
+    pub(super) fn from_compact(src: &engine_features::CompactParticleInstance) -> Self {
+        Self {
+            position_width: src.position_width,
+            color: src.color,
+            height_angle: src.height_angle,
+            uv_rect_packed: src.uv_rect_packed,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct CompactDrawBatch {
+    pub texture: Option<String>,
+    pub soft_distance: f32,
+    pub additive: bool,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Default)]
+pub(super) struct CompactFrameBuffer {
+    pub billboard_instances: Vec<CompactParticleGpu>,
+    pub billboard_batches: Vec<CompactDrawBatch>,
+    pub xy_instances: Vec<CompactParticleGpu>,
+    pub xy_batches: Vec<CompactDrawBatch>,
+    sort_order: Vec<usize>,
+    pub frustum_culled: usize,
+}
+
+impl CompactFrameBuffer {
+    pub(super) fn clear(&mut self) {
+        self.billboard_instances.clear();
+        self.billboard_batches.clear();
+        self.xy_instances.clear();
+        self.xy_batches.clear();
+        self.sort_order.clear();
+        self.frustum_culled = 0;
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.billboard_batches.is_empty() && self.xy_batches.is_empty()
+    }
+}
+
+#[inline]
+fn compact_visible_in_frustum(
+    inst: &engine_features::CompactParticleInstance,
+    frustum: &super::gpu_bounds::FrustumPlanes,
+) -> bool {
+    let pos = Vec3::new(
+        inst.position_width[0],
+        inst.position_width[1],
+        inst.position_width[2],
+    );
+    let max_dim = inst.position_width[3].max(inst.height_angle[0]);
+    let radius = max_dim * 0.75;
+    if !pos.is_finite() || !radius.is_finite() || radius < 0.0 {
+        return true;
+    }
+    let ext = Vec3::splat(radius);
+    frustum.intersects_aabb(pos - ext, pos + ext)
+}
+
+/// Assemble frustum-culled, depth/layer-sorted 48-byte GPU particle instances
+/// and merged draw batches directly from `ParticleFrameScratch` with zero
+/// per-particle `String` clones and zero intermediate 176B/160B Vecs.
+pub(super) fn assemble_compact_frame(
+    scratch: &engine_features::ParticleFrameScratch,
+    camera: &Camera,
+    frustum: Option<&super::gpu_bounds::FrustumPlanes>,
+    out: &mut CompactFrameBuffer,
+) {
+    out.clear();
+    let eye = camera.eye();
+    let forward = (camera.target - eye).normalize();
+
+    if !scratch.compact_billboard_keys.is_empty() {
+        out.sort_order.clear();
+        out.sort_order.reserve(scratch.compact_billboard_keys.len());
+        for (idx, key) in scratch.compact_billboard_keys.iter().enumerate() {
+            let inst = &scratch.compact_billboards[key.particle_index as usize];
+            if let Some(f) = frustum
+                && !compact_visible_in_frustum(inst, f)
+            {
+                out.frustum_culled += 1;
+                continue;
+            }
+            out.sort_order.push(idx);
+        }
+        let keys = &scratch.compact_billboard_keys;
+        let instances = &scratch.compact_billboards;
+        out.sort_order.sort_unstable_by(|&ia, &ib| {
+            let ka = keys[ia];
+            let kb = keys[ib];
+            let pa = instances[ka.particle_index as usize].position_width;
+            let pb = instances[kb.particle_index as usize].position_width;
+            let da = (Vec3::new(pa[0], pa[1], pa[2]) - eye).dot(forward);
+            let db = (Vec3::new(pb[0], pb[1], pb[2]) - eye).dot(forward);
+            db.total_cmp(&da)
+                .then_with(|| ka.emitter_index.cmp(&kb.emitter_index))
+                .then_with(|| ka.serial.cmp(&kb.serial))
+        });
+        out.billboard_instances.reserve(out.sort_order.len());
+        for &k_idx in &out.sort_order {
+            let key = keys[k_idx];
+            let meta = &scratch.compact_billboard_emitters[key.emitter_index as usize];
+            let gpu = CompactParticleGpu::from_compact(&instances[key.particle_index as usize]);
+            let pos = out.billboard_instances.len() as u32;
+            out.billboard_instances.push(gpu);
+            let additive = meta.blend == ParticleBlend::Additive;
+            if let Some(last) = out.billboard_batches.last_mut()
+                && last.additive == additive
+                && last.soft_distance.to_bits() == meta.soft_distance.to_bits()
+                && last.texture == meta.texture
+            {
+                last.end = pos + 1;
+            } else {
+                out.billboard_batches.push(CompactDrawBatch {
+                    texture: meta.texture.clone(),
+                    soft_distance: meta.soft_distance,
+                    additive,
+                    start: pos,
+                    end: pos + 1,
+                });
+            }
+        }
+    }
+
+    if !scratch.compact_xy_keys.is_empty() {
+        out.sort_order.clear();
+        out.sort_order.reserve(scratch.compact_xy_keys.len());
+        for (idx, key) in scratch.compact_xy_keys.iter().enumerate() {
+            let inst = &scratch.compact_xy[key.particle_index as usize];
+            if let Some(f) = frustum
+                && !compact_visible_in_frustum(inst, f)
+            {
+                out.frustum_culled += 1;
+                continue;
+            }
+            out.sort_order.push(idx);
+        }
+        let keys = &scratch.compact_xy_keys;
+        let instances = &scratch.compact_xy;
+        out.sort_order.sort_unstable_by(|&ia, &ib| {
+            let ka = keys[ia];
+            let kb = keys[ib];
+            ka.layer
+                .cmp(&kb.layer)
+                .then_with(|| ka.depth.total_cmp(&kb.depth))
+                .then_with(|| ka.emitter_index.cmp(&kb.emitter_index))
+                .then_with(|| ka.serial.cmp(&kb.serial))
+        });
+        out.xy_instances.reserve(out.sort_order.len());
+        for &k_idx in &out.sort_order {
+            let key = keys[k_idx];
+            let meta = &scratch.compact_xy_emitters[key.emitter_index as usize];
+            let gpu = CompactParticleGpu::from_compact(&instances[key.particle_index as usize]);
+            let pos = out.xy_instances.len() as u32;
+            out.xy_instances.push(gpu);
+            let additive = meta.blend == ParticleBlend::Additive;
+            if let Some(last) = out.xy_batches.last_mut()
+                && last.additive == additive
+                && last.texture == meta.texture
+            {
+                last.end = pos + 1;
+            } else {
+                out.xy_batches.push(CompactDrawBatch {
+                    texture: meta.texture.clone(),
+                    soft_distance: 0.0,
+                    additive,
+                    start: pos,
+                    end: pos + 1,
+                });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::gpu_bounds::{FrustumContainment, FrustumPlanes};

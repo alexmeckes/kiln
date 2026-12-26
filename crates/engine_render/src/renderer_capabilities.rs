@@ -286,7 +286,16 @@ impl SceneRenderer {
             self.decal_receiver_visits.into();
         value["effects_expansion"]["decal_output_triangles"] = self.effects_receipts[1].into();
         value["effects_expansion"]["mesh_particle_triangles"] = self.effects_receipts[2].into();
+        let auto_compact = self.auto_and_compact_particle_telemetry();
         value["gpu_particles"]["supported"] = self.gpu_particles_supported.into();
+        value["gpu_particles"]["auto_offloaded_gpu_emitters"] =
+            auto_compact.auto_offloaded_gpu_emitters.into();
+        value["gpu_particles"]["auto_offloaded_gpu_particles"] =
+            auto_compact.auto_offloaded_gpu_particles.into();
+        value["gpu_particles"]["auto_offload_fallback_emitters"] =
+            auto_compact.auto_offload_fallback_emitters.into();
+        value["gpu_particles"]["auto_offload_dispatches"] =
+            auto_compact.auto_offload_dispatches.into();
         value["gpu_particles"]["draws"] =
             serde_json::to_value(&self.gpu_particle_receipts).expect("gpu particle receipts");
         value["gpu_particles"]["resources"] = self.gpu_particle_resource_receipts();
@@ -412,6 +421,16 @@ impl SceneRenderer {
         value["particles"]["shared_xy_instance_capacity"] = self.sprite_capacity.into();
         value["particles"]["shared_xy_instance_buffer_bytes"] =
             (self.sprite_capacity * std::mem::size_of::<sprites::Instance>()).into();
+        value["particles"]["compact_instance_stride"] =
+            std::mem::size_of::<particles::CompactParticleGpu>().into();
+        value["particles"]["compact_cpu_particle_count"] =
+            auto_compact.compact_cpu_particle_count.into();
+        value["particles"]["compact_cpu_batch_count"] = auto_compact.compact_cpu_batch_count.into();
+        value["particles"]["compact_cpu_buffer_bytes"] = (auto_compact.compact_cpu_capacity
+            * std::mem::size_of::<particles::CompactParticleGpu>())
+        .into();
+        value["particles"]["auto_offloaded_gpu_emitters"] =
+            auto_compact.auto_offloaded_gpu_emitters.into();
         value["trails"]["strip_count"] = self.trail_statistics.strips.into();
         value["trails"]["point_count"] = self.trail_statistics.points.into();
         value["trails"]["visible_strips"] = self.trail_statistics.visible_strips.into();

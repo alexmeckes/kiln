@@ -249,6 +249,18 @@ pub mod __particles_internal {
         crate::particles::update(world, ctx)
     }
 
+    pub fn particles_is_active(world: &EngineWorld, ctx: &TickContext) -> bool {
+        crate::particles::is_active(world, ctx)
+    }
+
+    pub fn particles_update_parallel(
+        world: &ReadWorld<'_>,
+        ctx: &TickContext,
+        out: &mut ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        crate::particles::update_parallel(world, ctx, out)
+    }
+
     pub fn particles_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::particles::validate_world(world)
     }

@@ -563,6 +563,49 @@ pub(super) fn validate_population(world: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
+pub(super) fn validate_population_read(world: &engine_core::ReadWorld<'_>) -> Result<(), String> {
+    if !world.has_component_type::<ParticleEmitter>() {
+        return Ok(());
+    }
+    let mut count = 0usize;
+    let mut capacity = 0u64;
+    let mut mesh_capacity = 0u64;
+    let mut collision_capacity = 0u64;
+    let mut any_sub_emitters = false;
+    for (_, source) in world.iter::<ParticleEmitter>()? {
+        count += 1;
+        let cap = u64::from(source.capacity);
+        capacity += cap;
+        if source.mesh.is_some() {
+            mesh_capacity += cap;
+        }
+        if let Some(c) = &source.collision {
+            collision_capacity += cap;
+            dynamics::adapter_read(world, c)?;
+        }
+        if !source.sub_emitters.is_empty() {
+            any_sub_emitters = true;
+        }
+    }
+    if count == 0 {
+        return Ok(());
+    }
+    if count > MAX_PARTICLE_EMITTERS || capacity > u64::from(MAX_WORLD_PARTICLES) {
+        return Err("Particle world exceeds 64 emitters or 8192 reserved slots".into());
+    }
+    if mesh_capacity > 256 {
+        return Err("At most 256 reserved mesh particle slots per world".into());
+    }
+    if collision_capacity > 512 {
+        return Err("At most 512 reserved colliding particle slots per world".into());
+    }
+    if any_sub_emitters {
+        let sources: std::collections::BTreeMap<&str, &ParticleEmitter> =
+            world.iter::<ParticleEmitter>()?.collect();
+        validate_sub_emitter_graph(&sources)?;
+    }
+    Ok(())
+}
 fn validate_graph<S: std::borrow::Borrow<ParticleEmitter>>(
     sources: &std::collections::BTreeMap<&str, S>,
 ) -> Result<(), String> {
