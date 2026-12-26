@@ -455,6 +455,38 @@ impl BehaviorRegistry {
         (condition.validate)(&args)?;
         (condition.evaluate)(world, &target, &args, context)
     }
+    pub(super) fn resolve_command_args(
+        &self,
+        owner: &str,
+        source: &Behavior,
+        parameters: &BTreeMap<String, BehaviorValue>,
+        call: &BehaviorCall,
+    ) -> Result<(String, Value), String> {
+        let command = self
+            .commands
+            .get(&call.capability)
+            .ok_or("Unknown behavior command")?;
+        let target = resolve_target(owner, source, call.target.as_deref())?;
+        let args = arguments(call, source, parameters, &command.descriptor)?;
+        (command.validate)(&args)?;
+        Ok((target, args))
+    }
+    pub(super) fn resolve_condition_args(
+        &self,
+        owner: &str,
+        source: &Behavior,
+        parameters: &BTreeMap<String, BehaviorValue>,
+        call: &BehaviorCall,
+    ) -> Result<(&BehaviorCapabilityDescriptor, String, Value), String> {
+        let condition = self
+            .conditions
+            .get(&call.capability)
+            .ok_or("Unknown behavior condition")?;
+        let target = resolve_target(owner, source, call.target.as_deref())?;
+        let args = arguments(call, source, parameters, &condition.descriptor)?;
+        (condition.validate)(&args)?;
+        Ok((&condition.descriptor, target, args))
+    }
     pub(super) fn prepare_command(
         &self,
         owner: &str,

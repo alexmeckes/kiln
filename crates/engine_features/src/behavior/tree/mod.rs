@@ -12,6 +12,9 @@ pub use runtime::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use validation::validate_behavior_tree;
+pub(super) use validation::{
+    children as tree_children, pair as tree_validate_pair, state_valid as tree_state_valid,
+};
 pub const BEHAVIOR_TREE: &str = "engine.behavior_tree@1";
 pub const BEHAVIOR_TREE_STATE: &str = "engine.behavior_tree_state@1";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -117,7 +120,7 @@ pub struct BehaviorTreeState {
     pub memory: BTreeMap<String, BehaviorTreeMemory>,
     pub visited: Vec<String>,
 }
-fn adapter(source: &BehaviorTree) -> Behavior {
+pub(super) fn adapter(source: &BehaviorTree) -> Behavior {
     Behavior {
         initial: "tree".into(),
         parameters: source.parameters.clone(),

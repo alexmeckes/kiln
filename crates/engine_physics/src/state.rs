@@ -281,32 +281,32 @@ pub(crate) struct ReconcileStampCache {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BodyLink {
+    pub(crate) body: RigidBodyHandle,
+    pub(crate) character: bool,
+    pub(crate) collider: ColliderHandle,
+    pub(crate) collider_config: Collider,
+    pub(crate) compound_config: Option<Box<CompoundCollider>>,
+    pub(crate) config: RigidBody,
+    pub(crate) convex_config: Option<Box<ConvexCollider>>,
     #[serde(default = "default_enabled", skip_serializing_if = "is_enabled")]
     pub(crate) enabled: bool,
     pub(crate) generation: u64,
-    pub(crate) body: RigidBodyHandle,
-    pub(crate) collider: ColliderHandle,
-    pub(crate) config: RigidBody,
-    pub(crate) motion_settings: Option<Box<BodyMotionSettings3d>>,
-    pub(crate) mass_properties: Option<Box<BodyMassProperties3d>>,
-    pub(crate) physics_material: Option<Box<PhysicsMaterial3d>>,
-    pub(crate) collider_config: Collider,
-    pub(crate) mesh_config: Option<Box<TriMeshCollider>>,
-    pub(crate) terrain_config: Option<Box<engine_model::TerrainDefinition>>,
-    pub(crate) convex_config: Option<Box<ConvexCollider>>,
-    pub(crate) compound_config: Option<Box<CompoundCollider>>,
     pub(crate) groups_config: Option<Box<CollisionGroups>>,
-    pub(crate) character: bool,
-    pub(crate) platform: bool,
-    pub(crate) platform_policy: Option<Box<CharacterPlatform>>,
-    pub(crate) last_transform: Transform,
     pub(crate) last_local: Transform,
-    pub(crate) parent_matrix: Option<Box<[[f32; 4]; 4]>>,
+    pub(crate) last_transform: Transform,
+    pub(crate) mass_properties: Option<Box<BodyMassProperties3d>>,
+    pub(crate) mesh_config: Option<Box<TriMeshCollider>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) motion_receipt: Option<Box<CharacterMotionReceipt>>,
+    pub(crate) motion_settings: Option<Box<BodyMotionSettings3d>>,
     // A zero-time reactivation may retain historical motion until the next step.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) motion_suspended: bool,
+    pub(crate) parent_matrix: Option<Box<[[f32; 4]; 4]>>,
+    pub(crate) physics_material: Option<Box<PhysicsMaterial3d>>,
+    pub(crate) platform: bool,
+    pub(crate) platform_policy: Option<Box<CharacterPlatform>>,
+    pub(crate) terrain_config: Option<Box<engine_model::TerrainDefinition>>,
     #[serde(skip)]
     pub(crate) validated_shape: ShapeProof,
     #[serde(skip)]
@@ -387,14 +387,14 @@ impl Serialize for ContactPairsRef<'_> {
 
 #[derive(Serialize)]
 struct PhysicsStateWireSer<'a> {
-    collision_exceptions: &'a [engine_core::collision_exceptions::CollisionException],
     backend: &'a str,
+    collision_exceptions: &'a [engine_core::collision_exceptions::CollisionException],
+    contacts: ContactPairsRef<'a>,
+    joints: &'a LinkMap<joints_backend::JointLink>,
+    links: &'a LinkMap<BodyLink>,
+    sensors: ContactPairsRef<'a>,
     #[serde(with = "world_bytes")]
     world: &'a PhysicsWorld,
-    links: &'a LinkMap<BodyLink>,
-    joints: &'a LinkMap<joints_backend::JointLink>,
-    contacts: ContactPairsRef<'a>,
-    sensors: ContactPairsRef<'a>,
 }
 
 #[derive(Deserialize)]
@@ -905,12 +905,39 @@ impl PhysicsState {
 mod world_bytes {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::cell::RefCell;
+
+    const MAX_SCRATCH_BYTES: usize = 512 * 1024;
+
+    thread_local! {
+        static WORLD_BYTES_SCRATCH: RefCell<(Vec<u8>, String)> =
+            const { RefCell::new((Vec::new(), String::new())) };
+    }
+
     pub fn serialize<S: serde::Serializer>(
         world: &PhysicsWorld,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        let bytes = postcard::to_allocvec(world).map_err(serde::ser::Error::custom)?;
-        serializer.serialize_str(&STANDARD.encode(bytes))
+        WORLD_BYTES_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            let (raw, encoded) = &mut *scratch;
+            raw.clear();
+            encoded.clear();
+            let raw_vec = std::mem::take(raw);
+            let filled = postcard::to_extend(world, raw_vec).map_err(serde::ser::Error::custom)?;
+            *raw = filled;
+            STANDARD.encode_string(raw.as_slice(), encoded);
+            let res = serializer.serialize_str(encoded.as_str());
+            raw.clear();
+            encoded.clear();
+            if raw.capacity() > MAX_SCRATCH_BYTES {
+                *raw = Vec::new();
+            }
+            if encoded.capacity() > MAX_SCRATCH_BYTES * 2 {
+                *encoded = String::new();
+            }
+            res
+        })
     }
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
@@ -921,6 +948,461 @@ mod world_bytes {
         }
         let bytes = STANDARD.decode(encoded).map_err(serde::de::Error::custom)?;
         postcard::from_bytes(&bytes).map_err(serde::de::Error::custom)
+    }
+}
+
+mod fast_merkle {
+    use super::*;
+    use serde::ser::{
+        self, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant, SerializeTuple,
+        SerializeTupleStruct, SerializeTupleVariant, Serializer,
+    };
+    use std::fmt;
+
+    const WIRE_ERROR: &str = "Wire values must be finite numbers";
+
+    struct HashSink<'a> {
+        sink: &'a mut dyn FnMut(&[u8]),
+        buf: [u8; 1024],
+        len: usize,
+    }
+
+    impl<'a> HashSink<'a> {
+        fn new(sink: &'a mut dyn FnMut(&[u8])) -> Self {
+            Self {
+                sink,
+                buf: [0u8; 1024],
+                len: 0,
+            }
+        }
+
+        #[inline]
+        fn flush(&mut self) {
+            if self.len > 0 {
+                (self.sink)(&self.buf[..self.len]);
+                self.len = 0;
+            }
+        }
+
+        #[inline]
+        fn write_byte(&mut self, b: u8) {
+            if self.len == self.buf.len() {
+                self.flush();
+            }
+            self.buf[self.len] = b;
+            self.len += 1;
+        }
+
+        #[inline]
+        fn write_bytes(&mut self, data: &[u8]) {
+            if data.len() > self.buf.len() - self.len {
+                self.flush();
+                if data.len() >= self.buf.len() {
+                    (self.sink)(data);
+                    return;
+                }
+            }
+            self.buf[self.len..self.len + data.len()].copy_from_slice(data);
+            self.len += data.len();
+        }
+    }
+
+    struct PostcardSink<'a, 'b>(&'a mut HashSink<'b>);
+
+    impl postcard::ser_flavors::Flavor for PostcardSink<'_, '_> {
+        type Output = ();
+
+        #[inline]
+        fn try_push(&mut self, data: u8) -> postcard::Result<()> {
+            self.0.write_byte(data);
+            Ok(())
+        }
+
+        #[inline]
+        fn try_extend(&mut self, data: &[u8]) -> postcard::Result<()> {
+            self.0.write_bytes(data);
+            Ok(())
+        }
+
+        #[inline]
+        fn finalize(self) -> postcard::Result<()> {
+            self.0.flush();
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct BinarySerError(String);
+
+    impl fmt::Display for BinarySerError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl std::error::Error for BinarySerError {}
+
+    impl ser::Error for BinarySerError {
+        fn custom<T: fmt::Display>(msg: T) -> Self {
+            Self(msg.to_string())
+        }
+    }
+
+    struct BinaryNormSerializer<'a, 'b>(&'a mut HashSink<'b>);
+
+    impl<'a, 'b> Serializer for &mut BinaryNormSerializer<'a, 'b> {
+        type Ok = ();
+        type Error = BinarySerError;
+        type SerializeSeq = Self;
+        type SerializeTuple = Self;
+        type SerializeTupleStruct = Self;
+        type SerializeTupleVariant = Self;
+        type SerializeMap = Self;
+        type SerializeStruct = Self;
+        type SerializeStructVariant = Self;
+
+        #[inline]
+        fn serialize_bool(self, v: bool) -> Result<(), Self::Error> {
+            self.0.write_bytes(&[0x01, u8::from(v)]);
+            Ok(())
+        }
+        #[inline]
+        fn serialize_i8(self, v: i8) -> Result<(), Self::Error> {
+            self.serialize_i64(i64::from(v))
+        }
+        #[inline]
+        fn serialize_i16(self, v: i16) -> Result<(), Self::Error> {
+            self.serialize_i64(i64::from(v))
+        }
+        #[inline]
+        fn serialize_i32(self, v: i32) -> Result<(), Self::Error> {
+            self.serialize_i64(i64::from(v))
+        }
+        #[inline]
+        fn serialize_i64(self, v: i64) -> Result<(), Self::Error> {
+            self.0.write_byte(0x02);
+            self.0.write_bytes(&v.to_le_bytes());
+            Ok(())
+        }
+        #[inline]
+        fn serialize_u8(self, v: u8) -> Result<(), Self::Error> {
+            self.serialize_u64(u64::from(v))
+        }
+        #[inline]
+        fn serialize_u16(self, v: u16) -> Result<(), Self::Error> {
+            self.serialize_u64(u64::from(v))
+        }
+        #[inline]
+        fn serialize_u32(self, v: u32) -> Result<(), Self::Error> {
+            self.serialize_u64(u64::from(v))
+        }
+        #[inline]
+        fn serialize_u64(self, v: u64) -> Result<(), Self::Error> {
+            self.0.write_byte(0x03);
+            self.0.write_bytes(&v.to_le_bytes());
+            Ok(())
+        }
+        #[inline]
+        fn serialize_f32(self, v: f32) -> Result<(), Self::Error> {
+            if !v.is_finite() {
+                return Err(BinarySerError(WIRE_ERROR.into()));
+            }
+            let norm = if v == 0.0 { 0.0f32 } else { v };
+            self.0.write_byte(0x04);
+            self.0.write_bytes(&norm.to_le_bytes());
+            Ok(())
+        }
+        #[inline]
+        fn serialize_f64(self, v: f64) -> Result<(), Self::Error> {
+            if !v.is_finite() {
+                return Err(BinarySerError(WIRE_ERROR.into()));
+            }
+            let norm = if v == 0.0 { 0.0f64 } else { v };
+            self.0.write_byte(0x05);
+            self.0.write_bytes(&norm.to_le_bytes());
+            Ok(())
+        }
+        #[inline]
+        fn serialize_char(self, v: char) -> Result<(), Self::Error> {
+            let mut buf = [0u8; 4];
+            self.serialize_str(v.encode_utf8(&mut buf))
+        }
+        #[inline]
+        fn serialize_str(self, v: &str) -> Result<(), Self::Error> {
+            self.0.write_byte(0x06);
+            self.0.write_bytes(&(v.len() as u64).to_le_bytes());
+            self.0.write_bytes(v.as_bytes());
+            Ok(())
+        }
+        #[inline]
+        fn serialize_bytes(self, v: &[u8]) -> Result<(), Self::Error> {
+            self.0.write_byte(0x07);
+            self.0.write_bytes(&(v.len() as u64).to_le_bytes());
+            self.0.write_bytes(v);
+            Ok(())
+        }
+        #[inline]
+        fn serialize_none(self) -> Result<(), Self::Error> {
+            self.0.write_byte(0x08);
+            Ok(())
+        }
+        #[inline]
+        fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<(), Self::Error> {
+            self.0.write_byte(0x09);
+            value.serialize(self)
+        }
+        #[inline]
+        fn serialize_unit(self) -> Result<(), Self::Error> {
+            self.0.write_byte(0x0A);
+            Ok(())
+        }
+        #[inline]
+        fn serialize_unit_struct(self, _name: &'static str) -> Result<(), Self::Error> {
+            self.0.write_byte(0x0A);
+            Ok(())
+        }
+        #[inline]
+        fn serialize_unit_variant(
+            self,
+            _name: &'static str,
+            _variant_index: u32,
+            variant: &'static str,
+        ) -> Result<(), Self::Error> {
+            self.0.write_byte(0x0B);
+            self.serialize_str(variant)
+        }
+        #[inline]
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            value.serialize(self)
+        }
+        #[inline]
+        fn serialize_newtype_variant<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            _variant_index: u32,
+            variant: &'static str,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            self.0.write_byte(0x0C);
+            self.serialize_str(variant)?;
+            value.serialize(self)
+        }
+        #[inline]
+        fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+            self.0.write_byte(0x0D);
+            Ok(self)
+        }
+        #[inline]
+        fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+            self.0.write_byte(0x0D);
+            Ok(self)
+        }
+        #[inline]
+        fn serialize_tuple_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+            self.0.write_byte(0x0D);
+            Ok(self)
+        }
+        #[inline]
+        fn serialize_tuple_variant(
+            self,
+            _name: &'static str,
+            _variant_index: u32,
+            variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+            self.0.write_byte(0x0E);
+            self.serialize_str(variant)?;
+            Ok(self)
+        }
+        #[inline]
+        fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+            self.0.write_byte(0x0F);
+            Ok(self)
+        }
+        #[inline]
+        fn serialize_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStruct, Self::Error> {
+            self.0.write_byte(0x10);
+            Ok(self)
+        }
+        #[inline]
+        fn serialize_struct_variant(
+            self,
+            _name: &'static str,
+            _variant_index: u32,
+            variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStructVariant, Self::Error> {
+            self.0.write_byte(0x11);
+            self.serialize_str(variant)?;
+            Ok(self)
+        }
+    }
+
+    impl SerializeSeq for &mut BinaryNormSerializer<'_, '_> {
+        type Ok = ();
+        type Error = BinarySerError;
+        #[inline]
+        fn serialize_element<T: ?Sized + Serialize>(
+            &mut self,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            value.serialize(&mut **self)
+        }
+        #[inline]
+        fn end(self) -> Result<(), Self::Error> {
+            self.0.write_byte(0xFF);
+            Ok(())
+        }
+    }
+    impl SerializeTuple for &mut BinaryNormSerializer<'_, '_> {
+        type Ok = ();
+        type Error = BinarySerError;
+        #[inline]
+        fn serialize_element<T: ?Sized + Serialize>(
+            &mut self,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            value.serialize(&mut **self)
+        }
+        #[inline]
+        fn end(self) -> Result<(), Self::Error> {
+            self.0.write_byte(0xFF);
+            Ok(())
+        }
+    }
+    impl SerializeTupleStruct for &mut BinaryNormSerializer<'_, '_> {
+        type Ok = ();
+        type Error = BinarySerError;
+        #[inline]
+        fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+            value.serialize(&mut **self)
+        }
+        #[inline]
+        fn end(self) -> Result<(), Self::Error> {
+            self.0.write_byte(0xFF);
+            Ok(())
+        }
+    }
+    impl SerializeTupleVariant for &mut BinaryNormSerializer<'_, '_> {
+        type Ok = ();
+        type Error = BinarySerError;
+        #[inline]
+        fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+            value.serialize(&mut **self)
+        }
+        #[inline]
+        fn end(self) -> Result<(), Self::Error> {
+            self.0.write_byte(0xFF);
+            Ok(())
+        }
+    }
+    impl SerializeMap for &mut BinaryNormSerializer<'_, '_> {
+        type Ok = ();
+        type Error = BinarySerError;
+        #[inline]
+        fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
+            key.serialize(&mut **self)
+        }
+        #[inline]
+        fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+            value.serialize(&mut **self)
+        }
+        #[inline]
+        fn end(self) -> Result<(), Self::Error> {
+            self.0.write_byte(0xFF);
+            Ok(())
+        }
+    }
+    impl SerializeStruct for &mut BinaryNormSerializer<'_, '_> {
+        type Ok = ();
+        type Error = BinarySerError;
+        #[inline]
+        fn serialize_field<T: ?Sized + Serialize>(
+            &mut self,
+            key: &'static str,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            self.serialize_str(key)?;
+            value.serialize(&mut **self)
+        }
+        #[inline]
+        fn end(self) -> Result<(), Self::Error> {
+            self.0.write_byte(0xFF);
+            Ok(())
+        }
+    }
+    impl SerializeStructVariant for &mut BinaryNormSerializer<'_, '_> {
+        type Ok = ();
+        type Error = BinarySerError;
+        #[inline]
+        fn serialize_field<T: ?Sized + Serialize>(
+            &mut self,
+            key: &'static str,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            self.serialize_str(key)?;
+            value.serialize(&mut **self)
+        }
+        #[inline]
+        fn end(self) -> Result<(), Self::Error> {
+            self.0.write_byte(0xFF);
+            Ok(())
+        }
+    }
+
+    #[derive(Serialize)]
+    struct PhysicsMetaSer<'a> {
+        backend: &'a str,
+        collision_exceptions: &'a [engine_core::collision_exceptions::CollisionException],
+        contacts: ContactPairsRef<'a>,
+        joints: &'a LinkMap<joints_backend::JointLink>,
+        links: &'a LinkMap<BodyLink>,
+        sensors: ContactPairsRef<'a>,
+    }
+
+    pub(super) fn hash_physics_state(
+        state: &PhysicsState,
+        sink: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), String> {
+        let mut hash_sink = HashSink::new(sink);
+        let meta = PhysicsMetaSer {
+            backend: &state.backend,
+            collision_exceptions: &state.collision_exceptions,
+            contacts: ContactPairsRef {
+                links: &state.links,
+                pairs: &state.contacts,
+            },
+            joints: &state.joints,
+            links: &state.links,
+            sensors: ContactPairsRef {
+                links: &state.links,
+                pairs: &state.sensors,
+            },
+        };
+        meta.serialize(&mut BinaryNormSerializer(&mut hash_sink))
+            .map_err(|e| e.0)?;
+        hash_sink.write_bytes(b"\xFEworld\0");
+        postcard::serialize_with_flavor(&state.world, PostcardSink(&mut hash_sink))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+impl PhysicsState {
+    pub(crate) fn fast_merkle_hash(&self, sink: &mut dyn FnMut(&[u8])) -> Result<(), String> {
+        fast_merkle::hash_physics_state(self, sink)
     }
 }
 

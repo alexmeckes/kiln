@@ -460,17 +460,41 @@ impl ComponentWriter {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct ResourceWriter(
-    fn(&mut CanonicalEncoder, &str, &dyn Any) -> Result<(), CanonicalError>,
-);
+pub(crate) type FastMerkleResourceFn =
+    Arc<dyn Fn(&str, &dyn Any, &mut dyn FnMut(&[u8])) -> Result<(), String> + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct ResourceWriter {
+    canonical: fn(&mut CanonicalEncoder, &str, &dyn Any) -> Result<(), CanonicalError>,
+    pub(crate) fast_merkle: Option<FastMerkleResourceFn>,
+}
 
 impl ResourceWriter {
+    fn from_canonical(
+        canonical: fn(&mut CanonicalEncoder, &str, &dyn Any) -> Result<(), CanonicalError>,
+    ) -> Self {
+        Self {
+            canonical,
+            fast_merkle: None,
+        }
+    }
+
+    pub(crate) fn fast_merkle_only(fast_merkle: FastMerkleResourceFn) -> Self {
+        Self {
+            canonical: |_encoder, res_name, _| {
+                Err(CanonicalError(format!(
+                    "Missing canonical writer for {res_name}"
+                )))
+            },
+            fast_merkle: Some(fast_merkle),
+        }
+    }
+
     pub(crate) fn for_type<T: Serialize + 'static>() -> Option<Self> {
         if !ComponentWriter::f32_exact_json() {
             return None;
         }
-        Some(Self(|encoder, name, borrowed| {
+        Some(Self::from_canonical(|encoder, name, borrowed| {
             let value = borrowed
                 .downcast_ref::<T>()
                 .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
@@ -482,7 +506,7 @@ impl ResourceWriter {
         if !ComponentWriter::f32_exact_json() {
             return None;
         }
-        Some(Self(|encoder, name, borrowed| {
+        Some(Self::from_canonical(|encoder, name, borrowed| {
             let l = borrowed
                 .downcast_ref::<entity_lifecycle::EntityLifecycle>()
                 .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
@@ -502,7 +526,7 @@ impl ResourceWriter {
         if !ComponentWriter::f32_exact_json() {
             return None;
         }
-        Some(Self(|encoder, name, borrowed| {
+        Some(Self::from_canonical(|encoder, name, borrowed| {
             let p = borrowed
                 .downcast_ref::<PreviousActions>()
                 .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
@@ -525,7 +549,7 @@ impl ResourceWriter {
         if !ComponentWriter::f32_exact_json() {
             return None;
         }
-        Some(Self(|encoder, name, borrowed| {
+        Some(Self::from_canonical(|encoder, name, borrowed| {
             let s = borrowed
                 .downcast_ref::<SpriteBatches2d>()
                 .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
@@ -591,17 +615,25 @@ const HASH_CHUNK_ENTITIES: usize = 64;
 const MAX_SAFE_CHANGE_TICK_DELTA: u32 = 1_000_000;
 const MERKLE_ROOT_DOMAIN: &[u8] = b"engine-merkle-state-v1\0";
 const MERKLE_CHUNK_DOMAIN: &[u8] = b"engine-merkle-chunk-v1\0";
-const MERKLE_ENTITY_DOMAIN: &[u8] = b"engine-merkle-entity-v1\0";
+const MERKLE_ENTITY_DOMAIN: &[u8] = b"engine-merkle-entity-v2\0";
+const MERKLE_COMPONENT_DOMAIN: &[u8] = b"engine-merkle-component-v1\0";
 const MERKLE_RESOURCE_DOMAIN: &[u8] = b"engine-merkle-resource-v1\0";
+const MERKLE_RESOURCE_FAST_DOMAIN: &[u8] = b"engine-merkle-resource-fast-v1\0";
 const MERKLE_EVENTS_DOMAIN: &[u8] = b"engine-merkle-events-v1\0";
 
 #[inline]
-fn full_chunk_mask(len: usize) -> u64 {
-    debug_assert!(len <= HASH_CHUNK_ENTITIES);
-    if len >= 64 {
-        u64::MAX
+fn closed_comp_tick(
+    entity_ref: bevy_ecs::world::EntityRef<'_>,
+    comp_id: ComponentId,
+    this_run: Tick,
+) -> Option<u32> {
+    let changed = entity_ref.get_change_ticks_by_id(comp_id)?.changed;
+    if changed != this_run
+        && this_run.get().wrapping_sub(changed.get()) < MAX_SAFE_CHANGE_TICK_DELTA
+    {
+        Some(changed.get())
     } else {
-        (1u64 << len) - 1
+        None
     }
 }
 
@@ -609,8 +641,13 @@ fn full_chunk_mask(len: usize) -> u64 {
 struct EntityHashChunk {
     bytes: Vec<u8>,
     spans: Vec<(u32, u32)>,
+    bytes_valid: bool,
     entity_digests: Vec<[u8; 32]>,
+    comp_spans: Vec<(u32, u32)>,
+    comp_digests: Vec<[u8; 32]>,
+    comp_ticks: Vec<Option<u32>>,
     dirty_entity_mask: u64,
+    fast_layout_valid: bool,
     digest: [u8; 32],
     digest_valid: bool,
 }
@@ -738,10 +775,26 @@ pub(crate) fn fast_hash_hex(engine: &Engine) -> Result<String, String> {
 }
 
 #[inline]
-fn hash_merkle_entity(entity_bytes: &[u8]) -> [u8; 32] {
+fn hash_merkle_entity_from_components(
+    id: &str,
+    meta: &EntityMeta,
+    comp_digests: &[[u8; 32]],
+) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(MERKLE_ENTITY_DOMAIN);
-    hasher.update(entity_bytes);
+    update_len_prefixed(&mut hasher, id.as_bytes());
+    update_len_prefixed(&mut hasher, meta.label.as_bytes());
+    match meta.parent.as_deref() {
+        Some(parent) => {
+            hasher.update([1u8]);
+            update_len_prefixed(&mut hasher, parent.as_bytes());
+        }
+        None => hasher.update([0u8]),
+    }
+    hasher.update((comp_digests.len() as u64).to_be_bytes());
+    for digest in comp_digests {
+        hasher.update(digest);
+    }
     hasher.finalize().into()
 }
 
@@ -826,8 +879,8 @@ pub(crate) fn fast_hash_uncached(engine: &Engine) -> Result<[u8; 32], String> {
         None => &mut fallback_scratch,
     };
     let mut codecs = SceneCodecs::with_scratch(world, Projection::Digest, codecs_scratch);
-    let mut buf_encoder = CanonicalEncoder::new_buffered();
     let mut leaf_digests = Vec::with_capacity(HASH_CHUNK_ENTITIES);
+    let mut comp_digests: Vec<[u8; 32]> = Vec::new();
     let mut any_wire_error = false;
 
     let handles = world.entities.ordered_handles();
@@ -840,15 +893,44 @@ pub(crate) fn fast_hash_uncached(engine: &Engine) -> Result<[u8; 32], String> {
                 .entities
                 .get_by_handle(handle)
                 .expect("ordered handle is live");
-            buf_encoder.reset_buffered();
-            write_entity_entry(&mut buf_encoder, world, &mut codecs, id, meta)
-                .map_err(|error| error.0)?;
-            if buf_encoder.has_wire_error() {
-                any_wire_error = true;
-                continue;
+            let slots = codecs.for_entity(meta.entity);
+            comp_digests.clear();
+            comp_digests.reserve(slots.len());
+            for slot in slots {
+                let mut encoder = CanonicalEncoder::new_with_prefix(MERKLE_COMPONENT_DOMAIN);
+                let name = slot.name;
+                if let Some((adapter, borrowed)) = slot.live {
+                    let writer = adapter
+                        .hash
+                        .expect("Digest projection requires an exact writer");
+                    (writer.0)(&mut encoder, name, borrowed).map_err(|error| error.0)?;
+                } else if let Some(writer) = slot.binding.stream_hash
+                    && let Some(borrowed) = (slot.binding.read)(&world.ecs, meta.entity)
+                {
+                    let saved = encoder.take_flags();
+                    let res = (writer.0)(&mut encoder, name, borrowed);
+                    let (comp_wire_error, _comp_non_finite) = encoder.restore_flags(saved);
+                    res.map_err(|error| error.0)?;
+                    if comp_wire_error {
+                        return Err(format!("Component {name}: {WIRE_ERROR}"));
+                    }
+                } else {
+                    let value = (slot.binding.encode_checked)(&world.ecs, meta.entity, name)?
+                        .expect("Archetype member component present");
+                    encoder.field(name, &value).map_err(|error| error.0)?;
+                }
+                match encoder.finish_bytes() {
+                    Ok(digest) => {
+                        if !any_wire_error {
+                            comp_digests.push(digest);
+                        }
+                    }
+                    Err(err) if err == WIRE_ERROR => any_wire_error = true,
+                    Err(err) => return Err(err),
+                }
             }
             if !any_wire_error {
-                leaf_digests.push(hash_merkle_entity(buf_encoder.buffered_bytes()));
+                leaf_digests.push(hash_merkle_entity_from_components(id, meta, &comp_digests));
             }
         }
         if !any_wire_error {
@@ -995,12 +1077,22 @@ fn sync_state_hash_cache(
 
     cache.dirty_resource_slots.clear();
     let mut any_resource_version_changed = false;
-    for slot in 0..resource_count {
-        let entry = &cache.resources[slot];
+    for (slot, (entry, (_, binding))) in cache
+        .resources
+        .iter()
+        .zip(world.registry.resources.iter())
+        .enumerate()
+    {
         let version_changed = entry.version != world.tick_dirty.resource_version(slot);
+        let has_fast_merkle = binding
+            .stream_hash
+            .as_ref()
+            .is_some_and(|writer| writer.fast_merkle.is_some());
         let missing_payload = match mode {
             CacheSyncMode::FullBytes => !entry.bytes_valid,
-            CacheSyncMode::FastDigestOnly => !entry.digest_valid && !entry.bytes_valid,
+            CacheSyncMode::FastDigestOnly => {
+                !entry.digest_valid && (has_fast_merkle || !entry.bytes_valid)
+            }
         };
         if version_changed {
             any_resource_version_changed = true;
@@ -1041,6 +1133,11 @@ fn hash_with_cache(engine: &Engine, cache: &mut StateHashCache) -> Result<String
         return Ok(cache.memo_digest.clone());
     }
 
+    if let Err(error) = ensure_chunks_full_bytes(world, cache) {
+        cache.invalidate();
+        return Err(error);
+    }
+
     let mut encoder = CanonicalEncoder::new();
     stream_cached_state(&mut encoder, engine, cache).map_err(|error| error.0)?;
     let digest = encoder.finish()?;
@@ -1077,33 +1174,27 @@ fn fast_hash_with_cache(engine: &Engine, cache: &mut StateHashCache) -> Result<[
         return Ok(cache.fast_memo_digest);
     }
 
-    for chunk in &mut cache.chunks {
-        if !chunk.digest_valid {
-            let len = chunk.spans.len();
-            let valid_mask = full_chunk_mask(len);
-            let mut mask = if chunk.entity_digests.len() != len {
-                chunk.entity_digests.resize(len, [0u8; 32]);
-                valid_mask
-            } else {
-                chunk.dirty_entity_mask & valid_mask
-            };
-            while mask != 0 {
-                let local = mask.trailing_zeros() as usize;
-                mask &= mask - 1;
-                let (start, end) = chunk.spans[local];
-                chunk.entity_digests[local] =
-                    hash_merkle_entity(&chunk.bytes[start as usize..end as usize]);
-            }
-            chunk.dirty_entity_mask = 0;
-            chunk.digest = hash_merkle_chunk_leaves(&chunk.entity_digests);
-            chunk.digest_valid = true;
-        }
+    if let Err(error) = ensure_chunks_fast_digests(world, cache) {
+        cache.invalidate();
+        return Err(error);
     }
 
-    for entry in &mut cache.resources {
+    for (entry, ((name, binding), boxed)) in cache
+        .resources
+        .iter_mut()
+        .zip(world.registry.resources.iter().zip(&world.resources))
+    {
         if !entry.digest_valid {
-            debug_assert!(entry.bytes_valid);
-            entry.digest = hash_merkle_resource(&entry.bytes);
+            if binding
+                .stream_hash
+                .as_ref()
+                .is_some_and(|writer| writer.fast_merkle.is_some())
+            {
+                entry.digest = hash_resource_merkle_direct(name, binding, boxed.as_ref())?;
+            } else {
+                debug_assert!(entry.bytes_valid);
+                entry.digest = hash_merkle_resource(&entry.bytes);
+            }
             entry.digest_valid = true;
         }
     }
@@ -1265,6 +1356,7 @@ fn rebuild_state_hash_cache(
 
     let entity_count = world.entities.len();
     let chunk_count = entity_count.div_ceil(HASH_CHUNK_ENTITIES);
+    let this_run = world.ecs.read_change_tick();
     let mut buf_encoder = CanonicalEncoder::new_buffered();
     let mut any_wire_error = false;
     let handles = world.entities.ordered_handles();
@@ -1272,148 +1364,281 @@ fn rebuild_state_hash_cache(
     let arch_digest_ranges = &cache.arch_digest_ranges;
     let arch_digest_indices = &cache.arch_digest_indices;
 
-    if can_carry_entities {
-        let mut old_chunks_opt: Vec<Option<EntityHashChunk>> =
-            old_chunks.into_iter().map(Some).collect();
-        cache.chunks.clear();
-        cache.chunks.reserve(chunk_count);
-        for chunk_idx in 0..chunk_count {
-            let start_pos = chunk_idx * HASH_CHUNK_ENTITIES;
-            let end_pos = (start_pos + HASH_CHUNK_ENTITIES).min(entity_count);
-            let slice = &handles[start_pos..end_pos];
-            // O(1) chunk move when every entity in this chunk remained at the exact same
-            // canonical position and was not mutated.
-            let whole_chunk_unchanged = chunk_idx < old_chunks_opt.len()
-                && old_chunks_opt[chunk_idx]
-                    .as_ref()
-                    .is_some_and(|old| old.spans.len() == slice.len())
-                && slice.iter().enumerate().all(|(local, &handle)| {
-                    !dirty_carry_handles.contains(&handle.raw())
-                        && old_handle_to_pos.get(handle.index()).copied()
-                            == Some((start_pos + local) as u32)
-                });
-            if whole_chunk_unchanged {
-                cache
-                    .chunks
-                    .push(old_chunks_opt[chunk_idx].take().expect("unchanged chunk"));
-                continue;
-            }
-            let mut chunk = EntityHashChunk::default();
-            chunk.spans.reserve(slice.len());
-            let mut entity_digests = Vec::with_capacity(slice.len());
-            let mut dirty_entity_mask = 0u64;
-            for (local, &handle) in slice.iter().enumerate() {
-                let carried = if !dirty_carry_handles.contains(&handle.raw())
-                    && let Some(&old_pos) = old_handle_to_pos.get(handle.index())
-                    && old_pos != u32::MAX
-                    && let Some(old_chunk) = old_chunks_opt
-                        .get(old_pos as usize / HASH_CHUNK_ENTITIES)
-                        .and_then(Option::as_ref)
-                {
-                    let old_local = old_pos as usize % HASH_CHUNK_ENTITIES;
-                    let (os, oe) = old_chunk.spans[old_local];
-                    let old_bytes = &old_chunk.bytes[os as usize..oe as usize];
-                    let span_start = u32::try_from(chunk.bytes.len())
-                        .expect("canonical entity chunk byte length exceeds u32::MAX");
-                    chunk.bytes.extend_from_slice(old_bytes);
-                    let span_end = u32::try_from(chunk.bytes.len())
-                        .expect("canonical entity chunk byte length exceeds u32::MAX");
-                    chunk.spans.push((span_start, span_end));
-                    if old_chunk.entity_digests.len() == old_chunk.spans.len()
-                        && (old_chunk.dirty_entity_mask & (1u64 << old_local)) == 0
-                    {
-                        entity_digests.push(old_chunk.entity_digests[old_local]);
-                    } else {
-                        entity_digests.push([0u8; 32]);
-                        dirty_entity_mask |= 1u64 << local;
+    match mode {
+        CacheSyncMode::FastDigestOnly => {
+            if can_carry_entities {
+                let mut old_chunks_opt: Vec<Option<EntityHashChunk>> =
+                    old_chunks.into_iter().map(Some).collect();
+                cache.chunks.clear();
+                cache.chunks.reserve(chunk_count);
+                for chunk_idx in 0..chunk_count {
+                    let start_pos = chunk_idx * HASH_CHUNK_ENTITIES;
+                    let end_pos = (start_pos + HASH_CHUNK_ENTITIES).min(entity_count);
+                    let slice = &handles[start_pos..end_pos];
+                    let whole_chunk_unchanged = chunk_idx < old_chunks_opt.len()
+                        && old_chunks_opt[chunk_idx].as_ref().is_some_and(|old| {
+                            old.fast_layout_valid
+                                && old.dirty_entity_mask == 0
+                                && old.entity_digests.len() == slice.len()
+                        })
+                        && slice.iter().enumerate().all(|(local, &handle)| {
+                            !dirty_carry_handles.contains(&handle.raw())
+                                && old_handle_to_pos.get(handle.index()).copied()
+                                    == Some((start_pos + local) as u32)
+                        });
+                    if whole_chunk_unchanged {
+                        cache
+                            .chunks
+                            .push(old_chunks_opt[chunk_idx].take().expect("unchanged chunk"));
+                        continue;
                     }
-                    true
+                    let mut chunk = EntityHashChunk::default();
+                    chunk.entity_digests.reserve(slice.len());
+                    chunk.comp_spans.reserve(slice.len());
+                    for &handle in slice {
+                        let carried = if !dirty_carry_handles.contains(&handle.raw())
+                            && let Some(&old_pos) = old_handle_to_pos.get(handle.index())
+                            && old_pos != u32::MAX
+                            && let Some(old_chunk) = old_chunks_opt
+                                .get(old_pos as usize / HASH_CHUNK_ENTITIES)
+                                .and_then(Option::as_ref)
+                            && old_chunk.fast_layout_valid
+                            && (old_chunk.dirty_entity_mask
+                                & (1u64 << (old_pos as usize % HASH_CHUNK_ENTITIES)))
+                                == 0
+                        {
+                            let old_local = old_pos as usize % HASH_CHUNK_ENTITIES;
+                            let (ocs, oce) = old_chunk.comp_spans[old_local];
+                            let cs = chunk.comp_digests.len() as u32;
+                            chunk.comp_digests.extend_from_slice(
+                                &old_chunk.comp_digests[ocs as usize..oce as usize],
+                            );
+                            chunk.comp_ticks.extend_from_slice(
+                                &old_chunk.comp_ticks[ocs as usize..oce as usize],
+                            );
+                            let ce = chunk.comp_digests.len() as u32;
+                            chunk.comp_spans.push((cs, ce));
+                            chunk
+                                .entity_digests
+                                .push(old_chunk.entity_digests[old_local]);
+                            true
+                        } else {
+                            false
+                        };
+                        if carried {
+                            continue;
+                        }
+                        let (id, meta) = world
+                            .entities
+                            .get_by_handle(handle)
+                            .expect("ordered handle is live");
+                        push_entity_fast_components(
+                            world,
+                            digest_codecs,
+                            arch_digest_ranges,
+                            arch_digest_indices,
+                            this_run,
+                            id,
+                            meta,
+                            &mut chunk,
+                            &mut any_wire_error,
+                        )?;
+                    }
+                    chunk.bytes_valid = false;
+                    chunk.dirty_entity_mask = 0;
+                    chunk.fast_layout_valid = !any_wire_error;
+                    if !any_wire_error {
+                        chunk.digest = hash_merkle_chunk_leaves(&chunk.entity_digests);
+                        chunk.digest_valid = true;
+                    } else {
+                        chunk.digest_valid = false;
+                    }
+                    cache.chunks.push(chunk);
+                }
+            } else {
+                if cache.chunks.len() < chunk_count {
+                    cache
+                        .chunks
+                        .resize_with(chunk_count, EntityHashChunk::default);
                 } else {
-                    false
-                };
-                if carried {
-                    continue;
+                    cache.chunks.truncate(chunk_count);
                 }
-                let (id, meta) = world
-                    .entities
-                    .get_by_handle(handle)
-                    .expect("ordered handle is live");
-                buf_encoder.reset_buffered();
-                write_entity_entry_cached(
-                    &mut buf_encoder,
-                    world,
-                    digest_codecs,
-                    arch_digest_ranges,
-                    arch_digest_indices,
-                    id,
-                    meta,
-                )
-                .map_err(|error| error.0)?;
-                if buf_encoder.has_wire_error() {
-                    any_wire_error = true;
-                    continue;
-                }
-                if !any_wire_error {
-                    let encoded = buf_encoder.buffered_bytes();
-                    let span_start = u32::try_from(chunk.bytes.len())
-                        .expect("canonical entity chunk byte length exceeds u32::MAX");
-                    chunk.bytes.extend_from_slice(encoded);
-                    let span_end = u32::try_from(chunk.bytes.len())
-                        .expect("canonical entity chunk byte length exceeds u32::MAX");
-                    chunk.spans.push((span_start, span_end));
-                    entity_digests.push([0u8; 32]);
-                    dirty_entity_mask |= 1u64 << local;
+                for (chunk_idx, chunk) in cache.chunks.iter_mut().enumerate() {
+                    chunk.bytes.clear();
+                    chunk.spans.clear();
+                    chunk.bytes_valid = false;
+                    chunk.entity_digests.clear();
+                    chunk.comp_spans.clear();
+                    chunk.comp_digests.clear();
+                    chunk.comp_ticks.clear();
+                    chunk.dirty_entity_mask = 0;
+                    let start_pos = chunk_idx * HASH_CHUNK_ENTITIES;
+                    let end_pos = (start_pos + HASH_CHUNK_ENTITIES).min(entity_count);
+                    for &handle in &handles[start_pos..end_pos] {
+                        let (id, meta) = world
+                            .entities
+                            .get_by_handle(handle)
+                            .expect("ordered handle is live");
+                        push_entity_fast_components(
+                            world,
+                            digest_codecs,
+                            arch_digest_ranges,
+                            arch_digest_indices,
+                            this_run,
+                            id,
+                            meta,
+                            chunk,
+                            &mut any_wire_error,
+                        )?;
+                    }
+                    chunk.fast_layout_valid = !any_wire_error;
+                    if !any_wire_error {
+                        chunk.digest = hash_merkle_chunk_leaves(&chunk.entity_digests);
+                        chunk.digest_valid = true;
+                    } else {
+                        chunk.digest_valid = false;
+                    }
                 }
             }
-            chunk.entity_digests = entity_digests;
-            chunk.dirty_entity_mask = dirty_entity_mask;
-            chunk.digest_valid = false;
-            cache.chunks.push(chunk);
         }
-    } else {
-        if cache.chunks.len() < chunk_count {
-            cache
-                .chunks
-                .resize_with(chunk_count, EntityHashChunk::default);
-        } else {
-            cache.chunks.truncate(chunk_count);
-        }
-        for (chunk_idx, chunk) in cache.chunks.iter_mut().enumerate() {
-            chunk.bytes.clear();
-            chunk.spans.clear();
-            chunk.entity_digests.clear();
-            chunk.dirty_entity_mask = u64::MAX;
-            chunk.digest_valid = false;
-            let start_pos = chunk_idx * HASH_CHUNK_ENTITIES;
-            let end_pos = (start_pos + HASH_CHUNK_ENTITIES).min(entity_count);
-            for &handle in &handles[start_pos..end_pos] {
-                let (id, meta) = world
-                    .entities
-                    .get_by_handle(handle)
-                    .expect("ordered handle is live");
-                buf_encoder.reset_buffered();
-                write_entity_entry_cached(
-                    &mut buf_encoder,
-                    world,
-                    digest_codecs,
-                    arch_digest_ranges,
-                    arch_digest_indices,
-                    id,
-                    meta,
-                )
-                .map_err(|error| error.0)?;
-                if buf_encoder.has_wire_error() {
-                    any_wire_error = true;
-                    continue;
+        CacheSyncMode::FullBytes => {
+            if can_carry_entities {
+                let mut old_chunks_opt: Vec<Option<EntityHashChunk>> =
+                    old_chunks.into_iter().map(Some).collect();
+                cache.chunks.clear();
+                cache.chunks.reserve(chunk_count);
+                for chunk_idx in 0..chunk_count {
+                    let start_pos = chunk_idx * HASH_CHUNK_ENTITIES;
+                    let end_pos = (start_pos + HASH_CHUNK_ENTITIES).min(entity_count);
+                    let slice = &handles[start_pos..end_pos];
+                    let whole_chunk_unchanged = chunk_idx < old_chunks_opt.len()
+                        && old_chunks_opt[chunk_idx]
+                            .as_ref()
+                            .is_some_and(|old| old.bytes_valid && old.spans.len() == slice.len())
+                        && slice.iter().enumerate().all(|(local, &handle)| {
+                            !dirty_carry_handles.contains(&handle.raw())
+                                && old_handle_to_pos.get(handle.index()).copied()
+                                    == Some((start_pos + local) as u32)
+                        });
+                    if whole_chunk_unchanged {
+                        cache
+                            .chunks
+                            .push(old_chunks_opt[chunk_idx].take().expect("unchanged chunk"));
+                        continue;
+                    }
+                    let mut chunk = EntityHashChunk::default();
+                    chunk.spans.reserve(slice.len());
+                    for &handle in slice {
+                        let carried = if !dirty_carry_handles.contains(&handle.raw())
+                            && let Some(&old_pos) = old_handle_to_pos.get(handle.index())
+                            && old_pos != u32::MAX
+                            && let Some(old_chunk) = old_chunks_opt
+                                .get(old_pos as usize / HASH_CHUNK_ENTITIES)
+                                .and_then(Option::as_ref)
+                            && old_chunk.bytes_valid
+                        {
+                            let old_local = old_pos as usize % HASH_CHUNK_ENTITIES;
+                            let (os, oe) = old_chunk.spans[old_local];
+                            let old_bytes = &old_chunk.bytes[os as usize..oe as usize];
+                            let span_start = u32::try_from(chunk.bytes.len())
+                                .expect("canonical entity chunk byte length exceeds u32::MAX");
+                            chunk.bytes.extend_from_slice(old_bytes);
+                            let span_end = u32::try_from(chunk.bytes.len())
+                                .expect("canonical entity chunk byte length exceeds u32::MAX");
+                            chunk.spans.push((span_start, span_end));
+                            true
+                        } else {
+                            false
+                        };
+                        if carried {
+                            continue;
+                        }
+                        let (id, meta) = world
+                            .entities
+                            .get_by_handle(handle)
+                            .expect("ordered handle is live");
+                        buf_encoder.reset_buffered();
+                        write_entity_entry_cached(
+                            &mut buf_encoder,
+                            world,
+                            digest_codecs,
+                            arch_digest_ranges,
+                            arch_digest_indices,
+                            id,
+                            meta,
+                        )
+                        .map_err(|error| error.0)?;
+                        if buf_encoder.has_wire_error() {
+                            any_wire_error = true;
+                            continue;
+                        }
+                        if !any_wire_error {
+                            let encoded = buf_encoder.buffered_bytes();
+                            let span_start = u32::try_from(chunk.bytes.len())
+                                .expect("canonical entity chunk byte length exceeds u32::MAX");
+                            chunk.bytes.extend_from_slice(encoded);
+                            let span_end = u32::try_from(chunk.bytes.len())
+                                .expect("canonical entity chunk byte length exceeds u32::MAX");
+                            chunk.spans.push((span_start, span_end));
+                        }
+                    }
+                    chunk.bytes_valid = !any_wire_error;
+                    chunk.fast_layout_valid = false;
+                    chunk.dirty_entity_mask = u64::MAX;
+                    chunk.digest_valid = false;
+                    cache.chunks.push(chunk);
                 }
-                if !any_wire_error {
-                    let encoded = buf_encoder.buffered_bytes();
-                    let span_start = u32::try_from(chunk.bytes.len())
-                        .expect("canonical entity chunk byte length exceeds u32::MAX");
-                    chunk.bytes.extend_from_slice(encoded);
-                    let span_end = u32::try_from(chunk.bytes.len())
-                        .expect("canonical entity chunk byte length exceeds u32::MAX");
-                    chunk.spans.push((span_start, span_end));
+            } else {
+                if cache.chunks.len() < chunk_count {
+                    cache
+                        .chunks
+                        .resize_with(chunk_count, EntityHashChunk::default);
+                } else {
+                    cache.chunks.truncate(chunk_count);
+                }
+                for (chunk_idx, chunk) in cache.chunks.iter_mut().enumerate() {
+                    chunk.bytes.clear();
+                    chunk.spans.clear();
+                    chunk.entity_digests.clear();
+                    chunk.comp_spans.clear();
+                    chunk.comp_digests.clear();
+                    chunk.comp_ticks.clear();
+                    chunk.fast_layout_valid = false;
+                    chunk.dirty_entity_mask = u64::MAX;
+                    chunk.digest_valid = false;
+                    let start_pos = chunk_idx * HASH_CHUNK_ENTITIES;
+                    let end_pos = (start_pos + HASH_CHUNK_ENTITIES).min(entity_count);
+                    for &handle in &handles[start_pos..end_pos] {
+                        let (id, meta) = world
+                            .entities
+                            .get_by_handle(handle)
+                            .expect("ordered handle is live");
+                        buf_encoder.reset_buffered();
+                        write_entity_entry_cached(
+                            &mut buf_encoder,
+                            world,
+                            digest_codecs,
+                            arch_digest_ranges,
+                            arch_digest_indices,
+                            id,
+                            meta,
+                        )
+                        .map_err(|error| error.0)?;
+                        if buf_encoder.has_wire_error() {
+                            any_wire_error = true;
+                            continue;
+                        }
+                        if !any_wire_error {
+                            let encoded = buf_encoder.buffered_bytes();
+                            let span_start = u32::try_from(chunk.bytes.len())
+                                .expect("canonical entity chunk byte length exceeds u32::MAX");
+                            chunk.bytes.extend_from_slice(encoded);
+                            let span_end = u32::try_from(chunk.bytes.len())
+                                .expect("canonical entity chunk byte length exceeds u32::MAX");
+                            chunk.spans.push((span_start, span_end));
+                        }
+                    }
+                    chunk.bytes_valid = !any_wire_error;
                 }
             }
         }
@@ -1435,10 +1660,16 @@ fn rebuild_state_hash_cache(
     {
         let version = world.tick_dirty.resource_version(slot);
         let entry = &mut cache.resources[slot];
+        let has_fast_merkle = binding
+            .stream_hash
+            .as_ref()
+            .is_some_and(|writer| writer.fast_merkle.is_some());
         if can_preserve_resources && entry.version == version {
             let ready = match mode {
                 CacheSyncMode::FullBytes => entry.bytes_valid,
-                CacheSyncMode::FastDigestOnly => entry.digest_valid || entry.bytes_valid,
+                CacheSyncMode::FastDigestOnly => {
+                    entry.digest_valid || (entry.bytes_valid && !has_fast_merkle)
+                }
             };
             if ready {
                 continue;
@@ -1448,8 +1679,13 @@ fn rebuild_state_hash_cache(
             CacheSyncMode::FastDigestOnly => {
                 match hash_resource_merkle_direct(name, binding, boxed.as_ref()) {
                     Ok(digest) => {
-                        entry.bytes.clear();
-                        entry.bytes_valid = false;
+                        if !(can_preserve_resources
+                            && entry.version == version
+                            && entry.bytes_valid)
+                        {
+                            entry.bytes.clear();
+                            entry.bytes_valid = false;
+                        }
                         entry.digest = digest;
                         entry.digest_valid = true;
                         entry.version = version;
@@ -1467,13 +1703,267 @@ fn rebuild_state_hash_cache(
                     continue;
                 }
                 if !any_wire_error {
+                    let keep_fast_digest =
+                        can_preserve_resources && entry.version == version && entry.digest_valid;
                     entry.bytes.clear();
                     entry.bytes.extend_from_slice(buf_encoder.buffered_bytes());
                     entry.bytes_valid = true;
                     entry.version = version;
-                    entry.digest_valid = false;
+                    if !keep_fast_digest {
+                        entry.digest_valid = false;
+                    }
                 }
             }
+        }
+    }
+    if any_wire_error {
+        return Err(WIRE_ERROR.into());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_entity_fast_components(
+    world: &EngineWorld,
+    digest_codecs: &[CachedDigestCodec],
+    arch_digest_ranges: &[Option<(usize, usize, bool)>],
+    arch_digest_indices: &[usize],
+    this_run: Tick,
+    id: &str,
+    meta: &EntityMeta,
+    chunk: &mut EntityHashChunk,
+    any_wire_error: &mut bool,
+) -> Result<(), String> {
+    let entity_ref = world.ecs.entity(meta.entity);
+    let arch_idx = entity_ref.archetype().id().index();
+    let (start, end, mixed_assets) =
+        arch_digest_ranges[arch_idx].expect("StateHashCache precomputed every non-empty archetype");
+    let indices = &arch_digest_indices[start..end];
+    let cs = chunk.comp_digests.len() as u32;
+    for &codec_idx in indices {
+        let codec = &digest_codecs[codec_idx];
+        match hash_single_component_merkle_direct(
+            world,
+            meta.entity,
+            entity_ref,
+            codec,
+            mixed_assets,
+        ) {
+            Ok(digest) => {
+                chunk.comp_digests.push(digest);
+                chunk
+                    .comp_ticks
+                    .push(closed_comp_tick(entity_ref, codec.id, this_run));
+            }
+            Err(err) if err == WIRE_ERROR => {
+                *any_wire_error = true;
+                chunk.comp_digests.push([0u8; 32]);
+                chunk.comp_ticks.push(None);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    let ce = chunk.comp_digests.len() as u32;
+    chunk.comp_spans.push((cs, ce));
+    if !*any_wire_error {
+        chunk
+            .entity_digests
+            .push(hash_merkle_entity_from_components(
+                id,
+                meta,
+                &chunk.comp_digests[cs as usize..ce as usize],
+            ));
+    } else {
+        chunk.entity_digests.push([0u8; 32]);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refresh_entity_fast_components(
+    world: &EngineWorld,
+    digest_codecs: &[CachedDigestCodec],
+    arch_digest_ranges: &[Option<(usize, usize, bool)>],
+    arch_digest_indices: &[usize],
+    this_run: Tick,
+    id: &str,
+    meta: &EntityMeta,
+    chunk: &mut EntityHashChunk,
+    local: usize,
+    any_wire_error: &mut bool,
+) -> Result<(), String> {
+    let entity_ref = world.ecs.entity(meta.entity);
+    let arch_idx = entity_ref.archetype().id().index();
+    let (start, end, mixed_assets) =
+        arch_digest_ranges[arch_idx].expect("StateHashCache precomputed every non-empty archetype");
+    let indices = &arch_digest_indices[start..end];
+    let (cs, ce) = chunk.comp_spans[local];
+    debug_assert_eq!((ce - cs) as usize, indices.len());
+    for (offset, &codec_idx) in indices.iter().enumerate() {
+        let slot = cs as usize + offset;
+        let codec = &digest_codecs[codec_idx];
+        let current_closed = closed_comp_tick(entity_ref, codec.id, this_run);
+        if current_closed.is_some() && chunk.comp_ticks[slot] == current_closed {
+            continue;
+        }
+        match hash_single_component_merkle_direct(
+            world,
+            meta.entity,
+            entity_ref,
+            codec,
+            mixed_assets,
+        ) {
+            Ok(digest) => {
+                chunk.comp_digests[slot] = digest;
+                chunk.comp_ticks[slot] = current_closed;
+            }
+            Err(err) if err == WIRE_ERROR => {
+                *any_wire_error = true;
+                chunk.comp_ticks[slot] = None;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    if !*any_wire_error {
+        chunk.entity_digests[local] = hash_merkle_entity_from_components(
+            id,
+            meta,
+            &chunk.comp_digests[cs as usize..ce as usize],
+        );
+    }
+    Ok(())
+}
+
+fn ensure_chunks_full_bytes(world: &EngineWorld, cache: &mut StateHashCache) -> Result<(), String> {
+    let entity_count = world.entities.len();
+    let handles = world.entities.ordered_handles();
+    let mut buf_encoder: Option<CanonicalEncoder> = None;
+    let mut any_wire_error = false;
+    for (chunk_idx, chunk) in cache.chunks.iter_mut().enumerate() {
+        if chunk.bytes_valid {
+            continue;
+        }
+        let encoder = buf_encoder.get_or_insert_with(CanonicalEncoder::new_buffered);
+        chunk.bytes.clear();
+        chunk.spans.clear();
+        let start_pos = chunk_idx * HASH_CHUNK_ENTITIES;
+        let end_pos = (start_pos + HASH_CHUNK_ENTITIES).min(entity_count);
+        for &handle in &handles[start_pos..end_pos] {
+            let (id, meta) = world
+                .entities
+                .get_by_handle(handle)
+                .expect("ordered handle is live");
+            encoder.reset_buffered();
+            write_entity_entry_cached(
+                encoder,
+                world,
+                &cache.digest_codecs,
+                &cache.arch_digest_ranges,
+                &cache.arch_digest_indices,
+                id,
+                meta,
+            )
+            .map_err(|error| error.0)?;
+            if encoder.has_wire_error() {
+                any_wire_error = true;
+                continue;
+            }
+            if !any_wire_error {
+                let encoded = encoder.buffered_bytes();
+                let span_start = u32::try_from(chunk.bytes.len())
+                    .expect("canonical entity chunk byte length exceeds u32::MAX");
+                chunk.bytes.extend_from_slice(encoded);
+                let span_end = u32::try_from(chunk.bytes.len())
+                    .expect("canonical entity chunk byte length exceeds u32::MAX");
+                chunk.spans.push((span_start, span_end));
+            }
+        }
+        chunk.bytes_valid = !any_wire_error;
+    }
+    if any_wire_error {
+        return Err(WIRE_ERROR.into());
+    }
+    Ok(())
+}
+
+fn ensure_chunks_fast_digests(
+    world: &EngineWorld,
+    cache: &mut StateHashCache,
+) -> Result<(), String> {
+    let entity_count = world.entities.len();
+    let handles = world.entities.ordered_handles();
+    let this_run = world.ecs.read_change_tick();
+    let mut any_wire_error = false;
+    for (chunk_idx, chunk) in cache.chunks.iter_mut().enumerate() {
+        let start_pos = chunk_idx * HASH_CHUNK_ENTITIES;
+        let end_pos = (start_pos + HASH_CHUNK_ENTITIES).min(entity_count);
+        if !chunk.fast_layout_valid {
+            chunk.entity_digests.clear();
+            chunk.comp_spans.clear();
+            chunk.comp_digests.clear();
+            chunk.comp_ticks.clear();
+            chunk.dirty_entity_mask = 0;
+            for &handle in &handles[start_pos..end_pos] {
+                let (id, meta) = world
+                    .entities
+                    .get_by_handle(handle)
+                    .expect("ordered handle is live");
+                push_entity_fast_components(
+                    world,
+                    &cache.digest_codecs,
+                    &cache.arch_digest_ranges,
+                    &cache.arch_digest_indices,
+                    this_run,
+                    id,
+                    meta,
+                    chunk,
+                    &mut any_wire_error,
+                )?;
+            }
+            chunk.fast_layout_valid = !any_wire_error;
+            if !any_wire_error {
+                chunk.digest = hash_merkle_chunk_leaves(&chunk.entity_digests);
+                chunk.digest_valid = true;
+            } else {
+                chunk.digest_valid = false;
+            }
+            continue;
+        }
+        if chunk.dirty_entity_mask != 0 {
+            let len = end_pos - start_pos;
+            let valid_mask = if len >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << len) - 1
+            };
+            let mut mask = chunk.dirty_entity_mask & valid_mask;
+            while mask != 0 {
+                let local = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let handle = handles[start_pos + local];
+                let (id, meta) = world
+                    .entities
+                    .get_by_handle(handle)
+                    .expect("ordered handle is live");
+                refresh_entity_fast_components(
+                    world,
+                    &cache.digest_codecs,
+                    &cache.arch_digest_ranges,
+                    &cache.arch_digest_indices,
+                    this_run,
+                    id,
+                    meta,
+                    chunk,
+                    local,
+                    &mut any_wire_error,
+                )?;
+            }
+            chunk.dirty_entity_mask = 0;
+            chunk.digest_valid = false;
+        }
+        if !chunk.digest_valid && !any_wire_error {
+            chunk.digest = hash_merkle_chunk_leaves(&chunk.entity_digests);
+            chunk.digest_valid = true;
         }
     }
     if any_wire_error {
@@ -1487,35 +1977,79 @@ fn patch_state_hash_cache(
     cache: &mut StateHashCache,
     mode: CacheSyncMode,
 ) -> Result<(), String> {
-    let mut buf_encoder = CanonicalEncoder::new_buffered();
+    let mut buf_encoder: Option<CanonicalEncoder> = None;
     let mut any_wire_error = false;
 
     if !cache.dirty_positions.is_empty() {
         let handles = world.entities.ordered_handles();
-        for i in 0..cache.dirty_positions.len() {
-            let pos = cache.dirty_positions[i] as usize;
-            let handle = handles[pos];
-            let (id, meta) = world
-                .entities
-                .get_by_handle(handle)
-                .expect("ordered handle is live");
-            buf_encoder.reset_buffered();
-            write_entity_entry_cached(
-                &mut buf_encoder,
-                world,
-                &cache.digest_codecs,
-                &cache.arch_digest_ranges,
-                &cache.arch_digest_indices,
-                id,
-                meta,
-            )
-            .map_err(|error| error.0)?;
-            if buf_encoder.has_wire_error() {
-                any_wire_error = true;
-                continue;
+        match mode {
+            CacheSyncMode::FastDigestOnly => {
+                let this_run = world.ecs.read_change_tick();
+                for i in 0..cache.dirty_positions.len() {
+                    let pos = cache.dirty_positions[i] as usize;
+                    let chunk_idx = pos / HASH_CHUNK_ENTITIES;
+                    let local = pos % HASH_CHUNK_ENTITIES;
+                    let chunk = &mut cache.chunks[chunk_idx];
+                    chunk.bytes_valid = false;
+                    chunk.digest_valid = false;
+                    if !chunk.fast_layout_valid {
+                        continue;
+                    }
+                    let handle = handles[pos];
+                    let (id, meta) = world
+                        .entities
+                        .get_by_handle(handle)
+                        .expect("ordered handle is live");
+                    refresh_entity_fast_components(
+                        world,
+                        &cache.digest_codecs,
+                        &cache.arch_digest_ranges,
+                        &cache.arch_digest_indices,
+                        this_run,
+                        id,
+                        meta,
+                        chunk,
+                        local,
+                        &mut any_wire_error,
+                    )?;
+                    chunk.dirty_entity_mask &= !(1u64 << local);
+                }
             }
-            if !any_wire_error {
-                cache.patch_entity(pos, buf_encoder.buffered_bytes());
+            CacheSyncMode::FullBytes => {
+                for i in 0..cache.dirty_positions.len() {
+                    let pos = cache.dirty_positions[i] as usize;
+                    let chunk_idx = pos / HASH_CHUNK_ENTITIES;
+                    let local = pos % HASH_CHUNK_ENTITIES;
+                    if !cache.chunks[chunk_idx].bytes_valid {
+                        cache.chunks[chunk_idx].dirty_entity_mask |= 1u64 << local;
+                        cache.chunks[chunk_idx].digest_valid = false;
+                        continue;
+                    }
+                    let handle = handles[pos];
+                    let (id, meta) = world
+                        .entities
+                        .get_by_handle(handle)
+                        .expect("ordered handle is live");
+                    let encoder = buf_encoder.get_or_insert_with(CanonicalEncoder::new_buffered);
+                    encoder.reset_buffered();
+                    write_entity_entry_cached(
+                        encoder,
+                        world,
+                        &cache.digest_codecs,
+                        &cache.arch_digest_ranges,
+                        &cache.arch_digest_indices,
+                        id,
+                        meta,
+                    )
+                    .map_err(|error| error.0)?;
+                    if encoder.has_wire_error() {
+                        any_wire_error = true;
+                        continue;
+                    }
+                    if !any_wire_error {
+                        cache.patch_entity(pos, encoder.buffered_bytes());
+                    }
+                }
             }
         }
     }
@@ -1539,8 +2073,10 @@ fn patch_state_hash_cache(
                 CacheSyncMode::FastDigestOnly => {
                     match hash_resource_merkle_direct(name, binding, boxed.as_ref()) {
                         Ok(digest) => {
-                            entry.bytes.clear();
-                            entry.bytes_valid = false;
+                            if !(entry.version == version && entry.bytes_valid) {
+                                entry.bytes.clear();
+                                entry.bytes_valid = false;
+                            }
                             entry.digest = digest;
                             entry.digest_valid = true;
                             entry.version = version;
@@ -1550,19 +2086,23 @@ fn patch_state_hash_cache(
                     }
                 }
                 CacheSyncMode::FullBytes => {
-                    buf_encoder.reset_buffered();
-                    write_resource_entry(&mut buf_encoder, name, binding, boxed.as_ref())
+                    let encoder = buf_encoder.get_or_insert_with(CanonicalEncoder::new_buffered);
+                    encoder.reset_buffered();
+                    write_resource_entry(encoder, name, binding, boxed.as_ref())
                         .map_err(|error| error.0)?;
-                    if buf_encoder.has_wire_error() {
+                    if encoder.has_wire_error() {
                         any_wire_error = true;
                         continue;
                     }
                     if !any_wire_error {
+                        let keep_fast_digest = entry.version == version && entry.digest_valid;
                         entry.bytes.clear();
-                        entry.bytes.extend_from_slice(buf_encoder.buffered_bytes());
+                        entry.bytes.extend_from_slice(encoder.buffered_bytes());
                         entry.bytes_valid = true;
                         entry.version = version;
-                        entry.digest_valid = false;
+                        if !keep_fast_digest {
+                            entry.digest_valid = false;
+                        }
                     }
                 }
             }
@@ -1611,6 +2151,56 @@ fn stream_cached_state(
 }
 
 #[inline]
+fn write_single_component_cached(
+    encoder: &mut CanonicalEncoder,
+    world: &EngineWorld,
+    entity: crate::Entity,
+    entity_ref: bevy_ecs::world::EntityRef<'_>,
+    codec: &CachedDigestCodec,
+    mixed_assets: bool,
+) -> Result<(), CanonicalError> {
+    let name = codec.name.as_str();
+    let borrowed = (codec.binding.read_ref)(entity_ref);
+    if let Some((eligible, writer)) = &codec.live_hash
+        && (!codec.asset_refs || !mixed_assets)
+        && let Some(val) = borrowed
+        && (eligible)(val)
+    {
+        (writer.0)(encoder, name, val)
+    } else if let Some(writer) = codec.binding.stream_hash
+        && let Some(val) = borrowed
+    {
+        let saved = encoder.take_flags();
+        let res = (writer.0)(encoder, name, val);
+        let (comp_wire_error, _comp_non_finite) = encoder.restore_flags(saved);
+        res?;
+        if comp_wire_error {
+            return Err(CanonicalError(format!("Component {name}: {WIRE_ERROR}")));
+        }
+        Ok(())
+    } else {
+        let value = (codec.binding.encode_checked)(&world.ecs, entity, name)
+            .map_err(CanonicalError)?
+            .expect("Archetype member component present");
+        encoder.field(name, &value)
+    }
+}
+
+#[inline]
+fn hash_single_component_merkle_direct(
+    world: &EngineWorld,
+    entity: crate::Entity,
+    entity_ref: bevy_ecs::world::EntityRef<'_>,
+    codec: &CachedDigestCodec,
+    mixed_assets: bool,
+) -> Result<[u8; 32], String> {
+    let mut encoder = CanonicalEncoder::new_with_prefix(MERKLE_COMPONENT_DOMAIN);
+    write_single_component_cached(&mut encoder, world, entity, entity_ref, codec, mixed_assets)
+        .map_err(|error| error.0)?;
+    encoder.finish_bytes()
+}
+
+#[inline]
 fn write_entity_entry_cached(
     encoder: &mut CanonicalEncoder,
     world: &EngineWorld,
@@ -1631,30 +2221,14 @@ fn write_entity_entry_cached(
     encoder.write_object_header(indices.len());
     for &codec_idx in indices {
         let codec = &digest_codecs[codec_idx];
-        let name = codec.name.as_str();
-        let borrowed = (codec.binding.read_ref)(entity_ref);
-        if let Some((eligible, writer)) = &codec.live_hash
-            && (!codec.asset_refs || !mixed_assets)
-            && let Some(val) = borrowed
-            && (eligible)(val)
-        {
-            (writer.0)(encoder, name, val)?;
-        } else if let Some(writer) = codec.binding.stream_hash
-            && let Some(val) = borrowed
-        {
-            let saved = encoder.take_flags();
-            let res = (writer.0)(encoder, name, val);
-            let (comp_wire_error, _comp_non_finite) = encoder.restore_flags(saved);
-            res?;
-            if comp_wire_error {
-                return Err(CanonicalError(format!("Component {name}: {WIRE_ERROR}")));
-            }
-        } else {
-            let value = (codec.binding.encode_checked)(&world.ecs, meta.entity, name)
-                .map_err(CanonicalError)?
-                .expect("Archetype member component present");
-            encoder.field(name, &value)?;
-        }
+        write_single_component_cached(
+            encoder,
+            world,
+            meta.entity,
+            entity_ref,
+            codec,
+            mixed_assets,
+        )?;
     }
     encoder.write_str_field("label", &meta.label);
     encoder.write_optional_str_field("parent", meta.parent.as_deref());
@@ -1713,6 +2287,16 @@ fn hash_resource_merkle_direct(
     binding: &ResourceBinding,
     resource: &dyn Any,
 ) -> Result<[u8; 32], String> {
+    if let Some(writer) = binding.stream_hash.as_ref()
+        && let Some(fast_merkle) = writer.fast_merkle.as_ref()
+    {
+        let mut hasher = Sha256::new();
+        hasher.update(MERKLE_RESOURCE_FAST_DOMAIN);
+        hasher.update((name.len() as u64).to_le_bytes());
+        hasher.update(name.as_bytes());
+        fast_merkle(name, resource, &mut |bytes| hasher.update(bytes))?;
+        return Ok(hasher.finalize().into());
+    }
     let mut encoder = CanonicalEncoder::new_with_prefix(MERKLE_RESOURCE_DOMAIN);
     write_resource_entry(&mut encoder, name, binding, resource).map_err(|error| error.0)?;
     encoder.finish_bytes()
@@ -1728,12 +2312,12 @@ fn write_resource_entry(
     if let Some(fast) = &binding.hash
         && (fast.eligible)(resource)
     {
-        (fast.writer.0)(encoder, name, resource)
+        (fast.writer.canonical)(encoder, name, resource)
     } else if binding.stream_hash_matches_checked
-        && let Some(writer) = binding.stream_hash
+        && let Some(writer) = binding.stream_hash.as_ref()
     {
         let saved = encoder.take_flags();
-        let res = (writer.0)(encoder, name, resource);
+        let res = (writer.canonical)(encoder, name, resource);
         let (res_wire_error, res_non_finite) = encoder.restore_flags(saved);
         res?;
         if res_wire_error {
@@ -1790,7 +2374,7 @@ fn write_checkpoint(
         if let Some(fast) = &binding.hash
             && (fast.eligible)(resource)
         {
-            (fast.writer.0)(tuple.encoder, name, resource)?;
+            (fast.writer.canonical)(tuple.encoder, name, resource)?;
         } else {
             tuple.encoder.field(name, &encoded_resources[name])?;
         }
@@ -1938,12 +2522,12 @@ mod writer_tests {
     }
 
     fn assert_resource_writer_byte_identical<T: Serialize + 'static>(
-        writer: ResourceWriter,
+        writer: &ResourceWriter,
         name: &str,
         value: &T,
     ) {
         let mut direct_enc = CanonicalEncoder::new_buffered();
-        (writer.0)(&mut direct_enc, name, value).expect("direct writer succeeds");
+        (writer.canonical)(&mut direct_enc, name, value).expect("direct writer succeeds");
         let direct_bytes = direct_enc.buffered_bytes().to_vec();
         let direct_wire_err = direct_enc.has_wire_error();
 
@@ -2165,7 +2749,7 @@ mod writer_tests {
             },
         ] {
             assert_resource_writer_byte_identical(
-                w_lifecycle,
+                &w_lifecycle,
                 entity_lifecycle::ENTITY_LIFECYCLE,
                 &l,
             );
@@ -2185,7 +2769,7 @@ mod writer_tests {
                 actions: BTreeMap::from([("nan".into(), f32::NAN), ("big".into(), f32::MAX)]),
             },
         ] {
-            assert_resource_writer_byte_identical(w_actions, crate::PREVIOUS_ACTIONS, &pa);
+            assert_resource_writer_byte_identical(&w_actions, crate::PREVIOUS_ACTIONS, &pa);
         }
 
         let w_batches = ResourceWriter::for_sprite_batches2d().unwrap();
@@ -2232,7 +2816,7 @@ mod writer_tests {
                 ],
             },
         ] {
-            assert_resource_writer_byte_identical(w_batches, crate::SPRITE_BATCHES2D, &sb);
+            assert_resource_writer_byte_identical(&w_batches, crate::SPRITE_BATCHES2D, &sb);
         }
     }
 
@@ -2366,5 +2950,71 @@ mod writer_tests {
             engine.state_hash().unwrap(),
             hash_uncached(&engine).unwrap()
         );
+    }
+
+    #[test]
+    fn fast_merkle_resource_interleaved_with_state_hash_matches_uncached_bit_exact() {
+        #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+        struct BinaryBlobState {
+            counter: u64,
+            payload: Vec<u8>,
+        }
+        fn hash_blob(state: &BinaryBlobState, sink: &mut dyn FnMut(&[u8])) -> Result<(), String> {
+            sink(&state.counter.to_le_bytes());
+            sink(&(state.payload.len() as u64).to_le_bytes());
+            sink(&state.payload);
+            Ok(())
+        }
+        let mut builder = crate::EngineBuilder::new();
+        builder
+            .register_resource("test.binary_blob@1", BinaryBlobState::default(), |_| Ok(()))
+            .unwrap();
+        builder
+            .register_resource_fast_merkle_hash::<BinaryBlobState>("test.binary_blob@1", hash_blob)
+            .unwrap();
+        let scene = Scene {
+            schema_version: 1,
+            id: "da000000-0000-4000-8000-eeeeeeeeeeee".into(),
+            label: "fast-merkle-interleave".into(),
+            entities: BTreeMap::new(),
+        };
+        let mut engine = builder.build(scene, 9).unwrap();
+
+        // Call state_hash() FIRST, then fast_state_hash() on the exact same tick!
+        assert_eq!(
+            engine.state_hash().unwrap(),
+            hash_uncached(&engine).unwrap()
+        );
+        assert_eq!(
+            engine.fast_state_hash().unwrap(),
+            fast_hash_uncached(&engine).unwrap()
+        );
+
+        // Mutate resource, step, interleave in both orders.
+        for step_idx in 1..=5u64 {
+            let blob = engine.world.resource_mut::<BinaryBlobState>().unwrap();
+            blob.counter = step_idx;
+            blob.payload.push(step_idx as u8);
+            engine.step(crate::InputState::default()).unwrap();
+            if step_idx % 2 == 0 {
+                assert_eq!(
+                    engine.state_hash().unwrap(),
+                    hash_uncached(&engine).unwrap()
+                );
+                assert_eq!(
+                    engine.fast_state_hash().unwrap(),
+                    fast_hash_uncached(&engine).unwrap()
+                );
+            } else {
+                assert_eq!(
+                    engine.fast_state_hash().unwrap(),
+                    fast_hash_uncached(&engine).unwrap()
+                );
+                assert_eq!(
+                    engine.state_hash().unwrap(),
+                    hash_uncached(&engine).unwrap()
+                );
+            }
+        }
     }
 }

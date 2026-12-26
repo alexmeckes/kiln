@@ -623,19 +623,39 @@ pub(crate) fn character_scratch_3d_capacities() -> [usize; 7] {
     })
 }
 
-pub(super) fn step(
+#[inline]
+fn set_opt_string_in_place(dst: &mut Option<String>, src: Option<&str>) {
+    match (dst, src) {
+        (Some(existing), Some(value)) => {
+            if existing.as_str() != value {
+                existing.clear();
+                existing.push_str(value);
+            }
+        }
+        (slot @ None, Some(value)) => {
+            *slot = Some(value.to_owned());
+        }
+        (slot, None) => {
+            *slot = None;
+        }
+    }
+}
+
+pub(super) fn step_into(
     world: &mut EngineWorld,
     context: &TickContext,
-) -> Result<Vec<character_motion::PendingMotion>, String> {
+    motion_receipts: &mut Vec<character_motion::PendingMotion>,
+) -> Result<(), String> {
+    motion_receipts.clear();
     if !world.has_component_type::<CharacterController>() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let mut scratch = CHARACTER_SCRATCH_3D.with(|cell| {
         cell.try_borrow_mut()
             .map(|mut s| std::mem::take(&mut *s))
             .unwrap_or_default()
     });
-    let result = step_with_scratch(world, context, &mut scratch);
+    let result = step_with_scratch(world, context, &mut scratch, motion_receipts);
     scratch.clear_and_cap();
     CHARACTER_SCRATCH_3D.with(|cell| {
         if let Ok(mut s) = cell.try_borrow_mut() {
@@ -1563,8 +1583,10 @@ fn finish_character_end_sweep(
             .to_array(),
         None => [0.; 3],
     };
-    motor.support =
-        normal.and_then(|(handle, _)| physics.collider_entity(handle).map(str::to_owned));
+    set_opt_string_in_place(
+        &mut motor.support,
+        normal.and_then(|(handle, _)| physics.collider_entity(handle)),
+    );
     if motor.grounded || (ceiling && motor.vertical_velocity > 0.) {
         motor.vertical_velocity = 0.;
     }
@@ -1577,7 +1599,6 @@ fn finish_character_end_sweep(
             Rotation::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]);
         character_motion::PendingMotion {
             handle: entity_handle,
-            id: id.to_owned(),
             request: request.clone(),
             start_translation: start.translation.to_array(),
             start_rotation: start.rotation.to_array(),
@@ -1675,7 +1696,8 @@ fn step_with_scratch(
     world: &mut EngineWorld,
     context: &TickContext,
     scratch: &mut CharacterScratch3d,
-) -> Result<Vec<character_motion::PendingMotion>, String> {
+    motion_receipts: &mut Vec<character_motion::PendingMotion>,
+) -> Result<(), String> {
     let has_motion = world.has_component_type::<CharacterMotion>();
     let has_frame = world.has_component_type::<CharacterFrame>();
     let has_push = world.has_component_type::<CharacterPush>();
@@ -1724,7 +1746,7 @@ fn step_with_scratch(
         });
     }
     if scratch.inputs.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     scratch.platforms.clear();
     scratch.platform_generations.clear();
@@ -1747,7 +1769,6 @@ fn step_with_scratch(
     scratch.tilting_riders.clear();
     scratch.updates.clear();
     scratch.push_receipts.clear();
-    let mut motion_receipts = Vec::new();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
         physics.ensure_collider_index();
@@ -2179,7 +2200,7 @@ fn step_with_scratch(
             );
         }
     }
-    Ok(motion_receipts)
+    Ok(())
 }
 
 fn character_controller_runtime_eligible(config: &CharacterController) -> bool {

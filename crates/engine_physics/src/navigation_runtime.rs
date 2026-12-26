@@ -345,12 +345,13 @@ struct FollowerEntry3d {
 struct Follow3dScratch {
     agent_ids: Vec<String>,
     mesh_ids: Vec<String>,
-    bakes: Vec<(String, Arc<PreparedNavigation>)>,
+    bakes: Vec<Arc<PreparedNavigation>>,
     followers: Vec<FollowerEntry3d>,
+    follower_agents: Vec<NavigationAgent>,
     neighbors: Vec<NavigationNeighbor>,
     neighbor_grid: NeighborSpatialGrid3d,
     neighbor_candidates: Vec<usize>,
-    mesh_obstacles: Vec<(String, Vec<NavigationObstacleSample>)>,
+    mesh_obstacles: Vec<(usize, Vec<NavigationObstacleSample>)>,
     deferred_samples: Vec<(
         EntityHandle,
         String,
@@ -369,6 +370,7 @@ impl Follow3dScratch {
             mesh_ids: Vec::new(),
             bakes: Vec::new(),
             followers: Vec::new(),
+            follower_agents: Vec::new(),
             neighbors: Vec::new(),
             neighbor_grid: NeighborSpatialGrid3d::new(),
             neighbor_candidates: Vec::new(),
@@ -383,6 +385,7 @@ impl Follow3dScratch {
         cap_vec_retain(&mut self.mesh_ids, MAX_NAV3D_SCRATCH_CAP);
         cap_vec_clear(&mut self.bakes, MAX_NAV3D_SCRATCH_CAP);
         cap_vec_retain(&mut self.followers, MAX_NAV3D_SCRATCH_CAP);
+        cap_vec_retain(&mut self.follower_agents, MAX_NAV3D_SCRATCH_CAP);
         cap_vec_retain(&mut self.neighbors, MAX_NAV3D_SCRATCH_CAP);
         self.neighbor_grid.clear_and_cap(MAX_NAV3D_SCRATCH_CAP);
         cap_vec_clear(&mut self.neighbor_candidates, MAX_NAV3D_SCRATCH_CAP);
@@ -474,7 +477,7 @@ fn at_point(foot: [f32; 3], target: [f32; 3], radius: f32, vertical: f32) -> boo
 }
 fn mesh_bakes_into(
     world: &mut EngineWorld,
-    bakes: &mut Vec<(String, Arc<PreparedNavigation>)>,
+    bakes: &mut Vec<Arc<PreparedNavigation>>,
     mesh_ids: &mut Vec<String>,
     agent_ids: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -577,7 +580,7 @@ fn mesh_bakes_into(
             }
             bake
         };
-        bakes.push((mesh_id.clone(), bake));
+        bakes.push(bake);
     }
     Ok(())
 }
@@ -829,32 +832,36 @@ fn follow_with_scratch(
                 let entry = &scratch.followers[follower_idx];
                 (entry.handle, entry.id.as_str(), entry.profile, entry.foot)
             };
-            let agent = world
-                .get_by_handle::<NavigationAgent>(handle)
-                .unwrap()
-                .clone();
-            let source = &scratch
-                .bakes
+            let live_agent = world.get_by_handle::<NavigationAgent>(handle).unwrap();
+            let mesh_idx = scratch.mesh_ids[..scratch.bakes.len()]
                 .iter()
-                .find(|(m, _)| m == &agent.mesh)
-                .expect("cached navigation mesh bake")
-                .1;
+                .position(|m| m == &live_agent.mesh)
+                .expect("cached navigation mesh bake");
+            if follower_idx < scratch.follower_agents.len() {
+                if &scratch.follower_agents[follower_idx] != live_agent {
+                    scratch.follower_agents[follower_idx].clone_from(live_agent);
+                }
+            } else {
+                scratch.follower_agents.push(live_agent.clone());
+            }
+            let agent = &scratch.follower_agents[follower_idx];
+            let source = &scratch.bakes[mesh_idx];
             let obs_pos = if let Some(pos) = scratch
                 .mesh_obstacles
                 .iter()
-                .position(|(m, _)| m == &agent.mesh)
+                .position(|(m, _)| *m == mesh_idx)
             {
                 pos
             } else {
                 let sampled = obstacles::sample(world, &agent.mesh)?;
-                scratch.mesh_obstacles.push((agent.mesh.clone(), sampled));
+                scratch.mesh_obstacles.push((mesh_idx, sampled));
                 scratch.mesh_obstacles.len() - 1
             };
             let obstacle_samples = scratch.mesh_obstacles[obs_pos].1.as_slice();
             let cached_carve = world
                 .resource::<NavigationCache>()
                 .and_then(|c| c.carved.get(id))
-                .filter(|c| c.matches(source.bake(), profile, obstacle_samples, &agent))
+                .filter(|c| c.matches(source.bake(), profile, obstacle_samples, agent))
                 .map(|c| c.result.clone());
             let (derived, excluded, excluded_links) = if let Some(res) = cached_carve {
                 res
@@ -928,7 +935,7 @@ fn follow_with_scratch(
                         || r.request.excluded_regions != excluded
                         || r.request.max_projection_distance != agent.projection_distance
                         || r.request.excluded_links != excluded_links
-                        || r.request.traversal != capabilities(&agent, controller)
+                        || r.request.traversal != capabilities(agent, controller)
                 })
                 || state.settings.as_ref().is_none_or(|previous| {
                     previous.smoothing != agent.smoothing
@@ -967,7 +974,7 @@ fn follow_with_scratch(
                 && state.replan_count < agent.max_replans;
             if primary || blocked_replan {
                 let request = NavigationRouteRequest {
-                    traversal: capabilities(&agent, controller),
+                    traversal: capabilities(agent, controller),
                     excluded_links,
                     start: foot,
                     goal: agent
@@ -1017,32 +1024,36 @@ fn follow_with_scratch(
             let entry = &scratch.followers[follower_idx];
             (entry.handle, entry.id.as_str(), entry.profile, entry.foot)
         };
-        let agent = world
-            .get_by_handle::<NavigationAgent>(handle)
-            .unwrap()
-            .clone();
-        let source = &scratch
-            .bakes
+        let live_agent = world.get_by_handle::<NavigationAgent>(handle).unwrap();
+        let mesh_idx = scratch.mesh_ids[..scratch.bakes.len()]
             .iter()
-            .find(|(m, _)| m == &agent.mesh)
-            .expect("cached navigation mesh bake")
-            .1;
+            .position(|m| m == &live_agent.mesh)
+            .expect("cached navigation mesh bake");
+        if follower_idx < scratch.follower_agents.len() {
+            if &scratch.follower_agents[follower_idx] != live_agent {
+                scratch.follower_agents[follower_idx].clone_from(live_agent);
+            }
+        } else {
+            scratch.follower_agents.push(live_agent.clone());
+        }
+        let agent = &scratch.follower_agents[follower_idx];
+        let source = &scratch.bakes[mesh_idx];
         let obs_pos = if let Some(pos) = scratch
             .mesh_obstacles
             .iter()
-            .position(|(m, _)| m == &agent.mesh)
+            .position(|(m, _)| *m == mesh_idx)
         {
             pos
         } else {
             let sampled = obstacles::sample(world, &agent.mesh)?;
-            scratch.mesh_obstacles.push((agent.mesh.clone(), sampled));
+            scratch.mesh_obstacles.push((mesh_idx, sampled));
             scratch.mesh_obstacles.len() - 1
         };
         let obstacle_samples = scratch.mesh_obstacles[obs_pos].1.as_slice();
         let result = world
             .resource::<NavigationCache>()
             .and_then(|c| c.carved.get(id))
-            .filter(|c| c.matches(source.bake(), profile, obstacle_samples, &agent))
+            .filter(|c| c.matches(source.bake(), profile, obstacle_samples, agent))
             .map(|c| c.result.clone());
         let (derived, excluded, excluded_links) = if let Some(result) = result {
             result
@@ -1073,11 +1084,18 @@ fn follow_with_scratch(
         };
         let bake = derived.bake();
         let mut route_cached_ok = false;
-        let mut state = world
-            .get_by_handle::<NavigationAgentState>(handle)
-            .cloned()
-            .unwrap_or_default();
-        validate_state(&state)?;
+        let mut state = if let Some(slot) = world.get_mut_by_handle::<NavigationAgentState>(handle)
+        {
+            std::mem::take(slot)
+        } else {
+            NavigationAgentState::default()
+        };
+        if let Err(err) = validate_state(&state) {
+            if let Some(slot) = world.get_mut_by_handle::<NavigationAgentState>(handle) {
+                *slot = state;
+            }
+            return Err(err);
+        }
         if !already_replanned && let Some(route) = &state.route {
             let fp = route_fingerprint(route);
             let cache = world
@@ -1116,22 +1134,31 @@ fn follow_with_scratch(
         if !agent.enabled || agent.destination.is_none() {
             budgeted::cancel(world, id)?;
             shared::release(world, id)?;
-            state = NavigationAgentState {
-                admitted_tick: state.admitted_tick,
-                request: state.request.clone(),
-                status: if agent.enabled {
-                    NavigationStatus::Idle
-                } else {
-                    NavigationStatus::Disabled
-                },
-                reason: if agent.enabled {
-                    "No destination"
-                } else {
-                    "Disabled by policy"
-                }
-                .into(),
-                ..Default::default()
+            // Mutate in place to retain `reason`, `settings`, and `obstacles` heap buffers
+            // across idle ticks (zero steady-state String/Vec churn).
+            state.status = if agent.enabled {
+                NavigationStatus::Idle
+            } else {
+                NavigationStatus::Disabled
             };
+            let next_reason = if agent.enabled {
+                "No destination"
+            } else {
+                "Disabled by policy"
+            };
+            if state.reason != next_reason {
+                state.reason.clear();
+                state.reason.push_str(next_reason);
+            }
+            state.traversal = None;
+            state.route = None;
+            state.path = None;
+            state.waypoint = 0;
+            state.planned_tick = 0;
+            state.replan_count = 0;
+            state.blocked_ticks = 0;
+            state.last_motion = None;
+            state.sample = None;
         } else {
             let request_pending = state.request.revision != state.request.sampled_revision;
             let route_invalidated = request_pending
@@ -1143,7 +1170,7 @@ fn follow_with_scratch(
                         || r.request.excluded_links != excluded_links
                         || r.request.traversal
                             != capabilities(
-                                &agent,
+                                agent,
                                 world.get_by_handle::<CharacterController>(handle).unwrap(),
                             )
                 })
@@ -1182,7 +1209,7 @@ fn follow_with_scratch(
             let make_request = || -> Result<NavigationRouteRequest, String> {
                 Ok(NavigationRouteRequest {
                     traversal: capabilities(
-                        &agent,
+                        agent,
                         world.get_by_handle::<CharacterController>(handle).unwrap(),
                     ),
                     excluded_links: excluded_links.clone(),
@@ -1205,7 +1232,7 @@ fn follow_with_scratch(
                 let request = make_request()?;
                 let plan_ctx = PlanContext {
                     id,
-                    agent: &agent,
+                    agent,
                     prepared: &derived,
                     tick: context.tick,
                 };
@@ -1221,7 +1248,7 @@ fn follow_with_scratch(
                     let request = make_request()?;
                     let plan_ctx = PlanContext {
                         id,
-                        agent: &agent,
+                        agent,
                         prepared: &derived,
                         tick: context.tick,
                     };
@@ -1232,7 +1259,7 @@ fn follow_with_scratch(
                     state.reason="Physics made no progress; blockage retry budget exhausted. Change destination or region closures to request a new route.".into();
                 }
             }
-            smoothing::refresh(world, id, &mut state, &derived, &agent)?;
+            smoothing::refresh(world, id, &mut state, &derived, agent)?;
             if state.status == NavigationStatus::Following {
                 let route = state.route.as_ref().ok_or("Following without route")?;
                 let points = state
@@ -1352,7 +1379,7 @@ fn follow_with_scratch(
         if state.obstacles.as_slice() != obstacle_samples {
             state.obstacles = obstacle_samples.to_vec();
         }
-        if state.settings.as_ref() != Some(&agent) {
+        if state.settings.as_ref() != Some(agent) {
             state.settings = Some(agent.clone());
         }
         let prev_steering = state.sample.as_mut().and_then(|s| s.steering.take());
@@ -1403,7 +1430,7 @@ fn follow_with_scratch(
             None
         };
         let route_passage_gates =
-            passages::route_sample(world, id, &agent, &state, profile.radius, context.tick)?;
+            passages::route_sample(world, id, agent, &state, profile.radius, context.tick)?;
         let mut sample = NavigationSample {
             target_request: targets::sample_request(world, id),
             route_passage_gates,

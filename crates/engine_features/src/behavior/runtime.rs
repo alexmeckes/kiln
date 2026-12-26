@@ -22,23 +22,20 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
-fn is_behavior_pair_cached(world: &EngineWorld, handle: EntityHandle) -> bool {
-    let Some(source_changed) = world.component_last_changed_by_handle::<Behavior>(handle) else {
-        return false;
-    };
-    let Some(state_changed) = world.component_last_changed_by_handle::<BehaviorState>(handle)
-    else {
-        return false;
-    };
-    let now = world.ecs_change_tick();
+pub(super) fn is_behavior_pair_cached_parts(
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    topology_epoch: u64,
+    now: u32,
+    handle: EntityHandle,
+    source_changed: u32,
+    state_changed: u32,
+) -> bool {
     if now.wrapping_sub(source_changed) >= MAX_SAFE_CHANGE_TICK_DELTA
         || now.wrapping_sub(state_changed) >= MAX_SAFE_CHANGE_TICK_DELTA
     {
         return false;
     }
-    let world_instance_id = world.world_instance_id();
-    let world_swap_epoch = world.world_swap_epoch();
-    let topology_epoch = world.topology_epoch();
     BEHAVIOR_PAIR_CACHE.with(|cell| {
         let entries = cell.borrow();
         entries.iter().any(|e| {
@@ -52,18 +49,18 @@ fn is_behavior_pair_cached(world: &EngineWorld, handle: EntityHandle) -> bool {
     })
 }
 
-fn record_behavior_pair_validated(world: &EngineWorld, handle: EntityHandle) {
-    let Some(source_changed) = world.component_last_changed_by_handle::<Behavior>(handle) else {
-        return;
-    };
-    let Some(state_changed) = world.component_last_changed_by_handle::<BehaviorState>(handle)
-    else {
-        return;
-    };
+pub(super) fn record_behavior_pair_validated_parts(
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    topology_epoch: u64,
+    handle: EntityHandle,
+    source_changed: u32,
+    state_changed: u32,
+) {
     let entry = BehaviorPairCacheEntry {
-        world_instance_id: world.world_instance_id(),
-        world_swap_epoch: world.world_swap_epoch(),
-        topology_epoch: world.topology_epoch(),
+        world_instance_id,
+        world_swap_epoch,
+        topology_epoch,
         handle,
         source_changed,
         state_changed,
@@ -82,6 +79,43 @@ fn record_behavior_pair_validated(world: &EngineWorld, handle: EntityHandle) {
         }
         entries.push(entry);
     });
+}
+
+fn is_behavior_pair_cached(world: &EngineWorld, handle: EntityHandle) -> bool {
+    let Some(source_changed) = world.component_last_changed_by_handle::<Behavior>(handle) else {
+        return false;
+    };
+    let Some(state_changed) = world.component_last_changed_by_handle::<BehaviorState>(handle)
+    else {
+        return false;
+    };
+    is_behavior_pair_cached_parts(
+        world.world_instance_id(),
+        world.world_swap_epoch(),
+        world.topology_epoch(),
+        world.ecs_change_tick(),
+        handle,
+        source_changed,
+        state_changed,
+    )
+}
+
+fn record_behavior_pair_validated(world: &EngineWorld, handle: EntityHandle) {
+    let Some(source_changed) = world.component_last_changed_by_handle::<Behavior>(handle) else {
+        return;
+    };
+    let Some(state_changed) = world.component_last_changed_by_handle::<BehaviorState>(handle)
+    else {
+        return;
+    };
+    record_behavior_pair_validated_parts(
+        world.world_instance_id(),
+        world.world_swap_epoch(),
+        world.topology_epoch(),
+        handle,
+        source_changed,
+        state_changed,
+    );
 }
 
 fn empty_behavior_state() -> BehaviorState {
@@ -1259,32 +1293,62 @@ mod runtime_perf_tests {
                 },
             )]),
         };
-        let build = || {
+        let build_parallel = || {
             let mut builder = EngineBuilder::new();
             builder.add_plugin(crate::FeaturesPlugin).unwrap();
             builder.build(scene.clone(), 42).unwrap()
         };
-        let mut engine = build();
-        let mut control = build();
+        let build_serial_custom = || {
+            let mut builder = EngineBuilder::new();
+            let mut registry = BehaviorRegistry::builtin();
+            registry
+                .register_condition(
+                    BehaviorCapabilityDescriptor {
+                        name: "test.custom_noop".into(),
+                        version: 1,
+                        description: "No-op custom condition to exercise serial fallback.".into(),
+                        arguments: BTreeMap::new(),
+                        required_component: None,
+                        reads: Vec::new(),
+                        writes: Vec::new(),
+                    },
+                    |_: &serde_json::Value| Ok(()),
+                    |_, _, _: &serde_json::Value| Ok(()),
+                    |_, _, _: &serde_json::Value, _| Ok(true),
+                )
+                .unwrap();
+            registry.install(&mut builder).unwrap();
+            builder.add_plugin(crate::FeaturesPlugin).unwrap();
+            builder.build(scene.clone(), 42).unwrap()
+        };
+        let mut engine = build_parallel();
+        let mut control = build_serial_custom();
         engine.step(InputState::default()).unwrap();
         control.step(InputState::default()).unwrap();
 
         let handle = engine.world().entity_handle(OWNER_ID).unwrap();
+        let control_handle = control.world().entity_handle(OWNER_ID).unwrap();
         assert!(
             is_behavior_pair_cached(engine.world(), handle),
-            "Pair validation should be cached after tick 1"
+            "Pair validation should be cached after tick 1 (parallel)"
         );
-        // Tick 2 warms the waiting reason buffer; subsequent idle ticks must reuse its capacity in place.
+        assert!(
+            is_behavior_pair_cached(control.world(), control_handle),
+            "Pair validation should be cached after tick 1 (serial fallback)"
+        );
+        // Tick 2 warms the waiting reason buffer; subsequent idle ticks on the serial
+        // in-place path must reuse its allocation in place, and parallel mode must stay
+        // 100% bit-identical to the serial path.
         engine.step(InputState::default()).unwrap();
         control.step(InputState::default()).unwrap();
-        let reason_ptr = engine
+        let reason_ptr = control
             .world()
             .get::<BehaviorState>(OWNER_ID)
             .unwrap()
             .decisions[0]
             .reason
             .as_ptr();
-        let reason_cap = engine
+        let reason_cap = control
             .world()
             .get::<BehaviorState>(OWNER_ID)
             .unwrap()
@@ -1298,15 +1362,19 @@ mod runtime_perf_tests {
             assert_eq!(
                 engine.state_hash().unwrap(),
                 control.state_hash().unwrap(),
-                "determinism mismatch at tick {tick}"
+                "parallel vs serial fallback determinism mismatch at tick {tick}"
             );
             assert!(is_behavior_pair_cached(engine.world(), handle));
+            assert!(is_behavior_pair_cached(control.world(), control_handle));
             if tick < 9 {
                 let st = engine.world().get::<BehaviorState>(OWNER_ID).unwrap();
                 assert_eq!(st.state, "idle");
-                assert_eq!(st.decisions[0].reason.as_ptr(), reason_ptr);
-                assert_eq!(st.decisions[0].reason.capacity(), reason_cap);
                 assert!(st.decisions[0].reason.starts_with("waiting: timer "));
+                let serial_st = control.world().get::<BehaviorState>(OWNER_ID).unwrap();
+                assert_eq!(serial_st.state, "idle");
+                assert_eq!(serial_st.decisions[0].reason.as_ptr(), reason_ptr);
+                assert_eq!(serial_st.decisions[0].reason.capacity(), reason_cap);
+                assert!(serial_st.decisions[0].reason.starts_with("waiting: timer "));
             }
         }
         assert_eq!(
