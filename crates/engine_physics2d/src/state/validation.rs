@@ -365,7 +365,7 @@ fn validate_single_link(
         || collider.mass_properties() != expected_mass
         || collider.contact_skin() != 0.
         || collider.active_hooks() != expected_hooks
-        || collider.active_events() != ActiveEvents::empty()
+        || collider.active_events() != ActiveEvents::COLLISION_EVENTS
         || collider.contact_force_event_threshold() != 0.
         || collider.is_sensor() != link.collider_config.sensor
         || collider.is_enabled() != link.enabled
@@ -412,6 +412,20 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
         return Err("2D physics checkpoint backend/membership mismatch".into());
     }
     crate::joints_backend::validate_backend(state)?;
+    if state.invalid_deserialized_pairs {
+        return Err("2D physics checkpoint has invalid contact IDs".into());
+    }
+    let validate_pair_slice = |pairs: &[(u32, u32)]| -> Result<(), String> {
+        let len = state.links.len() as u32;
+        let mut prev: Option<(u32, u32)> = None;
+        for &(a, b) in pairs {
+            if a >= b || b >= len || prev.is_some_and(|p| p >= (a, b)) {
+                return Err("2D physics checkpoint has invalid contact IDs".into());
+            }
+            prev = Some((a, b));
+        }
+        Ok(())
+    };
     let has_collision_exceptions = !state.collision_exceptions.is_empty();
     if state
         .live_validate_armed
@@ -428,11 +442,8 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             validate_single_link(state, &entry.id, &entry.value, has_collision_exceptions)?;
         }
         if state.contacts_dirty {
-            for (a, b) in state.contacts.iter().chain(&state.sensors) {
-                if a >= b || !state.links.contains_key(a) || !state.links.contains_key(b) {
-                    return Err("2D physics checkpoint has invalid contact IDs".into());
-                }
-            }
+            validate_pair_slice(&state.contacts)?;
+            validate_pair_slice(&state.sensors)?;
             if !pairs_match(state) {
                 return Err("2D physics checkpoint contact cache disagrees with backend".into());
             }
@@ -471,11 +482,8 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
     for (id, link) in &state.links {
         validate_single_link(state, id, link, has_collision_exceptions)?;
     }
-    for (a, b) in state.contacts.iter().chain(&state.sensors) {
-        if a >= b || !state.links.contains_key(a) || !state.links.contains_key(b) {
-            return Err("2D physics checkpoint has invalid contact IDs".into());
-        }
-    }
+    validate_pair_slice(&state.contacts)?;
+    validate_pair_slice(&state.sensors)?;
     if !pairs_match(state) {
         return Err("2D physics checkpoint contact cache disagrees with backend".into());
     }

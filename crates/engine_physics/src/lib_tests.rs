@@ -2915,3 +2915,367 @@ fn rapier3d_parallel_solver_bit_exact_1t_vs_2t_4t_8t_and_shared_pool() {
         .expect("restored world rebinds shared pool");
     assert!(Arc::ptr_eq(&restored_pool, &shared_pool));
 }
+
+#[test]
+fn persistent_character_cache_with_moving_platforms_matches_cold_rebuild_bit_exact() {
+    let mut entities = BTreeMap::new();
+    // Static floor and pillars.
+    entities.insert(
+        "71000000-0000-4000-8000-000000000001".into(),
+        EntityDef {
+            label: "Floor".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [0., -0.5, 0.],
+                        scale: [40., 1., 40.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "fixed".into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+            ]),
+        },
+    );
+    // Moving rotating platform carrying characters.
+    entities.insert(
+        "71000000-0000-4000-8000-000000000002".into(),
+        EntityDef {
+            label: "RotatingPlatform".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [0., 1.0, 0.],
+                        scale: [8., 0.4, 8.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "kinematic".into(),
+                        velocity: [1.2, 0.25, -0.4],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+                (
+                    CHARACTER_PLATFORM.into(),
+                    json!(CharacterPlatform {
+                        rotating: true,
+                        tilting: false,
+                        yaw_speed: 0.35,
+                    }),
+                ),
+            ]),
+        },
+    );
+    // 10 active characters (triggers parallel >= 8 path + platform carry + floor obstacles).
+    for i in 0..10usize {
+        let on_plat = i < 4;
+        let pos = if on_plat {
+            [(i as f32 - 1.5) * 1.4, 2.2, 0.0]
+        } else {
+            [((i - 4) as f32 - 2.5) * 1.8, 1.0, 6.0]
+        };
+        entities.insert(
+            format!("71000000-0000-4000-8000-0000000001{i:02}"),
+            EntityDef {
+                label: format!("Char {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: pos,
+                            scale: [0.8, 1.8, 0.8],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: "kinematic".into(),
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER.into(),
+                        json!(Collider {
+                            shape: "capsule".into(),
+                            sensor: false,
+                        }),
+                    ),
+                    (
+                        CHARACTER_CONTROLLER.into(),
+                        json!(CharacterController::default()),
+                    ),
+                    (
+                        CHARACTER_MOTOR.into(),
+                        json!(CharacterMotor {
+                            desired_velocity: [if i % 2 == 0 { 1.5 } else { -1.2 }, 0.6],
+                            ..Default::default()
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+    let scene = Scene {
+        schema_version: 1,
+        id: "71000000-0000-4000-9000-000000000000".into(),
+        label: "3D Persistent CharacterQueryCache Moving Platform Parity".into(),
+        entities,
+    };
+    let make = |force_cold: bool| {
+        fn clear_cache(
+            world: &mut EngineWorld,
+            _: &engine_core::TickContext,
+        ) -> Result<(), String> {
+            if let Some(p) = world.resource_mut::<PhysicsState>() {
+                p.invalidate_character_cache();
+            }
+            Ok(())
+        }
+        fn noop(_: &mut EngineWorld, _: &engine_core::TickContext) -> Result<(), String> {
+            Ok(())
+        }
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("test.char_cache_mode_3d")
+                    .before("physics.step")
+                    .writes(PHYSICS_STATE),
+                if force_cold { clear_cache } else { noop },
+            )
+            .unwrap();
+        builder.build(scene.clone(), 71).unwrap()
+    };
+    let mut warm = make(false);
+    let mut cold = make(true);
+    for tick in 0..40 {
+        warm.step(InputState::default()).unwrap();
+        cold.step(InputState::default()).unwrap();
+        assert!(
+            warm.world()
+                .resource::<PhysicsState>()
+                .unwrap()
+                .character_cache
+                .is_some()
+        );
+        assert_eq!(
+            warm.state_hash().unwrap(),
+            cold.state_hash().unwrap(),
+            "3D persistent CharacterQueryCache diverged from cold rebuild at tick {tick}"
+        );
+    }
+    assert_eq!(
+        warm.checkpoint().unwrap().checksum,
+        cold.checkpoint().unwrap().checksum
+    );
+}
+
+#[test]
+fn integer_event_handler_contacts_and_sensors_match_full_scan_and_serde_wire_format() {
+    const FLOOR: &str = "72000000-0000-4000-8000-000000000001";
+    const SENSOR: &str = "72000000-0000-4000-8000-000000000002";
+    const DESPAWN_ME: &str = "72000000-0000-4000-8000-000000000003";
+    const SPAWN_ME: &str = "72000000-0000-4000-8000-000000000099";
+
+    let make_box =
+        |pos: [f32; 3], scale: [f32; 3], kind: &str, sensor: bool, vel: [f32; 3]| EntityDef {
+            label: "Box".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: pos,
+                        scale,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: kind.into(),
+                        velocity: vel,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor,
+                    }),
+                ),
+            ]),
+        };
+
+    let mut entities = BTreeMap::from([
+        (
+            FLOOR.into(),
+            make_box([0., -0.5, 0.], [30., 1., 30.], "fixed", false, [0.; 3]),
+        ),
+        (
+            SENSOR.into(),
+            make_box([0., 1.5, 0.], [5., 2., 5.], "fixed", true, [0.; 3]),
+        ),
+        (
+            DESPAWN_ME.into(),
+            make_box([-1.5, 0.55, 0.], [1., 1., 1.], "dynamic", false, [0.; 3]),
+        ),
+    ]);
+    // Dense stack of 8 boxes + 2 active projectiles.
+    for i in 0..8usize {
+        let id = format!("72000000-0000-4000-8000-00000000001{i}");
+        entities.insert(
+            id,
+            make_box(
+                [0., 0.55 + i as f32 * 1.02, 0.],
+                [1., 1., 1.],
+                "dynamic",
+                false,
+                [0.; 3],
+            ),
+        );
+    }
+    entities.insert(
+        "72000000-0000-4000-8000-000000000020".into(),
+        make_box([6., 1.5, 0.], [1., 1., 1.], "dynamic", false, [-6., 0., 0.]),
+    );
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "72000000-0000-4000-9000-000000000000".into(),
+        label: "3D EventHandler vs Full Scan Contact Parity".into(),
+        entities,
+    };
+
+    let make = |force_full_scan: bool| {
+        fn force_scan(world: &mut EngineWorld, _: &engine_core::TickContext) -> Result<(), String> {
+            if let Some(p) = world.resource_mut::<PhysicsState>() {
+                p.contacts_synced_live = false;
+            }
+            Ok(())
+        }
+        fn noop(_: &mut EngineWorld, _: &engine_core::TickContext) -> Result<(), String> {
+            Ok(())
+        }
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("test.contact_scan_mode_3d")
+                    .before("physics.step")
+                    .writes(PHYSICS_STATE),
+                if force_full_scan { force_scan } else { noop },
+            )
+            .unwrap();
+        builder.build(scene.clone(), 72).unwrap()
+    };
+
+    let mut event_driven = make(false);
+    let mut full_scan = make(true);
+    let mut saw_started = false;
+    let mut saw_ended = false;
+    let mut saw_sensor_enter = false;
+    let mut saw_sensor_exit = false;
+
+    for tick in 0..100u32 {
+        if tick == 45 {
+            let mutate = |w: &mut EngineWorld| {
+                w.despawn(DESPAWN_ME)?;
+                w.spawn_batch(BTreeMap::from([(
+                    SPAWN_ME.into(),
+                    make_box([0., 3.5, 0.], [1., 1., 1.], "dynamic", false, [0., -2., 0.]),
+                )]))
+            };
+            event_driven = event_driven.edited_candidate(mutate).unwrap();
+            full_scan = full_scan.edited_candidate(mutate).unwrap();
+        }
+        event_driven.step(InputState::default()).unwrap();
+        full_scan.step(InputState::default()).unwrap();
+        let ev_a = event_driven.world().events();
+        let ev_b = full_scan.world().events();
+        assert_eq!(
+            ev_a, ev_b,
+            "3D contact/sensor events diverged at tick {tick}"
+        );
+        for ev in ev_a {
+            saw_started |= ev.kind == "collision.started";
+            saw_ended |= ev.kind == "collision.ended";
+            saw_sensor_enter |= ev.kind == "sensor.entered";
+            saw_sensor_exit |= ev.kind == "sensor.exited";
+        }
+        let pa = event_driven.world().resource::<PhysicsState>().unwrap();
+        let pb = full_scan.world().resource::<PhysicsState>().unwrap();
+        assert_eq!(
+            pa.contacts, pb.contacts,
+            "3D contacts diverged at tick {tick}"
+        );
+        assert_eq!(pa.sensors, pb.sensors, "3D sensors diverged at tick {tick}");
+        assert_eq!(
+            event_driven.state_hash().unwrap(),
+            full_scan.state_hash().unwrap(),
+            "3D state_hash diverged at tick {tick}"
+        );
+    }
+    assert!(
+        saw_started && saw_ended,
+        "expected both collision.started and collision.ended"
+    );
+    assert!(saw_sensor_enter, "expected sensor.entered");
+    let _ = saw_sensor_exit;
+
+    // Verify wire JSON format matches BTreeSet<(String, String)> identically and rejects tampering.
+    let cp_a = event_driven.checkpoint().unwrap();
+    let cp_b = full_scan.checkpoint().unwrap();
+    assert_eq!(cp_a, cp_b);
+    let contacts_json = &cp_a.resources[PHYSICS_STATE]["contacts"];
+    let decoded: std::collections::BTreeSet<(String, String)> =
+        serde_json::from_value(contacts_json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), *contacts_json);
+    assert!(!decoded.is_empty());
+
+    // Tampered unordered pair in checkpoint JSON must fail restore atomically.
+    let mut bad_cp = cp_a.clone();
+    bad_cp.resources.get_mut(PHYSICS_STATE).unwrap()["contacts"] = json!([[SPAWN_ME, FLOOR]]);
+    bad_cp.checksum = engine_core::canonical_hash(&(
+        bad_cp.format,
+        &bad_cp.engine,
+        &bad_cp.catalog_hash,
+        &bad_cp.scene_revision,
+        bad_cp.tick,
+        bad_cp.seed,
+        &bad_cp.scene,
+        &bad_cp.resources,
+        &bad_cp.events,
+    ))
+    .unwrap();
+    assert!(event_driven.restore(bad_cp).is_err());
+}

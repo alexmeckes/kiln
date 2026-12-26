@@ -114,6 +114,8 @@ struct SimulationScratch2d {
     activation_changes: Vec<(usize, bool)>,
     awake_candidates: Vec<RigidBodyHandle>,
     writeback_indices: Vec<u32>,
+    delta_contact_handles: Vec<(ColliderHandle, ColliderHandle)>,
+    delta_sensor_handles: Vec<(ColliderHandle, ColliderHandle)>,
 }
 
 std::thread_local! {
@@ -593,210 +595,228 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         state::sync_physics_handles(world);
     }
     let mut legacy_material_dirty = false;
-    let apply_res: Result<(), String> =
-        if !removed.is_empty() || !rebuilds.is_empty() || !updates.is_empty() {
-            (|| {
-                let state = world
-                    .resource_mut::<PhysicsState>()
-                    .ok_or("2D physics plugin is not installed")?;
+    let apply_res: Result<(), String> = if !removed.is_empty()
+        || !rebuilds.is_empty()
+        || !updates.is_empty()
+    {
+        (|| {
+            let state = world
+                .resource_mut::<PhysicsState>()
+                .ok_or("2D physics plugin is not installed")?;
+            let structural_change = !removed.is_empty() || !rebuilds.is_empty();
+            let static_pose_changed = !structural_change
+                && updates.iter().any(|u| {
+                    u.pose.is_some()
+                        && state.links.entries()[u.link_idx].value.config.kind == BodyKind2d::Fixed
+                });
+            if structural_change || static_pose_changed {
                 state.invalidate_query_cache();
-                let structural_change = !removed.is_empty() || !rebuilds.is_empty();
-                if structural_change {
-                    state.invalidate_body_index();
-                    state.material_links_valid = false;
+                state.invalidate_character_cache();
+                state.invalidate_top_down_cache();
+            }
+            if structural_change {
+                state.invalidate_body_index();
+                state.material_links_valid = false;
+                state.motor_counts_valid = false;
+            }
+            let saved_pairs =
+                if structural_change && (!state.contacts.is_empty() || !state.sensors.is_empty()) {
+                    Some(state.snapshot_contact_ids())
+                } else {
+                    None
+                };
+            let mut rebuilt_dropped = Vec::new();
+            for id in removed.drain(..) {
+                let old = state.links.remove(&id).unwrap();
+                state.world.remove_body(old.body);
+            }
+            for RebuildBody {
+                id,
+                handle: entity_handle,
+                generation,
+                local,
+                parent,
+                transform,
+                config,
+                collider,
+                tiles,
+                character,
+                motor,
+                platform,
+                top_down,
+                top_down_motor,
+                pose_changed,
+                incarnation_changed,
+            } in rebuilds.drain(..)
+            {
+                let pose = state
+                    .links
+                    .get(&id)
+                    .filter(|_| !pose_changed)
+                    .map(|l| *state.world.bodies[l.body].position())
+                    .unwrap_or_else(|| geometry::pose(&transform));
+                if let Some(old) = state.links.remove(&id) {
+                    state.world.remove_body(old.body);
+                    rebuilt_dropped.push(id.clone());
+                } else if incarnation_changed {
+                    rebuilt_dropped.push(id.clone());
+                }
+                let body = RigidBodyBuilder::new(state::body_kind(
+                    &config,
+                    character.is_some() || top_down.is_some(),
+                ))
+                .pose(pose)
+                .linvel(Vector::from_array(config.velocity))
+                .angvel(config.angular_velocity)
+                .locked_axes(state::locked_axes(&config))
+                .gravity_scale(config.gravity_scale)
+                .ccd_enabled(true);
+                let shape = geometry::collision_shape(&collider, &transform, tiles.as_ref())?
+                    .mass(config.mass)
+                    .friction(collider.friction)
+                    .restitution(collider.restitution)
+                    .sensor(collider.sensor)
+                    .active_events(ActiveEvents::COLLISION_EVENTS)
+                    .collision_groups(geometry::groups(&collider))
+                    .active_collision_types(ActiveCollisionTypes::all());
+                let (body, handle) = state.world.insert(body, shape);
+                let inserted = &state.world.colliders[handle];
+                let shape_proof = state::TransientShapeProof::new(
+                    inserted.shared_shape().clone(),
+                    inserted.mass_properties(),
+                    &config,
+                    &collider,
+                    &transform,
+                    tiles.is_some(),
+                    None,
+                );
+                if motor.is_some() || top_down_motor.is_some() {
+                    state.no_motor_links = false;
+                }
+                state.links.insert_with_handle(
+                    id,
+                    Some(entity_handle),
+                    BodyLink {
+                        enabled: true,
+                        generation,
+                        body,
+                        collider: handle,
+                        config,
+                        motion_settings: None,
+                        mass_properties: None,
+                        physics_material: None,
+                        collider_config: collider,
+                        world_template: transform,
+                        last_local: local,
+                        parent_matrix: parent,
+                        tiles,
+                        character,
+                        motor,
+                        platform,
+                        top_down,
+                        top_down_motor,
+                        shape_proof,
+                        last_body_pose_bits: None,
+                    },
+                );
+            }
+            if let Some((saved_contacts, saved_sensors)) = saved_pairs {
+                state.restore_contact_ids(saved_contacts, saved_sensors, &|id| {
+                    rebuilt_dropped.iter().any(|r| r == id)
+                });
+            }
+            for UpdateBody {
+                handle,
+                link_idx,
+                pose,
+                velocity,
+                angular_velocity,
+                config,
+                collider_config,
+                last_local,
+                parent_matrix,
+                world_template,
+                character,
+                motor,
+                top_down,
+                top_down_motor,
+            } in updates.drain(..)
+            {
+                if motor.as_ref().is_some_and(Option::is_some)
+                    || top_down_motor.as_ref().is_some_and(Option::is_some)
+                {
+                    state.no_motor_links = false;
+                }
+                if motor.is_some() || top_down_motor.is_some() {
                     state.motor_counts_valid = false;
                 }
-                for id in removed.drain(..) {
-                    let old = state.links.remove(&id).unwrap();
-                    state.unindex_collider(old.collider);
-                    state.world.remove_body(old.body);
-                }
-                for RebuildBody {
-                    id,
-                    handle: entity_handle,
-                    generation,
-                    local,
-                    parent,
-                    transform,
-                    config,
-                    collider,
-                    tiles,
-                    character,
-                    motor,
-                    platform,
-                    top_down,
-                    top_down_motor,
-                    pose_changed,
-                    incarnation_changed,
-                } in rebuilds.drain(..)
-                {
-                    if incarnation_changed {
-                        state.contacts.retain(|(a, b)| a != &id && b != &id);
-                        state.sensors.retain(|(a, b)| a != &id && b != &id);
-                    }
-                    let pose = state
+                let link = if !structural_change {
+                    &mut state.links.get_index_mut(link_idx).value
+                } else {
+                    state
                         .links
-                        .get(&id)
-                        .filter(|_| !pose_changed)
-                        .map(|l| *state.world.bodies[l.body].position())
-                        .unwrap_or_else(|| geometry::pose(&transform));
-                    if let Some(old) = state.links.remove(&id) {
-                        state.unindex_collider(old.collider);
-                        state.world.remove_body(old.body);
-                        state.contacts.retain(|(a, b)| a != &id && b != &id);
-                        state.sensors.retain(|(a, b)| a != &id && b != &id);
+                        .get_by_handle_scan_mut(handle)
+                        .expect("reconciled 2D physics link by handle")
+                };
+                if pose.is_some() || velocity.is_some() || angular_velocity.is_some() {
+                    let body = &mut state.world.bodies[link.body];
+                    if let Some(pose) = pose {
+                        body.set_position(pose, true);
+                        link.last_body_pose_bits = None;
                     }
-                    let body = RigidBodyBuilder::new(state::body_kind(
-                        &config,
-                        character.is_some() || top_down.is_some(),
-                    ))
-                    .pose(pose)
-                    .linvel(Vector::from_array(config.velocity))
-                    .angvel(config.angular_velocity)
-                    .locked_axes(state::locked_axes(&config))
-                    .gravity_scale(config.gravity_scale)
-                    .ccd_enabled(true);
-                    let shape = geometry::collision_shape(&collider, &transform, tiles.as_ref())?
-                        .mass(config.mass)
-                        .friction(collider.friction)
-                        .restitution(collider.restitution)
-                        .sensor(collider.sensor)
-                        .collision_groups(geometry::groups(&collider))
-                        .active_collision_types(ActiveCollisionTypes::all());
-                    let (body, handle) = state.world.insert(body, shape);
-                    let inserted = &state.world.colliders[handle];
-                    let shape_proof = state::TransientShapeProof::new(
-                        inserted.shared_shape().clone(),
-                        inserted.mass_properties(),
-                        &config,
-                        &collider,
-                        &transform,
-                        tiles.is_some(),
-                        None,
-                    );
-                    state.index_collider(handle, &id);
-                    if motor.is_some() || top_down_motor.is_some() {
-                        state.no_motor_links = false;
+                    if let Some(velocity) = velocity {
+                        body.set_linvel(Vector::from_array(velocity), true);
                     }
-                    state.links.insert_with_handle(
-                        id,
-                        Some(entity_handle),
-                        BodyLink {
-                            enabled: true,
-                            generation,
-                            body,
-                            collider: handle,
-                            config,
-                            motion_settings: None,
-                            mass_properties: None,
-                            physics_material: None,
-                            collider_config: collider,
-                            world_template: transform,
-                            last_local: local,
-                            parent_matrix: parent,
-                            tiles,
-                            character,
-                            motor,
-                            platform,
-                            top_down,
-                            top_down_motor,
-                            shape_proof,
-                            last_body_pose_bits: None,
-                        },
-                    );
+                    if let Some(angular_velocity) = angular_velocity {
+                        body.set_angvel(angular_velocity, true);
+                    }
                 }
-                for UpdateBody {
-                    handle,
-                    link_idx,
-                    pose,
-                    velocity,
-                    angular_velocity,
-                    config,
-                    collider_config,
-                    last_local,
-                    parent_matrix,
-                    world_template,
-                    character,
-                    motor,
-                    top_down,
-                    top_down_motor,
-                } in updates.drain(..)
+                if let Some(character) = character {
+                    link.character = character;
+                }
+                if let Some(motor) = motor {
+                    link.motor = motor;
+                }
+                if let Some(top_down) = top_down {
+                    link.top_down = top_down;
+                }
+                if let Some(top_down_motor) = top_down_motor {
+                    link.top_down_motor = top_down_motor;
+                }
+                if let Some(config) = config {
+                    link.config = config;
+                }
+                if let Some(ref next_collider) = collider_config
+                    && (next_collider.friction != link.collider_config.friction
+                        || next_collider.restitution != link.collider_config.restitution)
                 {
-                    if motor.as_ref().is_some_and(Option::is_some)
-                        || top_down_motor.as_ref().is_some_and(Option::is_some)
-                    {
-                        state.no_motor_links = false;
-                    }
-                    if motor.is_some() || top_down_motor.is_some() {
-                        state.motor_counts_valid = false;
-                    }
-                    let link = if !structural_change {
-                        &mut state.links.get_index_mut(link_idx).value
-                    } else {
-                        state
-                            .links
-                            .get_by_handle_scan_mut(handle)
-                            .expect("reconciled 2D physics link by handle")
-                    };
-                    if pose.is_some() || velocity.is_some() || angular_velocity.is_some() {
-                        let body = &mut state.world.bodies[link.body];
-                        if let Some(pose) = pose {
-                            body.set_position(pose, true);
-                            link.last_body_pose_bits = None;
-                        }
-                        if let Some(velocity) = velocity {
-                            body.set_linvel(Vector::from_array(velocity), true);
-                        }
-                        if let Some(angular_velocity) = angular_velocity {
-                            body.set_angvel(angular_velocity, true);
-                        }
-                    }
-                    if let Some(character) = character {
-                        link.character = character;
-                    }
-                    if let Some(motor) = motor {
-                        link.motor = motor;
-                    }
-                    if let Some(top_down) = top_down {
-                        link.top_down = top_down;
-                    }
-                    if let Some(top_down_motor) = top_down_motor {
-                        link.top_down_motor = top_down_motor;
-                    }
-                    if let Some(config) = config {
-                        link.config = config;
-                    }
-                    if let Some(ref next_collider) = collider_config
-                        && (next_collider.friction != link.collider_config.friction
-                            || next_collider.restitution != link.collider_config.restitution)
-                    {
-                        legacy_material_dirty = true;
-                    }
-                    if let Some(collider_config) = collider_config {
-                        link.collider_config = collider_config;
-                    }
-                    if let Some(last_local) = last_local {
-                        link.last_local = last_local;
-                        link.last_body_pose_bits = None;
-                    }
-                    if let Some(parent_matrix) = parent_matrix {
-                        link.parent_matrix = parent_matrix;
-                        link.last_body_pose_bits = None;
-                    }
-                    if let Some(world_template) = world_template {
-                        link.world_template = world_template;
-                        link.last_body_pose_bits = None;
-                    }
-                    let updated_body = link.body;
-                    state.mark_body_dirty(updated_body);
+                    legacy_material_dirty = true;
                 }
-                Ok(())
-            })()
-        } else if world.resource::<PhysicsState>().is_none() {
-            Err("2D physics plugin is not installed".into())
-        } else {
+                if let Some(collider_config) = collider_config {
+                    link.collider_config = collider_config;
+                }
+                if let Some(last_local) = last_local {
+                    link.last_local = last_local;
+                    link.last_body_pose_bits = None;
+                }
+                if let Some(parent_matrix) = parent_matrix {
+                    link.parent_matrix = parent_matrix;
+                    link.last_body_pose_bits = None;
+                }
+                if let Some(world_template) = world_template {
+                    link.world_template = world_template;
+                    link.last_body_pose_bits = None;
+                }
+                let updated_body = link.body;
+                state.mark_body_dirty(updated_body);
+            }
             Ok(())
-        };
+        })()
+    } else if world.resource::<PhysicsState>().is_none() {
+        Err("2D physics plugin is not installed".into())
+    } else {
+        Ok(())
+    };
     cap_vec_2d(&mut rebuilds, MAX_SCRATCH_CAP_2D);
     cap_vec_2d(&mut updates, MAX_SCRATCH_CAP_2D);
     cap_vec_2d(&mut removed, MAX_SCRATCH_CAP_2D);
@@ -1055,7 +1075,13 @@ fn publish(world: &mut EngineWorld, writeback_indices: Option<&[u32]>) -> Result
             .world
             .bodies
             .propagate_modified_body_positions_to_colliders(&mut state.world.colliders);
-        state.invalidate_query_cache();
+        if let Some(indices) = writeback_indices {
+            if !indices.is_empty() {
+                state.update_query_cache_dynamic(Some(indices));
+            }
+        } else {
+            state.update_query_cache_dynamic(None);
+        }
     }
     let result: Result<(), String> = (|| {
         for slot in &mut updates[..update_count] {
@@ -1151,17 +1177,15 @@ pub(crate) fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Resu
     state.invalidate_live_validation();
     state.contacts_synced_live = false;
     state.writeback_synced = false;
-    state
-        .contacts
-        .retain(|(a, b)| state.links.contains_key(a) && state.links.contains_key(b));
-    state
-        .sensors
-        .retain(|(a, b)| state.links.contains_key(a) && state.links.contains_key(b));
+    state.pending_removed_contacts.clear();
+    state.pending_removed_sensors.clear();
     state
         .world
         .bodies
         .propagate_modified_body_positions_to_colliders(&mut state.world.colliders);
     state.invalidate_query_cache();
+    state.invalidate_character_cache();
+    state.invalidate_top_down_cache();
     crate::joints_backend::publish_status(world)?;
     stamp_reconciled(world);
     Ok(())
@@ -1172,7 +1196,12 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     reconcile(world)?;
     crate::joints_backend::reconcile(world)?;
     state::sync_physics_handles(world);
-    world.resource_mut::<PhysicsState>().unwrap().world.gravity = Vector::from_array(gravity);
+    {
+        let state = world.resource_mut::<PhysicsState>().unwrap();
+        state.world.gravity = Vector::from_array(gravity);
+        state.pending_removed_contacts.clear();
+        state.pending_removed_sensors.clear();
+    }
     publish(world, None)?;
     crate::joints_backend::publish_status(world)?;
     stamp_reconciled(world);
@@ -1206,32 +1235,44 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     let mut kinematics = crate::kinematic_commands::apply(world, context.dt)?;
     crate::character::step(world, context)?;
     crate::top_down::step(world, context)?;
-    let (mut events, mut awake_candidates, mut writeback_indices) =
-        SIMULATION_SCRATCH_2D.with(|cell| {
-            cell.try_borrow_mut()
-                .map(|mut s| {
-                    (
-                        std::mem::take(&mut s.step_events),
-                        std::mem::take(&mut s.awake_candidates),
-                        std::mem::take(&mut s.writeback_indices),
-                    )
-                })
-                .unwrap_or_default()
-        });
+    let (
+        mut events,
+        mut awake_candidates,
+        mut writeback_indices,
+        mut delta_contacts,
+        mut delta_sensors,
+    ) = SIMULATION_SCRATCH_2D.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| {
+                (
+                    std::mem::take(&mut s.step_events),
+                    std::mem::take(&mut s.awake_candidates),
+                    std::mem::take(&mut s.writeback_indices),
+                    std::mem::take(&mut s.delta_contact_handles),
+                    std::mem::take(&mut s.delta_sensor_handles),
+                )
+            })
+            .unwrap_or_default()
+    });
     events.clear();
     awake_candidates.clear();
     writeback_indices.clear();
+    delta_contacts.clear();
+    delta_sensors.clear();
     let full_writeback;
     {
         let state = world.resource_mut::<PhysicsState>().unwrap();
-        state.invalidate_query_cache();
+        state.ensure_collider_index();
         state.ensure_body_index();
         state.world.gravity = Vector::from_array(gravity);
         state.world.integration_parameters.dt = context.dt;
         awake_candidates.extend(state.world.islands.active_bodies());
         awake_candidates.append(&mut state.dirty_writeback_bodies);
         crate::joints_backend::begin_step(state);
-        crate::kinematic_commands::step_solver(state, &kinematics, context.dt);
+        let collector =
+            crate::kinematic_commands::StepEventCollector2d::new(delta_contacts, delta_sensors);
+        crate::kinematic_commands::step_solver(state, &kinematics, context.dt, &collector);
+        (delta_contacts, delta_sensors) = collector.into_inner();
         crate::body_controls::clear_transient(state, &forced);
         crate::kinematic_commands::finish(state, &mut kinematics);
         awake_candidates.extend(state.world.islands.active_bodies());
@@ -1246,15 +1287,16 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             writeback_indices.sort_unstable();
             writeback_indices.dedup();
         }
-        let need_contact_diff =
-            full_writeback || !writeback_indices.is_empty() || !state.contacts_synced_live;
-        if need_contact_diff {
+        let need_full_contact_diff = !state.contacts_synced_live
+            || !state.pending_removed_contacts.is_empty()
+            || !state.pending_removed_sensors.is_empty();
+        if !need_full_contact_diff {
+            state::apply_delta_pairs(state, &delta_contacts, &delta_sensors, &mut events);
+            state.contacts_dirty = !events.is_empty();
+        } else {
             state::diff_pairs(state, &mut events);
             state.contacts_synced_live = true;
             state.contacts_dirty = !events.is_empty();
-        } else {
-            state.contacts_dirty = false;
-            state::cap_pair_scratch();
         }
     }
     if let Some(plan) = kinematics {
@@ -1281,11 +1323,15 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     cap_vec_2d(&mut events, MAX_SCRATCH_CAP_2D);
     cap_vec_2d(&mut awake_candidates, MAX_SCRATCH_CAP_2D);
     cap_vec_2d(&mut writeback_indices, MAX_SCRATCH_CAP_2D);
+    cap_vec_2d(&mut delta_contacts, MAX_SCRATCH_CAP_2D);
+    cap_vec_2d(&mut delta_sensors, MAX_SCRATCH_CAP_2D);
     SIMULATION_SCRATCH_2D.with(|cell| {
         if let Ok(mut s) = cell.try_borrow_mut() {
             s.step_events = events;
             s.awake_candidates = awake_candidates;
             s.writeback_indices = writeback_indices;
+            s.delta_contact_handles = delta_contacts;
+            s.delta_sensor_handles = delta_sensors;
         }
     });
     if result.is_ok() {
@@ -1458,6 +1504,8 @@ fn apply_activation(world: &mut EngineWorld) {
     }
     let state = world.resource_mut::<PhysicsState>().unwrap();
     state.invalidate_query_cache();
+    state.invalidate_character_cache();
+    state.invalidate_top_down_cache();
     state.invalidate_live_validation();
     state.contacts_synced_live = false;
     for (idx, enabled) in changed.drain(..) {

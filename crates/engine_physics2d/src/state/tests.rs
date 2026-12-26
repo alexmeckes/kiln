@@ -1147,3 +1147,490 @@ fn parallel_2d_character_and_top_down_exact_1t_mt_determinism() {
         par_td.checkpoint().unwrap().checksum
     );
 }
+
+#[test]
+fn persistent_2d_character_cache_and_bvh_top_down_match_cold_rebuild_bit_exact() {
+    use crate::{
+        BodyKind2d, CHARACTER_CONTROLLER2D, CHARACTER_MOTOR2D, CHARACTER_PLATFORM2D, COLLIDER2D,
+        CharacterController2d, CharacterMotor2d, CharacterPlatform2d, Collider2d, ColliderShape2d,
+        Physics2dPlugin, RIGID_BODY2D, RigidBody2d, TOP_DOWN_CONTROLLER2D, TOP_DOWN_MOTOR2D,
+        TopDownController2d, TopDownMotor2d,
+    };
+    use engine_core::{EngineBuilder, SystemDescriptor, Transform};
+    use engine_model::{EntityDef, Scene};
+    use serde_json::json;
+
+    // 1. Platformer scene with fixed floor, moving one-way & solid platforms, and 8 characters.
+    let mut char_entities = BTreeMap::new();
+    char_entities.insert(
+        "61000000-0000-4000-8000-000000000001".into(),
+        fixture::entity(
+            [0., -0.5, 0.],
+            [40., 1., 1.],
+            BodyKind2d::Fixed,
+            ColliderShape2d::Box,
+        ),
+    );
+    let mut plat_solid = fixture::entity(
+        [0., 1.2, 0.],
+        [6., 0.4, 1.],
+        BodyKind2d::Kinematic,
+        ColliderShape2d::Box,
+    );
+    plat_solid.components.insert(
+        RIGID_BODY2D.into(),
+        json!(RigidBody2d {
+            kind: BodyKind2d::Kinematic,
+            velocity: [1.5, 0.3],
+            lock_rotation: true,
+            ..Default::default()
+        }),
+    );
+    plat_solid.components.insert(
+        CHARACTER_PLATFORM2D.into(),
+        json!(CharacterPlatform2d {
+            one_way: false,
+            rotating: false,
+        }),
+    );
+    char_entities.insert("61000000-0000-4000-8000-000000000002".into(), plat_solid);
+
+    let mut plat_one_way = fixture::entity(
+        [10., 1.5, 0.],
+        [6., 0.3, 1.],
+        BodyKind2d::Kinematic,
+        ColliderShape2d::Box,
+    );
+    plat_one_way.components.insert(
+        RIGID_BODY2D.into(),
+        json!(RigidBody2d {
+            kind: BodyKind2d::Kinematic,
+            velocity: [-0.8, 0.2],
+            lock_rotation: true,
+            ..Default::default()
+        }),
+    );
+    plat_one_way.components.insert(
+        CHARACTER_PLATFORM2D.into(),
+        json!(CharacterPlatform2d {
+            one_way: true,
+            rotating: false,
+        }),
+    );
+    char_entities.insert("61000000-0000-4000-8000-000000000003".into(), plat_one_way);
+
+    for i in 0..8usize {
+        let pos = if i < 3 {
+            [(i as f32 - 1.0) * 1.4, 2.5, 0.0]
+        } else if i < 6 {
+            [10.0 + ((i - 3) as f32 - 1.0) * 1.4, 2.8, 0.0]
+        } else {
+            [-10.0 + (i - 6) as f32 * 2.0, 1.1, 0.0]
+        };
+        let mut actor = fixture::entity(
+            pos,
+            [0.8, 1.6, 1.],
+            BodyKind2d::Kinematic,
+            ColliderShape2d::Capsule,
+        );
+        actor.components.insert(
+            RIGID_BODY2D.into(),
+            json!(RigidBody2d {
+                kind: BodyKind2d::Kinematic,
+                lock_rotation: true,
+                ..Default::default()
+            }),
+        );
+        actor.components.insert(
+            CHARACTER_CONTROLLER2D.into(),
+            json!(CharacterController2d::default()),
+        );
+        actor.components.insert(
+            CHARACTER_MOTOR2D.into(),
+            json!(CharacterMotor2d {
+                desired_velocity: if i % 2 == 0 { 1.4 } else { -1.1 },
+                ..Default::default()
+            }),
+        );
+        char_entities.insert(format!("61000000-0000-4000-8000-0000000001{i:02}"), actor);
+    }
+    let char_scene = Scene {
+        schema_version: 1,
+        id: "61000000-0000-4000-9000-000000000000".into(),
+        label: "2D Persistent CharacterQueryCache2d Parity".into(),
+        entities: char_entities,
+    };
+    let make_char = |force_cold: bool| {
+        fn clear_char(w: &mut EngineWorld, _: &engine_core::TickContext) -> Result<(), String> {
+            if let Some(s) = w.resource_mut::<PhysicsState>() {
+                s.invalidate_character_cache();
+            }
+            Ok(())
+        }
+        fn noop(_: &mut EngineWorld, _: &engine_core::TickContext) -> Result<(), String> {
+            Ok(())
+        }
+        let mut b = EngineBuilder::new();
+        b.add_plugin(Physics2dPlugin).unwrap();
+        b.add_system(
+            SystemDescriptor::new("test.char_cache_mode_2d")
+                .before("physics2d.step")
+                .writes(PHYSICS2D_STATE),
+            if force_cold { clear_char } else { noop },
+        )
+        .unwrap();
+        b.build(char_scene.clone(), 61).unwrap()
+    };
+    let mut warm_c = make_char(false);
+    let mut cold_c = make_char(true);
+    for tick in 0..35 {
+        warm_c.step(InputState::default()).unwrap();
+        cold_c.step(InputState::default()).unwrap();
+        assert!(
+            warm_c
+                .world()
+                .resource::<PhysicsState>()
+                .unwrap()
+                .character_cache
+                .is_some()
+        );
+        assert_eq!(
+            warm_c.state_hash().unwrap(),
+            cold_c.state_hash().unwrap(),
+            "2D persistent CharacterQueryCache2d diverged at tick {tick}"
+        );
+    }
+    assert_eq!(
+        warm_c.checkpoint().unwrap().checksum,
+        cold_c.checkpoint().unwrap().checksum
+    );
+
+    // 2. Top-down BVH scene with coincident equal-distance ties, initial overlap, and 8 agents.
+    let mut td_entities = BTreeMap::new();
+    let tie_a = "62000000-0000-4000-8000-000000000001";
+    let tie_b = "62000000-0000-4000-8000-000000000002";
+    td_entities.insert(
+        tie_a.into(),
+        fixture::entity(
+            [4., 0., 0.],
+            [1., 4., 1.],
+            BodyKind2d::Fixed,
+            ColliderShape2d::Box,
+        ),
+    );
+    td_entities.insert(
+        tie_b.into(),
+        fixture::entity(
+            [4., 0., 0.],
+            [1., 4., 1.],
+            BodyKind2d::Fixed,
+            ColliderShape2d::Box,
+        ),
+    );
+    // Scattered obstacles so BVH has multiple levels.
+    for i in 0..24usize {
+        let id = format!("62000000-0000-4000-8000-0000000002{i:02}");
+        let x = (i % 6) as f32 * 4.0 - 10.0;
+        let y = (i / 6) as f32 * 4.0 + 4.0;
+        td_entities.insert(
+            id,
+            fixture::entity(
+                [x, y, 0.],
+                [1., 1., 1.],
+                BodyKind2d::Fixed,
+                ColliderShape2d::Box,
+            ),
+        );
+    }
+    for i in 0..8usize {
+        let id = format!("62000000-0000-4000-8000-0000000003{i:02}");
+        let (pos, vel) = if i == 0 {
+            ([2.0, 0.0, 0.0], [5.0, 0.0]) // hits coincident tie_a / tie_b -> must pick tie_a!
+        } else {
+            ([-8.0 + i as f32 * 2.5, 6.0, 0.0], [2.0, 1.5])
+        };
+        td_entities.insert(
+            id,
+            EntityDef {
+                label: format!("TD {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: pos,
+                            scale: [0.8, 0.8, 1.0],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY2D.into(),
+                        json!(RigidBody2d {
+                            kind: BodyKind2d::Kinematic,
+                            lock_rotation: true,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER2D.into(),
+                        json!(Collider2d {
+                            shape: ColliderShape2d::Circle,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        TOP_DOWN_CONTROLLER2D.into(),
+                        json!(TopDownController2d::default()),
+                    ),
+                    (
+                        TOP_DOWN_MOTOR2D.into(),
+                        json!(TopDownMotor2d {
+                            desired_velocity: vel,
+                            ..Default::default()
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+    let td_scene = Scene {
+        schema_version: 1,
+        id: "62000000-0000-4000-9000-000000000000".into(),
+        label: "2D Persistent BVH TopDown Parity".into(),
+        entities: td_entities,
+    };
+    let make_td = |force_cold: bool| {
+        fn clear_td(w: &mut EngineWorld, _: &engine_core::TickContext) -> Result<(), String> {
+            if let Some(s) = w.resource_mut::<PhysicsState>() {
+                s.invalidate_top_down_cache();
+            }
+            Ok(())
+        }
+        fn noop(_: &mut EngineWorld, _: &engine_core::TickContext) -> Result<(), String> {
+            Ok(())
+        }
+        let mut b = EngineBuilder::new();
+        b.add_plugin(Physics2dPlugin).unwrap();
+        b.add_system(
+            SystemDescriptor::new("test.td_cache_mode_2d")
+                .before("physics2d.step")
+                .writes(PHYSICS2D_STATE),
+            if force_cold { clear_td } else { noop },
+        )
+        .unwrap();
+        b.build(td_scene.clone(), 62).unwrap()
+    };
+    let mut warm_td = make_td(false);
+    let mut cold_td = make_td(true);
+    let mut saw_tie_hit = false;
+    for tick in 0..35 {
+        warm_td.step(InputState::default()).unwrap();
+        cold_td.step(InputState::default()).unwrap();
+        assert!(
+            warm_td
+                .world()
+                .resource::<PhysicsState>()
+                .unwrap()
+                .top_down_cache
+                .is_some()
+        );
+        let receipt = warm_td
+            .world()
+            .get::<TopDownMotor2d>("62000000-0000-4000-8000-000000000300")
+            .unwrap()
+            .receipt
+            .as_ref()
+            .unwrap();
+        if !receipt.hits.is_empty() {
+            assert_eq!(
+                receipt.hits[0], tie_a,
+                "equal-distance tie must resolve to ascending UUID tie_a"
+            );
+            saw_tie_hit = true;
+        }
+        assert_eq!(
+            warm_td.state_hash().unwrap(),
+            cold_td.state_hash().unwrap(),
+            "2D persistent TopDownQueryCache2d diverged at tick {tick}"
+        );
+    }
+    assert!(saw_tie_hit, "expected agent 0 to hit coincident wall tie");
+    assert_eq!(
+        warm_td.checkpoint().unwrap().checksum,
+        cold_td.checkpoint().unwrap().checksum
+    );
+}
+
+#[test]
+fn integer_event_handler_2d_contacts_and_sensors_match_full_scan_and_serde_wire_format() {
+    use crate::{
+        BodyKind2d, COLLIDER2D, Collider2d, ColliderShape2d, Physics2dPlugin, RIGID_BODY2D,
+        RigidBody2d,
+    };
+    use engine_core::{EngineBuilder, SystemDescriptor, Transform};
+    use engine_model::{EntityDef, Scene};
+    use serde_json::json;
+
+    const FLOOR: &str = "63000000-0000-4000-8000-000000000001";
+    const SENSOR: &str = "63000000-0000-4000-8000-000000000002";
+    const DESPAWN_ME: &str = "63000000-0000-4000-8000-000000000003";
+    const SPAWN_ME: &str = "63000000-0000-4000-8000-000000000099";
+
+    let make_box =
+        |pos: [f32; 2], scale: [f32; 2], kind: BodyKind2d, sensor: bool, vel: [f32; 2]| EntityDef {
+            label: "Box2D".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [pos[0], pos[1], 0.],
+                        scale: [scale[0], scale[1], 1.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY2D.into(),
+                    json!(RigidBody2d {
+                        kind,
+                        velocity: vel,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER2D.into(),
+                    json!(Collider2d {
+                        shape: ColliderShape2d::Box,
+                        sensor,
+                        ..Default::default()
+                    }),
+                ),
+            ]),
+        };
+
+    let mut entities = BTreeMap::from([
+        (
+            FLOOR.into(),
+            make_box([0., -0.5], [30., 1.], BodyKind2d::Fixed, false, [0.; 2]),
+        ),
+        (
+            SENSOR.into(),
+            make_box([0., 1.5], [5., 2.], BodyKind2d::Fixed, true, [0.; 2]),
+        ),
+        (
+            DESPAWN_ME.into(),
+            make_box([-1.5, 0.55], [1., 1.], BodyKind2d::Dynamic, false, [0.; 2]),
+        ),
+    ]);
+    for i in 0..8usize {
+        let id = format!("63000000-0000-4000-8000-00000000001{i}");
+        entities.insert(
+            id,
+            make_box(
+                [0., 0.55 + i as f32 * 1.02],
+                [1., 1.],
+                BodyKind2d::Dynamic,
+                false,
+                [0.; 2],
+            ),
+        );
+    }
+    entities.insert(
+        "63000000-0000-4000-8000-000000000020".into(),
+        make_box([6., 1.5], [1., 1.], BodyKind2d::Dynamic, false, [-6., 0.]),
+    );
+    let scene = Scene {
+        schema_version: 1,
+        id: "63000000-0000-4000-9000-000000000000".into(),
+        label: "2D EventHandler vs Full Scan Contact Parity".into(),
+        entities,
+    };
+
+    let make = |force_full_scan: bool| {
+        fn force_scan(w: &mut EngineWorld, _: &engine_core::TickContext) -> Result<(), String> {
+            if let Some(s) = w.resource_mut::<PhysicsState>() {
+                s.contacts_synced_live = false;
+            }
+            Ok(())
+        }
+        fn noop(_: &mut EngineWorld, _: &engine_core::TickContext) -> Result<(), String> {
+            Ok(())
+        }
+        let mut b = EngineBuilder::new();
+        b.add_plugin(Physics2dPlugin).unwrap();
+        b.add_system(
+            SystemDescriptor::new("test.contact_scan_mode_2d")
+                .before("physics2d.step")
+                .writes(PHYSICS2D_STATE),
+            if force_full_scan { force_scan } else { noop },
+        )
+        .unwrap();
+        b.build(scene.clone(), 63).unwrap()
+    };
+
+    let mut event_driven = make(false);
+    let mut full_scan = make(true);
+    let mut saw_started = false;
+    let mut saw_ended = false;
+    let mut saw_sensor_enter = false;
+
+    for tick in 0..100u32 {
+        if tick == 45 {
+            let mutate = |w: &mut EngineWorld| {
+                w.despawn(DESPAWN_ME)?;
+                w.spawn_batch(BTreeMap::from([(
+                    SPAWN_ME.into(),
+                    make_box([0., 3.5], [1., 1.], BodyKind2d::Dynamic, false, [0., -2.]),
+                )]))?;
+                Ok(())
+            };
+            event_driven = event_driven.edited_candidate(mutate).unwrap();
+            full_scan = full_scan.edited_candidate(mutate).unwrap();
+        }
+        event_driven.step(InputState::default()).unwrap();
+        full_scan.step(InputState::default()).unwrap();
+        let ev_a = event_driven.world().events();
+        let ev_b = full_scan.world().events();
+        assert_eq!(
+            ev_a, ev_b,
+            "2D contact/sensor events diverged at tick {tick}"
+        );
+        for ev in ev_a {
+            saw_started |= ev.kind == "physics2d.collision.started";
+            saw_ended |= ev.kind == "physics2d.collision.ended";
+            saw_sensor_enter |= ev.kind == "physics2d.sensor.entered";
+        }
+        let pa = event_driven.world().resource::<PhysicsState>().unwrap();
+        let pb = full_scan.world().resource::<PhysicsState>().unwrap();
+        assert_eq!(
+            pa.contacts, pb.contacts,
+            "2D contacts diverged at tick {tick}"
+        );
+        assert_eq!(pa.sensors, pb.sensors, "2D sensors diverged at tick {tick}");
+        assert_eq!(
+            event_driven.state_hash().unwrap(),
+            full_scan.state_hash().unwrap(),
+            "2D state_hash diverged at tick {tick}"
+        );
+    }
+    assert!(
+        saw_started && saw_ended,
+        "expected 2D collision.started and ended"
+    );
+    assert!(saw_sensor_enter, "expected 2D sensor.entered");
+
+    let cp_a = event_driven.checkpoint().unwrap();
+    let cp_b = full_scan.checkpoint().unwrap();
+    assert_eq!(cp_a, cp_b);
+    let contacts_json = &cp_a.resources[PHYSICS2D_STATE]["contacts"];
+    let decoded: std::collections::BTreeSet<(String, String)> =
+        serde_json::from_value(contacts_json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), *contacts_json);
+    assert!(!decoded.is_empty());
+
+    // Tampered unordered pair must fail restore atomically.
+    let mut bad_cp = cp_a.clone();
+    bad_cp.resources.get_mut(PHYSICS2D_STATE).unwrap()["contacts"] = json!([[SPAWN_ME, FLOOR]]);
+    resign(&mut bad_cp);
+    assert!(event_driven.restore(bad_cp).is_err());
+}
