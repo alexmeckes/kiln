@@ -220,7 +220,11 @@ async function screenshot(page, surface, run, name) {
   const data = await observation(page, surface),
     stem = `${run.name}-${name}`;
   await writeFile(join(output, `${stem}.json`), JSON.stringify(data, null, 2) + '\n');
-  const pixels = await page.screenshot({ path: join(output, `${stem}.png`), fullPage: true });
+  const pixels = await page.screenshot({
+    path: join(output, `${stem}.png`),
+    fullPage: true,
+    timeout: args.software ? 120000 : 30000,
+  });
   return {
     state: `${stem}.json`,
     image: `${stem}.png`,
