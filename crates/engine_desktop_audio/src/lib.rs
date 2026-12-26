@@ -55,6 +55,14 @@ pub struct PreparedMetadataClip {
     clip: Arc<Clip>,
 }
 
+impl PreparedMetadataClip {
+    /// Whether this prepared metadata clip describes a rolling multi-segment audio stream.
+    #[inline]
+    pub fn is_stream(&self) -> bool {
+        self.clip.stream.is_some()
+    }
+}
+
 impl NativeAudioAssets {
     pub fn insert_asset(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
         insert_clip(&mut self.clips, &mut self.reserved_bytes, id, bytes)
@@ -284,6 +292,10 @@ pub struct NativeAudio {
     device: String,
     error_reported: bool,
     mixer_has_voices: bool,
+    /// Transient cache key for idle-audio `sync` fast-path:
+    /// `(world_instance_id, world_swap_epoch, audio_mutation_epoch, fixed_dt_bits, paused)`.
+    /// Only populated when `mixer_has_voices == false`; never skips live playback.
+    last_idle_sync_key: Option<(u64, u64, u64, u64, bool)>,
 }
 
 impl NativeAudio {
@@ -332,6 +344,7 @@ impl NativeAudio {
             device: device.id().map_err(|e| e.to_string())?.to_string(),
             error_reported: false,
             mixer_has_voices: false,
+            last_idle_sync_key: None,
         })
     }
 
@@ -379,6 +392,7 @@ impl NativeAudio {
         }
         self.reserved_bytes += clip.bytes();
         self.clips.insert(clip.id, clip.clip);
+        self.last_idle_sync_key = None;
         Ok(())
     }
     pub fn has_voices(&self) -> bool {
@@ -410,6 +424,7 @@ impl NativeAudio {
     pub fn retain_assets(&mut self, ids: &std::collections::BTreeSet<String>) {
         self.clips.retain(|id, _| ids.contains(id));
         self.reserved_bytes = self.clips.values().map(|c| c.reserved_bytes).sum();
+        self.last_idle_sync_key = None;
     }
     pub fn resource_bytes(&self, id: &str) -> usize {
         self.clips.get(id).map_or(0, |c| c.reserved_bytes)
@@ -449,6 +464,7 @@ impl NativeAudio {
     /// Publish a previously prepared projection. Call reset before committing a
     /// restored or replaced world so old device phase cannot leak into the save.
     pub fn commit(&mut self, frame: PreparedAudio) -> Result<(), String> {
+        self.last_idle_sync_key = None;
         if frame.voices.is_empty() && !self.mixer_has_voices {
             return Ok(());
         }
@@ -466,7 +482,27 @@ impl NativeAudio {
     }
 
     pub fn sync(&mut self, world: &EngineWorld, fixed_dt: f64, paused: bool) -> Result<(), String> {
-        self.sync_with(world, fixed_dt, paused, &mut Skips::strict())
+        let idle_key = (
+            world.world_instance_id(),
+            world.world_swap_epoch(),
+            world.audio_mutation_epoch(),
+            fixed_dt.to_bits(),
+            paused,
+        );
+        if !self.mixer_has_voices && self.last_idle_sync_key == Some(idle_key) {
+            if let Some(message) = self.counters.take_error_notice(&mut self.error_reported) {
+                eprintln!(
+                    "Native audio output failed: {message}. Further errors remain in audio diagnostics."
+                );
+            }
+            return Ok(());
+        }
+        self.last_idle_sync_key = None;
+        self.sync_with(world, fixed_dt, paused, &mut Skips::strict())?;
+        if !self.mixer_has_voices {
+            self.last_idle_sync_key = Some(idle_key);
+        }
+        Ok(())
     }
 
     /// MobileCore's sync (F5): every voice whose clip is not loaded is silent for this frame, and
@@ -478,6 +514,7 @@ impl NativeAudio {
         fixed_dt: f64,
         paused: bool,
     ) -> Result<BTreeSet<String>, String> {
+        self.last_idle_sync_key = None;
         let mut skips = Skips::lenient();
         self.sync_with(world, fixed_dt, paused, &mut skips)?;
         Ok(skips.ids)
@@ -549,6 +586,7 @@ impl NativeAudio {
     }
 
     pub fn reset(&mut self) -> Result<(), String> {
+        self.last_idle_sync_key = None;
         let retired = {
             let mut mixer = self
                 .mixer

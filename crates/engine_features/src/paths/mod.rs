@@ -276,6 +276,29 @@ pub(super) fn binding_is_current(
             .get(&f.path)
             .is_some_and(|(_, baked)| world.get::<SpatialPath>(&f.path) == Some(baked.source()))
 }
+pub(super) fn binding_is_current_read(
+    world: &engine_core::ReadWorld<'_>,
+    f: &PathFollower,
+    s: &PathFollowerState,
+) -> Result<bool, String> {
+    if world.entity_lifetime(&s.path.entity_id)?.as_ref() != Some(&s.path)
+        || world.get::<SpatialPath>(&s.path.entity_id)?.is_none()
+    {
+        return Ok(false);
+    }
+    let cache = world.resource::<PathCache>()?.unwrap();
+    if f.path != s.path.entity_id
+        || cache
+            .paths
+            .get(&f.path)
+            .is_none_or(|(hash, _)| hash != &s.source_hash)
+    {
+        return Ok(false);
+    }
+    Ok(cache.paths.get(&f.path).is_some_and(|(_, baked)| {
+        world.get::<SpatialPath>(&f.path).ok().flatten() == Some(baked.source())
+    }))
+}
 fn current_state(world: &EngineWorld, id: &str) -> Result<PathFollowerState, String> {
     let f = world
         .get::<PathFollower>(id)
@@ -451,18 +474,22 @@ pub(crate) fn update_parallel(
         }
     }
 
-    let mut state_updates: Vec<(String, PathFollowerState)> = Vec::new();
-    for (id, follower) in world.iter::<PathFollower>()? {
+    let mut state_updates: Vec<(engine_core::EntityHandle, PathFollowerState)> = Vec::new();
+    for (handle, follower) in world.iter_handles::<PathFollower>()? {
+        let id = world.entity_id(handle)?.ok_or("Unknown path follower")?;
         let init_state = init_states.remove(id);
         if !world.is_entity_active(id)? {
             if let Some(state) = init_state {
-                state_updates.push((id.to_owned(), state));
+                state_updates.push((handle, state));
             }
             continue;
         }
         let mut state = match init_state {
             Some(state) => state,
-            None => world.get::<PathFollowerState>(id)?.unwrap().clone(),
+            None => world
+                .get_by_handle::<PathFollowerState>(handle)?
+                .unwrap()
+                .clone(),
         };
         if !matches!(state.status, PathStatus::Ready | PathStatus::Finished) {
             continue;
@@ -497,14 +524,14 @@ pub(crate) fn update_parallel(
                 state.playing = false;
             }
         }
-        state_updates.push((id.to_owned(), state));
+        state_updates.push((handle, state));
     }
 
     if let Some(cache) = updated_cache {
         out.set_resource(cache)?;
     }
     if !state_updates.is_empty() {
-        out.set_components(state_updates)?;
+        out.set_components_by_handle(state_updates)?;
     }
     Ok(())
 }

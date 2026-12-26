@@ -47,17 +47,30 @@ impl Plugin for FeaturesPlugin {
             paths::is_active,
             paths::update_parallel,
         )?;
-        builder.add_system(
+        builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.path_transform")
                 .after("features.paths")
                 .before("features.animation")
                 .before("features.follow_camera")
                 .before("features.trails")
+                .reads(engine_core::system_access::ENTITIES)
                 .reads(PATH_FOLLOWER_STATE)
+                .reads(PATH_FOLLOWER)
+                .reads(SPATIAL_PATH)
+                .reads("engine.path_cache@1")
                 .reads(PATH_TRANSFORM)
+                .reads("engine.body@1")
+                .reads(RIG)
+                .reads(JOINT)
+                .reads(ANIMATION)
+                .reads(sequence::SEQUENCE)
                 .writes("engine.transform3d@1"),
-            paths::transform::update,
+            |w, ctx| ctx.dt > 0. && w.has_component_type::<PathTransform>(),
+            paths::transform::update_parallel,
         )?;
+        for name in paths::transform::EXTRA_PHYSICAL {
+            builder.add_optional_system_read("features.path_transform", *name)?;
+        }
         super::animation_bundle::install_system(builder, physics)?;
         let mut sequencing = SystemDescriptor::new("features.sequence")
             .before("features.animation")
@@ -68,27 +81,38 @@ impl Plugin for FeaturesPlugin {
             .before("features.trails")
             .before("features.gpu_particles")
             .before("features.ui")
+            .reads(engine_core::system_access::ENTITIES)
             .reads(sequence::SEQUENCE)
+            .reads(AUDIO_MIXER)
+            .reads(PARTICLE_EMITTER)
+            .reads(engine_model::gpu_particles::GPU_PARTICLE_EMITTER)
+            .reads(TRAIL_EMITTER)
             .writes(sequence::SEQUENCE_STATE)
             .writes(AUDIO_MIXER_STATE)
             .writes(sequence::SEQUENCE_CUES)
             .writes(PARTICLE_STATE)
             .writes(TRAIL_STATE)
             .writes(engine_model::gpu_particles::GPU_PARTICLE_STATE);
-        let target_components = builder
+        let target_registry = builder
             .extension::<sequence_targets::SequenceTargetRegistry>()
             .ok_or("Missing sequence target registry")?
+            .clone();
+        let target_components = target_registry
             .descriptors()
             .into_iter()
             .map(|target| target.component)
             .collect::<std::collections::BTreeSet<_>>();
-        for component in target_components {
-            sequencing = sequencing.writes(component);
-        }
         if builder.has_tick_system("physics2d.step") {
             sequencing = sequencing.before("physics2d.step");
         }
-        builder.add_system(sequencing, sequence::update)?;
+        builder.add_parallel_write_system_when(
+            sequencing,
+            |w, _| w.has_component_type::<sequence::Sequence>(),
+            sequence::update_parallel,
+        )?;
+        for component in &target_components {
+            builder.add_optional_system_write("features.sequence", component)?;
+        }
         builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.morph_animation")
                 .reads(MORPH_ANIMATION)
@@ -221,7 +245,16 @@ impl Plugin for FeaturesPlugin {
             .before("features.follow_camera")
             .before("features.trails")
             .before("features.particles")
+            .reads(engine_core::system_access::ENTITIES)
             .reads(TRANSFORM_CONSTRAINT)
+            .reads("engine.body@1")
+            .reads(RIG)
+            .reads(JOINT)
+            .reads(PATH_TRANSFORM)
+            .reads(ANIMATION)
+            .reads(sequence::SEQUENCE)
+            .reads(runtime_tweens::RUNTIME_TWEENS)
+            .reads(UI_LAYOUT)
             .writes(TRANSFORM_CONSTRAINT_STATE)
             .writes("engine.transform3d@1");
         for step in ["physics.step", "physics2d.step"] {
@@ -229,7 +262,21 @@ impl Plugin for FeaturesPlugin {
                 constraints = constraints.after(step);
             }
         }
-        builder.add_system(constraints, transform_constraints::update)?;
+        if target_registry.all_builtin_ownership() {
+            builder.add_parallel_write_system_when(
+                constraints,
+                |w, ctx| ctx.dt > 0. && w.has_component_type::<TransformConstraint>(),
+                transform_constraints::update_parallel,
+            )?;
+            for component in &target_components {
+                builder.add_optional_system_read("features.transform_constraints", component)?;
+            }
+            for name in transform_constraints::EXTRA_PHYSICAL {
+                builder.add_optional_system_read("features.transform_constraints", *name)?;
+            }
+        } else {
+            builder.add_system(constraints, transform_constraints::update)?;
+        }
         super::audio_bundle::install_systems(builder)?;
         super::ui_bundle::install_systems(builder)?;
         let mut particles = SystemDescriptor::new("features.particles")
@@ -396,4 +443,256 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     tile_animation::initialize(world, context)?;
     super::ui_bundle::initialize_elements(world)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod trusted_barrier_tests {
+    use super::*;
+    use engine_core::{InputState, Transform};
+    use engine_model::{EntityDef, Scene};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn features_plugin_minimizes_trusted_barriers_and_preserves_64_tick_parallel_parity() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        let catalog = builder.catalog();
+        let tick_systems = catalog["system_access"]["tick"]["systems"]
+            .as_array()
+            .expect("tick system access list");
+        let trusted_names: Vec<&str> = tick_systems
+            .iter()
+            .filter(|entry| entry["mode"] == "trusted")
+            .filter_map(|entry| entry["name"].as_str())
+            .collect();
+        assert!(
+            trusted_names.len() <= 4,
+            "Expected <= 4 Trusted barriers in FeaturesPlugin (down from 8), got {trusted_names:?}"
+        );
+        for migrated in [
+            "features.path_transform",
+            "features.tweens",
+            "features.sequence",
+            "features.transform_constraints",
+        ] {
+            assert!(
+                !trusted_names.contains(&migrated),
+                "Expected {migrated} to be migrated off Trusted, got trusted={trusted_names:?}"
+            );
+        }
+
+        let summary = builder.tick_stage_plan().unwrap().summary();
+        assert!(
+            summary.parallel_waves >= 6,
+            "Expected >= 6 parallel waves, got {summary:?}"
+        );
+        assert!(
+            summary.parallel_systems >= 17,
+            "Expected >= 17 systems in parallel waves, got {summary:?}"
+        );
+        assert!(
+            summary.max_wave_width >= 6,
+            "Expected max_wave_width >= 6, got {summary:?}"
+        );
+
+        const SCENE_ID: &str = "c1000000-0000-4000-8000-000000000000";
+        const PATH_ID: &str = "c1000000-0000-4000-8000-000000000001";
+        const FOLLOWER_ID: &str = "c1000000-0000-4000-8000-000000000002";
+        const CONSTRAINED_ID: &str = "c1000000-0000-4000-8000-000000000003";
+        const SEQ_ID: &str = "c1000000-0000-4000-8000-000000000004";
+        const SHAPE_ID: &str = "c1000000-0000-4000-8000-000000000005";
+        const SHAKE_ID: &str = "c1000000-0000-4000-8000-000000000006";
+
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Migrated barriers 64-tick parity".into(),
+            entities: BTreeMap::from([
+                (
+                    PATH_ID.into(),
+                    EntityDef {
+                        label: "Path".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            (
+                                SPATIAL_PATH.into(),
+                                json!({
+                                    "points": [
+                                        { "position": [0.0, 0.0, 0.0] },
+                                        { "position": [4.0, 0.0, 0.0] },
+                                        { "position": [4.0, 0.0, 4.0] }
+                                    ],
+                                    "closed": true
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+                (
+                    FOLLOWER_ID.into(),
+                    EntityDef {
+                        label: "Follower".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            (
+                                PATH_FOLLOWER.into(),
+                                json!({
+                                    "path": PATH_ID,
+                                    "speed": 1.5,
+                                    "mode": "loop",
+                                    "autoplay": true
+                                }),
+                            ),
+                            (PATH_TRANSFORM.into(), json!({})),
+                        ]),
+                    },
+                ),
+                (
+                    CONSTRAINED_ID.into(),
+                    EntityDef {
+                        label: "Constrained".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (
+                                "engine.transform3d@1".into(),
+                                json!(Transform {
+                                    translation: [0.0, 2.0, 0.0],
+                                    ..Transform::default()
+                                }),
+                            ),
+                            (
+                                TRANSFORM_CONSTRAINT.into(),
+                                json!({
+                                    "target": FOLLOWER_ID,
+                                    "enabled": true,
+                                    "weight": 1.0,
+                                    "position": {
+                                        "offset": [0.0, 2.0, 0.0],
+                                        "damping": { "response_seconds": 0.2, "max_speed": 25.0 }
+                                    }
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+                (
+                    SHAPE_ID.into(),
+                    EntityDef {
+                        label: "AnimatedShape".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            (
+                                "engine.shape@1".into(),
+                                json!({
+                                    "kind": "box",
+                                    "color": [0.1, 0.2, 0.9]
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+                (
+                    SEQ_ID.into(),
+                    EntityDef {
+                        label: "Sequence".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            (
+                                sequence::SEQUENCE.into(),
+                                json!({
+                                    "duration_ticks": 20,
+                                    "looped": true,
+                                    "autoplay": true,
+                                    "tracks": [{
+                                        "target": { "entity_id": SHAPE_ID, "property": "shape.color" },
+                                        "keys": [
+                                            { "tick": 0, "value": { "type": "vec3", "value": [0.1, 0.2, 0.9] } },
+                                            { "tick": 10, "value": { "type": "vec3", "value": [0.9, 0.2, 0.1] } },
+                                            { "tick": 20, "value": { "type": "vec3", "value": [0.1, 0.2, 0.9] } }
+                                        ]
+                                    }],
+                                    "cues": [{
+                                        "tick": 5,
+                                        "action": { "kind": "marker", "name": "beat" }
+                                    }]
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+                (
+                    SHAKE_ID.into(),
+                    EntityDef {
+                        label: "Shake3D".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            (
+                                CAMERA_SHAKE3D.into(),
+                                json!({
+                                    "trauma": 0.9,
+                                    "decay": 0.2,
+                                    "max_offset": [0.2, 0.2, 0.2],
+                                    "max_angle": 0.02,
+                                    "frequency": 15.0,
+                                    "seed": 3,
+                                    "active": true
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+            ]),
+        };
+
+        let build = |parallel: bool| {
+            let mut b = EngineBuilder::new().with_parallel_systems(parallel);
+            b.add_plugin(FeaturesPlugin).unwrap();
+            b.build(scene.clone(), 42).unwrap()
+        };
+        let mut seq = build(false);
+        let mut par = build(true);
+
+        let tween = TweenRequest {
+            target: SequenceTarget {
+                entity_id: SHAPE_ID.into(),
+                property: "transform.translation".into(),
+                parameter: None,
+            },
+            end: SequenceValue::Vec3([2.0, 1.0, 0.5]),
+            duration_ticks: 30,
+            easing: SequenceEasing::EaseOut,
+            conflict: Default::default(),
+            clock: Default::default(),
+            scope: None,
+        };
+        seq = seq
+            .edited_candidate(|w| {
+                start_tween(w, tween.clone())?;
+                Ok(())
+            })
+            .unwrap();
+        par = par
+            .edited_candidate(|w| {
+                start_tween(w, tween)?;
+                Ok(())
+            })
+            .unwrap();
+
+        for tick in 0..64 {
+            seq.step(InputState::default()).unwrap();
+            par.step(InputState::default()).unwrap();
+            assert_eq!(
+                seq.state_hash().unwrap(),
+                par.state_hash().unwrap(),
+                "canonical state_hash diverged at tick {tick}"
+            );
+        }
+        assert_eq!(seq.checkpoint().unwrap(), par.checkpoint().unwrap());
+    }
 }

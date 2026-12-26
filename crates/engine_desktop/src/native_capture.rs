@@ -318,8 +318,7 @@ pub(crate) fn declared_assets_for_components(
         return Ok(ids);
     }
     let world = engine.world();
-    let entity_ids = world.ids();
-    if entity_ids.is_empty() {
+    if world.entity_count() == 0 {
         return Ok(ids);
     }
     let registry = engine.model_registry();
@@ -328,30 +327,19 @@ pub(crate) fn declared_assets_for_components(
         parent: None,
         components: BTreeMap::new(),
     };
-    for entity_id in &entity_ids {
-        entity.components.clear();
-        for component in components {
-            match world.component_json(entity_id, component) {
-                Ok(Some(value)) => {
-                    entity.components.insert(component.clone(), value);
-                }
-                Ok(None) => {}
-                Err(error) if error.starts_with("Unknown component ") => {}
-                Err(error) => return Err(error),
-            }
-        }
-        if entity.components.is_empty() {
-            continue;
-        }
-        for reference in registry
+    world.visit_entity_components_json(components, |_entity_id, encoded| {
+        std::mem::swap(&mut entity.components, encoded);
+        let result = registry
             .entity_asset_references(&entity)
-            .map_err(|e| format!("{e:?}"))?
-        {
+            .map_err(|e| format!("{e:?}"));
+        std::mem::swap(&mut entity.components, encoded);
+        for reference in result? {
             if !matches!(reference.kind.as_str(), "terrain_page" | "tile_chunk") {
                 ids.insert(reference.asset_id);
             }
         }
-    }
+        Ok(())
+    })?;
     Ok(ids)
 }
 

@@ -242,6 +242,8 @@ impl SceneRenderer {
             receipt["shadow_uniform_uploads"] = self.shadow_cache.shadow_uniform_uploads.into();
             receipt["shadow_uniform_uploads_skipped"] =
                 self.shadow_cache.shadow_uniform_uploads_skipped.into();
+            receipt["depth_only_shadow_pipeline"] = true.into();
+            receipt["depth_only_shadow_draws"] = self.depth_only_shadow_draws.into();
             receipt
         };
         value["stability"] = {
@@ -445,12 +447,18 @@ impl SceneRenderer {
             let hdr_fallback = matches!(live.hdr, engine_model::HdrMode::Auto) && !active.key.hdr;
             let resolved =
                 self.apply_dynamic_resolution(live, post::resolved(live, active.key.surface));
-            // Without pixel mode: direct single-pass encode when the primary view fills the
-            // surface with no secondary views; otherwise blend into the composition target
-            // and encode it. Pixel mode: pixel views, compose pass, then `rect` views.
+            // Without pixel mode: 0 passes when the final post pass rendered directly to
+            // the swapchain/offscreen target; 1 pass when the primary view fills the surface
+            // with no secondary views; otherwise blend into the composition target and encode
+            // it (2 passes). Pixel mode: pixel views, compose pass, then `rect` views.
             let composition_passes = if live.pixel.is_some() {
                 1 + usize::from(live.views.iter().any(|view| view.pixel_rect.is_some()))
                     + usize::from(live.views.iter().any(|view| view.rect.is_some()))
+            } else if self.direct_swapchain_composed
+                && live.views.is_empty()
+                && resolved.viewport == [0, 0, active.key.surface[0], active.key.surface[1]]
+            {
+                0
             } else if live.views.is_empty()
                 && resolved.viewport == [0, 0, active.key.surface[0], active.key.surface[1]]
             {
@@ -478,6 +486,9 @@ impl SceneRenderer {
             pipeline["msaa_requested"] = live.msaa.into();
             pipeline["msaa_samples"] = active.key.msaa_samples.into();
             pipeline["msaa_x4_supported"] = self.msaa_x4_supported(active.key.accumulation).into();
+            pipeline["soft_depth_blit_supported"] = self.post_passes.depth_pack.is_some().into();
+            pipeline["soft_depth_geometry_passes"] = self.soft_depth_geometry_passes.into();
+            pipeline["soft_depth_blit_passes"] = self.soft_depth_blit_passes.into();
             pipeline["fallback"] = if hdr_fallback {
                 "RGBA16Float render/blend unavailable; linear LDR clamps scene radiance before tone mapping, bloom disabled".into()
             } else {
@@ -496,6 +507,8 @@ impl SceneRenderer {
             pipeline["bloom_active"] = (live.post.bloom.enabled && active.key.hdr).into();
             pipeline["post_pass_count"] = self.post_pass_count.into();
             pipeline["composition_pass_count"] = composition_passes.into();
+            pipeline["direct_swapchain_compose"] = self.direct_swapchain_composed.into();
+            pipeline["post_linear_filtering"] = self.post_passes.tone.linear_filtering().into();
             pipeline["scene_pass_count"] = scene_passes.into();
             pipeline["total_pass_count"] = (self.post_pass_count
                 + self.outline_pass_count

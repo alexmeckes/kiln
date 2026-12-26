@@ -117,19 +117,107 @@ fn escape_priority(down: bool, repeat: bool, pending: bool, paused: bool) -> Esc
 }
 
 fn scene_binds_escape(world: &engine_core::EngineWorld) -> bool {
-    world.query::<engine_features::InputMap>().iter().any(|id| {
-        world
-            .get::<engine_features::InputMap>(id)
-            .is_some_and(|map| {
-                map.bindings.iter().any(|binding| {
-                    matches!(
-                        binding,
-                        engine_features::input::InputBinding::Keyboard { code, .. }
-                            if code == "Escape"
-                    )
-                })
-            })
+    world.iter::<engine_features::InputMap>().any(|(_, map)| {
+        map.bindings.iter().any(|binding| {
+            matches!(
+                binding,
+                engine_features::input::InputBinding::Keyboard { code, .. }
+                    if code == "Escape"
+            )
+        })
     })
+}
+
+/// Computes an O(1) cache key for `NativeUi::steady_cache` and `UiLayoutCache` that stays
+/// stable across unchanged simulation ticks while invalidating immediately on any UI
+/// component write, structural/topology change, world swap, game/UI resource write, or write
+/// to any `engine.*` resource explicitly bound by a UI element/text/progress component.
+#[derive(Default)]
+pub(super) struct UiWorldKeyTracker {
+    /// Cached `(world_instance_id, world_swap_epoch, ui_component_epoch)` for `bound_engine_resources`.
+    bound_key: Option<(u64, u64, u64)>,
+    /// Deduplicated sorted `engine.*` (non-`engine.ui*`) resource names explicitly bound by UI.
+    bound_engine_resources: Vec<String>,
+}
+
+impl UiWorldKeyTracker {
+    fn refresh_bound_engine_resources(&mut self, world: &engine_core::EngineWorld) {
+        let key = (
+            world.world_instance_id(),
+            world.world_swap_epoch(),
+            world.ui_component_epoch(),
+        );
+        if self.bound_key == Some(key) {
+            return;
+        }
+        self.bound_engine_resources.clear();
+        let mut push_if_engine_non_ui = |name: &str| {
+            if name.starts_with("engine.") && !name.starts_with("engine.ui") {
+                self.bound_engine_resources.push(name.to_owned());
+            }
+        };
+        if world.has_component_type::<engine_features::UiElement>() {
+            for (_, element) in world.iter::<engine_features::UiElement>() {
+                if let Some(binding) = &element.binding {
+                    push_if_engine_non_ui(&binding.resource);
+                }
+            }
+        }
+        if world.has_component_type::<engine_features::UiText>() {
+            for (_, text) in world.iter::<engine_features::UiText>() {
+                for span in &text.spans {
+                    if let Some(binding) = &span.binding {
+                        push_if_engine_non_ui(&binding.resource);
+                    }
+                }
+            }
+        }
+        if world.has_component_type::<engine_features::UiProgress>() {
+            for (_, progress) in world.iter::<engine_features::UiProgress>() {
+                if let Some(binding) = &progress.binding {
+                    push_if_engine_non_ui(&binding.resource);
+                }
+            }
+        }
+        if self.bound_engine_resources.len() > 1 {
+            self.bound_engine_resources.sort_unstable();
+            self.bound_engine_resources.dedup();
+        }
+        self.bound_key = Some(key);
+    }
+
+    pub(super) fn compute(
+        &mut self,
+        engine: &Engine,
+        runtime_ui_generation: u64,
+        coop_snaps: u64,
+    ) -> u64 {
+        let world = engine.world();
+        self.refresh_bound_engine_resources(world);
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for word in [
+            runtime_ui_generation,
+            world.world_instance_id(),
+            world.world_swap_epoch(),
+            world.ui_mutation_epoch(),
+            coop_snaps,
+        ] {
+            h = (h ^ word).wrapping_mul(0x1000_0000_01b3);
+        }
+        for resource_name in &self.bound_engine_resources {
+            let ver = world.resource_version_by_name(resource_name).unwrap_or(0);
+            h = (h ^ ver).wrapping_mul(0x1000_0000_01b3);
+        }
+        for byte in engine
+            .scene_revision()
+            .as_bytes()
+            .iter()
+            .chain(world.scene_id().as_bytes())
+        {
+            h = (h ^ u64::from(*byte)).wrapping_mul(0x1000_0000_01b3);
+        }
+        h
+    }
 }
 
 fn native_wgpu_instance() -> wgpu::Instance {
@@ -558,7 +646,6 @@ struct Player {
     async_sim_retired_stats: AsyncSimStats,
     async_sim_overlay_rgba: Vec<u8>,
     coop_camera: CoopCameraController,
-    presentation: engine_runtime::presentation::PresentationHistory,
     interpolator: DesktopVisualInterpolator,
     presentation_alpha: f32,
     renderer: RendererSlot,
@@ -571,9 +658,10 @@ struct Player {
     perf_hud: PreparedPerfHud,
     perf_overlay_scratch: Vec<u8>,
     runtime_ui_generation: u64,
+    ui_world_key: UiWorldKeyTracker,
     particle_trail_cache: ParticleTrailCache,
     pipelined_frames: PipelinedFrameChannel,
-    last_validated_input_key: Option<u64>,
+    last_validated_input_key: Option<(u64, u64, u64, u64, u64)>,
     last_ui_views_key: Option<([u8; 32], u32)>,
     surface_size: [u32; 2],
     device_recoveries: u8,
@@ -850,7 +938,6 @@ pub(super) fn run(
         async_sim_retired_stats: AsyncSimStats::default(),
         async_sim_overlay_rgba: Vec::new(),
         coop_camera,
-        presentation: Default::default(),
         interpolator: DesktopVisualInterpolator::new(InterpolationConfig {
             fixed_step_only,
             ..Default::default()
@@ -869,6 +956,7 @@ pub(super) fn run(
         perf_hud: PreparedPerfHud::default(),
         perf_overlay_scratch: Vec::new(),
         runtime_ui_generation: 0,
+        ui_world_key: UiWorldKeyTracker::default(),
         particle_trail_cache,
         pipelined_frames: PipelinedFrameChannel::new_synchronous(),
         last_validated_input_key: None,

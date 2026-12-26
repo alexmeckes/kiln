@@ -505,6 +505,15 @@ impl SceneRenderer {
             && hdr_features
                 .flags
                 .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE);
+        let depth_features = adapter.get_texture_format_features(wgpu::TextureFormat::Depth24Plus);
+        let depth_blit_1x_supported = info.backend != wgpu::Backend::Gl
+            && depth_features.allowed_usages.contains(
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+        let depth_blit_4x_supported = depth_blit_1x_supported
+            && depth_features
+                .flags
+                .contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4);
         let adapter_limits = adapter.limits();
         let downlevel = adapter.get_downlevel_capabilities();
         let view_formats_supported = info.backend != wgpu::Backend::Gl
@@ -895,6 +904,12 @@ impl SceneRenderer {
                 ],
                 immediate_size: 0,
             });
+        let shadow_depth_only_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Shadow depth-only opaque pipeline layout"),
+                bind_group_layouts: &[Some(&camera_layout), None, None, Some(&skin_layout)],
+                immediate_size: 0,
+            });
         let scene_builder = SceneBuilder {
             device: device.clone(),
             shader: shader.clone(),
@@ -943,6 +958,12 @@ impl SceneRenderer {
             false,
             pipeline_cache.as_ref(),
         );
+        let shadow_depth_only_pipeline = shadow_depth_only_pipeline(
+            &device,
+            &shader,
+            &shadow_depth_only_pipeline_layout,
+            pipeline_cache.as_ref(),
+        );
         let shadow_clear_pipeline = shadow_clear_pipeline(&device, pipeline_cache.as_ref());
         let overlay_pipeline = line_pipeline(
             &device,
@@ -976,6 +997,9 @@ impl SceneRenderer {
             &device,
             config.format,
             hdr_supported,
+            hdr_filterable,
+            depth_blit_1x_supported,
+            depth_blit_4x_supported,
             soft_layout.clone(),
             oit_layout,
             pipeline_cache.as_ref(),
@@ -1165,7 +1189,15 @@ impl SceneRenderer {
             scene_builder,
             oit,
             shadow_pipeline,
+            shadow_depth_only_pipeline,
             shadow_clear_pipeline,
+            soft_depth_geometry_passes: 0,
+            soft_depth_blit_passes: 0,
+            depth_only_shadow_draws: 0,
+            #[cfg(test)]
+            force_soft_depth_geometry_pass: false,
+            #[cfg(test)]
+            force_full_shadow_pipeline: false,
             overlay_pipeline,
             debug_depth_pipeline,
             particle_buffer,
@@ -1226,6 +1258,7 @@ impl SceneRenderer {
             active_view_size: [width, height],
             drawing_views: false,
             post_pass_count: 0,
+            direct_swapchain_composed: false,
             outline_frame: outline::Frame::default(),
             outline_pass_count: 0,
             outline_params: None,

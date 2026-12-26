@@ -157,6 +157,35 @@ pub fn validate_trail_state(state: &TrailState) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn validate_frame_matrix(matrix: Mat4) -> Result<Mat4, String> {
+    let values = matrix.to_cols_array();
+    if !bounded(&values, 100000.)
+        || values[3] != 0.
+        || values[7] != 0.
+        || values[11] != 0.
+        || values[15] != 1.
+        || !matrix.determinant().is_finite()
+        || matrix.determinant().abs() < 0.00000001
+        || !matrix.inverse().is_finite()
+    {
+        return Err("Trail frames must be bounded, finite, affine and invertible".into());
+    }
+    Ok(matrix)
+}
+pub(super) fn validate_frames_matrices(
+    owner: Mat4,
+    target: Mat4,
+    source: &TrailEmitter,
+) -> Result<(Mat4, Mat4), String> {
+    let owner = validate_frame_matrix(owner)?;
+    let target = validate_frame_matrix(target)?;
+    let sample = target.transform_point3(Vec3::from_array(source.sample_offset));
+    if !bounded(&sample.to_array(), 10000000.) {
+        return Err("Trail sample exceeds finite position bounds".into());
+    }
+    Ok((owner, target))
+}
+
 pub(super) fn frame(world: &EngineWorld, id: &str) -> Result<Mat4, String> {
     if world.get::<Transform>(id).is_none() {
         return Err("Trail owner and sample target require Transform".into());

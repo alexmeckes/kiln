@@ -372,6 +372,11 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
         let has_write = self.access.iter().any(|a| a.write);
         if has_write && !self.scratch.is_empty() {
             world.tick_dirty.mark_hash_needs_ecs_scan();
+            for a in &self.access {
+                if a.write {
+                    world.bump_component_epoch_by_type(a.ty);
+                }
+            }
         }
         let track = world.change_tracking_enabled();
         let hierarchy_empty = world.hierarchy_cache_is_empty();

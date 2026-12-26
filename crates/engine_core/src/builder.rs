@@ -23,6 +23,7 @@ pub struct EngineBuilder {
     pub(crate) validation_watermarks: Vec<(String, ValidationWatermark)>,
     pub(crate) parallel_systems: bool,
     pub(crate) presentation_mode: PresentationMode,
+    pub(crate) pending_optional_access: Vec<(String, String, bool)>,
 }
 impl Default for EngineBuilder {
     fn default() -> Self {
@@ -48,6 +49,8 @@ impl EngineBuilder {
                 resource_names_by_type: BTreeMap::new(),
                 resource_indices_by_type: FastMap::default(),
                 resource_indices_by_name: FastMap::default(),
+                component_epoch_flags_by_type: FastMap::default(),
+                resource_epoch_flags_by_slot: Vec::new(),
                 actions: BTreeMap::new(),
                 presentation_modifiers: BTreeMap::new(),
                 progress: None,
@@ -69,6 +72,7 @@ impl EngineBuilder {
             validation_watermarks: vec![],
             parallel_systems: true,
             presentation_mode: PresentationMode::DirtyRows,
+            pending_optional_access: vec![],
         };
         out.register_resource(
             ENTITY_LIFECYCLE,
@@ -679,6 +683,7 @@ impl EngineBuilder {
             .model
             .register::<T>(name, descriptor, validator)?;
         self.bind_component::<T>(name)?;
+        self.promote_optional_access(name);
         Ok(self)
     }
 
@@ -960,6 +965,7 @@ impl EngineBuilder {
         self.registry
             .resource_names_by_type
             .insert(TypeId::of::<T>(), name.into());
+        self.promote_optional_access(name);
         Ok(self)
     }
     /// Registered logical action names in the same order as the action catalog.
@@ -1451,6 +1457,8 @@ impl EngineBuilder {
             FastMap::with_capacity_and_hasher(resource_count, FastStrBuildHasher);
         self.registry.resource_indices_by_name =
             FastMap::with_capacity_and_hasher(resource_count, FastStrBuildHasher);
+        self.registry.resource_epoch_flags_by_slot = Vec::with_capacity(resource_count);
+        let has_presentation_modifiers = !self.registry.presentation_modifiers.is_empty();
         for (slot, (name, binding)) in self.registry.resources.iter().enumerate() {
             self.registry
                 .resource_indices_by_type
@@ -1458,6 +1466,72 @@ impl EngineBuilder {
             self.registry
                 .resource_indices_by_name
                 .insert(name.clone(), slot);
+            let mut flags = 0u8;
+            if name == engine_model::SPRITE_BATCHES2D
+                || name.starts_with("engine.audio")
+                || name.starts_with("audio.")
+                || has_presentation_modifiers
+            {
+                flags |= registry::epoch_flags::ASSET_REF;
+            }
+            if !name.starts_with("engine.") || name.starts_with("engine.ui") {
+                flags |= registry::epoch_flags::UI;
+            }
+            if name.starts_with("engine.audio") || name.starts_with("audio.") {
+                flags |= registry::epoch_flags::AUDIO;
+            }
+            if name == "engine.scene_layer_state@1" || name == "engine.scene_layer_request@1" {
+                flags |= registry::epoch_flags::PERSISTENT;
+            }
+            self.registry.resource_epoch_flags_by_slot.push(flags);
+        }
+        let component_count = self.registry.components.len();
+        self.registry.component_epoch_flags_by_type =
+            FastMap::with_capacity_and_hasher(component_count, FastStrBuildHasher);
+        for (name, binding) in &self.registry.components {
+            let mut flags = 0u8;
+            if self.registry.model.component_has_asset_references(name)
+                || name == "engine.presentation@1"
+                || name == "engine.activation@1"
+                || name.starts_with("engine.particle")
+                || name.starts_with("engine.trail")
+                || name.starts_with("engine.ui")
+                || name.starts_with("engine.audio")
+                || has_presentation_modifiers
+            {
+                flags |= registry::epoch_flags::ASSET_REF;
+            }
+            if name.starts_with("engine.ui") || name == "engine.activation@1" {
+                flags |= registry::epoch_flags::UI;
+            }
+            if name.starts_with("engine.audio")
+                || name == "engine.activation@1"
+                || name == "engine.persistent_entity@1"
+            {
+                flags |= registry::epoch_flags::AUDIO;
+            }
+            if name == "engine.input_map@1" {
+                flags |= registry::epoch_flags::INPUT_MAP;
+            }
+            if name == "engine.persistent_entity@1"
+                || name == "engine.scene_origin@1"
+                || name == "engine.scene_layers@1"
+                || name == "engine.world@1"
+                || name == "engine.world_background@1"
+                || self.registry.model.component_has_entity_references(name)
+            {
+                flags |= registry::epoch_flags::PERSISTENT;
+            }
+            if name.starts_with("engine.particle")
+                || name.starts_with("engine.trail")
+                || name == engine_model::TRANSFORM
+                || name == "engine.activation@1"
+            {
+                flags |= registry::epoch_flags::PARTICLE_TRAIL;
+            }
+            self.registry
+                .component_epoch_flags_by_type
+                .insert(binding.ty, flags);
         }
         let step_flags = engine::StepFeatureFlags::from_registry(&self.registry);
         let registry = Arc::new(self.registry);

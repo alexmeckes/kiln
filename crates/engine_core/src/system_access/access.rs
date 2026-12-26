@@ -149,6 +149,34 @@ impl ReadWorld<'_> {
             .contains_key(&TypeId::of::<T>())
     }
 
+    pub fn is_component_registered(&self, name: &str) -> bool {
+        self.world.model_registry().contains(name)
+    }
+
+    pub fn has_component_named(&self, id: &str, name: &str) -> Result<bool, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        self.permit(name)?;
+        Ok(self.world.has_component_named(id, name))
+    }
+
+    pub fn parent_by_handle(&self, handle: EntityHandle) -> Result<Option<&str>, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self.world.parent_by_handle(handle))
+    }
+
+    pub fn is_entity_active_by_handle(&self, handle: EntityHandle) -> Result<bool, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self
+            .world
+            .entity_view_by_handle(handle)
+            .is_some_and(|v| v.is_active()))
+    }
+
+    pub fn domain_clock(&self, name: &str) -> Result<Option<&time::DomainClock>, String> {
+        self.permit(time::TIME_DOMAINS)?;
+        Ok(self.world.domain_clock(name))
+    }
+
     pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
         self.world.extension::<T>()
     }

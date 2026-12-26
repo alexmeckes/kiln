@@ -72,9 +72,9 @@ struct DenseBlendBuffers<'a> {
 }
 
 struct ParallelBlendStage<'a, 'b> {
-    blend_states: &'a mut Vec<(String, AnimationBlendState)>,
-    root_motions: &'a mut Vec<(String, crate::RootMotionState)>,
-    transforms: &'a mut Vec<(String, Transform)>,
+    blend_states: &'a mut Vec<(EntityHandle, AnimationBlendState)>,
+    root_motions: &'a mut Vec<(EntityHandle, crate::RootMotionState)>,
+    transforms: &'a mut Vec<(EntityHandle, Transform)>,
     out: &'a mut engine_core::ParallelWriteBuffer<'b>,
 }
 
@@ -457,7 +457,7 @@ pub(crate) fn update_parallel(
                     && let Some(output) =
                         crate::root_motion::prepare_clear_output(world, id, &state, Some(graph))?
                 {
-                    root_motion_writes.push((id.to_owned(), output));
+                    root_motion_writes.push((handle, output));
                 }
                 continue;
             }
@@ -509,13 +509,13 @@ pub(crate) fn update_parallel(
         }
 
         if !blend_state_writes.is_empty() {
-            out.set_components(blend_state_writes)?;
+            out.set_components_by_handle(blend_state_writes)?;
         }
         if !root_motion_writes.is_empty() {
-            out.set_components(root_motion_writes)?;
+            out.set_components_by_handle(root_motion_writes)?;
         }
         if !transform_writes.is_empty() {
-            out.set_components(transform_writes)?;
+            out.set_components_by_handle(transform_writes)?;
         }
         Ok(())
     })();
@@ -572,14 +572,12 @@ fn stage_blend_commit_parallel(
                 return Err("Blend joint has no Transform".into());
             }
         }
-        stage.blend_states.push((id.to_owned(), state));
+        stage.blend_states.push((handle, state));
         if let Some(output) = root_motion {
-            stage.root_motions.push((id.to_owned(), output));
+            stage.root_motions.push((handle, output));
         }
         for (joint, pose) in dense.joints.iter().zip(buffers.poses.iter()) {
-            stage
-                .transforms
-                .push((joint.entity_id.to_string(), pose.clone()));
+            stage.transforms.push((joint.handle, pose.clone()));
         }
         return Ok(());
     }
@@ -602,13 +600,13 @@ fn stage_blend_commit_parallel(
         }
     }
     modifiers.commit_parallel(stage.out)?;
-    stage.blend_states.push((id.to_owned(), state));
+    stage.blend_states.push((handle, state));
     if let Some(output) = root_motion {
-        stage.root_motions.push((id.to_owned(), output));
+        stage.root_motions.push((handle, output));
     }
     for joint in dense.joints {
         if let Some(pose) = pose_map.remove(joint.name.as_ref()) {
-            stage.transforms.push((joint.entity_id.to_string(), pose));
+            stage.transforms.push((joint.handle, pose));
         }
     }
     Ok(())

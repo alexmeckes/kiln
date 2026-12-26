@@ -56,4 +56,12 @@ pub mod __audio_internal {
     pub fn mixer_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::audio_mixer::validate_world(world)
     }
+    pub fn mixer_play_cue_on_state(
+        source: &crate::AudioMixer,
+        existing: Option<&crate::AudioMixerState>,
+        cue_name: &str,
+        options: crate::AudioPlayOptions,
+    ) -> Result<(crate::AudioMixerState, crate::AudioDecision), String> {
+        crate::audio_mixer::play_cue_on_state(source, existing, cue_name, options)
+    }
 }

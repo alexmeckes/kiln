@@ -5,9 +5,13 @@
 //! and camera poses without ever mutating `Engine` / `EngineWorld` or affecting
 //! deterministic `state_hash()` / checkpoints.
 
-use engine_core::{Engine, RenderEntity, Skin, SpriteSkin2d, Transform};
+use engine_core::{Engine, RenderEntity, Skin, SpriteBatches2d, SpriteSkin2d, Transform};
 use engine_features::{FollowCamera, FollowCameraView, Joint, follow_camera_view};
+use engine_runtime::presentation::{
+    PresentationMatrices, SpriteBatchesBracket, presentation_matrices_from_cols,
+};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Default world-unit displacement threshold per tick above which an entity is treated
@@ -412,10 +416,11 @@ struct TickVisualSnapshot {
     joints: BTreeMap<String, Vec<String>>,
     joint_owners: BTreeMap<String, Joint>,
     sprite_skins: BTreeMap<String, SpriteSkin2d>,
+    sprite_batches: Option<Arc<SpriteBatches2d>>,
 }
 
 impl TickVisualSnapshot {
-    fn capture_into(&mut self, engine: &Engine) {
+    fn capture_into(&mut self, engine: &Engine, previous_batches: Option<&Arc<SpriteBatches2d>>) {
         let world = engine.world();
         self.tick = engine.tick();
         self.epoch = world.presentation_epoch();
@@ -461,6 +466,15 @@ impl TickVisualSnapshot {
                 self.sprite_skins.insert(id.to_owned(), skin.clone());
             }
         }
+        self.sprite_batches = world.sprite_batches().map(|live| {
+            if let Some(prev) = previous_batches
+                && prev.as_ref() == live
+            {
+                Arc::clone(prev)
+            } else {
+                Arc::new(live.clone())
+            }
+        });
 
         let (camera_id, camera_target) = if world.has_component_type::<FollowCamera>() {
             match world
@@ -592,7 +606,7 @@ impl DesktopVisualInterpolator {
     /// scene load, world travel, hot-reload, or chunk-page swap. Never mutates `engine`.
     pub fn snap(&mut self, engine: &Engine) {
         let mut recycled = self.prev.take().unwrap_or_default();
-        recycled.capture_into(engine);
+        recycled.capture_into(engine, None);
         self.curr = Some(recycled);
     }
 
@@ -600,12 +614,57 @@ impl DesktopVisualInterpolator {
     /// only when tick/scene/reset_epoch are contiguous. Never mutates `engine`.
     pub fn observe(&mut self, engine: &Engine) {
         let mut next = self.prev.take().unwrap_or_default();
-        next.capture_into(engine);
+        let prev_batches = self.curr.as_ref().and_then(|c| c.sprite_batches.as_ref());
+        next.capture_into(engine, prev_batches);
         self.prev = self
             .curr
             .take()
             .filter(|prior| prior.compatible_with(&next));
         self.curr = Some(next);
+    }
+
+    /// Return either a shared `Arc<SpriteBatches2d>` or an interpolation bracket for `alpha`,
+    /// mirroring `PresentationHistory::sprite_batches_bracket` without requiring a duplicate observer.
+    pub fn sprite_batches_bracket(
+        &self,
+        engine: &Engine,
+        alpha: f32,
+    ) -> Result<Option<SpriteBatchesBracket>, String> {
+        if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
+            return Err("Render interpolation alpha must be finite and within 0..=1".into());
+        }
+        let Some(live) = engine.sprite_batches() else {
+            return Ok(None);
+        };
+        if let Some((prev, curr)) = Self::valid_bracket(
+            &self.prev,
+            &self.curr,
+            self.config.fixed_step_only,
+            engine,
+            alpha,
+        ) && let (Some(prev_batches), Some(curr_batches)) =
+            (&prev.sprite_batches, &curr.sprite_batches)
+        {
+            if alpha == 1.0 || Arc::ptr_eq(prev_batches, curr_batches) {
+                curr_batches.validate()?;
+                return Ok(Some(SpriteBatchesBracket::Shared(Arc::clone(curr_batches))));
+            }
+            return Ok(Some(SpriteBatchesBracket::Interpolate {
+                previous: Arc::clone(prev_batches),
+                current: Arc::clone(curr_batches),
+                alpha,
+            }));
+        }
+        if let Some(curr) = self.curr.as_ref()
+            && curr.tick == engine.tick()
+            && let Some(curr_batches) = &curr.sprite_batches
+            && curr_batches.as_ref() == live
+        {
+            curr_batches.validate()?;
+            return Ok(Some(SpriteBatchesBracket::Shared(Arc::clone(curr_batches))));
+        }
+        live.validate()?;
+        Ok(Some(SpriteBatchesBracket::Shared(Arc::new(live.clone()))))
     }
 
     fn valid_bracket<'a>(
@@ -640,6 +699,18 @@ impl DesktopVisualInterpolator {
         engine: &'a Engine,
         alpha: f32,
     ) -> Result<&'a [RenderEntity], String> {
+        let (entities, _) = self.sample_entities_with_matrices(engine, alpha, false)?;
+        Ok(entities)
+    }
+
+    /// Produce interpolated `RenderEntity` slice and optional composed world matrices
+    /// (for `UiWorldAnchor` projection) in a single pass without a duplicate observer.
+    pub fn sample_entities_with_matrices<'a>(
+        &'a mut self,
+        engine: &'a Engine,
+        alpha: f32,
+        include_matrices: bool,
+    ) -> Result<(&'a [RenderEntity], Option<PresentationMatrices>), String> {
         if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
             return Err("Render interpolation alpha must be finite and within 0..=1".into());
         }
@@ -651,7 +722,20 @@ impl DesktopVisualInterpolator {
             alpha,
         ) else {
             self.telemetry.exact_frames = self.telemetry.exact_frames.saturating_add(1);
-            return Ok(engine.presentation_ref());
+            let matrices = if include_matrices {
+                let world = engine.world();
+                let mut cols = Vec::with_capacity(world.entity_count());
+                for &handle in world.handles() {
+                    if let Some(id) = world.entity_id(handle) {
+                        let mat = world.world_matrix(id)?;
+                        cols.push((id.to_owned(), mat.to_cols_array_2d()));
+                    }
+                }
+                Some(presentation_matrices_from_cols(cols))
+            } else {
+                None
+            };
+            return Ok((engine.presentation_ref(), matrices));
         };
 
         let threshold = self.config.teleport_distance_threshold;
@@ -772,10 +856,22 @@ impl DesktopVisualInterpolator {
             }
         }
 
-        // Populate reusable entity buffer in place.
+        // Populate reusable entity buffer in place (preserving inner String/Vec capacities).
         let src = engine.presentation_ref();
-        self.reusable_entities.clear();
-        self.reusable_entities.extend_from_slice(src);
+        let overlap = self.reusable_entities.len().min(src.len());
+        for (slot, item) in self
+            .reusable_entities
+            .iter_mut()
+            .zip(src.iter())
+            .take(overlap)
+        {
+            slot.clone_from(item);
+        }
+        if src.len() < self.reusable_entities.len() {
+            self.reusable_entities.truncate(src.len());
+        } else if src.len() > self.reusable_entities.len() {
+            self.reusable_entities.extend_from_slice(&src[overlap..]);
+        }
         for entity in &mut self.reusable_entities {
             if let Some(&matrix) = world_mats.get(entity.id.as_str()) {
                 entity.world_matrix = Some(matrix);
@@ -831,7 +927,12 @@ impl DesktopVisualInterpolator {
             .telemetry
             .snapped_entities
             .saturating_add(snapped_count);
-        Ok(&self.reusable_entities)
+        let matrices = include_matrices.then(|| {
+            presentation_matrices_from_cols(
+                world_mats.into_iter().map(|(id, m)| (id.to_owned(), m)),
+            )
+        });
+        Ok((&self.reusable_entities, matrices))
     }
 
     /// Sample the presentation camera at `alpha` (`0.0..=1.0`). Never mutates `engine`.

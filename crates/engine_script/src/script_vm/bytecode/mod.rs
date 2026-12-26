@@ -14,12 +14,199 @@ mod emit_stmt;
 mod opcodes;
 
 pub(crate) use opcodes::{
-    BinKind, BytecodeChunk, BytecodeProgram, CmpKind, Op, WorldGetKind, WorldSetKind,
+    BinKind, BytecodeChunk, BytecodeProgram, CmpKind, Op, ScriptPurity, WorldGetKind, WorldSetKind,
 };
 
-use crate::script_vm::compiler::CompiledProgram;
+use crate::script_vm::compiler::{CompiledProgram, EntityBuiltin, WorldBuiltin};
 use crate::script_vm::parser::Span;
 use builder::{BytecodeEmitter, ChunkBuilder};
+
+fn classify_entity_builtin(purity: &mut ScriptPurity, builtin: EntityBuiltin, argc: u8) {
+    match builtin {
+        EntityBuiltin::EntityId
+        | EntityBuiltin::Tick
+        | EntityBuiltin::Dt
+        | EntityBuiltin::GetPos
+        | EntityBuiltin::Distance
+        | EntityBuiltin::EntityCount
+        | EntityBuiltin::GetLabel
+        | EntityBuiltin::GetParent
+        | EntityBuiltin::GetChildrenCount
+        | EntityBuiltin::HasComponent
+        | EntityBuiltin::CountEntitiesWithComponent
+        | EntityBuiltin::IsActive
+        | EntityBuiltin::GetRotation
+        | EntityBuiltin::GetScale => {}
+        EntityBuiltin::GetPosX | EntityBuiltin::GetPosY | EntityBuiltin::GetPosZ => {
+            if argc > 0 {
+                purity.reads_other_transform = true;
+            }
+        }
+        EntityBuiltin::FindEntityByLabel => {
+            purity.uses_label_index = true;
+        }
+        EntityBuiltin::SetPos
+        | EntityBuiltin::Translate
+        | EntityBuiltin::MoveBy
+        | EntityBuiltin::SetRotation
+        | EntityBuiltin::SetRotationEuler
+        | EntityBuiltin::LookAt
+        | EntityBuiltin::SetScale => {
+            purity.writes_own_transform = true;
+        }
+        EntityBuiltin::GetEntityPos
+        | EntityBuiltin::DistanceTo
+        | EntityBuiltin::GetEntityRotation
+        | EntityBuiltin::GetEntityScale => {
+            purity.reads_other_transform = true;
+        }
+        EntityBuiltin::FindNearestEntity
+        | EntityBuiltin::CountEntitiesInRadius
+        | EntityBuiltin::FindEntityInRadius
+        | EntityBuiltin::FindNearestWithComponent => {
+            purity.reads_other_transform = true;
+            purity.uses_spatial_index = true;
+        }
+        EntityBuiltin::MoveTowardEntity => {
+            purity.writes_own_transform = true;
+            purity.reads_other_transform = true;
+        }
+        EntityBuiltin::SetEntityPos
+        | EntityBuiltin::SetVisible
+        | EntityBuiltin::SetActive
+        | EntityBuiltin::SpawnPrimitive
+        | EntityBuiltin::DespawnEntity
+        | EntityBuiltin::DespawnSelf => {
+            purity.self_only = false;
+        }
+    }
+}
+
+fn classify_world_builtin(
+    purity: &mut ScriptPurity,
+    builtin: WorldBuiltin,
+    argc: u8,
+    lit_key: Option<&str>,
+) {
+    match builtin {
+        WorldBuiltin::GetVar
+        | WorldBuiltin::SetVar
+        | WorldBuiltin::Str
+        | WorldBuiltin::GetParam
+        | WorldBuiltin::ActionPressed
+        | WorldBuiltin::InputDown
+        | WorldBuiltin::InputPressed
+        | WorldBuiltin::IsPressed
+        | WorldBuiltin::GetInputAxis
+        | WorldBuiltin::InputAxis
+        | WorldBuiltin::ActionValue
+        | WorldBuiltin::HasSignal
+        | WorldBuiltin::RandInt => {}
+        WorldBuiltin::GetVarOr | WorldBuiltin::GetGlobal | WorldBuiltin::GameGet => {
+            purity.reads_globals = true;
+            if lit_key.is_none_or(|k| k.starts_with("__cd:")) {
+                purity.reads_cd_global = true;
+            }
+        }
+        WorldBuiltin::CooldownReady => {
+            purity.writes_cooldown = true;
+            purity.reads_globals = true;
+        }
+        WorldBuiltin::RandF32 => {
+            // 0-arg rand_f32() advances shared `ScriptState::rng`; 1-arg is pure stateless.
+            if argc == 0 {
+                purity.self_only = false;
+            }
+        }
+        WorldBuiltin::RandRange => {
+            // 2-arg rand_range(min, max) advances shared `ScriptState::rng`; 3-arg is pure stateless.
+            if argc == 2 {
+                purity.self_only = false;
+            }
+        }
+        WorldBuiltin::PlayCue
+        | WorldBuiltin::SetGlobal
+        | WorldBuiltin::GameSet
+        | WorldBuiltin::GameAdd
+        | WorldBuiltin::EmitSignal
+        | WorldBuiltin::EmitEvent
+        | WorldBuiltin::SetColor
+        | WorldBuiltin::SetEmissive
+        | WorldBuiltin::SetSpriteTint
+        | WorldBuiltin::SetUiText
+        | WorldBuiltin::TriggerCameraShake => {
+            purity.self_only = false;
+        }
+    }
+}
+
+fn classify_chunk(purity: &mut ScriptPurity, ops: &[Op], strings: &[Box<str>]) {
+    for &op in ops {
+        match op {
+            Op::CallEntity(b, argc)
+            | Op::CallEntityFuel(b, argc)
+            | Op::CallEntityPop(b, argc)
+            | Op::CallEntityPopFuel(b, argc) => classify_entity_builtin(purity, b, argc),
+            Op::CallEntity0Fuel(b) | Op::StoreEntity0Fuel(b, _) => {
+                classify_entity_builtin(purity, b, 0)
+            }
+            Op::StoreFindByLabelLit { .. } => {
+                purity.uses_label_index = true;
+            }
+            Op::StoreFindNearestLit { .. } => {
+                purity.reads_other_transform = true;
+                purity.uses_spatial_index = true;
+            }
+            Op::JumpIfCooldownNotReady { .. } => {
+                purity.writes_cooldown = true;
+                purity.reads_globals = true;
+            }
+            Op::CallWorld(wb, argc)
+            | Op::CallWorldFuel(wb, argc)
+            | Op::CallWorldPop(wb, argc)
+            | Op::CallWorldPopFuel(wb, argc) => classify_world_builtin(purity, wb, argc, None),
+            Op::CallWorldLit1Fuel(wb, key_idx) => {
+                let key = strings.get(key_idx as usize).map(|s| s.as_ref());
+                classify_world_builtin(purity, wb, 1, key);
+            }
+            Op::CallWorldGetLit2(wb, key_idx)
+            | Op::CallWorldGetLit2Fuel(wb, key_idx)
+            | Op::CallWorldSetLit2(wb, key_idx)
+            | Op::CallWorldSetLit2Fuel(wb, key_idx) => {
+                let key = strings.get(key_idx as usize).map(|s| s.as_ref());
+                classify_world_builtin(purity, wb, 2, key);
+            }
+            Op::PushWorldGetLitFloat { kind, key_idx, .. }
+            | Op::PushWorldGetLitSmallInt { kind, key_idx, .. }
+            | Op::PushWorldGetLitBool { kind, key_idx, .. }
+            | Op::StoreWorldGetLitSmallInt { kind, key_idx, .. }
+            | Op::StoreWorldGetLitFloat { kind, key_idx, .. }
+            | Op::StoreWorldGetLitBool { kind, key_idx, .. }
+            | Op::StoreWorldGetLitStr { kind, key_idx, .. }
+            | Op::StoreWorldGetLitNull { kind, key_idx, .. } => {
+                if matches!(kind, WorldGetKind::Global | WorldGetKind::VarOr) {
+                    purity.reads_globals = true;
+                    if strings
+                        .get(key_idx as usize)
+                        .is_none_or(|k| k.starts_with("__cd:"))
+                    {
+                        purity.reads_cd_global = true;
+                    }
+                }
+            }
+            Op::WorldSetLitSlot { kind, .. }
+            | Op::WorldSetLitSmallInt { kind, .. }
+            | Op::WorldSetLitFloat { kind, .. }
+            | Op::WorldSetLitBool { kind, .. }
+            | Op::WorldSetLitPop(kind, _)
+                if !matches!(kind, WorldSetKind::SetVar) =>
+            {
+                purity.self_only = false;
+            }
+            _ => {}
+        }
+    }
+}
 
 pub(crate) fn compile_bytecode(ir: &CompiledProgram) -> BytecodeProgram {
     let mut emitter = BytecodeEmitter::new(ir);
@@ -42,6 +229,15 @@ pub(crate) fn compile_bytecode(ir: &CompiledProgram) -> BytecodeProgram {
     emitter.emit_stmts(&ir.statements, &mut top_chunk);
     top_chunk.emit(Op::ReturnNull, Span::default());
 
+    let mut purity = ScriptPurity {
+        self_only: true,
+        ..ScriptPurity::default()
+    };
+    classify_chunk(&mut purity, &top_chunk.ops, &ir.strings);
+    for func in &functions {
+        classify_chunk(&mut purity, &func.ops, &ir.strings);
+    }
+
     BytecodeProgram {
         strings: ir.strings.clone(),
         ints: emitter.ints,
@@ -57,5 +253,6 @@ pub(crate) fn compile_bytecode(ir: &CompiledProgram) -> BytecodeProgram {
         },
         has_top_statements: !ir.statements.is_empty(),
         on_tick_fn: ir.on_tick_fn,
+        purity,
     }
 }

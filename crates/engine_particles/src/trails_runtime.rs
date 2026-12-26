@@ -57,6 +57,58 @@ fn empty_trail_state() -> TrailState {
         points: Vec::new(),
     }
 }
+pub(crate) fn apply_sequence_control_on_state(
+    owner_matrix: Mat4,
+    target_matrix: Mat4,
+    tick: u64,
+    source: &TrailEmitter,
+    existing: Option<&TrailState>,
+    action: &str,
+) -> Result<TrailState, String> {
+    validate_trail_emitter(source)?;
+    validation::validate_frames_matrices(owner_matrix, target_matrix, source)?;
+    if action == "restart" {
+        let generation = existing.map_or(Ok(0), |state| {
+            state
+                .generation
+                .checked_add(1)
+                .ok_or("Trail generation exhausted")
+        })?;
+        let mut state = initial_state(source, generation, tick)?;
+        state.playing = true;
+        state.emitting = true;
+        return Ok(state);
+    }
+    let mut state = match existing {
+        Some(state) => {
+            validation::validate_history(source, state, tick)?;
+            state.clone()
+        }
+        None => initial_state(source, 0, tick)?,
+    };
+    match action {
+        "play" => {
+            state.break_pending |= !state.playing || !state.emitting;
+            state.playing = true;
+            state.emitting = true;
+        }
+        "pause" => {
+            state.playing = false;
+            state.break_pending = true;
+        }
+        "stop" => {
+            state.playing = true;
+            state.emitting = false;
+            state.break_pending = true;
+        }
+        "break" => {
+            state.break_pending = true;
+        }
+        _ => return Err(format!("Unknown trail control {action}")),
+    }
+    Ok(state)
+}
+
 /// Resume retained clocks. Unobserved movement during a pause/stop starts a strip.
 pub fn play_trail(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
@@ -347,7 +399,7 @@ pub(crate) fn update_parallel(
         return Ok(());
     }
     validation::validate_world_read(world)?;
-    let mut updates: Vec<(String, TrailState)> = Vec::new();
+    let mut updates: Vec<(engine_core::EntityHandle, TrailState)> = Vec::new();
     for (handle, source) in world.iter_handles::<TrailEmitter>()? {
         let id = world.entity_id(handle)?.unwrap();
         let (mut state, mut dirty) = match world.get_by_handle::<TrailState>(handle)? {
@@ -360,13 +412,13 @@ pub(crate) fn update_parallel(
                 dirty = true;
             }
             if dirty {
-                updates.push((id.to_owned(), state));
+                updates.push((handle, state));
             }
             continue;
         }
         if !state.playing {
             if dirty {
-                updates.push((id.to_owned(), state));
+                updates.push((handle, state));
             }
             continue;
         }
@@ -390,10 +442,10 @@ pub(crate) fn update_parallel(
             }
         }
         validate_trail_state(&state)?;
-        updates.push((id.to_owned(), state));
+        updates.push((handle, state));
     }
     if !updates.is_empty() {
-        out.set_components(updates)?;
+        out.set_components_by_handle(updates)?;
     }
     Ok(())
 }

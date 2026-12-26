@@ -1,6 +1,6 @@
 //! Process-local and thread-local compiled script AST caches for `engine.script@1`.
 
-use super::stores::FxBuildHasher;
+use super::stores::{FxBuildHasher, fx_hash_bytes};
 use crate::script_vm::parser::{Program, parse_program};
 use engine_core::EntityHandle;
 use std::cell::RefCell;
@@ -16,6 +16,9 @@ pub(super) static GLOBAL_TL_HITS: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone)]
 pub(super) struct HandleCachedScript {
     pub(super) source: Arc<str>,
+    pub(super) source_hash: u64,
+    pub(super) source_len: usize,
+    pub(super) source_ptr: usize,
     pub(super) program: Arc<Program>,
     pub(super) interner_epoch: u64,
     pub(super) lit_var_ids: Arc<[u16]>,
@@ -57,6 +60,7 @@ impl ThreadLocalScriptCache {
         &mut self,
         handle: EntityHandle,
         source: Arc<str>,
+        source_ptr: usize,
         program: Arc<Program>,
         interner_epoch: u64,
         lit_var_ids: Arc<[u16]>,
@@ -68,8 +72,13 @@ impl ThreadLocalScriptCache {
         if self.handle_slots.len() <= idx {
             self.handle_slots.resize(idx + 1, None);
         }
+        let source_len = source.len();
+        let source_hash = fx_hash_bytes(source.as_bytes());
         self.handle_slots[idx] = Some(HandleCachedScript {
             source,
+            source_hash,
+            source_len,
+            source_ptr,
             program,
             interner_epoch,
             lit_var_ids,
@@ -85,6 +94,7 @@ thread_local! {
 #[derive(Clone)]
 struct CachedScript {
     source: Arc<str>,
+    source_hash: u64,
     program: Arc<Program>,
     last_used: u64,
 }
@@ -156,8 +166,10 @@ impl CompiledScriptCache {
         source: &str,
     ) -> Option<(Arc<str>, Arc<Program>)> {
         let next_clock = self.clock.wrapping_add(1);
+        let src_hash = fx_hash_bytes(source.as_bytes());
         if let Some(entry) = self.entries.get_mut(entity_id)
             && entry.source.len() == source.len()
+            && entry.source_hash == src_hash
             && entry.source.as_ref() == source
         {
             entry.last_used = next_clock;
@@ -178,6 +190,7 @@ impl CompiledScriptCache {
     ) {
         self.clock = self.clock.wrapping_add(1);
         let stamp = self.clock;
+        let source_hash = fx_hash_bytes(source.as_bytes());
         self.record_valid_source(Arc::clone(&source));
         if self.by_source.len() >= COMPILED_CACHE_CAPACITY
             && !self.by_source.contains_key(source.as_ref())
@@ -198,6 +211,7 @@ impl CompiledScriptCache {
         // Replace any previous cached revision for this entity (hot-reload invalidation).
         if let Some(existing) = self.entries.get_mut(entity_id) {
             existing.source = source;
+            existing.source_hash = source_hash;
             existing.program = Arc::clone(program);
             existing.last_used = stamp;
         } else {
@@ -214,6 +228,7 @@ impl CompiledScriptCache {
                 entity_id.to_owned(),
                 CachedScript {
                     source,
+                    source_hash,
                     program: Arc::clone(program),
                     last_used: stamp,
                 },

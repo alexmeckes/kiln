@@ -324,14 +324,13 @@ pub(crate) fn update_parallel(
     if !world.has_component_type::<MorphAnimation>() {
         return Ok(());
     }
-    for id in world.query::<MorphAnimation>()? {
-        let animation = world
-            .get::<MorphAnimation>(&id)?
-            .ok_or("Entity lacks morph animation")?;
-        if world.get::<MorphWeights>(&id)?.is_none() {
+    let mut weight_writes = Vec::new();
+    let mut state_writes = Vec::new();
+    for (handle, animation) in world.iter_handles::<MorphAnimation>()? {
+        if world.get_by_handle::<MorphWeights>(handle)?.is_none() {
             return Err("Morph animation requires MorphWeights on the same mesh entity".into());
         }
-        let (mut state, was_missing) = match world.get::<MorphAnimationState>(&id)? {
+        let (mut state, was_missing) = match world.get_by_handle::<MorphAnimationState>(handle)? {
             Some(existing) => (existing.clone(), false),
             None => {
                 let init = MorphAnimationState {
@@ -350,8 +349,8 @@ pub(crate) fn update_parallel(
             if was_missing {
                 let values = evaluate(animation, &state)?;
                 state.sampled_tick = world.tick();
-                out.set_component(&id, MorphWeights { weights: values })?;
-                out.set_component(&id, state)?;
+                weight_writes.push((handle, MorphWeights { weights: values }));
+                state_writes.push((handle, state));
             }
             continue;
         }
@@ -378,8 +377,14 @@ pub(crate) fn update_parallel(
         }
         let values = evaluate(animation, &state)?;
         state.sampled_tick = world.tick();
-        out.set_component(&id, MorphWeights { weights: values })?;
-        out.set_component(&id, state)?;
+        weight_writes.push((handle, MorphWeights { weights: values }));
+        state_writes.push((handle, state));
+    }
+    if !weight_writes.is_empty() {
+        out.set_components_by_handle(weight_writes)?;
+    }
+    if !state_writes.is_empty() {
+        out.set_components_by_handle(state_writes)?;
     }
     Ok(())
 }

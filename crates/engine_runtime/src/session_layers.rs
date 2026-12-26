@@ -14,6 +14,9 @@ pub(super) struct LayerCatalog {
     pub source_entity_id: Option<String>,
     pub origins: BTreeMap<String, SceneOrigin>,
     pub shared_clock: bool,
+    /// Transient cache of the last `(world_instance_id, world_swap_epoch, persistent_epoch, base)`
+    /// that passed `validate_live` (never serialized or part of checkpoints).
+    validated_live: std::sync::Mutex<Option<(u64, u64, u64, String)>>,
 }
 impl LayerCatalog {
     pub fn new(bundle: &WorldBundle) -> Result<Self, String> {
@@ -41,6 +44,7 @@ impl LayerCatalog {
             source_entity_id,
             origins,
             shared_clock: uses_shared_clock(bundle),
+            validated_live: std::sync::Mutex::new(None),
         })
     }
 }
@@ -216,12 +220,15 @@ fn persistent_ids_live(world: &engine_core::EngineWorld) -> Result<BTreeSet<Stri
     if keep.len() > MAX_PERSISTENT_ENTITIES {
         return Err("Persistent entity groups exceed 256 entities".into());
     }
-    let all_ids = world.ids();
+    let handles = world.handles();
     loop {
         let before = keep.len();
-        for id in &all_ids {
-            if world.parent(id).is_some_and(|parent| keep.contains(parent)) {
-                keep.insert(id.clone());
+        for &handle in handles {
+            if let Some(parent) = world.parent_by_handle(handle)
+                && keep.contains(parent)
+                && let Some(id) = world.entity_id(handle)
+            {
+                keep.insert(id.to_owned());
             }
         }
         if keep.len() > MAX_PERSISTENT_ENTITIES {
@@ -237,22 +244,14 @@ pub(super) fn persistent_entities(
     world: &engine_core::EngineWorld,
     registry: &ComponentRegistry,
 ) -> Result<BTreeMap<String, EntityDef>, String> {
-    if !world.has_component_type::<engine_features::PersistentEntity>() {
+    let ids = persistent_ids_live(world)?;
+    if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    if world
-        .iter::<engine_features::PersistentEntity>()
-        .next()
-        .is_none()
-    {
-        return Ok(BTreeMap::new());
-    }
-    let scene = world.scene()?;
-    let ids = persistent_ids(&scene)?;
     let identity: BTreeMap<_, _> = ids.iter().map(|id| (id.clone(), id.clone())).collect();
     ids.into_iter()
         .map(|id| {
-            let mut entity = scene.entities[&id].clone();
+            let mut entity = world.encode_entity_checked(&id)?;
             if entity.components.contains_key(WORLD)
                 || entity.components.contains_key(SCENE_LAYERS)
                 || entity
@@ -376,6 +375,36 @@ pub(super) fn validate_live(
     registry: &ComponentRegistry,
 ) -> Result<(), String> {
     let source = &catalog.source;
+    // Streaming focus transform can move every tick without changing persistent/layer epochs.
+    let has_streaming_region = source
+        .layers
+        .values()
+        .any(|layer| layer.active_in.contains(base) && layer.region.is_some());
+    if has_streaming_region {
+        let focus = source
+            .focus
+            .as_deref()
+            .ok_or("Streaming requires an explicit focus")?;
+        world
+            .world_transform(focus)
+            .map_err(|e| format!("Streaming focus {focus}: {e}"))?;
+    }
+    let cache_key = (
+        world.world_instance_id(),
+        world.world_swap_epoch(),
+        world.persistent_epoch(),
+    );
+    if catalog
+        .validated_live
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .is_some_and(|(wid, swap, persistent, cached_base)| {
+            (*wid, *swap, *persistent) == cache_key && cached_base == base
+        })
+    {
+        return Ok(());
+    }
     let state = world
         .resource::<SceneLayerState>()
         .ok_or("Missing scene-layer state")?;
@@ -429,22 +458,14 @@ pub(super) fn validate_live(
     if !valid_source {
         return Err("Runtime scene-layer source differs from its pinned definition".into());
     }
-    if source
-        .layers
-        .values()
-        .any(|layer| layer.active_in.contains(base) && layer.region.is_some())
-    {
-        let focus = source
-            .focus
-            .as_deref()
-            .ok_or("Streaming requires an explicit focus")?;
-        world
-            .world_transform(focus)
-            .map_err(|e| format!("Streaming focus {focus}: {e}"))?;
-    }
     // Also enforce closed persistent references even before a transition is
     // requested, so corrupted saves do not postpone failure until later travel.
     persistent_entities(world, registry)?;
+    *catalog
+        .validated_live
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Some((cache_key.0, cache_key.1, cache_key.2, base.to_owned()));
     Ok(())
 }
 
@@ -675,5 +696,115 @@ impl WorldSession {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod persistent_validation_tests {
+    use super::*;
+    use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};
+    use engine_features::FeaturesPlugin;
+
+    const ROOT: &str = "c1000000-0000-4000-8000-000000000001";
+    const WORLD_ENTITY: &str = "c1000000-0000-4000-8000-000000000002";
+    const HERO: &str = "c1000000-0000-4000-8000-000000000003";
+    const CAM: &str = "c1000000-0000-4000-8000-000000000004";
+    const PROP: &str = "c1000000-0000-4000-8000-000000000005";
+
+    fn persistent_world_bundle() -> WorldBundle {
+        let root_scene: Scene = serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": ROOT,
+            "label": "Persistent Root",
+            "entities": {
+                WORLD_ENTITY: {
+                    "label": "World",
+                    "parent": null,
+                    "components": {
+                        WORLD: {
+                            "entry_scene": ROOT,
+                            "scenes": {
+                                ROOT: { "path": "root.scene.json" }
+                            },
+                            "transitions": {}
+                        }
+                    }
+                },
+                HERO: {
+                    "label": "Hero",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                        PERSISTENT_ENTITY: {}
+                    }
+                },
+                CAM: {
+                    "label": "Cam",
+                    "parent": HERO,
+                    "components": {
+                        "engine.transform3d@1": {"translation": [0, 2, 5], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                        "engine.follow_camera@1": {"target": HERO, "distance": 5.0, "enabled": true}
+                    }
+                },
+                PROP: {
+                    "label": "Prop",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation": [4, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        WorldBundle {
+            format: "engine-world".into(),
+            version: 1,
+            root_scene: ROOT.into(),
+            scenes: BTreeMap::from([(ROOT.into(), root_scene)]),
+        }
+    }
+
+    #[test]
+    fn persistent_validation_caches_clean_ticks_and_catches_mid_session_outgoing_ref() {
+        let bundle = persistent_world_bundle();
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("step_prop_then_corrupt_persistent")
+                    .writes(engine_model::TRANSFORM)
+                    .writes("engine.follow_camera@1"),
+                |world, ctx| {
+                    if let Some(t) = world.get_mut::<Transform>(PROP) {
+                        t.translation[0] += 1.0;
+                    }
+                    // On tick 3, point a persistent child's FollowCamera at a non-persistent entity.
+                    if ctx.tick == 2
+                        && let Some(cam) = world.get_mut::<engine_features::FollowCamera>(CAM)
+                    {
+                        cam.target = PROP.into();
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+        let mut session = WorldSession::from_builder(bundle, 1, builder).unwrap();
+        let epoch0 = session.active().engine().world().persistent_epoch();
+
+        // Ticks 0 and 1 only mutate PROP Transform: persistent_epoch stays unchanged and validation hits cache.
+        session.step(InputState::default()).unwrap();
+        assert_eq!(session.active().engine().world().persistent_epoch(), epoch0);
+        session.step(InputState::default()).unwrap();
+        assert_eq!(session.active().engine().world().persistent_epoch(), epoch0);
+
+        // Tick 2 mutates FollowCamera (an entity-reference component): persistent_epoch advances and catches the outgoing reference.
+        let err = session.step(InputState::default()).unwrap_err();
+        assert_eq!(err.code, "scene_layers");
+        assert!(
+            err.message
+                .contains("Persistent group has outgoing references"),
+            "unexpected error: {err:?}"
+        );
     }
 }

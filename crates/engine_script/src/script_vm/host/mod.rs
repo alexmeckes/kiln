@@ -2,6 +2,7 @@
 //! compiled AST cache for `engine.script@1`.
 
 mod cache;
+mod parallel_host;
 mod step;
 mod stores;
 mod world_host;

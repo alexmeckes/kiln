@@ -229,6 +229,9 @@ pub(super) struct Target {
     pub color_msaa: Option<wgpu::TextureView>,
     pub depth_msaa: Option<wgpu::TextureView>,
     pub soft_depth: wgpu::TextureView,
+    /// Pre-bound hardware depth view (`target.depth` at 1x, `target.depth_msaa` at 4x)
+    /// for the fullscreen 1-triangle `depth_to_soft_depth` blit pass on native/WebGPU.
+    pub depth_pack_bind_group: Option<wgpu::BindGroup>,
     pub soft: super::soft_particles::Binding,
     pub oit: Option<super::oit::Targets>,
     pub outline: Option<outline::Targets>,
@@ -562,6 +565,7 @@ fn msaa_texture(
     size: [u32; 2],
     format: wgpu::TextureFormat,
     sample_count: u32,
+    extra_usage: wgpu::TextureUsages,
     label: &str,
 ) -> wgpu::TextureView {
     device
@@ -576,7 +580,7 @@ fn msaa_texture(
             sample_count,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | extra_usage,
             view_formats: &[],
         })
         .create_view(&Default::default())
@@ -612,12 +616,22 @@ fn target(device: &wgpu::Device, passes: &Passes, spec: TargetSpec) -> Target {
         "Linear scene accumulation",
     );
     let (color_msaa, depth_msaa) = if msaa_samples == 4 {
+        let depth_msaa_extra = if passes
+            .depth_pack
+            .as_ref()
+            .is_some_and(DepthPack::msaa_supported)
+        {
+            wgpu::TextureUsages::TEXTURE_BINDING
+        } else {
+            wgpu::TextureUsages::empty()
+        };
         (
             Some(msaa_texture(
                 device,
                 size,
                 accumulation.format(),
                 4,
+                wgpu::TextureUsages::empty(),
                 "MSAA 4x linear scene accumulation",
             )),
             Some(msaa_texture(
@@ -625,6 +639,7 @@ fn target(device: &wgpu::Device, passes: &Passes, spec: TargetSpec) -> Target {
                 size,
                 wgpu::TextureFormat::Depth24Plus,
                 4,
+                depth_msaa_extra,
                 "MSAA 4x view depth",
             )),
         )
@@ -662,12 +677,21 @@ fn target(device: &wgpu::Device, passes: &Passes, spec: TargetSpec) -> Target {
     let effects = effects.then(|| {
         super::effects::Targets::new(device, &passes.effects, size, format, &scene, &soft_depth)
     });
+    let depth = texture(device, size, wgpu::TextureFormat::Depth24Plus, "View depth");
+    let depth_pack_bind_group = passes.depth_pack.as_ref().and_then(|depth_pack| {
+        if let Some(depth_msaa) = depth_msaa.as_ref() {
+            depth_pack.bind_4x(device, depth_msaa)
+        } else {
+            Some(depth_pack.bind_1x(device, &depth))
+        }
+    });
     Target {
         size,
         oit: weighted.then(|| super::oit::Targets::new(device, &passes.oit_layout, size)),
-        depth: texture(device, size, wgpu::TextureFormat::Depth24Plus, "View depth"),
+        depth,
         color_msaa,
         depth_msaa,
+        depth_pack_bind_group,
         outline: outlines.map(|normals| passes.outline.target(device, size, &soft_depth, normals)),
         soft,
         post: passes.tone.bind(
@@ -745,6 +769,258 @@ pub(super) fn prepare(
     })
 }
 
+pub(super) const DEPTH_PACK_WGSL: &str = include_str!("depth_pack.wgsl");
+
+/// Fullscreen hardware-depth -> packed 24-bit RGBA8 `soft_depth` blit pass (native & WebGPU).
+/// Replaces the redundant full-scene `SoftDepth` geometry rasterization pass while preserving
+/// WebGL2 fallback when `DepthPack` is absent.
+pub(super) struct DepthPack {
+    layout_1x: wgpu::BindGroupLayout,
+    pipeline_1x: wgpu::RenderPipeline,
+    layout_4x: Option<wgpu::BindGroupLayout>,
+    pipeline_4x: Option<wgpu::RenderPipeline>,
+    pipeline_4x_resolve: Option<wgpu::RenderPipeline>,
+}
+
+impl DepthPack {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        msaa_supported: bool,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Hardware depth to packed soft-depth blit"),
+            source: wgpu::ShaderSource::Wgsl(DEPTH_PACK_WGSL.into()),
+        });
+        let layout_1x = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Depth pack 1x input layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let pipeline_layout_1x = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Depth pack 1x pipeline layout"),
+            bind_group_layouts: &[Some(&layout_1x)],
+            immediate_size: 0,
+        });
+        let color_target = [Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let pipeline_1x = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Depth pack 1x blit pipeline"),
+            layout: Some(&pipeline_layout_1x),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_depth_pack"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_pack_depth_1x"),
+                compilation_options: Default::default(),
+                targets: &color_target,
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: pipeline_cache,
+        });
+        let (layout_4x, pipeline_4x, pipeline_4x_resolve) = if msaa_supported {
+            let layout_4x = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Depth pack 4x MSAA input layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: true,
+                    },
+                    count: None,
+                }],
+            });
+            let pipeline_layout_4x =
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Depth pack 4x MSAA pipeline layout"),
+                    bind_group_layouts: &[Some(&layout_4x)],
+                    immediate_size: 0,
+                });
+            let pipeline_4x = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Depth pack 4x MSAA blit pipeline"),
+                layout: Some(&pipeline_layout_4x),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_depth_pack"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_pack_depth_4x"),
+                    compilation_options: Default::default(),
+                    targets: &color_target,
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: pipeline_cache,
+            });
+            let pipeline_4x_resolve =
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("Depth pack 4x MSAA blit + 1x depth resolve pipeline"),
+                    layout: Some(&pipeline_layout_4x),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_depth_pack"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs_pack_depth_4x_resolve"),
+                        compilation_options: Default::default(),
+                        targets: &color_target,
+                    }),
+                    primitive: Default::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth24Plus,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: pipeline_cache,
+                });
+            (
+                Some(layout_4x),
+                Some(pipeline_4x),
+                Some(pipeline_4x_resolve),
+            )
+        } else {
+            (None, None, None)
+        };
+        Self {
+            layout_1x,
+            pipeline_1x,
+            layout_4x,
+            pipeline_4x,
+            pipeline_4x_resolve,
+        }
+    }
+
+    #[inline]
+    pub(super) fn msaa_supported(&self) -> bool {
+        self.layout_4x.is_some()
+    }
+
+    pub(super) fn bind_1x(
+        &self,
+        device: &wgpu::Device,
+        depth: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Depth pack 1x bind group"),
+            layout: &self.layout_1x,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(depth),
+            }],
+        })
+    }
+
+    pub(super) fn bind_4x(
+        &self,
+        device: &wgpu::Device,
+        depth_msaa: &wgpu::TextureView,
+    ) -> Option<wgpu::BindGroup> {
+        let layout = self.layout_4x.as_ref()?;
+        Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Depth pack 4x MSAA bind group"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(depth_msaa),
+            }],
+        }))
+    }
+
+    pub(super) fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        resolve_depth_1x: bool,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let bind_group = target
+            .depth_pack_bind_group
+            .as_ref()
+            .expect("depth pack bind group present when depth blit is active");
+        let is_msaa = target.depth_msaa.is_some();
+        let (pipeline, depth_attachment) = if is_msaa {
+            if resolve_depth_1x {
+                (
+                    self.pipeline_4x_resolve
+                        .as_ref()
+                        .expect("4x depth resolve pipeline initialized"),
+                    Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &target.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                )
+            } else {
+                (
+                    self.pipeline_4x
+                        .as_ref()
+                        .expect("4x depth pack pipeline initialized"),
+                    None,
+                )
+            }
+        } else {
+            (&self.pipeline_1x, None)
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(if is_msaa {
+                "Depth-to-soft-depth 4x MSAA blit"
+            } else {
+                "Depth-to-soft-depth 1x blit"
+            }),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.soft_depth,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: depth_attachment,
+            timestamp_writes,
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
 /// The post pipelines, created once with the renderer.
 pub(super) struct Passes {
     pub effects: wgpu::BindGroupLayout,
@@ -754,6 +1030,7 @@ pub(super) struct Passes {
     pub tone: tone::Tone,
     pub compose: compose::Compose,
     pub outline: outline::Passes,
+    pub depth_pack: Option<DepthPack>,
     /// Lazily compiled 4x MSAA scene pipelines (zero startup cost when msaa == 1).
     pub msaa_ldr: Option<Box<super::pipelines::MsaaScenePipelines>>,
     pub msaa_hdr: Option<Box<super::pipelines::MsaaScenePipelines>>,
@@ -762,10 +1039,14 @@ pub(super) struct Passes {
     pub msaa_x4_override: Option<bool>,
 }
 impl Passes {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
         surface: wgpu::TextureFormat,
         hdr_supported: bool,
+        hdr_filterable: bool,
+        depth_blit_1x_supported: bool,
+        depth_blit_4x_supported: bool,
         soft_layout: wgpu::BindGroupLayout,
         oit_layout: wgpu::BindGroupLayout,
         pipeline_cache: Option<&wgpu::PipelineCache>,
@@ -775,9 +1056,17 @@ impl Passes {
             soft_layout,
             soft_sampler: super::soft_particles::sampler(device),
             oit_layout,
-            tone: tone::Tone::new(device, hdr_supported, pipeline_cache),
+            tone: tone::Tone::new(
+                device,
+                surface,
+                hdr_supported,
+                hdr_filterable,
+                pipeline_cache,
+            ),
             compose: compose::Compose::new(device, surface, pipeline_cache),
             outline: outline::Passes::new(device, hdr_supported, pipeline_cache),
+            depth_pack: depth_blit_1x_supported
+                .then(|| DepthPack::new(device, depth_blit_4x_supported, pipeline_cache)),
             msaa_ldr: None,
             msaa_hdr: None,
             active_msaa_samples: 1,
@@ -796,6 +1085,26 @@ pub(super) fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         },
+        count: None,
+    }
+}
+pub(super) fn texture_layout_filterable(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+pub(super) fn linear_sampler_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
         count: None,
     }
 }
@@ -1251,5 +1560,31 @@ mod tests {
             flags: wgpu::TextureFormatFeatureFlags::empty(),
         };
         assert!(!format_supports_msaa_x4(no_msaa));
+    }
+
+    #[test]
+    fn depth_pack_wgsl_validates_with_strict_naga_caps() {
+        let module =
+            naga::front::wgsl::parse_str(DEPTH_PACK_WGSL).expect("depth_pack.wgsl must parse");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("depth_pack.wgsl must pass strict WebGPU validation");
+        let names: Vec<&str> = module
+            .entry_points
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "vs_depth_pack",
+                "fs_pack_depth_1x",
+                "fs_pack_depth_4x",
+                "fs_pack_depth_4x_resolve",
+            ]
+        );
     }
 }

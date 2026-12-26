@@ -192,20 +192,23 @@ pub(super) struct Grade {
     pub overscan: u32,
 }
 
-/// Pipeline, layout and bind-group cache of the grade pass.
+/// Pipeline, layout and bind-group cache of the fused tone + LUT grade pass.
 pub(super) struct Pipeline {
     pub pipeline: wgpu::RenderPipeline,
+    pipeline_surface: Option<wgpu::RenderPipeline>,
     textures: wgpu::BindGroupLayout,
     groups: Vec<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
     presets: [Option<PresetEntry>; 5],
 }
 
 impl Pipeline {
-    /// `tone` is the layout of group 0 (source image, unused bloom image, settings).
+    /// `tone` is the layout of group 0 (source image, bloom image, settings, depth, ssao,
+    /// and optional linear sampler).
     pub fn new(
         device: &wgpu::Device,
         tone: &wgpu::BindGroupLayout,
         shader: &wgpu::ShaderModule,
+        surface_format: wgpu::TextureFormat,
         pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let strip = |binding| wgpu::BindGroupLayoutEntry {
@@ -223,24 +226,35 @@ impl Pipeline {
             entries: &[strip(0), strip(1)],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("LUT grade pipeline"),
+            label: Some("Fused tone + LUT grade pipeline"),
             bind_group_layouts: &[Some(tone), Some(&textures)],
             immediate_size: 0,
         });
-        Self {
-            pipeline: fullscreen_pipeline(
+        let make = |format| {
+            fullscreen_pipeline(
                 device,
                 &layout,
                 shader,
-                "lut_fragment",
-                super::post::DISPLAY_FORMAT,
+                "tone_graded_fragment",
+                format,
                 false,
                 pipeline_cache,
-            ),
+            )
+        };
+        let pipeline = make(super::post::DISPLAY_FORMAT);
+        let pipeline_surface =
+            (surface_format != super::post::DISPLAY_FORMAT).then(|| make(surface_format));
+        Self {
+            pipeline,
+            pipeline_surface,
             textures,
             groups: Vec::new(),
             presets: [const { None }; 5],
         }
+    }
+
+    pub fn pipeline_for_direct(&self) -> &wgpu::RenderPipeline {
+        self.pipeline_surface.as_ref().unwrap_or(&self.pipeline)
     }
 
     /// Lazily upload and cache a built-in procedural 16³ LUT strip (zero per-frame

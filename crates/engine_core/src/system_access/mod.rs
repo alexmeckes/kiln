@@ -357,6 +357,29 @@ impl<'a> ParallelWriteBuffer<'a> {
         Ok(())
     }
 
+    /// Stage a fast handle-based component update/insert (enforces declared `writes` immediately).
+    ///
+    /// Commits in-place via [`EngineWorld::get_mut_by_handle`] when `T` is already present
+    /// (zero UUID `String` allocation, zero UUID parse, zero `check_insert_wire` serialization;
+    /// step-end validation validates dirty writes once), falling back to
+    /// [`EngineWorld::insert_by_handle`] when absent.
+    pub fn set_by_handle<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        handle: EntityHandle,
+        value: T,
+    ) -> Result<(), String> {
+        self.permit_component_write::<T>()?;
+        self.writes.push(Box::new(move |world: &mut EngineWorld| {
+            if let Some(slot) = world.get_mut_by_handle::<T>(handle) {
+                *slot = value;
+                Ok(())
+            } else {
+                world.insert_by_handle(handle, value)
+            }
+        }));
+        Ok(())
+    }
+
     /// Stage a batch of typed component inserts/updates in one checked closure, avoiding
     /// per-entity permission lookups and per-entity heap boxes on multi-entity systems.
     pub fn set_components<T: Component<Mutability = Mutable> + Serialize>(
@@ -370,6 +393,30 @@ impl<'a> ParallelWriteBuffer<'a> {
         self.writes.push(Box::new(move |world: &mut EngineWorld| {
             for (entity_id, value) in entries {
                 world.insert(&entity_id, value)?;
+            }
+            Ok(())
+        }));
+        Ok(())
+    }
+
+    /// Stage a batch of handle-based component updates/inserts in one checked closure, avoiding
+    /// per-entity permission lookups, per-entity heap boxes, UUID `String` allocations, and
+    /// `check_insert_wire` walks on existing components.
+    pub fn set_components_by_handle<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        entries: Vec<(EntityHandle, T)>,
+    ) -> Result<(), String> {
+        self.permit_component_write::<T>()?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.writes.push(Box::new(move |world: &mut EngineWorld| {
+            for (handle, value) in entries {
+                if let Some(slot) = world.get_mut_by_handle::<T>(handle) {
+                    *slot = value;
+                } else {
+                    world.insert_by_handle(handle, value)?;
+                }
             }
             Ok(())
         }));

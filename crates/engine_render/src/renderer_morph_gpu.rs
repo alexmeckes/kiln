@@ -830,7 +830,11 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {{ return material_defa
         .validate(&module)
         .expect("arena.wgsl with GPU morph must validate cleanly");
 
-        for entry_name in ["_engine_vertex_main", "_engine_vertex_shadow"] {
+        for entry_name in [
+            "_engine_vertex_main",
+            "_engine_vertex_shadow",
+            "_engine_vertex_shadow_depth",
+        ] {
             let mut out = String::new();
             let options = naga::back::glsl::Options {
                 version: naga::back::glsl::Version::Embedded {

@@ -16,8 +16,114 @@ use serde_json::Value;
 use std::{
     any::{Any, TypeId},
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+static NEXT_WORLD_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_world_instance_id() -> u64 {
+    NEXT_WORLD_INSTANCE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Host-only monotonic fine-grained invalidation epochs (never serialized, hashed,
+/// or included in checkpoints).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WorldEpochs {
+    pub(crate) world_swap: u64,
+    pub(crate) topology: u64,
+    pub(crate) asset_ref: u64,
+    pub(crate) ui_component: u64,
+    pub(crate) ui_mutation: u64,
+    pub(crate) audio_mutation: u64,
+    pub(crate) input_map: u64,
+    pub(crate) persistent: u64,
+    pub(crate) particle_trail: u64,
+}
+
+impl WorldEpochs {
+    fn initial() -> Self {
+        Self {
+            world_swap: 1,
+            topology: 1,
+            asset_ref: 1,
+            ui_component: 1,
+            ui_mutation: 1,
+            audio_mutation: 1,
+            input_map: 1,
+            persistent: 1,
+            particle_trail: 1,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn bump_topology(&mut self) {
+        self.topology = self.topology.wrapping_add(1);
+        self.asset_ref = self.asset_ref.wrapping_add(1);
+        self.ui_component = self.ui_component.wrapping_add(1);
+        self.ui_mutation = self.ui_mutation.wrapping_add(1);
+        self.audio_mutation = self.audio_mutation.wrapping_add(1);
+        self.input_map = self.input_map.wrapping_add(1);
+        self.persistent = self.persistent.wrapping_add(1);
+        self.particle_trail = self.particle_trail.wrapping_add(1);
+    }
+
+    #[inline]
+    pub(crate) fn bump_world_swap(&mut self) {
+        self.world_swap = self.world_swap.wrapping_add(1);
+        self.bump_topology();
+    }
+
+    #[inline]
+    pub(crate) fn bump_component_flags(&mut self, flags: u8) {
+        if flags == 0 {
+            return;
+        }
+        use crate::registry::epoch_flags;
+        if (flags & epoch_flags::ASSET_REF) != 0 {
+            self.asset_ref = self.asset_ref.wrapping_add(1);
+        }
+        if (flags & epoch_flags::UI) != 0 {
+            self.ui_component = self.ui_component.wrapping_add(1);
+            self.ui_mutation = self.ui_mutation.wrapping_add(1);
+        }
+        if (flags & epoch_flags::AUDIO) != 0 {
+            self.audio_mutation = self.audio_mutation.wrapping_add(1);
+        }
+        if (flags & epoch_flags::INPUT_MAP) != 0 {
+            self.input_map = self.input_map.wrapping_add(1);
+        }
+        if (flags & epoch_flags::PERSISTENT) != 0 {
+            self.persistent = self.persistent.wrapping_add(1);
+        }
+        if (flags & epoch_flags::PARTICLE_TRAIL) != 0 {
+            self.particle_trail = self.particle_trail.wrapping_add(1);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn bump_resource_flags(&mut self, flags: u8) {
+        if flags == 0 {
+            return;
+        }
+        use crate::registry::epoch_flags;
+        if (flags & epoch_flags::ASSET_REF) != 0 {
+            self.asset_ref = self.asset_ref.wrapping_add(1);
+        }
+        if (flags & epoch_flags::UI) != 0 {
+            self.ui_mutation = self.ui_mutation.wrapping_add(1);
+        }
+        if (flags & epoch_flags::AUDIO) != 0 {
+            self.audio_mutation = self.audio_mutation.wrapping_add(1);
+        }
+        if (flags & epoch_flags::PERSISTENT) != 0 {
+            self.persistent = self.persistent.wrapping_add(1);
+        }
+    }
+}
 
 /// Borrowed single-lookup view of a live entity for zero-lookup multi-component reads.
 #[derive(Clone, Copy)]
@@ -65,8 +171,10 @@ impl<'a> EntityView<'a> {
 }
 
 pub struct EngineWorld {
+    pub(crate) world_instance_id: u64,
     pub(crate) derived_identity: Arc<()>,
     pub(crate) topology_token: Arc<fast_snapshot::TopologyToken>,
+    pub(crate) epochs: WorldEpochs,
     pub(crate) hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
     pub(crate) scene_codecs_scratch: std::sync::Mutex<scene_projection::SceneCodecsScratch>,
     pub(crate) state_hash_cache: std::sync::Mutex<canonical_hash::state::StateHashCache>,
@@ -129,8 +237,10 @@ impl EngineWorld {
             .resources
             .contains_key(change_tracking::CHANGE_TRACKING);
         let mut world = Self {
+            world_instance_id: next_world_instance_id(),
             derived_identity: Arc::new(()),
             topology_token: Arc::new(fast_snapshot::TopologyToken::default()),
+            epochs: WorldEpochs::initial(),
             hierarchy: hierarchy::new_hierarchy(),
             scene_codecs_scratch: std::sync::Mutex::new(
                 scene_projection::SceneCodecsScratch::default(),
@@ -190,6 +300,27 @@ impl EngineWorld {
     #[inline]
     pub(crate) fn bump_topology_token(&mut self) {
         self.topology_token = Arc::new(fast_snapshot::TopologyToken::default());
+        self.epochs.bump_topology();
+    }
+    #[inline]
+    pub(crate) fn bump_world_swap_epochs(&mut self) {
+        self.epochs.bump_world_swap();
+    }
+    #[inline]
+    pub(crate) fn bump_component_epoch<T: 'static>(&mut self) {
+        self.bump_component_epoch_by_type(TypeId::of::<T>());
+    }
+    #[inline]
+    pub(crate) fn bump_component_epoch_by_type(&mut self, ty: TypeId) {
+        if let Some(&flags) = self.registry.component_epoch_flags_by_type.get(&ty) {
+            self.epochs.bump_component_flags(flags);
+        }
+    }
+    #[inline]
+    pub(crate) fn bump_resource_epoch_slot(&mut self, slot: usize) {
+        if let Some(&flags) = self.registry.resource_epoch_flags_by_slot.get(slot) {
+            self.epochs.bump_resource_flags(flags);
+        }
     }
     pub(crate) fn insert_entity(&mut self, id: &str, definition: EntityDef) -> Result<(), String> {
         let id_arc: Arc<str> = Arc::from(id);
@@ -307,8 +438,10 @@ impl EngineWorld {
             .map(|(binding, value)| (binding.clone)(value.as_ref()))
             .collect();
         let mut cloned = Self {
+            world_instance_id: next_world_instance_id(),
             derived_identity: Arc::new(()),
             topology_token: Arc::new(fast_snapshot::TopologyToken::default()),
+            epochs: WorldEpochs::initial(),
             hierarchy: hierarchy::new_hierarchy(),
             scene_codecs_scratch: std::sync::Mutex::new(
                 scene_projection::SceneCodecsScratch::default(),
@@ -382,8 +515,10 @@ impl EngineWorld {
             removed.contains(id) || replace.contains_key(id)
         });
         let mut staged = Self {
+            world_instance_id: next_world_instance_id(),
             derived_identity: Arc::new(()),
             topology_token: Arc::new(fast_snapshot::TopologyToken::default()),
+            epochs: WorldEpochs::initial(),
             hierarchy: hierarchy::new_hierarchy(),
             scene_codecs_scratch: std::sync::Mutex::new(
                 scene_projection::SceneCodecsScratch::default(),
@@ -431,6 +566,74 @@ impl EngineWorld {
         #[cfg(all(test, not(target_arch = "wasm32")))]
         drop(staging_decode);
         Ok(staged)
+    }
+    /// Encode a single live entity with wire-checked codecs (matching `scene()` for that entity).
+    pub fn encode_entity_checked(&self, id: &str) -> Result<EntityDef, String> {
+        self.encode_entity(id, true)
+    }
+    /// Visit entities carrying at least one of the listed registered components,
+    /// encoding only present matching components with wire-checked codecs while
+    /// skipping archetypes that carry none of the listed components.
+    pub fn visit_entity_components_json(
+        &self,
+        components: &[String],
+        mut visitor: impl FnMut(&str, &mut BTreeMap<String, Value>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if components.is_empty() || self.entities.len() == 0 {
+            return Ok(());
+        }
+        let mut active: Vec<(bevy_ecs::component::ComponentId, &str, &ComponentBinding)> =
+            Vec::with_capacity(components.len());
+        for name in components {
+            let Some(binding) = self.registry.components.get(name.as_str()) else {
+                continue;
+            };
+            let Some(comp_id) = self.ecs.components().get_id(binding.ty) else {
+                continue;
+            };
+            active.push((comp_id, name.as_str(), binding));
+        }
+        if active.is_empty() {
+            return Ok(());
+        }
+        let archetype_count = self.ecs.archetypes().len();
+        let mut arch_ranges: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
+        let mut arch_indices: Vec<usize> = Vec::with_capacity(active.len().saturating_mul(2));
+        let mut encoded: BTreeMap<String, Value> = BTreeMap::new();
+        for (&handle, &ecs_entity) in self
+            .entities
+            .ordered_handles()
+            .iter()
+            .zip(self.entities.ordered_ecs().iter())
+        {
+            let entity_ref = self.ecs.entity(ecs_entity);
+            let archetype = entity_ref.archetype();
+            let arch_idx = archetype.id().index();
+            let (start, end) = *arch_ranges[arch_idx].get_or_insert_with(|| {
+                let s = arch_indices.len();
+                for (idx, &(comp_id, _, _)) in active.iter().enumerate() {
+                    if archetype.contains(comp_id) {
+                        arch_indices.push(idx);
+                    }
+                }
+                (s, arch_indices.len())
+            });
+            if start == end {
+                continue;
+            }
+            encoded.clear();
+            for &idx in &arch_indices[start..end] {
+                let (_, name, binding) = active[idx];
+                if let Some(value) = (binding.encode_checked)(&self.ecs, ecs_entity, name)? {
+                    encoded.insert(name.to_owned(), value);
+                }
+            }
+            if !encoded.is_empty() {
+                let id = self.entities.id_by_handle_live(handle);
+                visitor(id, &mut encoded)?;
+            }
+        }
+        Ok(())
     }
     pub(crate) fn encode_entity(&self, id: &str, check_wire: bool) -> Result<EntityDef, String> {
         let meta = self.entities.get(id).ok_or("Unknown entity")?;
@@ -570,6 +773,13 @@ impl EngineWorld {
         }
         let val = self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())?;
         self.tick_dirty.mark_hash_dirty_handle(handle);
+        if let Some(&flags) = self
+            .registry
+            .component_epoch_flags_by_type
+            .get(&TypeId::of::<T>())
+        {
+            self.epochs.bump_component_flags(flags);
+        }
         Some(val)
     }
     /// Allocation-free, canonical UUID order iteration yielding compact `Copy` [`EntityHandle`]s
@@ -761,6 +971,62 @@ impl EngineWorld {
     pub fn presentation_epoch(&self) -> u64 {
         self.presentation_epoch
     }
+    /// Process-unique transient identity for this `EngineWorld` instance (never serialized or hashed).
+    #[inline]
+    pub fn world_instance_id(&self) -> u64 {
+        self.world_instance_id
+    }
+    /// Monotonic epoch bumped whenever the backing ECS world is replaced in-place.
+    #[inline]
+    pub fn world_swap_epoch(&self) -> u64 {
+        self.epochs.world_swap
+    }
+    /// Monotonic epoch bumped on every structural change (spawn, despawn, insert/remove component, reparent, swap).
+    #[inline]
+    pub fn topology_epoch(&self) -> u64 {
+        self.epochs.topology
+    }
+    /// Monotonic epoch bumped on structural changes, world swaps, and writes to asset-referencing components/resources.
+    #[inline]
+    pub fn asset_ref_epoch(&self) -> u64 {
+        self.epochs.asset_ref
+    }
+    /// Monotonic epoch bumped on structural changes, world swaps, and writes to UI/activation components.
+    #[inline]
+    pub fn ui_component_epoch(&self) -> u64 {
+        self.epochs.ui_component
+    }
+    /// Monotonic epoch bumped on structural changes, world swaps, UI/activation component writes, and UI/game resource writes.
+    #[inline]
+    pub fn ui_mutation_epoch(&self) -> u64 {
+        self.epochs.ui_mutation
+    }
+    /// Monotonic epoch bumped on structural changes, world swaps, and writes to audio components/resources.
+    #[inline]
+    pub fn audio_mutation_epoch(&self) -> u64 {
+        self.epochs.audio_mutation
+    }
+    /// Monotonic epoch bumped on structural changes, world swaps, and writes to `InputMap` components.
+    #[inline]
+    pub fn input_map_epoch(&self) -> u64 {
+        self.epochs.input_map
+    }
+    /// Monotonic epoch bumped on structural changes, world swaps, and writes to persistent/layer/entity-reference components/resources.
+    #[inline]
+    pub fn persistent_epoch(&self) -> u64 {
+        self.epochs.persistent
+    }
+    /// Monotonic epoch bumped on structural changes, world swaps, and writes to particle/trail/transform/activation components.
+    #[inline]
+    pub fn particle_trail_epoch(&self) -> u64 {
+        self.epochs.particle_trail
+    }
+    /// Monotonic per-resource write counter for a registered resource name (never serialized or hashed).
+    #[inline]
+    pub fn resource_version_by_name(&self, name: &str) -> Option<u64> {
+        let slot = self.resource_slot_by_name(name)?;
+        Some(self.tick_dirty.resource_version(slot))
+    }
     /// Global pose discontinuities (teleport/load), distinct from local topology changes.
     /// Presentation observations only; neither value participates in checkpoints.
     pub fn presentation_reset_epoch(&self) -> u64 {
@@ -861,6 +1127,13 @@ impl EngineWorld {
         }
         let val = self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())?;
         self.tick_dirty.mark_hash_dirty_handle(handle);
+        if let Some(&flags) = self
+            .registry
+            .component_epoch_flags_by_type
+            .get(&TypeId::of::<T>())
+        {
+            self.epochs.bump_component_flags(flags);
+        }
         Some(val)
     }
     /// Returns true if entity `id` currently holds the registered component `name`.
@@ -950,6 +1223,7 @@ impl EngineWorld {
     ) -> Option<Box<dyn Any + Send + Sync>> {
         let slot = self.resource_slot_by_name(name)?;
         self.tick_dirty.bump_resource_version(slot);
+        self.bump_resource_epoch_slot(slot);
         self.resources
             .get_mut(slot)
             .map(|existing| std::mem::replace(existing, value))
@@ -1018,6 +1292,7 @@ impl EngineWorld {
             .resource_indices_by_type
             .get(&TypeId::of::<T>())?;
         self.tick_dirty.touch_resource(slot);
+        self.bump_resource_epoch_slot(slot);
         if self.change_tracking_enabled() {
             let name = self.registry.resource_names_by_type[&TypeId::of::<T>()].clone();
             self.record_resource_change(&name);
@@ -1075,47 +1350,57 @@ impl EngineWorld {
             sync_nonzero_actions(&mut self.previous_actions, actions);
         }
     }
-    pub fn insert<T: Component<Mutability = Mutable> + Serialize>(
-        &mut self,
-        id: &str,
-        value: T,
-    ) -> Result<(), String> {
+    fn validate_typed_insert<T: Component<Mutability = Mutable> + Serialize>(
+        &self,
+        value: &T,
+    ) -> Result<&String, String> {
         let name = self
             .registry
             .component_names_by_type
             .get(&TypeId::of::<T>())
             .ok_or("Unregistered component Rust type")?;
         let errors = if self.registry.model.can_validate_typed_component::<T>(name) {
-            match canonical_hash::check_insert_wire(&value)? {
+            match canonical_hash::check_insert_wire(value)? {
                 canonical_hash::InsertWireStatus::Clean => {
-                    if let Some(errors) = self.registry.model.validate_typed_component(name, &value)
+                    if let Some(errors) = self.registry.model.validate_typed_component(name, value)
                     {
                         errors
                     } else {
-                        let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
+                        let encoded = serde_json::to_value(value).map_err(|e| e.to_string())?;
                         self.registry.model.validate_component(name, &encoded)
                     }
                 }
                 canonical_hash::InsertWireStatus::NeedsJsonFallback => {
-                    let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
+                    let encoded = serde_json::to_value(value).map_err(|e| e.to_string())?;
                     self.registry.model.validate_component(name, &encoded)
                 }
             }
         } else {
-            let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
+            let encoded = serde_json::to_value(value).map_err(|e| e.to_string())?;
             self.registry.model.validate_component(name, &encoded)
         };
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
+        Ok(name)
+    }
+    pub fn insert<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        id: &str,
+        value: T,
+    ) -> Result<(), String> {
+        let tracked_change = {
+            let name = self.validate_typed_insert(&value)?;
+            self.change_tracking_enabled().then(|| name.clone())
+        };
         let (handle, entity) = self.entities.lookup(id).ok_or("Unknown entity")?;
         let existed = self.ecs.get::<T>(entity).is_some();
-        let tracked_change = self.change_tracking_enabled().then(|| name.clone());
         self.ecs.entity_mut(entity).insert(value);
         if !existed {
             self.bump_topology_token();
         } else {
             self.tick_dirty.mark_hash_dirty_handle(handle);
+            self.bump_component_epoch::<T>();
         }
         self.invalidate_hierarchy_component_for::<T>(id, entity);
         if let Some(name) = tracked_change {
@@ -1129,6 +1414,46 @@ impl EngineWorld {
                 }
             };
             self.record_component_change(id, &name, change);
+        }
+        Ok(())
+    }
+    /// Insert component `T` on an entity identified by [`EntityHandle`] without string
+    /// lookup/hashing. Validates wire format and component schema, updates topology or
+    /// dirty/epoch flags cleanly, and records change tracking if enabled.
+    pub fn insert_by_handle<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        handle: EntityHandle,
+        value: T,
+    ) -> Result<(), String> {
+        let tracked_change = {
+            let name = self.validate_typed_insert(&value)?;
+            self.change_tracking_enabled().then(|| name.clone())
+        };
+        let entity = self
+            .entities
+            .ecs_by_handle(handle)
+            .ok_or("Unknown entity")?;
+        let existed = self.ecs.get::<T>(entity).is_some();
+        self.ecs.entity_mut(entity).insert(value);
+        if !existed {
+            self.bump_topology_token();
+        } else {
+            self.tick_dirty.mark_hash_dirty_handle(handle);
+            self.bump_component_epoch::<T>();
+        }
+        self.invalidate_hierarchy_component_for::<T>("", entity);
+        if let Some(name) = tracked_change {
+            let id = self.entities.id_by_handle_live(handle).to_owned();
+            let change = if existed {
+                change_tracking::ChangeKind::ComponentChanged {
+                    component: name.clone(),
+                }
+            } else {
+                change_tracking::ChangeKind::ComponentAdded {
+                    component: name.clone(),
+                }
+            };
+            self.record_component_change(&id, &name, change);
         }
         Ok(())
     }

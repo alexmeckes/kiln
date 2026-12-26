@@ -10,7 +10,12 @@
 //!   fallback) using `libm`-only transcendental math.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+
+/// Minimum agent count before [`CrowdAvoidanceSolver`] evaluates per-agent ORCA
+/// half-planes and LP2/LP3 solves in parallel across [`engine_model::parallel`].
+pub const PARALLEL_CROWD_AVOIDANCE_THRESHOLD: usize = 32;
+const MAX_TL_WORKSPACE_CAP: usize = 2048;
 
 const RVO_EPSILON: f32 = 1e-5;
 const HEAD_ON_SYMMETRY_EPS: f32 = 1e-5;
@@ -99,6 +104,52 @@ impl Default for CrowdAvoidanceConfig {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CrowdAvoidanceSolver;
 
+/// Reusable scratch workspace for [`CrowdAvoidanceSolver::step_with_workspace`] and
+/// [`CrowdAvoidanceSolver::step_into`], eliminating per-tick heap allocations.
+#[derive(Clone, Debug, Default)]
+pub struct CrowdAvoidanceWorkspace {
+    grid: Vec<(i32, i32, u64, usize)>,
+    canonical_indices: Vec<usize>,
+    neighbors: Vec<(f32, u64, usize)>,
+    orca_lines: Vec<OrcaLine>,
+    proj_lines: Vec<OrcaLine>,
+}
+
+impl CrowdAvoidanceWorkspace {
+    /// Create an empty reusable workspace.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn cap(&mut self, max_cap: usize) {
+        self.grid.clear();
+        if self.grid.capacity() > max_cap {
+            self.grid.shrink_to(max_cap);
+        }
+        self.canonical_indices.clear();
+        if self.canonical_indices.capacity() > max_cap {
+            self.canonical_indices.shrink_to(max_cap);
+        }
+        self.neighbors.clear();
+        if self.neighbors.capacity() > 128 {
+            self.neighbors.shrink_to(128);
+        }
+        self.orca_lines.clear();
+        if self.orca_lines.capacity() > 128 {
+            self.orca_lines.shrink_to(128);
+        }
+        self.proj_lines.clear();
+        if self.proj_lines.capacity() > 128 {
+            self.proj_lines.shrink_to(128);
+        }
+    }
+}
+
+thread_local! {
+    static CROWD_AVOIDANCE_TL_WORKSPACE: RefCell<CrowdAvoidanceWorkspace> =
+        RefCell::new(CrowdAvoidanceWorkspace::new());
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Vec2 {
     x: f32,
@@ -162,7 +213,10 @@ struct OrcaLine {
     direction: Vec2,
 }
 
-fn validate_inputs(agents: &[CrowdAgent], config: &CrowdAvoidanceConfig) -> Result<(), String> {
+fn validate_config_and_fields(
+    agents: &[CrowdAgent],
+    config: &CrowdAvoidanceConfig,
+) -> Result<(), String> {
     if !config.neighbor_dist.is_finite() || config.neighbor_dist <= 0.0 {
         return Err("CrowdAvoidanceConfig.neighbor_dist must be finite and > 0".into());
     }
@@ -176,11 +230,7 @@ fn validate_inputs(agents: &[CrowdAgent], config: &CrowdAvoidanceConfig) -> Resu
         return Err("CrowdAvoidanceConfig.dt must be finite and > 0".into());
     }
 
-    let mut seen_ids = BTreeSet::new();
     for (idx, a) in agents.iter().enumerate() {
-        if !seen_ids.insert(a.id) {
-            return Err(format!("Duplicate CrowdAgent id {}", a.id));
-        }
         if !a.position.iter().all(|v| v.is_finite())
             || !a.velocity.iter().all(|v| v.is_finite())
             || !a.preferred_velocity.iter().all(|v| v.is_finite())
@@ -393,9 +443,15 @@ fn linear_program2(
 
 /// 3D-space projection fallback when 2D ORCA constraints are mutually infeasible:
 /// minimizes the maximum violation distance across all ORCA half-planes within `|v| <= radius`.
-fn linear_program3(lines: &[OrcaLine], begin_line: usize, radius: f32, mut result: Vec2) -> Vec2 {
+fn linear_program3(
+    lines: &[OrcaLine],
+    begin_line: usize,
+    radius: f32,
+    mut result: Vec2,
+    proj_lines: &mut Vec<OrcaLine>,
+) -> Vec2 {
     let mut distance = 0.0_f32;
-    let mut proj_lines: Vec<OrcaLine> = Vec::with_capacity(lines.len());
+    proj_lines.clear();
 
     for i in begin_line..lines.len() {
         let violation = lines[i].direction.det(lines[i].point.sub(result));
@@ -427,7 +483,7 @@ fn linear_program3(lines: &[OrcaLine], begin_line: usize, radius: f32, mut resul
 
             let temp = result;
             let opt_dir = Vec2::new(-lines[i].direction.z, lines[i].direction.x);
-            let (fail, next) = linear_program2(&proj_lines, radius, opt_dir, true);
+            let (fail, next) = linear_program2(proj_lines, radius, opt_dir, true);
             if fail == proj_lines.len() {
                 result = next;
             } else {
@@ -440,169 +496,307 @@ fn linear_program3(lines: &[OrcaLine], begin_line: usize, radius: f32, mut resul
     result
 }
 
+#[allow(clippy::too_many_arguments)]
+fn solve_single_agent(
+    agent_idx: usize,
+    agents: &[CrowdAgent],
+    grid: &[(i32, i32, u64, usize)],
+    config: &CrowdAvoidanceConfig,
+    inv_cell_size: f32,
+    neighbor_dist_sq: f32,
+    neighbors: &mut Vec<(f32, u64, usize)>,
+    orca_lines: &mut Vec<OrcaLine>,
+    proj_lines: &mut Vec<OrcaLine>,
+) -> [f32; 3] {
+    let a = &agents[agent_idx];
+    let cx = cell_coord(a.position[0], inv_cell_size);
+    let cz = cell_coord(a.position[2], inv_cell_size);
+
+    neighbors.clear();
+    if config.max_neighbors > 0 {
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let target = (cx + dx, cz + dz);
+                let start = grid.partition_point(|&(gx, gz, _, _)| (gx, gz) < target);
+                for &(gx, gz, nb_id, nb_idx) in &grid[start..] {
+                    if (gx, gz) != target {
+                        break;
+                    }
+                    if nb_idx == agent_idx {
+                        continue;
+                    }
+                    let b = &agents[nb_idx];
+                    // Vertical floor isolation: ignore agents on other stories/bridges.
+                    let vertical_sep = (a.position[1] - b.position[1]).abs();
+                    let vertical_limit = a.height.max(b.height) + config.layer_tolerance;
+                    if vertical_sep > vertical_limit {
+                        continue;
+                    }
+
+                    let d_x = b.position[0] - a.position[0];
+                    let d_z = b.position[2] - a.position[2];
+                    let dist_sq = d_x * d_x + d_z * d_z;
+                    if dist_sq > neighbor_dist_sq {
+                        continue;
+                    }
+                    neighbors.push((dist_sq, nb_id, nb_idx));
+                }
+            }
+        }
+
+        neighbors.sort_by(|lhs, rhs| lhs.0.total_cmp(&rhs.0).then_with(|| lhs.1.cmp(&rhs.1)));
+        neighbors.truncate(config.max_neighbors);
+    }
+
+    let pref_xz = Vec2::new(a.preferred_velocity[0], a.preferred_velocity[2]);
+    let clamped_pref = if pref_xz.len_sq() > a.max_speed * a.max_speed {
+        let l = pref_xz.len();
+        if l > RVO_EPSILON {
+            pref_xz.scale(a.max_speed / l)
+        } else {
+            Vec2::new(0.0, 0.0)
+        }
+    } else {
+        pref_xz
+    };
+    let new_xz = if neighbors.is_empty() {
+        clamped_pref
+    } else {
+        orca_lines.clear();
+        for &(_, _, nb_idx) in neighbors.iter() {
+            orca_lines.push(build_orca_line(a, &agents[nb_idx], config));
+        }
+        let constrained = orca_lines
+            .iter()
+            .any(|line| line.direction.det(line.point.sub(clamped_pref)) > 0.0);
+        if !constrained {
+            clamped_pref
+        } else {
+            // Apply a tiny deterministic right-hand passing preference (plus a sub-percent
+            // `agent.id`-keyed tie-break) to the LP objective only when avoidance is active,
+            // breaking exact multi-agent rotational symmetry (e.g. symmetric circle swaps)
+            // without altering the exact ORCA safety half-planes.
+            let mut solve_for_opt = |opt: Vec2| {
+                let (line_fail, candidate) = linear_program2(orca_lines, a.max_speed, opt, false);
+                if line_fail < orca_lines.len() {
+                    linear_program3(orca_lines, line_fail, a.max_speed, candidate, proj_lines)
+                } else {
+                    candidate
+                }
+            };
+            let u = deterministic_id_unit(a.id);
+            let base_angle = RIGHT_HAND_BIAS_RAD + (u - 0.5) * 0.08;
+            let base_scale = 0.92 + u * 0.08;
+            let mut best = solve_for_opt(rotate_2d(pref_xz.scale(base_scale), base_angle));
+            // If symmetric congestion stalls progress, try a stronger right-hand
+            // passing objective under the exact same ORCA half-plane constraints.
+            let pref_len_sq = clamped_pref.len_sq();
+            if pref_len_sq > 1e-4 && best.len_sq() < 0.25 * pref_len_sq {
+                let escape_angle = 0.35 + u * 0.55;
+                let escape_scale = 0.65 + u * 0.35;
+                let escape = solve_for_opt(rotate_2d(pref_xz.scale(escape_scale), escape_angle));
+                if escape.len_sq() > best.len_sq() && escape.dot(clamped_pref) >= -0.1 {
+                    best = escape;
+                }
+            }
+            best
+        }
+    };
+
+    // Preserve vertical velocity proportionally on sloped surfaces; identically 0 on flat ground.
+    let pref_y = clean_zero(a.preferred_velocity[1]);
+    let new_y = if pref_y == 0.0 {
+        0.0
+    } else {
+        let pref_horiz = pref_xz.len();
+        let scale = if pref_horiz > RVO_EPSILON {
+            (new_xz.len() / pref_horiz).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        clean_zero(pref_y * scale)
+    };
+
+    // Final defensive clamp to max_speed in XZ.
+    let final_xz = if new_xz.len_sq() > a.max_speed * a.max_speed + 1e-6 {
+        let l = new_xz.len();
+        if l > RVO_EPSILON {
+            new_xz.scale(a.max_speed / l)
+        } else {
+            Vec2::new(0.0, 0.0)
+        }
+    } else {
+        new_xz
+    };
+
+    [clean_zero(final_xz.x), new_y, clean_zero(final_xz.z)]
+}
+
+fn prepare_workspace(
+    agents: &[CrowdAgent],
+    config: &CrowdAvoidanceConfig,
+    workspace: &mut CrowdAvoidanceWorkspace,
+) -> Result<(f32, f32), String> {
+    validate_config_and_fields(agents, config)?;
+    workspace.canonical_indices.clear();
+    workspace.grid.clear();
+    if agents.is_empty() {
+        return Ok((0.0, 0.0));
+    }
+
+    // Build canonical index order by `(agent.id, idx)` and verify duplicate IDs in O(N)
+    // without allocating a per-tick `BTreeSet<u64>`.
+    workspace.canonical_indices.extend(0..agents.len());
+    workspace
+        .canonical_indices
+        .sort_unstable_by_key(|&idx| (agents[idx].id, idx));
+    for pair in workspace.canonical_indices.windows(2) {
+        let id = agents[pair[0]].id;
+        if id == agents[pair[1]].id {
+            return Err(format!("Duplicate CrowdAgent id {id}"));
+        }
+    }
+
+    let inv_cell_size = 1.0 / config.neighbor_dist;
+    let neighbor_dist_sq = config.neighbor_dist * config.neighbor_dist;
+
+    // Build flat deterministic spatial hash grid sorted by (cell_x, cell_z, agent.id).
+    workspace.grid.reserve(agents.len());
+    for (idx, agent) in agents.iter().enumerate() {
+        let cx = cell_coord(agent.position[0], inv_cell_size);
+        let cz = cell_coord(agent.position[2], inv_cell_size);
+        workspace.grid.push((cx, cz, agent.id, idx));
+    }
+    workspace
+        .grid
+        .sort_unstable_by_key(|&(cx, cz, id, _)| (cx, cz, id));
+    Ok((inv_cell_size, neighbor_dist_sq))
+}
+
 impl CrowdAvoidanceSolver {
     /// Compute collision-free new 3D velocities for every agent in `agents`.
     ///
     /// The returned vector has the same length and ordering as `agents`, while internal
     /// spatial hashing and neighbor ordering are canonicalized by `agent.id` so the velocity
-    /// computed for each agent ID is bit-identical across runs and input slice permutations.
+    /// computed for each agent ID is bit-identical across runs, worker counts, and input
+    /// slice permutations.
     pub fn step(
         agents: &[CrowdAgent],
         config: &CrowdAvoidanceConfig,
     ) -> Result<Vec<[f32; 3]>, String> {
-        validate_inputs(agents, config)?;
+        let mut ws = CROWD_AVOIDANCE_TL_WORKSPACE
+            .try_with(|cell| {
+                cell.try_borrow_mut()
+                    .map(|mut slot| std::mem::take(&mut *slot))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        let result = Self::step_with_workspace(agents, config, &mut ws);
+        ws.cap(MAX_TL_WORKSPACE_CAP);
+        let _ = CROWD_AVOIDANCE_TL_WORKSPACE.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = ws;
+            }
+        });
+        result
+    }
+
+    /// Compute collision-free new 3D velocities using a caller-owned reusable
+    /// [`CrowdAvoidanceWorkspace`].
+    pub fn step_with_workspace(
+        agents: &[CrowdAgent],
+        config: &CrowdAvoidanceConfig,
+        workspace: &mut CrowdAvoidanceWorkspace,
+    ) -> Result<Vec<[f32; 3]>, String> {
+        let mut output = Vec::with_capacity(agents.len());
+        Self::step_into(agents, config, workspace, &mut output)?;
+        Ok(output)
+    }
+
+    /// Compute collision-free new 3D velocities directly into `output` using a reusable
+    /// [`CrowdAvoidanceWorkspace`], parallelizing per-agent ORCA solves via
+    /// [`engine_model::parallel`] when `agents.len() >= PARALLEL_CROWD_AVOIDANCE_THRESHOLD`.
+    pub fn step_into(
+        agents: &[CrowdAgent],
+        config: &CrowdAvoidanceConfig,
+        workspace: &mut CrowdAvoidanceWorkspace,
+        output: &mut Vec<[f32; 3]>,
+    ) -> Result<(), String> {
+        let (inv_cell_size, neighbor_dist_sq) = prepare_workspace(agents, config, workspace)?;
+        output.clear();
+        if agents.is_empty() {
+            return Ok(());
+        }
+        output.resize(agents.len(), [0.0_f32; 3]);
+
+        let workers = engine_model::parallel::worker_count();
+        if agents.len() >= PARALLEL_CROWD_AVOIDANCE_THRESHOLD && workers > 1 {
+            let grid = workspace.grid.as_slice();
+            let min_chunk = (agents.len() / workers).max(4);
+            let scratch_cap = config.max_neighbors.min(64);
+            engine_model::parallel::for_each_chunk_mut(output, min_chunk, |offset, chunk| {
+                let mut neighbors = Vec::with_capacity(scratch_cap);
+                let mut orca_lines = Vec::with_capacity(scratch_cap);
+                let mut proj_lines = Vec::with_capacity(scratch_cap);
+                for (local_i, slot) in chunk.iter_mut().enumerate() {
+                    *slot = solve_single_agent(
+                        offset + local_i,
+                        agents,
+                        grid,
+                        config,
+                        inv_cell_size,
+                        neighbor_dist_sq,
+                        &mut neighbors,
+                        &mut orca_lines,
+                        &mut proj_lines,
+                    );
+                }
+            });
+        } else {
+            let grid = workspace.grid.as_slice();
+            for &agent_idx in &workspace.canonical_indices {
+                output[agent_idx] = solve_single_agent(
+                    agent_idx,
+                    agents,
+                    grid,
+                    config,
+                    inv_cell_size,
+                    neighbor_dist_sq,
+                    &mut workspace.neighbors,
+                    &mut workspace.orca_lines,
+                    &mut workspace.proj_lines,
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn step_sequential_reference(
+        agents: &[CrowdAgent],
+        config: &CrowdAvoidanceConfig,
+        workspace: &mut CrowdAvoidanceWorkspace,
+    ) -> Result<Vec<[f32; 3]>, String> {
+        let (inv_cell_size, neighbor_dist_sq) = prepare_workspace(agents, config, workspace)?;
         if agents.is_empty() {
             return Ok(Vec::new());
         }
-
-        let inv_cell_size = 1.0 / config.neighbor_dist;
-        let neighbor_dist_sq = config.neighbor_dist * config.neighbor_dist;
-
-        // Build flat deterministic spatial hash grid sorted by (cell_x, cell_z, agent.id).
-        let mut grid: Vec<(i32, i32, u64, usize)> = Vec::with_capacity(agents.len());
-        for (idx, agent) in agents.iter().enumerate() {
-            let cx = cell_coord(agent.position[0], inv_cell_size);
-            let cz = cell_coord(agent.position[2], inv_cell_size);
-            grid.push((cx, cz, agent.id, idx));
-        }
-        grid.sort_unstable_by_key(|&(cx, cz, id, _)| (cx, cz, id));
-
-        // Process agents in canonical `agent.id` order, storing results back at original indices.
-        let mut canonical_indices: Vec<usize> = (0..agents.len()).collect();
-        canonical_indices.sort_unstable_by_key(|&idx| agents[idx].id);
-
         let mut output = vec![[0.0_f32; 3]; agents.len()];
-        let mut neighbors: Vec<(f32, u64, usize)> = Vec::new();
-        let mut orca_lines: Vec<OrcaLine> = Vec::new();
-
-        for &agent_idx in &canonical_indices {
-            let a = &agents[agent_idx];
-            let cx = cell_coord(a.position[0], inv_cell_size);
-            let cz = cell_coord(a.position[2], inv_cell_size);
-
-            neighbors.clear();
-            if config.max_neighbors > 0 {
-                for dx in -1..=1 {
-                    for dz in -1..=1 {
-                        let target = (cx + dx, cz + dz);
-                        let start = grid.partition_point(|&(gx, gz, _, _)| (gx, gz) < target);
-                        for &(gx, gz, nb_id, nb_idx) in &grid[start..] {
-                            if (gx, gz) != target {
-                                break;
-                            }
-                            if nb_idx == agent_idx {
-                                continue;
-                            }
-                            let b = &agents[nb_idx];
-                            // Vertical floor isolation: ignore agents on other stories/bridges.
-                            let vertical_sep = (a.position[1] - b.position[1]).abs();
-                            let vertical_limit = a.height.max(b.height) + config.layer_tolerance;
-                            if vertical_sep > vertical_limit {
-                                continue;
-                            }
-
-                            let d_x = b.position[0] - a.position[0];
-                            let d_z = b.position[2] - a.position[2];
-                            let dist_sq = d_x * d_x + d_z * d_z;
-                            if dist_sq > neighbor_dist_sq {
-                                continue;
-                            }
-                            neighbors.push((dist_sq, nb_id, nb_idx));
-                        }
-                    }
-                }
-
-                neighbors
-                    .sort_by(|lhs, rhs| lhs.0.total_cmp(&rhs.0).then_with(|| lhs.1.cmp(&rhs.1)));
-                neighbors.truncate(config.max_neighbors);
-            }
-
-            let pref_xz = Vec2::new(a.preferred_velocity[0], a.preferred_velocity[2]);
-            let clamped_pref = if pref_xz.len_sq() > a.max_speed * a.max_speed {
-                let l = pref_xz.len();
-                if l > RVO_EPSILON {
-                    pref_xz.scale(a.max_speed / l)
-                } else {
-                    Vec2::new(0.0, 0.0)
-                }
-            } else {
-                pref_xz
-            };
-            let new_xz = if neighbors.is_empty() {
-                clamped_pref
-            } else {
-                orca_lines.clear();
-                for &(_, _, nb_idx) in &neighbors {
-                    orca_lines.push(build_orca_line(a, &agents[nb_idx], config));
-                }
-                let constrained = orca_lines
-                    .iter()
-                    .any(|line| line.direction.det(line.point.sub(clamped_pref)) > 0.0);
-                if !constrained {
-                    clamped_pref
-                } else {
-                    // Apply a tiny deterministic right-hand passing preference (plus a sub-percent
-                    // `agent.id`-keyed tie-break) to the LP objective only when avoidance is active,
-                    // breaking exact multi-agent rotational symmetry (e.g. symmetric circle swaps)
-                    // without altering the exact ORCA safety half-planes.
-                    let solve_for_opt = |opt: Vec2| {
-                        let (line_fail, candidate) =
-                            linear_program2(&orca_lines, a.max_speed, opt, false);
-                        if line_fail < orca_lines.len() {
-                            linear_program3(&orca_lines, line_fail, a.max_speed, candidate)
-                        } else {
-                            candidate
-                        }
-                    };
-                    let u = deterministic_id_unit(a.id);
-                    let base_angle = RIGHT_HAND_BIAS_RAD + (u - 0.5) * 0.08;
-                    let base_scale = 0.92 + u * 0.08;
-                    let mut best = solve_for_opt(rotate_2d(pref_xz.scale(base_scale), base_angle));
-                    // If symmetric congestion stalls progress, try a stronger right-hand
-                    // passing objective under the exact same ORCA half-plane constraints.
-                    let pref_len_sq = clamped_pref.len_sq();
-                    if pref_len_sq > 1e-4 && best.len_sq() < 0.25 * pref_len_sq {
-                        let escape_angle = 0.35 + u * 0.55;
-                        let escape_scale = 0.65 + u * 0.35;
-                        let escape =
-                            solve_for_opt(rotate_2d(pref_xz.scale(escape_scale), escape_angle));
-                        if escape.len_sq() > best.len_sq() && escape.dot(clamped_pref) >= -0.1 {
-                            best = escape;
-                        }
-                    }
-                    best
-                }
-            };
-
-            // Preserve vertical velocity proportionally on sloped surfaces; identically 0 on flat ground.
-            let pref_y = clean_zero(a.preferred_velocity[1]);
-            let new_y = if pref_y == 0.0 {
-                0.0
-            } else {
-                let pref_horiz = pref_xz.len();
-                let scale = if pref_horiz > RVO_EPSILON {
-                    (new_xz.len() / pref_horiz).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                clean_zero(pref_y * scale)
-            };
-
-            // Final defensive clamp to max_speed in XZ.
-            let final_xz = if new_xz.len_sq() > a.max_speed * a.max_speed + 1e-6 {
-                let l = new_xz.len();
-                if l > RVO_EPSILON {
-                    new_xz.scale(a.max_speed / l)
-                } else {
-                    Vec2::new(0.0, 0.0)
-                }
-            } else {
-                new_xz
-            };
-
-            output[agent_idx] = [clean_zero(final_xz.x), new_y, clean_zero(final_xz.z)];
+        let grid = workspace.grid.as_slice();
+        for &agent_idx in &workspace.canonical_indices {
+            output[agent_idx] = solve_single_agent(
+                agent_idx,
+                agents,
+                grid,
+                config,
+                inv_cell_size,
+                neighbor_dist_sq,
+                &mut workspace.neighbors,
+                &mut workspace.orca_lines,
+                &mut workspace.proj_lines,
+            );
         }
-
         Ok(output)
     }
 }
@@ -877,5 +1071,66 @@ mod tests {
             },
         ];
         assert!(CrowdAvoidanceSolver::step(&dup_agents, &CrowdAvoidanceConfig::default()).is_err());
+    }
+
+    #[test]
+    fn parallel_orca_and_reused_workspace_match_sequential_bit_exact() {
+        let n = 192usize;
+        let config = CrowdAvoidanceConfig {
+            neighbor_dist: 6.0,
+            max_neighbors: 12,
+            time_horizon: 2.0,
+            layer_tolerance: 0.5,
+            dt: 1.0 / 60.0,
+        };
+        let mut agents = Vec::with_capacity(n);
+        for i in 0..n {
+            // Dense overlapping + multi-floor + sloped preferred_velocity to trigger LP2 + LP3.
+            let gx = (i % 16) as f32 * 0.85;
+            let gz = (i / 16) as f32 * 0.85;
+            let floor_y = if i % 5 == 0 { 3.5 } else { 0.0 };
+            let angle = (i as f32) * 1.17;
+            let vx = 3.0 * libm::cosf(angle);
+            let vz = 3.0 * libm::sinf(angle);
+            let vy = if i % 7 == 0 { 0.4 } else { 0.0 };
+            agents.push(CrowdAgent {
+                id: (i as u64 + 1) * 97,
+                position: [gx, floor_y, gz],
+                velocity: [vx * 0.7, vy * 0.5, vz * 0.7],
+                preferred_velocity: [vx, vy, vz],
+                radius: 0.45,
+                max_speed: 3.0,
+                height: 1.8,
+            });
+        }
+
+        let mut seq_ws = CrowdAvoidanceWorkspace::new();
+        let mut par_ws = CrowdAvoidanceWorkspace::new();
+        let mut par_out = Vec::new();
+        for step in 0..6 {
+            let seq =
+                CrowdAvoidanceSolver::step_sequential_reference(&agents, &config, &mut seq_ws)
+                    .unwrap();
+            CrowdAvoidanceSolver::step_into(&agents, &config, &mut par_ws, &mut par_out).unwrap();
+            let par_step = CrowdAvoidanceSolver::step(&agents, &config).unwrap();
+            assert_eq!(seq.len(), par_out.len());
+            for (idx, ((s, p), ps)) in seq.iter().zip(&par_out).zip(&par_step).enumerate() {
+                assert_eq!(
+                    s.map(f32::to_bits),
+                    p.map(f32::to_bits),
+                    "parallel workspace mismatch at step {step}, idx {idx}"
+                );
+                assert_eq!(
+                    s.map(f32::to_bits),
+                    ps.map(f32::to_bits),
+                    "parallel step() mismatch at step {step}, idx {idx}"
+                );
+            }
+            for (a, v) in agents.iter_mut().zip(&par_out) {
+                a.velocity = *v;
+                a.position[0] += v[0] * config.dt;
+                a.position[2] += v[2] * config.dt;
+            }
+        }
     }
 }

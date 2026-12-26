@@ -48,17 +48,118 @@ pub(super) struct CrowdFrameEntry {
     pub grid: String,
     pub neighbor: NavigationNeighbor2d,
 }
+
+#[inline]
+fn crowd2d_cell_coord(value: f32, inv_cell_size: f32) -> i32 {
+    (value * inv_cell_size)
+        .floor()
+        .clamp(-1_000_000_000.0, 1_000_000_000.0) as i32
+}
+
+/// Deterministic per-tick XY spatial hash over UUID-ordered [`CrowdFrameEntry`] entries.
+pub(super) struct CrowdSpatialIndex2d {
+    inv_cell_size: f32,
+    entries: Vec<(i32, i32, usize)>,
+}
+
+impl CrowdSpatialIndex2d {
+    pub(super) fn new() -> Self {
+        Self {
+            inv_cell_size: 1.0,
+            entries: Vec::new(),
+        }
+    }
+
+    pub(super) fn build(&mut self, frame: &[CrowdFrameEntry], max_neighbor_dist: f32) {
+        self.entries.clear();
+        if frame.is_empty() {
+            return;
+        }
+        let cell_size = max_neighbor_dist.clamp(1.0, 16.0);
+        self.inv_cell_size = 1.0 / cell_size;
+        self.entries.reserve(frame.len());
+        for (idx, entry) in frame.iter().enumerate() {
+            let cx = crowd2d_cell_coord(entry.neighbor.position[0], self.inv_cell_size);
+            let cy = crowd2d_cell_coord(entry.neighbor.position[1], self.inv_cell_size);
+            self.entries.push((cx, cy, idx));
+        }
+        self.entries.sort_unstable();
+    }
+
+    pub(super) fn query_indices(
+        &self,
+        frame: &[CrowdFrameEntry],
+        owner_id: &str,
+        grid_id: &str,
+        start: [f32; 2],
+        limit: f32,
+        out_indices: &mut Vec<usize>,
+    ) {
+        out_indices.clear();
+        let start_vec = Vec2::from_array(start);
+        let pad = limit * 1.0001 + 1e-4;
+        let min_cx = crowd2d_cell_coord(start[0] - pad, self.inv_cell_size);
+        let max_cx = crowd2d_cell_coord(start[0] + pad, self.inv_cell_size);
+        let min_cy = crowd2d_cell_coord(start[1] - pad, self.inv_cell_size);
+        let max_cy = crowd2d_cell_coord(start[1] + pad, self.inv_cell_size);
+        let cell_count = (i64::from(max_cx) - i64::from(min_cx) + 1)
+            .saturating_mul(i64::from(max_cy) - i64::from(min_cy) + 1);
+        if frame.len() <= 8 || cell_count >= frame.len() as i64 {
+            for (idx, entry) in frame.iter().enumerate() {
+                if entry.neighbor.entity.as_str() == owner_id || entry.grid != grid_id {
+                    continue;
+                }
+                let diff = Vec2::from_array(entry.neighbor.position) - start_vec;
+                if diff.x.abs() <= limit && diff.y.abs() <= limit && diff.length() <= limit {
+                    out_indices.push(idx);
+                }
+            }
+            return;
+        }
+        for cx in min_cx..=max_cx {
+            for cy in min_cy..=max_cy {
+                let start_pos = self
+                    .entries
+                    .partition_point(|&(gx, gy, _)| (gx, gy) < (cx, cy));
+                for &(gx, gy, idx) in &self.entries[start_pos..] {
+                    if (gx, gy) != (cx, cy) {
+                        break;
+                    }
+                    let entry = &frame[idx];
+                    if entry.neighbor.entity.as_str() == owner_id || entry.grid != grid_id {
+                        continue;
+                    }
+                    let diff = Vec2::from_array(entry.neighbor.position) - start_vec;
+                    if diff.x.abs() <= limit && diff.y.abs() <= limit && diff.length() <= limit {
+                        out_indices.push(idx);
+                    }
+                }
+            }
+        }
+        // `frame` is strictly UUID-ordered, so sorting by index restores exact ascending UUID order.
+        out_indices.sort_unstable();
+    }
+
+    pub(super) fn clear_and_cap(&mut self, max_cap: usize) {
+        self.entries.clear();
+        if self.entries.capacity() > max_cap {
+            self.entries.shrink_to(max_cap);
+        }
+    }
+}
+
 pub(super) fn capture_with_followers_into(
     w: &EngineWorld,
     followers: &[runtime::FollowerSnapshot],
     frame: &mut Vec<CrowdFrameEntry>,
-) -> Result<usize, String> {
+) -> Result<(usize, f32), String> {
     if !w.has_component_type::<NavigationCrowd2d>()
         || w.iter::<NavigationCrowd2d>().next().is_none()
     {
-        return Ok(0);
+        return Ok((0, 0.0));
     }
     let mut count = 0usize;
+    let mut max_neighbor_dist = 0.0_f32;
     for follower in followers {
         if !follower.active {
             continue;
@@ -71,9 +172,13 @@ pub(super) fn capture_with_followers_into(
                 r.applied_translation
                     .map(|v| v * engine_core::TICK_HZ as f32)
             });
-        let priority = w
-            .get::<NavigationCrowd2d>(&follower.id)
-            .map_or(0, |p| p.priority);
+        let priority = match w.get::<NavigationCrowd2d>(&follower.id) {
+            Some(p) => {
+                max_neighbor_dist = max_neighbor_dist.max(p.neighbor_distance);
+                p.priority
+            }
+            None => 0,
+        };
         let radius = follower.profile.radius + follower.profile.skin_width;
         if count < frame.len() {
             let slot = &mut frame[count];
@@ -102,7 +207,7 @@ pub(super) fn capture_with_followers_into(
     if count > 64 {
         return Err("Crowd exceeds64 followers".into());
     }
-    Ok(count)
+    Ok((count, max_neighbor_dist))
 }
 fn collision(
     start: Vec2,
@@ -207,11 +312,13 @@ pub(super) struct CrowdSampleInput<'a> {
     pub(super) desired: [f32; 2],
     pub(super) grid: &'a PreparedNavigation2d,
     pub(super) frame: &'a [CrowdFrameEntry],
+    pub(super) spatial: &'a CrowdSpatialIndex2d,
 }
 
 pub(super) fn sample_into(
     w: &EngineWorld,
     input: &CrowdSampleInput<'_>,
+    cand_indices: &mut Vec<usize>,
     reusable: Option<NavigationCrowdSample2d>,
 ) -> Result<Option<NavigationCrowdSample2d>, String> {
     let CrowdSampleInput {
@@ -221,6 +328,7 @@ pub(super) fn sample_into(
         desired,
         grid,
         frame,
+        spatial,
     } = *input;
     if frame.is_empty() {
         return Ok(None);
@@ -248,28 +356,24 @@ pub(super) fn sample_into(
             clear: [false; 9],
         },
     };
+    spatial.query_indices(frame, id, &agent.grid, start, limit, cand_indices);
     let mut count = 0usize;
-    for entry in frame {
-        if entry.neighbor.entity.as_str() == id || entry.grid != agent.grid {
-            continue;
-        }
-        let diff = Vec2::from_array(entry.neighbor.position) - start_vec;
-        if diff.x.abs() <= limit && diff.y.abs() <= limit && diff.length() <= limit {
-            if count < s.neighbors.len() {
-                let slot = &mut s.neighbors[count];
-                if slot.entity != entry.neighbor.entity {
-                    slot.entity.clear();
-                    slot.entity.push_str(&entry.neighbor.entity);
-                }
-                slot.position = entry.neighbor.position;
-                slot.velocity = entry.neighbor.velocity;
-                slot.radius = entry.neighbor.radius;
-                slot.priority = entry.neighbor.priority;
-            } else {
-                s.neighbors.push(entry.neighbor.clone());
+    for &idx in cand_indices.iter() {
+        let entry = &frame[idx];
+        if count < s.neighbors.len() {
+            let slot = &mut s.neighbors[count];
+            if slot.entity != entry.neighbor.entity {
+                slot.entity.clear();
+                slot.entity.push_str(&entry.neighbor.entity);
             }
-            count += 1;
+            slot.position = entry.neighbor.position;
+            slot.velocity = entry.neighbor.velocity;
+            slot.radius = entry.neighbor.radius;
+            slot.priority = entry.neighbor.priority;
+        } else {
+            s.neighbors.push(entry.neighbor.clone());
         }
+        count += 1;
     }
     s.neighbors.truncate(count);
     let horizon = 1. / engine_core::TICK_HZ as f32;
@@ -314,20 +418,23 @@ pub(super) struct CrowdEvalInput<'a> {
 pub(super) fn sample_and_resolve_one(
     input: &CrowdEvalInput<'_>,
     frame: &[CrowdFrameEntry],
+    spatial: &CrowdSpatialIndex2d,
+    cand_indices: &mut Vec<usize>,
 ) -> Result<(NavigationCrowdSample2d, [f32; 2]), String> {
     let start_vec = Vec2::from_array(input.start);
     let limit = input.policy.neighbor_distance;
-    let neighbors = frame
-        .iter()
-        .filter(|entry| {
-            if entry.neighbor.entity.as_str() == input.id || entry.grid != input.grid_id {
-                return false;
-            }
-            let diff = Vec2::from_array(entry.neighbor.position) - start_vec;
-            diff.x.abs() <= limit && diff.y.abs() <= limit && diff.length() <= limit
-        })
-        .map(|entry| entry.neighbor.clone())
-        .collect();
+    spatial.query_indices(
+        frame,
+        input.id,
+        input.grid_id,
+        input.start,
+        limit,
+        cand_indices,
+    );
+    let mut neighbors = Vec::with_capacity(cand_indices.len());
+    for &idx in cand_indices.iter() {
+        neighbors.push(frame[idx].neighbor.clone());
+    }
     let mut s = NavigationCrowdSample2d {
         owner: input.id.into(),
         policy: input.policy.clone(),
@@ -351,16 +458,19 @@ pub(super) fn sample_and_resolve_one(
 pub(super) fn sample_and_resolve_batch(
     inputs: &[CrowdEvalInput<'_>],
     frame: &[CrowdFrameEntry],
+    spatial: &CrowdSpatialIndex2d,
 ) -> Result<Vec<(NavigationCrowdSample2d, [f32; 2])>, String> {
     if inputs.len() < PARALLEL_CROWD_THRESHOLD2D {
+        let mut cand_indices = Vec::new();
         return inputs
             .iter()
-            .map(|input| sample_and_resolve_one(input, frame))
+            .map(|input| sample_and_resolve_one(input, frame, spatial, &mut cand_indices))
             .collect();
     }
     let min_chunk = (inputs.len() / crate::parallel::worker_count()).max(4);
     crate::parallel::try_map_indexed(inputs.len(), min_chunk, |idx| {
-        sample_and_resolve_one(&inputs[idx], frame)
+        let mut cand_indices = Vec::new();
+        sample_and_resolve_one(&inputs[idx], frame, spatial, &mut cand_indices)
     })
 }
 
@@ -427,5 +537,60 @@ mod tests {
             .unwrap_err();
         let par_err = resolve_crowd_batch2d(&bad).unwrap_err();
         assert_eq!(seq_err, par_err);
+    }
+
+    #[test]
+    fn spatial_hash_2d_crowd_neighbors_match_bruteforce_bit_exact() {
+        let frame: Vec<CrowdFrameEntry> = (0..64usize)
+            .map(|i| CrowdFrameEntry {
+                grid: if i % 4 == 0 {
+                    "grid-b".into()
+                } else {
+                    "grid-a".into()
+                },
+                neighbor: NavigationNeighbor2d {
+                    entity: format!("f3000000-0000-4000-8000-{i:012x}"),
+                    position: [(i % 8) as f32 * 1.9 - 6.0, (i / 8) as f32 * 1.9 - 6.0],
+                    velocity: [(i % 3) as f32 - 1.0, (i % 5) as f32 * 0.25],
+                    radius: 0.35,
+                    priority: (i % 7) as i16 - 3,
+                },
+            })
+            .collect();
+        let mut spatial = CrowdSpatialIndex2d::new();
+        spatial.build(&frame, 6.0);
+        let mut found = Vec::new();
+        for limit in [0.5_f32, 1.9, 3.8, 6.0, 30.0] {
+            for entry in &frame {
+                spatial.query_indices(
+                    &frame,
+                    &entry.neighbor.entity,
+                    &entry.grid,
+                    entry.neighbor.position,
+                    limit,
+                    &mut found,
+                );
+                let start_vec = Vec2::from_array(entry.neighbor.position);
+                let expected: Vec<usize> = frame
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, other)| {
+                        if other.neighbor.entity == entry.neighbor.entity
+                            || other.grid != entry.grid
+                        {
+                            return false;
+                        }
+                        let diff = Vec2::from_array(other.neighbor.position) - start_vec;
+                        diff.x.abs() <= limit && diff.y.abs() <= limit && diff.length() <= limit
+                    })
+                    .map(|(j, _)| j)
+                    .collect();
+                assert_eq!(
+                    found, expected,
+                    "2D spatial hash mismatch for {}, limit={limit}",
+                    entry.neighbor.entity
+                );
+            }
+        }
     }
 }

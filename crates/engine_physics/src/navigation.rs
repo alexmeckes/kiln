@@ -219,7 +219,9 @@ struct NavigationCache {
     #[serde(skip)]
     meshes: BTreeMap<String, (NavigationMesh, Arc<PreparedNavigation>)>,
     #[serde(skip)]
-    routes: BTreeMap<String, NavigationRoute>,
+    mesh_fingerprints: BTreeMap<String, (u64, u64)>,
+    #[serde(skip)]
+    routes: BTreeMap<String, (u64, u64)>,
 }
 
 #[derive(Clone)]

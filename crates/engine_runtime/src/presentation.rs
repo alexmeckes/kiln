@@ -11,6 +11,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 pub type PresentationMatrices = BTreeMap<String, Mat4>;
+
+/// Build [`PresentationMatrices`] from column-major 4x4 float arrays without requiring
+/// callers in downstream crates to depend on `glam` directly.
+pub fn presentation_matrices_from_cols(
+    iter: impl IntoIterator<Item = (String, [[f32; 4]; 4])>,
+) -> PresentationMatrices {
+    iter.into_iter()
+        .map(|(id, cols)| (id, Mat4::from_cols_array_2d(&cols)))
+        .collect()
+}
 /// One read-only pose sample; optional matrices let world UI reuse the renderer's bracket.
 pub struct PresentationSample {
     pub entities: Vec<RenderEntity>,

@@ -19,6 +19,9 @@ rapier3d = { path = "../vendor/rapier3d-0.36.0", version = "=0.36.0", features =
 postcard = { version = "1.1", features = ["alloc"] }
 base64 = "0.22"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rapier3d = { path = "../vendor/rapier3d-0.36.0", version = "=0.36.0", features = ["parallel"] }
+
 [dev-dependencies]
 wasm-bindgen.workspace = true
 sha2.workspace = true

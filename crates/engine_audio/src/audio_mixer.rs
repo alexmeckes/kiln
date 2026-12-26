@@ -26,7 +26,7 @@ mod runtime;
 mod validation;
 pub use presentation::{audio_spatial_gain, extract_audio_mix};
 pub use preview::{AudioMixerPreview, AudioPreviewCommand, preview_audio_mixer};
-pub(crate) use runtime::{initialize, update, update_parallel};
+pub(crate) use runtime::{initialize, play_cue_on_state, update, update_parallel};
 pub use runtime::{
     inspect_audio_cue, play_cue, set_audio_bus, set_audio_bus_flags, set_audio_mixer_paused,
     set_music_state, stop_audio_voice,

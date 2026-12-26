@@ -23,6 +23,16 @@ const PHYSICAL: &[&str] = &[
     "engine.top_down_motor2d@1",
     "engine.tile_collider2d@1",
 ];
+pub(crate) const EXTRA_PHYSICAL: &[&str] = &[
+    "engine.rigid_body@1",
+    "engine.rigid_body2d@1",
+    "engine.character_controller@1",
+    "engine.character_controller2d@1",
+    "engine.character_motor@1",
+    "engine.character_motor2d@1",
+    "engine.top_down_motor2d@1",
+    "engine.tile_collider2d@1",
+];
 
 fn uuid(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|v| v.hyphenated().to_string() == id)
@@ -553,6 +563,221 @@ pub(super) fn world_check(
     }
     if world.has_component_type::<TransformConstraintState>() {
         for (id, _) in world.iter::<TransformConstraintState>() {
+            if !constraints.contains_key(id) {
+                return Err("Transform constraint state requires its constraint".into());
+            }
+        }
+    }
+    Ok(order)
+}
+
+fn ancestors_read(world: &engine_core::ReadWorld<'_>, start: &str) -> Result<Vec<String>, String> {
+    let mut result = vec![];
+    let mut at = Some(start.to_owned());
+    while let Some(id) = at {
+        if result.len() > engine_model::MAX_ENTITIES || result.iter().any(|p| p == &id) {
+            return Err("Constraint hierarchy contains a cycle".into());
+        }
+        if !world.contains(&id)? {
+            break;
+        }
+        let next = world.parent(&id)?.map(str::to_owned);
+        result.push(id);
+        at = next;
+    }
+    Ok(result)
+}
+
+fn has_physical_read(
+    world: &engine_core::ReadWorld<'_>,
+    handle: engine_core::EntityHandle,
+    id: &str,
+    extra_physical: &[&str],
+) -> Result<bool, String> {
+    if world.get_by_handle::<engine_core::Body>(handle)?.is_some() {
+        return Ok(true);
+    }
+    for &name in extra_physical {
+        if world.has_component_named(id, name)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn order_read(
+    world: &engine_core::ReadWorld<'_>,
+    constraints: &BTreeMap<String, TransformConstraint>,
+) -> Result<Vec<String>, String> {
+    if constraints.len() > MAX_TRANSFORM_CONSTRAINTS {
+        return Err("At most 128 transform constraints per scene".into());
+    }
+    let mut pending: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (id, c) in constraints {
+        let mut chain = ancestors_read(world, &c.target)?;
+        if let Some(parent) = world.parent(id)? {
+            chain.extend(ancestors_read(world, parent)?);
+        }
+        let dependencies = chain
+            .into_iter()
+            .filter(|p| constraints.contains_key(p))
+            .collect::<BTreeSet<_>>();
+        pending.insert(id.clone(), dependencies);
+    }
+    let mut result = Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        let id = pending
+            .iter()
+            .find(|(_, deps)| deps.is_empty())
+            .map(|(id, _)| id.clone())
+            .ok_or("Transform constraint dependency cycle (including hierarchy influence)")?;
+        pending.remove(&id);
+        for deps in pending.values_mut() {
+            deps.remove(&id);
+        }
+        result.push(id);
+    }
+    Ok(result)
+}
+
+pub(super) fn world_matrix_read(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+    outputs: &BTreeMap<String, Transform>,
+) -> Result<Mat4, String> {
+    let mut m = Mat4::IDENTITY;
+    for ancestor in ancestors_read(world, id)?.into_iter().rev() {
+        if let Some(t) = outputs.get(&ancestor) {
+            m *= matrix(t);
+        } else if let Some(t) = world.get::<Transform>(&ancestor)? {
+            m *= matrix(t);
+        }
+    }
+    Ok(m)
+}
+
+pub(super) fn world_check_read(
+    world: &engine_core::ReadWorld<'_>,
+    descriptors: &[SequenceTargetDescriptor],
+) -> Result<Vec<String>, String> {
+    let mut constraints: BTreeMap<String, TransformConstraint> = BTreeMap::new();
+    for (id, c) in world.iter::<TransformConstraint>()? {
+        constraints.insert(id.to_owned(), c.clone());
+    }
+    let order = order_read(world, &constraints)?;
+    let extra_physical: Vec<&str> = EXTRA_PHYSICAL
+        .iter()
+        .copied()
+        .filter(|name| world.is_component_registered(name))
+        .collect();
+    let empty = BTreeMap::new();
+    for (id, c) in &constraints {
+        validate(c)?;
+        let handle = world
+            .entity_handle(id)?
+            .expect("existing constraint entity");
+        if world.get_by_handle::<Transform>(handle)?.is_none()
+            || has_physical_read(world, handle, id, &extra_physical)?
+            || world.get_by_handle::<crate::Rig>(handle)?.is_some()
+            || world.get_by_handle::<crate::Joint>(handle)?.is_some()
+        {
+            return Err("Transform constraint requires an ordinary nonphysical transform, excluding rigs and joints".into());
+        }
+        if world
+            .get_by_handle::<crate::PathTransform>(handle)?
+            .is_some()
+            && c.position.is_some()
+        {
+            return Err("Path transform already owns this translation".into());
+        }
+        if let Some(clip) = world.get_by_handle::<crate::AnimationClip>(handle)?
+            && clip.tracks.iter().any(|t| {
+                (c.position.is_some() && t.property == crate::AnimationProperty::Translation)
+                    || (c.rotation.is_some() && t.property == crate::AnimationProperty::Rotation)
+            })
+        {
+            return Err("Legacy animation already owns a constrained channel".into());
+        }
+        let target_has_transform = world.get::<Transform>(&c.target)?.is_some();
+        if !target_has_transform
+            && world
+                .get_by_handle::<TransformConstraintState>(handle)?
+                .is_none()
+        {
+            return Err("New transform constraint requires a live target transform".into());
+        }
+        decompose(world_matrix_read(world, id, &empty)?)?;
+        let parent = world
+            .parent_by_handle(handle)?
+            .map(|parent| world_matrix_read(world, parent, &empty))
+            .transpose()?
+            .map(decompose)
+            .transpose()?
+            .unwrap_or_default();
+        if c.rotation.is_some()
+            && parent
+                .scale
+                .iter()
+                .any(|s| (*s - parent.scale[0]).abs() > 0.00001 * parent.scale[0].max(1.))
+        {
+            return Err("Rotation constraints require a positive uniform composed parent scale to preserve local scale without shear".into());
+        }
+        if target_has_transform {
+            decompose(world_matrix_read(world, &c.target, &empty)?)?;
+        }
+    }
+    if !constraints.is_empty() {
+        if world.has_component_type::<engine_core::Body>() {
+            for (body_id, _) in world.iter::<engine_core::Body>()? {
+                if ancestors_read(world, body_id)?
+                    .iter()
+                    .any(|a| constraints.contains_key(a))
+                {
+                    return Err(
+                        "Transform constraint cannot move an ancestor of a physical body".into(),
+                    );
+                }
+            }
+        }
+        if !extra_physical.is_empty() {
+            for other_id in world.ids()? {
+                if world.parent(&other_id)?.is_none() {
+                    continue;
+                }
+                if !ancestors_read(world, &other_id)?
+                    .iter()
+                    .any(|a| constraints.contains_key(a))
+                {
+                    continue;
+                }
+                for &name in &extra_physical {
+                    if world.has_component_named(&other_id, name)? {
+                        return Err(
+                            "Transform constraint cannot move an ancestor of a physical body"
+                                .into(),
+                        );
+                    }
+                }
+            }
+        }
+        if world.has_component_type::<crate::Sequence>() {
+            for (_, sequence) in world.iter::<crate::Sequence>()? {
+                for track in &sequence.tracks {
+                    if let Some(c) = constraints.get(track.target.entity_id.as_str())
+                        && descriptors.iter().any(|d| {
+                            d.component == TRANSFORM
+                                && d.property == track.target.property
+                                && d.write_paths.iter().any(|p| owns(c, p))
+                        })
+                    {
+                        return Err("Sequence already owns a constrained transform channel".into());
+                    }
+                }
+            }
+        }
+    }
+    if world.has_component_type::<TransformConstraintState>() {
+        for (id, _) in world.iter::<TransformConstraintState>()? {
             if !constraints.contains_key(id) {
                 return Err("Transform constraint state requires its constraint".into());
             }
