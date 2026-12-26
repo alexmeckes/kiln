@@ -410,6 +410,26 @@ impl ReadWorld<'_> {
         f(self.world)
     }
 
+    /// Execute a read-only extension query callback after verifying declared read access to
+    /// `optional_read` when that resource/component is registered in the world, or falling back
+    /// to verifying `fallback_read` when `optional_read` is not installed (for example, custom
+    /// particle collision adapters without a physics plugin).
+    pub fn query_with_optional_read<R>(
+        &self,
+        optional_read: &str,
+        fallback_read: &str,
+        f: impl FnOnce(&EngineWorld) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let installed = self.world.registry.resources.contains_key(optional_read)
+            || self.world.registry.components.contains_key(optional_read);
+        if installed {
+            self.permit(optional_read)?;
+        } else {
+            self.permit(fallback_read)?;
+        }
+        f(self.world)
+    }
+
     pub fn is_entity_active(&self, id: &str) -> Result<bool, String> {
         self.permit_cap(CAP_ENTITIES, ENTITIES)?;
         Ok(self.world.is_entity_active(id))
@@ -502,6 +522,13 @@ impl SystemWorld<'_> {
     ) -> Result<Option<&mut T>, String> {
         self.component::<T>(true)?;
         Ok(self.world.get_mut::<T>(id))
+    }
+
+    pub fn component_write_accessor<T: Component<Mutability = Mutable>>(
+        &mut self,
+    ) -> Result<ComponentWriteAccessor<'_, T>, String> {
+        self.component::<T>(true)?;
+        Ok(self.world.component_write_accessor::<T>())
     }
 
     pub fn query<T: Component>(&self) -> Result<Vec<String>, String> {

@@ -102,6 +102,7 @@ fn _engine_lightmap_uv(uv0:vec2<f32>,uv1:vec2<f32>)->vec2<f32> {
     return t.offset_scale.xy+vec2<f32>(t.rotation_set.x*uv.x-t.rotation_set.y*uv.y,t.rotation_set.y*uv.x+t.rotation_set.x*uv.y);
 }
 // @end ibl_helpers
+// @section group3_bindings
 struct _engine_SkinPalette { matrices: array<mat4x4<f32>, 256> };
 struct _engine_MorphUniforms {
     weights: array<vec4<f32>, 8>,
@@ -171,6 +172,15 @@ fn _engine_apply_morph(
     }
     return _engine_MorphedVertex(pos, nrm, out_tan);
 }
+// @end group3_bindings
+struct _engine_InstanceData {
+    model_row0: vec4<f32>,
+    model_row1: vec4<f32>,
+    model_row2: vec4<f32>,
+    inst_meta: vec4<f32>,
+    color: vec4<f32>,
+    material: vec4<f32>,
+};
 struct _engine_VertexInput {
     @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>,
     @location(2) model_row0: vec4<f32>, @location(3) model_row1: vec4<f32>,
@@ -224,17 +234,18 @@ fn _engine_unpack_vertex_color(jc: vec4<u32>) -> vec4<f32> {
         f32(jc.w >> 16u),
     ) * (1.0 / 65535.0);
 }
+// @section skin_helpers
 // Skin palettes are mesh-local; the mesh instance matrix is applied once after blending.
-fn _engine_skin_matrix(input: _engine_VertexInput) -> mat4x4<f32> {
-    if input.material.z < 0.5 {
+fn _engine_skin_matrix(material_z: f32, joints_color: vec4<u32>, weights: vec4<f32>) -> mat4x4<f32> {
+    if material_z < 0.5 {
         return mat4x4<f32>(vec4<f32>(1.0,0.0,0.0,0.0),vec4<f32>(0.0,1.0,0.0,0.0),
             vec4<f32>(0.0,0.0,1.0,0.0),vec4<f32>(0.0,0.0,0.0,1.0));
     }
-    let joints = _engine_unpack_joints(input.joints_color);
-    return _engine_skin_palette.matrices[joints.x] * input.weights.x
-        + _engine_skin_palette.matrices[joints.y] * input.weights.y
-        + _engine_skin_palette.matrices[joints.z] * input.weights.z
-        + _engine_skin_palette.matrices[joints.w] * input.weights.w;
+    let joints = _engine_unpack_joints(joints_color);
+    return _engine_skin_palette.matrices[joints.x] * weights.x
+        + _engine_skin_palette.matrices[joints.y] * weights.y
+        + _engine_skin_palette.matrices[joints.z] * weights.z
+        + _engine_skin_palette.matrices[joints.w] * weights.w;
 }
 fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     // Cofactor / determinant is inverse-transpose. CPU admission rejects singular blends.
@@ -244,6 +255,7 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     let transformed = mat3x3<f32>(cross(b,c),cross(c,a),cross(a,b)) * normal;
     return transformed / dot(a,cross(b,c));
 }
+// @end skin_helpers
 fn _engine_foliage_wind_offset(
     world_pos: vec3<f32>,
     model_origin: vec3<f32>,
@@ -286,68 +298,74 @@ fn _engine_cofactor_normal_matrix(m: mat3x3<f32>) -> mat3x3<f32> {
     let inv_det = select(1.0 / det, 0.0, det == 0.0);
     return mat3x3<f32>(c0 * inv_det, c1 * inv_det, c2 * inv_det);
 }
-@vertex fn _engine_vertex_main(
-    input: _engine_VertexInput,
-    @builtin(vertex_index) vertex_index: u32,
-    @builtin(instance_index) instance_index: u32,
+fn _engine_eval_vertex_main(
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    uvs: vec4<f32>,
+    tangent: vec4<f32>,
+    joints_color: vec4<u32>,
+    weights: vec4<f32>,
+    inst: _engine_InstanceData,
+    vertex_index: u32,
+    instance_index: u32,
 ) -> _engine_VertexOutput {
-    let model_linear = _engine_affine_linear(input.model_row0, input.model_row1, input.model_row2);
-    let skinned = input.material.z >= 0.5;
-    let is_terrain = input.material.z < -0.5;
-    let inst_flags = u32(round(input.material.w));
+    let model_linear = _engine_affine_linear(inst.model_row0, inst.model_row1, inst.model_row2);
+    let skinned = inst.material.z >= 0.5;
+    let is_terrain = inst.material.z < -0.5;
+    let inst_flags = u32(round(inst.material.w));
     let foliage_wind = !skinned && !is_terrain && (inst_flags & 8u) != 0u;
-    let morphed = _engine_apply_morph(vertex_index, input.position, input.normal, input.tangent);
+    let morphed = _engine_apply_morph(vertex_index, position, normal, tangent);
     var local_pos = morphed.position;
     var local_normal = morphed.normal;
     let local_tangent = morphed.tangent;
     var linear = model_linear;
-    if skinned && any(input.weights != vec4<f32>(0.0)) {
-        let skin = _engine_skin_matrix(input);
+    if skinned && any(weights != vec4<f32>(0.0)) {
+        let skin = _engine_skin_matrix(inst.material.z, joints_color, weights);
         local_pos = (skin * vec4<f32>(local_pos, 1.0)).xyz;
         local_normal = _engine_skin_normal(skin, local_normal);
         linear = linear * mat3x3<f32>(skin[0].xyz, skin[1].xyz, skin[2].xyz);
     } else if is_terrain {
-        local_pos.y += input.tangent.w * clamp(-input.material.z - 1., 0., 1.);
+        local_pos.y += tangent.w * clamp(-inst.material.z - 1., 0., 1.);
     }
-    let deformed = _engine_vertex_deform(local_pos, local_normal, input.uvs.xy);
+    let deformed = _engine_vertex_deform(local_pos, local_normal, uvs.xy);
     // Match CPU affine point transforms even when normalized f32 weights sum to 1 +/- ULP.
-    var world = _engine_affine_world(input.model_row0, input.model_row1, input.model_row2, deformed.position);
-    let raw_vc = _engine_unpack_vertex_color(input.joints_color);
+    var world = _engine_affine_world(inst.model_row0, inst.model_row1, inst.model_row2, deformed.position);
+    let raw_vc = _engine_unpack_vertex_color(joints_color);
     if foliage_wind {
-        let model_origin = vec3<f32>(input.model_row0.w, input.model_row1.w, input.model_row2.w);
+        let model_origin = vec3<f32>(inst.model_row0.w, inst.model_row1.w, inst.model_row2.w);
         world = vec4<f32>(world.xyz + _engine_foliage_wind_offset(world.xyz, model_origin, raw_vc), 1.0);
     }
     let normal_matrix = _engine_cofactor_normal_matrix(model_linear);
     var output: _engine_VertexOutput;
     output.clip = _engine_camera.view_projection * world;
-    output.uv = input.uvs.xy;
-    output.uv1 = input.uvs.zw;
+    output.uv = uvs.xy;
+    output.uv1 = uvs.zw;
     output.world = world.xyz;
-    output.material = input.material;
+    output.material = inst.material;
     output.terrain_local = deformed.position;
-    output.lod_fade = input.inst_meta.x;
-    output.no_shadows = input.inst_meta.y;
-    output.instance_metadata = vec2<f32>(input.inst_meta.z, f32(instance_index));
+    output.lod_fade = inst.inst_meta.x;
+    output.no_shadows = inst.inst_meta.y;
+    output.instance_metadata = vec2<f32>(inst.inst_meta.z, f32(instance_index));
     // Terrain has no skeleton. Reuse inactive skin/UV1 lanes so WebGL2 stays
     // within its portable sixteen vertex attributes (including gl_InstanceID). Maps still use UV0.
     if is_terrain {
-        output.color = input.color * input.weights;
-        output.material.x = input.uvs.z;
-        output.material.y = input.uvs.w;
-        let terrain_normal = normalize(mix(input.normal, input.tangent.xyz, clamp(-input.material.z - 1., 0., 1.)));
+        output.color = inst.color * weights;
+        output.material.x = uvs.z;
+        output.material.y = uvs.w;
+        let terrain_normal = normalize(mix(normal, tangent.xyz, clamp(-inst.material.z - 1., 0., 1.)));
         output.normal = normalize(normal_matrix * terrain_normal);
         output.terrain_normal = terrain_normal;
-        let raw_weights = vec4<f32>(_engine_unpack_joints(input.joints_color)) * (1.0 / 65535.0);
+        let raw_weights = vec4<f32>(_engine_unpack_joints(joints_color)) * (1.0 / 65535.0);
         output.terrain_weights = raw_weights / max(dot(raw_weights, vec4<f32>(1.)), 0.00001);
         output.tangent = vec4<f32>(0.);
     } else {
         if foliage_wind {
             let canopy_ao = mix(0.45, 1.0, raw_vc.a);
-            output.color = vec4<f32>(input.color.rgb * canopy_ao, input.color.a);
+            output.color = vec4<f32>(inst.color.rgb * canopy_ao, inst.color.a);
         } else {
             let ignore_vc = (inst_flags & 4u) != 0u;
             let vertex_color = select(raw_vc, vec4<f32>(1.0), ignore_vc);
-            output.color = input.color * vertex_color;
+            output.color = inst.color * vertex_color;
         }
         output.normal = normalize(normal_matrix * deformed.normal);
         let orientation = select(-1.0, 1.0, determinant(linear) >= 0.0);
@@ -357,6 +375,31 @@ fn _engine_cofactor_normal_matrix(m: mat3x3<f32>) -> mat3x3<f32> {
     }
     output.shadow_position = _engine_camera.light_projection * world;
     return output;
+}
+@vertex fn _engine_vertex_main(
+    input: _engine_VertexInput,
+    @builtin(vertex_index) vertex_index: u32,
+    @builtin(instance_index) instance_index: u32,
+) -> _engine_VertexOutput {
+    let inst = _engine_InstanceData(
+        input.model_row0,
+        input.model_row1,
+        input.model_row2,
+        input.inst_meta,
+        input.color,
+        input.material,
+    );
+    return _engine_eval_vertex_main(
+        input.position,
+        input.normal,
+        input.uvs,
+        input.tangent,
+        input.joints_color,
+        input.weights,
+        inst,
+        vertex_index,
+        instance_index,
+    );
 }
 struct _engine_StaticVertexInput {
     @location(0) position: vec3<f32>,
@@ -381,44 +424,50 @@ fn _engine_decode_oct(e: vec2<f32>) -> vec3<f32> {
     }
     return normalize(v);
 }
-@vertex fn _engine_vertex_main_static(
-    input: _engine_StaticVertexInput,
-    @builtin(instance_index) instance_index: u32,
+fn _engine_eval_vertex_static(
+    position: vec3<f32>,
+    oct_nrm_tan: vec4<f32>,
+    uv0: vec2<f32>,
+    uv1: vec2<f32>,
+    vc_color: vec4<f32>,
+    tangent_sign: f32,
+    inst: _engine_InstanceData,
+    instance_index: u32,
 ) -> _engine_VertexOutput {
-    let model_linear = _engine_affine_linear(input.model_row0, input.model_row1, input.model_row2);
-    let inst_flags = u32(round(input.material.w));
+    let model_linear = _engine_affine_linear(inst.model_row0, inst.model_row1, inst.model_row2);
+    let inst_flags = u32(round(inst.material.w));
     let foliage_wind = (inst_flags & 8u) != 0u;
-    let local_normal = _engine_decode_oct(input.oct_nrm_tan.xy);
+    let local_normal = _engine_decode_oct(oct_nrm_tan.xy);
     let local_tangent = select(
-        vec4<f32>(_engine_decode_oct(input.oct_nrm_tan.zw), input.tangent_sign),
+        vec4<f32>(_engine_decode_oct(oct_nrm_tan.zw), tangent_sign),
         vec4<f32>(0.0),
-        input.tangent_sign == 0.0,
+        tangent_sign == 0.0,
     );
-    let deformed = _engine_vertex_deform(input.position, local_normal, input.uv0);
-    var world = _engine_affine_world(input.model_row0, input.model_row1, input.model_row2, deformed.position);
-    let raw_vc = input.color;
+    let deformed = _engine_vertex_deform(position, local_normal, uv0);
+    var world = _engine_affine_world(inst.model_row0, inst.model_row1, inst.model_row2, deformed.position);
+    let raw_vc = vc_color;
     if foliage_wind {
-        let model_origin = vec3<f32>(input.model_row0.w, input.model_row1.w, input.model_row2.w);
+        let model_origin = vec3<f32>(inst.model_row0.w, inst.model_row1.w, inst.model_row2.w);
         world = vec4<f32>(world.xyz + _engine_foliage_wind_offset(world.xyz, model_origin, raw_vc), 1.0);
     }
     let normal_matrix = _engine_cofactor_normal_matrix(model_linear);
     var output: _engine_VertexOutput;
     output.clip = _engine_camera.view_projection * world;
-    output.uv = input.uv0;
-    output.uv1 = input.uv1;
+    output.uv = uv0;
+    output.uv1 = uv1;
     output.world = world.xyz;
-    output.material = input.material;
+    output.material = inst.material;
     output.terrain_local = deformed.position;
-    output.lod_fade = input.inst_meta.x;
-    output.no_shadows = input.inst_meta.y;
-    output.instance_metadata = vec2<f32>(input.inst_meta.z, f32(instance_index));
+    output.lod_fade = inst.inst_meta.x;
+    output.no_shadows = inst.inst_meta.y;
+    output.instance_metadata = vec2<f32>(inst.inst_meta.z, f32(instance_index));
     if foliage_wind {
         let canopy_ao = mix(0.45, 1.0, raw_vc.a);
-        output.color = vec4<f32>(input.inst_color.rgb * canopy_ao, input.inst_color.a);
+        output.color = vec4<f32>(inst.color.rgb * canopy_ao, inst.color.a);
     } else {
         let ignore_vc = (inst_flags & 4u) != 0u;
         let vertex_color = select(raw_vc, vec4<f32>(1.0), ignore_vc);
-        output.color = input.inst_color * vertex_color;
+        output.color = inst.color * vertex_color;
     }
     output.normal = normalize(normal_matrix * deformed.normal);
     let orientation = select(-1.0, 1.0, determinant(model_linear) >= 0.0);
@@ -428,6 +477,30 @@ fn _engine_decode_oct(e: vec2<f32>) -> vec3<f32> {
     output.shadow_position = _engine_camera.light_projection * world;
     return output;
 }
+@vertex fn _engine_vertex_main_static(
+    input: _engine_StaticVertexInput,
+    @builtin(instance_index) instance_index: u32,
+) -> _engine_VertexOutput {
+    let inst = _engine_InstanceData(
+        input.model_row0,
+        input.model_row1,
+        input.model_row2,
+        input.inst_meta,
+        input.inst_color,
+        input.material,
+    );
+    return _engine_eval_vertex_static(
+        input.position,
+        input.oct_nrm_tan,
+        input.uv0,
+        input.uv1,
+        input.color,
+        input.tangent_sign,
+        inst,
+        instance_index,
+    );
+}
+// ENGINE_OBJECT_ID_VERTEX_ENTRIES
 // @section shadow_vertex_entries
 struct _engine_ShadowOutput {
     @builtin(position) clip: vec4<f32>,
@@ -440,105 +513,186 @@ struct _engine_ShadowOutput {
     @location(6) color: vec3<f32>,
     @location(7) lod_fade: f32,
 };
+fn _engine_eval_vertex_shadow(
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    uvs: vec4<f32>,
+    tangent: vec4<f32>,
+    joints_color: vec4<u32>,
+    weights: vec4<f32>,
+    inst: _engine_InstanceData,
+    vertex_index: u32,
+) -> _engine_ShadowOutput {
+    let model_linear = _engine_affine_linear(inst.model_row0, inst.model_row1, inst.model_row2);
+    let inst_flags = u32(round(inst.material.w));
+    let skinned = inst.material.z >= 0.5;
+    let is_terrain = inst.material.z < -0.5;
+    let foliage_wind = !skinned && !is_terrain && (inst_flags & 8u) != 0u;
+    let morphed = _engine_apply_morph(vertex_index, position, normal, tangent);
+    var local_pos = morphed.position;
+    var local_normal = morphed.normal;
+    if skinned && any(weights != vec4<f32>(0.0)) {
+        let skin = _engine_skin_matrix(inst.material.z, joints_color, weights);
+        local_pos = (skin * vec4<f32>(local_pos, 1.0)).xyz;
+        local_normal = _engine_skin_normal(skin, local_normal);
+    } else if is_terrain {
+        local_pos.y += tangent.w * clamp(-inst.material.z - 1., 0., 1.);
+    }
+    let deformed = _engine_vertex_deform(local_pos, local_normal, uvs.xy);
+    var world = _engine_affine_world(inst.model_row0, inst.model_row1, inst.model_row2, deformed.position);
+    let raw_vc = _engine_unpack_vertex_color(joints_color);
+    if foliage_wind {
+        let model_origin = vec3<f32>(inst.model_row0.w, inst.model_row1.w, inst.model_row2.w);
+        world = vec4<f32>(world.xyz + _engine_foliage_wind_offset(world.xyz, model_origin, raw_vc), 1.0);
+    }
+    var output: _engine_ShadowOutput;
+    output.clip = _engine_camera.light_projection * world;
+    output.uv = uvs.xy;
+    output.uv1 = uvs.zw;
+    output.lod_fade = inst.inst_meta.x;
+    output.facing_flags = inst.material.w;
+    output.world = world.xyz;
+    output.normal = normalize(_engine_cofactor_normal_matrix(model_linear) * deformed.normal);
+    if is_terrain {
+        output.opacity = inst.color.a;
+        output.color = inst.color.rgb * weights.rgb;
+    } else if foliage_wind {
+        output.opacity = inst.color.a;
+        output.color = inst.color.rgb * mix(0.45, 1.0, raw_vc.a);
+    } else {
+        let ignore_vc = (inst_flags & 4u) != 0u;
+        let vertex_color = select(raw_vc, vec4<f32>(1.0), ignore_vc);
+        output.opacity = inst.color.a * vertex_color.a;
+        output.color = inst.color.rgb * vertex_color.rgb;
+    }
+    return output;
+}
 @vertex fn _engine_vertex_shadow(
     input: _engine_VertexInput,
     @builtin(vertex_index) vertex_index: u32,
 ) -> _engine_ShadowOutput {
-    let model_linear = _engine_affine_linear(input.model_row0, input.model_row1, input.model_row2);
-    let inst_flags = u32(round(input.material.w));
-    let skinned = input.material.z >= 0.5;
-    let is_terrain = input.material.z < -0.5;
-    let foliage_wind = !skinned && !is_terrain && (inst_flags & 8u) != 0u;
-    let morphed = _engine_apply_morph(vertex_index, input.position, input.normal, input.tangent);
-    var local_pos = morphed.position;
-    var local_normal = morphed.normal;
-    if skinned && any(input.weights != vec4<f32>(0.0)) {
-        let skin = _engine_skin_matrix(input);
-        local_pos = (skin * vec4<f32>(local_pos, 1.0)).xyz;
-        local_normal = _engine_skin_normal(skin, local_normal);
-    } else if is_terrain {
-        local_pos.y += input.tangent.w * clamp(-input.material.z - 1., 0., 1.);
-    }
-    let deformed = _engine_vertex_deform(local_pos, local_normal, input.uvs.xy);
-    var world = _engine_affine_world(input.model_row0, input.model_row1, input.model_row2, deformed.position);
-    let raw_vc = _engine_unpack_vertex_color(input.joints_color);
-    if foliage_wind {
-        let model_origin = vec3<f32>(input.model_row0.w, input.model_row1.w, input.model_row2.w);
-        world = vec4<f32>(world.xyz + _engine_foliage_wind_offset(world.xyz, model_origin, raw_vc), 1.0);
-    }
-    var output: _engine_ShadowOutput;
-    output.clip = _engine_camera.light_projection * world;
-    output.uv = input.uvs.xy;
-    output.uv1 = input.uvs.zw;
-    output.lod_fade = input.inst_meta.x;
-    output.facing_flags = input.material.w;
-    output.world = world.xyz;
-    output.normal = normalize(_engine_cofactor_normal_matrix(model_linear) * deformed.normal);
-    if is_terrain {
-        output.opacity = input.color.a;
-        output.color = input.color.rgb * input.weights.rgb;
-    } else if foliage_wind {
-        output.opacity = input.color.a;
-        output.color = input.color.rgb * mix(0.45, 1.0, raw_vc.a);
-    } else {
-        let ignore_vc = (inst_flags & 4u) != 0u;
-        let vertex_color = select(raw_vc, vec4<f32>(1.0), ignore_vc);
-        output.opacity = input.color.a * vertex_color.a;
-        output.color = input.color.rgb * vertex_color.rgb;
-    }
-    return output;
+    let inst = _engine_InstanceData(
+        input.model_row0,
+        input.model_row1,
+        input.model_row2,
+        input.inst_meta,
+        input.color,
+        input.material,
+    );
+    return _engine_eval_vertex_shadow(
+        input.position,
+        input.normal,
+        input.uvs,
+        input.tangent,
+        input.joints_color,
+        input.weights,
+        inst,
+        vertex_index,
+    );
 }
 // Position-only shadow caster vertex entry point for hardware Z-only opaque shadow rendering
 // (`fragment: None`, `cull_mode: Back`, no `@group(2)` material bind group).
+fn _engine_eval_vertex_shadow_depth(
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    tangent: vec4<f32>,
+    joints_color: vec4<u32>,
+    weights: vec4<f32>,
+    inst: _engine_InstanceData,
+    vertex_index: u32,
+) -> vec4<f32> {
+    let skinned = inst.material.z >= 0.5;
+    let is_terrain = inst.material.z < -0.5;
+    let morphed = _engine_apply_morph(vertex_index, position, normal, tangent);
+    var local_pos = morphed.position;
+    if skinned && any(weights != vec4<f32>(0.0)) {
+        let skin = _engine_skin_matrix(inst.material.z, joints_color, weights);
+        local_pos = (skin * vec4<f32>(local_pos, 1.0)).xyz;
+    } else if is_terrain {
+        local_pos.y += tangent.w * clamp(-inst.material.z - 1., 0., 1.);
+    }
+    let world = _engine_affine_world(inst.model_row0, inst.model_row1, inst.model_row2, local_pos);
+    return _engine_camera.light_projection * world;
+}
 @vertex fn _engine_vertex_shadow_depth(
     input: _engine_VertexInput,
     @builtin(vertex_index) vertex_index: u32,
 ) -> @builtin(position) vec4<f32> {
-    let skinned = input.material.z >= 0.5;
-    let is_terrain = input.material.z < -0.5;
-    let morphed = _engine_apply_morph(vertex_index, input.position, input.normal, input.tangent);
-    var local_pos = morphed.position;
-    if skinned && any(input.weights != vec4<f32>(0.0)) {
-        let skin = _engine_skin_matrix(input);
-        local_pos = (skin * vec4<f32>(local_pos, 1.0)).xyz;
-    } else if is_terrain {
-        local_pos.y += input.tangent.w * clamp(-input.material.z - 1., 0., 1.);
-    }
-    let world = _engine_affine_world(input.model_row0, input.model_row1, input.model_row2, local_pos);
-    return _engine_camera.light_projection * world;
+    let inst = _engine_InstanceData(
+        input.model_row0,
+        input.model_row1,
+        input.model_row2,
+        input.inst_meta,
+        input.color,
+        input.material,
+    );
+    return _engine_eval_vertex_shadow_depth(
+        input.position,
+        input.normal,
+        input.tangent,
+        input.joints_color,
+        input.weights,
+        inst,
+        vertex_index,
+    );
 }
-@vertex fn _engine_vertex_shadow_static(
-    input: _engine_StaticVertexInput,
+fn _engine_eval_vertex_shadow_static(
+    position: vec3<f32>,
+    oct_nrm_tan: vec4<f32>,
+    uv0: vec2<f32>,
+    uv1: vec2<f32>,
+    vc_color: vec4<f32>,
+    inst: _engine_InstanceData,
 ) -> _engine_ShadowOutput {
-    let model_linear = _engine_affine_linear(input.model_row0, input.model_row1, input.model_row2);
-    let inst_flags = u32(round(input.material.w));
+    let model_linear = _engine_affine_linear(inst.model_row0, inst.model_row1, inst.model_row2);
+    let inst_flags = u32(round(inst.material.w));
     let foliage_wind = (inst_flags & 8u) != 0u;
-    let local_normal = _engine_decode_oct(input.oct_nrm_tan.xy);
-    let deformed = _engine_vertex_deform(input.position, local_normal, input.uv0);
-    var world = _engine_affine_world(input.model_row0, input.model_row1, input.model_row2, deformed.position);
-    let raw_vc = input.color;
+    let local_normal = _engine_decode_oct(oct_nrm_tan.xy);
+    let deformed = _engine_vertex_deform(position, local_normal, uv0);
+    var world = _engine_affine_world(inst.model_row0, inst.model_row1, inst.model_row2, deformed.position);
+    let raw_vc = vc_color;
     if foliage_wind {
-        let model_origin = vec3<f32>(input.model_row0.w, input.model_row1.w, input.model_row2.w);
+        let model_origin = vec3<f32>(inst.model_row0.w, inst.model_row1.w, inst.model_row2.w);
         world = vec4<f32>(world.xyz + _engine_foliage_wind_offset(world.xyz, model_origin, raw_vc), 1.0);
     }
     var output: _engine_ShadowOutput;
     output.clip = _engine_camera.light_projection * world;
-    output.uv = input.uv0;
-    output.uv1 = input.uv1;
-    output.lod_fade = input.inst_meta.x;
-    output.facing_flags = input.material.w;
+    output.uv = uv0;
+    output.uv1 = uv1;
+    output.lod_fade = inst.inst_meta.x;
+    output.facing_flags = inst.material.w;
     output.world = world.xyz;
     output.normal = normalize(_engine_cofactor_normal_matrix(model_linear) * deformed.normal);
     if foliage_wind {
-        output.opacity = input.inst_color.a;
-        output.color = input.inst_color.rgb * mix(0.45, 1.0, raw_vc.a);
+        output.opacity = inst.color.a;
+        output.color = inst.color.rgb * mix(0.45, 1.0, raw_vc.a);
     } else {
         let ignore_vc = (inst_flags & 4u) != 0u;
         let vertex_color = select(raw_vc, vec4<f32>(1.0), ignore_vc);
-        output.opacity = input.inst_color.a * vertex_color.a;
-        output.color = input.inst_color.rgb * vertex_color.rgb;
+        output.opacity = inst.color.a * vertex_color.a;
+        output.color = inst.color.rgb * vertex_color.rgb;
     }
     return output;
+}
+@vertex fn _engine_vertex_shadow_static(
+    input: _engine_StaticVertexInput,
+) -> _engine_ShadowOutput {
+    let inst = _engine_InstanceData(
+        input.model_row0,
+        input.model_row1,
+        input.model_row2,
+        input.inst_meta,
+        input.inst_color,
+        input.material,
+    );
+    return _engine_eval_vertex_shadow_static(
+        input.position,
+        input.oct_nrm_tan,
+        input.uv0,
+        input.uv1,
+        input.color,
+        inst,
+    );
 }
 @vertex fn _engine_vertex_shadow_depth_static(
     input: _engine_StaticVertexInput,
@@ -546,6 +700,7 @@ struct _engine_ShadowOutput {
     let world = _engine_affine_world(input.model_row0, input.model_row1, input.model_row2, input.position);
     return _engine_camera.light_projection * world;
 }
+// ENGINE_OBJECT_ID_SHADOW_VERTEX_ENTRIES
 // @end shadow_vertex_entries
 fn _engine_mapped_uv(index: u32, uv0: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
     let transform = _engine_surface.transforms[index];

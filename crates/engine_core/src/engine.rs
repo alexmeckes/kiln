@@ -395,6 +395,27 @@ impl Engine {
     pub fn presentation_ref(&self) -> &[RenderEntity] {
         self.presentation.published()
     }
+    /// Zero-copy slice of contiguous column-major 4×4 world matrices maintained by
+    /// `OnDemandPresentation` in canonical entity ID order (64 bytes per entity).
+    /// Matches `presentation_ref()[i].world_matrix` without materializing cold `RenderEntity` rows.
+    #[inline]
+    pub fn presentation_hot_world_matrices(&self) -> &[[f32; 16]] {
+        self.presentation.hot_world_matrices()
+    }
+    /// Zero-copy slice of contiguous hot TRS transforms (`translation`, `rotation`, `scale`)
+    /// maintained by `OnDemandPresentation` in canonical entity ID order.
+    /// Matches `presentation_ref()[i]` without materializing cold `RenderEntity` rows.
+    #[inline]
+    pub fn presentation_hot_trs(&self) -> &[HotTrs] {
+        self.presentation.hot_trs()
+    }
+    /// Zero-copy slice of contiguous `active` flags maintained by `OnDemandPresentation`
+    /// in canonical entity ID order.
+    /// Matches `presentation_ref()[i].active` without materializing cold `RenderEntity` rows.
+    #[inline]
+    pub fn presentation_hot_active(&self) -> &[bool] {
+        self.presentation.hot_active()
+    }
     /// Monotonic counter incremented every time `presentation_ref()` is updated by a step,
     /// restore, or rebuild. Host-side observation only; never enters checkpoints or `state_hash`.
     pub fn presentation_revision(&self) -> u64 {

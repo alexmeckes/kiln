@@ -1193,3 +1193,902 @@ fn hw_bilinear_bloom_fxaa_and_fused_tone_lut_parity_and_direct_swapchain_compose
         "direct swapchain compose must produce rendered pixels"
     );
 }
+
+#[test]
+fn wave6_compute_post_wgsl_shaders_validate_with_strict_naga_caps() {
+    assert!(
+        !UBER_POST_WGSL.contains("mat4x4"),
+        "uber_post.wgsl must use scalar projection reconstruction with zero mat4x4 ops"
+    );
+    for (label, source, expected_entries) in [
+        (
+            "uber_post.wgsl",
+            UBER_POST_WGSL,
+            &["uber_ssao_contact_blur_1x", "uber_ssao_contact_blur_4x"][..],
+        ),
+        (
+            "bloom_compute.wgsl",
+            BLOOM_COMPUTE_WGSL,
+            &["bloom_extract_down", "bloom_dual_down", "bloom_dual_up"][..],
+        ),
+        (
+            "tone_fxaa_compute.wgsl",
+            TONE_FXAA_COMPUTE_WGSL,
+            &[
+                "tone_only_compute",
+                "tone_graded_compute",
+                "tone_fxaa_compute",
+                "tone_graded_fxaa_compute",
+            ][..],
+        ),
+    ] {
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|err| panic!("{label}:\n{}", err.emit_to_string(source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|err| panic!("{label} must pass strict WebGPU validation: {err:?}"));
+        let names: Vec<&str> = module
+            .entry_points
+            .iter()
+            .map(|ep| ep.name.as_str())
+            .collect();
+        for &entry in expected_entries {
+            assert!(
+                names.contains(&entry),
+                "{label} missing expected entry point {entry}; found {names:?}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "native")]
+fn native_compute_test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    }))
+    .ok()?;
+    pollster::block_on(
+        adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("Wave6 compute post native test device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::defaults()
+                .using_resolution(adapter.limits())
+                .using_alignment(adapter.limits()),
+            memory_hints: wgpu::MemoryHints::default(),
+            trace: wgpu::Trace::Off,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        }),
+    )
+    .ok()
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn wave6_live_gpu_lds_ssao_contact_blur_and_3d_lut_fused_tone_fxaa_parity() {
+    let Some((device, queue)) = native_compute_test_device() else {
+        return;
+    };
+    let size = 64u32;
+    let half = size / 2;
+
+    // 1. Hardware 3D LUT + Fused Tone+3D LUT+FXAA Compute vs 2D-strip Fragment Reference parity.
+    let mut hdr_pixels = vec![0u16; (size * size * 4) as usize];
+    let f16_one: u16 = 0x3C00;
+    let f16_bright: u16 = 0x4200; // 3.0
+    let f16_mid: u16 = 0x3800; // 0.5
+    let f16_dark: u16 = 0x2C00; // 0.0625
+    for y in 0..size {
+        for x in 0..size {
+            let idx = ((y * size + x) * 4) as usize;
+            let diag = (x as i32 - y as i32).abs() < 4;
+            let inside = (22..42).contains(&x) && (22..42).contains(&y);
+            let (r, g, b) = if inside {
+                (f16_bright, f16_mid, f16_dark)
+            } else if diag {
+                (f16_mid, f16_one, f16_mid)
+            } else {
+                (f16_dark, f16_dark, f16_mid)
+            };
+            hdr_pixels[idx] = r;
+            hdr_pixels[idx + 1] = g;
+            hdr_pixels[idx + 2] = b;
+            hdr_pixels[idx + 3] = f16_one;
+        }
+    }
+
+    let run_pipeline = |compute_mode: bool,
+                        with_bloom: bool,
+                        with_lut: bool,
+                        with_fxaa: bool|
+     -> (Vec<u8>, usize, bool, bool, bool) {
+        let make_tex = |label, dim, format, extra: wgpu::TextureUsages| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: dim,
+                    height: dim,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | extra,
+                view_formats: &[],
+            })
+        };
+        let scene = make_tex(
+            "scene",
+            size,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::COPY_DST,
+        );
+        queue.write_texture(
+            scene.as_image_copy(),
+            bytemuck::cast_slice(&hdr_pixels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 8),
+                rows_per_image: Some(size),
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+        let depth_packed = make_tex(
+            "depth_packed",
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::empty(),
+        );
+        let depth_hw = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth_hw"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth24Plus,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let storage_flag = if compute_mode {
+            wgpu::TextureUsages::STORAGE_BINDING
+        } else {
+            wgpu::TextureUsages::empty()
+        };
+        let bloom_a = make_tex(
+            "bloom_a",
+            half,
+            wgpu::TextureFormat::Rgba16Float,
+            storage_flag,
+        );
+        let bloom_b = make_tex(
+            "bloom_b",
+            half,
+            wgpu::TextureFormat::Rgba16Float,
+            storage_flag,
+        );
+        let ssao_a = make_tex(
+            "ssao_a",
+            half,
+            wgpu::TextureFormat::Rgba8Unorm,
+            storage_flag,
+        );
+        let ssao_b = make_tex(
+            "ssao_b",
+            half,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::empty(),
+        );
+
+        let make_display = |label| {
+            if compute_mode {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: size,
+                        height: size,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::STORAGE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[DISPLAY_FORMAT],
+                });
+                let srgb = tex.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(DISPLAY_FORMAT),
+                    usage: Some(
+                        wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                    ),
+                    ..Default::default()
+                });
+                let stor = tex.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(wgpu::TextureFormat::Rgba8Unorm),
+                    usage: Some(wgpu::TextureUsages::STORAGE_BINDING),
+                    ..Default::default()
+                });
+                (tex, srgb, Some(stor))
+            } else {
+                let tex = make_tex(label, size, DISPLAY_FORMAT, wgpu::TextureUsages::COPY_SRC);
+                let view = tex.create_view(&Default::default());
+                (tex, view, None)
+            }
+        };
+        let (tone_tex, tone_view, tone_storage) = make_display("tone");
+        let (aa_tex, aa_view, aa_storage) = make_display("aa");
+
+        let mut tone = Tone::new_with_compute(
+            &device,
+            DISPLAY_FORMAT,
+            true,
+            true,
+            compute_mode,
+            false,
+            None,
+        );
+        assert_eq!(tone.compute_post_supported(), compute_mode);
+        assert_eq!(tone.uses_3d_lut(), compute_mode);
+
+        let depth_hw_view = depth_hw.create_view(&Default::default());
+        let bindings = tone.bind_with_compute(
+            &device,
+            Textures {
+                scene: &scene.create_view(&Default::default()),
+                bloom_a: &bloom_a.create_view(&Default::default()),
+                bloom_b: &bloom_b.create_view(&Default::default()),
+                ssao_a: &ssao_a.create_view(&Default::default()),
+                ssao_b: &ssao_b.create_view(&Default::default()),
+                depth: &depth_packed.create_view(&Default::default()),
+                tone: &tone_view,
+                antialiased: &aa_view,
+            },
+            compute_mode.then_some(ComputeTargetInputs {
+                size: [size, size],
+                hdr: true,
+                depth_hw_1x: Some(&depth_hw_view),
+                depth_hw_4x: None,
+                tone_storage: tone_storage.as_ref(),
+                antialiased_storage: aa_storage.as_ref(),
+            }),
+        );
+        let grade = with_lut
+            .then(|| {
+                tone.lut
+                    .preset_grade(&device, &queue, engine_model::LutPreset::CinematicWarm)
+            })
+            .flatten();
+        let mut post = PostProcessSettings::default();
+        post.bloom.enabled = with_bloom;
+        post.bloom.threshold = 1.0;
+        post.bloom.strength = 0.5;
+        post.bloom.radius = 1.0;
+        post.fxaa = with_fxaa;
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let passes = tone.process_with_lighting_and_uber_profiled(
+            &queue,
+            &mut encoder,
+            &bindings,
+            &ToneParams {
+                post: &post,
+                exposure: 1.0,
+                hdr: true,
+                time_seconds: 0.0,
+                grade: grade.as_ref(),
+                ssao_camera: None,
+            },
+            DEFAULT_CONTACT_SUN_DIR,
+            None,
+            None,
+            None,
+        );
+        let out_tex = if with_fxaa { &aa_tex } else { &tone_tex };
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wave6 post parity readback"),
+            size: u64::from(size * size * 4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            out_tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size * 4),
+                    rows_per_image: Some(size),
+                },
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range().unwrap().to_vec();
+        readback.unmap();
+        (
+            data,
+            passes,
+            tone.last_bloom_compute(),
+            tone.last_fused_tone_fxaa_compute(),
+            tone.uses_3d_lut(),
+        )
+    };
+
+    // 1a. Fused Tone + Hardware 3D LUT + LDS FXAA Compute (1 pass) vs Fragment 2D LUT + FXAA (2 passes).
+    let (frag_px, frag_passes, frag_bloom_c, frag_fused, frag_3d) =
+        run_pipeline(false, false, true, true);
+    let (comp_px, comp_passes, _comp_bloom_c, comp_fused, comp_3d) =
+        run_pipeline(true, false, true, true);
+    assert_eq!(frag_passes, 2);
+    assert!(!frag_bloom_c && !frag_fused && !frag_3d);
+    assert_eq!(
+        comp_passes, 1,
+        "Fused Tone + 3D LUT + FXAA compute must run in 1 single pass"
+    );
+    assert!(comp_fused && comp_3d);
+    let max_diff = frag_px
+        .iter()
+        .zip(&comp_px)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff <= 3,
+        "Fused Tone + 3D LUT + LDS FXAA compute must match 2D-strip fragment reference within 3/255, got max_diff={max_diff}"
+    );
+
+    // 1b. Compute Dual-Filter Bloom + Fused Tone + 3D LUT + FXAA runs in 2 passes total (1 bloom compute + 1 fused compute).
+    let (bloom_comp_px, bloom_comp_passes, used_bloom_compute, used_fused, _) =
+        run_pipeline(true, true, true, true);
+    assert!(used_bloom_compute && used_fused);
+    assert_eq!(bloom_comp_passes, 2);
+    // Verify bright square produces a bloom halo onto adjacent dark pixels (x=19, y=32).
+    let halo_no_bloom = comp_px[((32 * size + 19) * 4) as usize];
+    let halo_with_bloom = bloom_comp_px[((32 * size + 19) * 4) as usize];
+    assert!(
+        halo_with_bloom > halo_no_bloom + 5,
+        "Compute dual-filter bloom must create a bright halo around HDR emissive square: without={halo_no_bloom}, with={halo_with_bloom}"
+    );
+
+    // 2. End-to-end SceneRenderer test: 1-Pass LDS Compute SSAO + Contact Shadows + Bilateral Blur
+    //    + Compute Dual-Filter Bloom + Hardware 3D LUT + Fused Tone/LUT/FXAA Compute.
+    let Ok(mut renderer) =
+        pollster::block_on(crate::SceneRenderer::create_native_offscreen([128, 128]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    // Select entity so direct swapchain compose yields to the intermediate storage target path,
+    // exercising ALL 4 compute post stages together (uber SSAO+Contact, compute bloom, 3D LUT, fused FXAA).
+    let scene: Vec<engine_core::RenderEntity> = serde_json::from_value(serde_json::json!([
+        {
+            "id": "e6000000-0000-4000-8000-000000000001",
+            "label": "ComputePostPipe",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "post": {
+                    "tone_mapping": "aces",
+                    "lut_preset": "cinematic_warm",
+                    "fxaa": true,
+                    "bloom": { "enabled": true, "threshold": 0.8, "strength": 0.4, "radius": 1.0 },
+                    "ssao": { "enabled": true, "radius": 0.6, "bias": 0.02, "intensity": 1.0 },
+                    "contact_shadows": { "enabled": true, "length": 0.6, "thickness": 0.15, "intensity": 0.8 }
+                }
+            }
+        },
+        {
+            "id": "e6000000-0000-4000-8000-000000000002",
+            "label": "Floor",
+            "kind": "box",
+            "translation": [0.0, -1.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [12.0, 0.2, 12.0],
+            "color": [0.85, 0.85, 0.85],
+            "role": "object",
+            "active": true
+        },
+        {
+            "id": "e6000000-0000-4000-8000-000000000003",
+            "label": "OccluderBox",
+            "kind": "box",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.5, 1.8, 1.5],
+            "color": [0.9, 0.5, 0.3],
+            "role": "object",
+            "active": true
+        }
+    ]))
+    .unwrap();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&scene).unwrap()).unwrap();
+    renderer.select("e6000000-0000-4000-8000-000000000003");
+    renderer.draw_entities(&scene, &[]).unwrap();
+    let frame = renderer.capture_rgba().unwrap();
+    assert!(
+        renderer.gpu_failure().is_none(),
+        "expected zero GPU faults under full compute post pipeline"
+    );
+    assert!(
+        frame.rgba.iter().any(|&b| b > 10),
+        "rendered compute-post frame must contain lit pixels"
+    );
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["render_pipeline"]["compute_post_supported"], true);
+    assert_eq!(caps["render_pipeline"]["lut_3d_hardware"], true);
+    assert_eq!(caps["render_pipeline"]["uber_ssao_compute"], true);
+    assert_eq!(caps["render_pipeline"]["bloom_compute"], true);
+    assert_eq!(caps["render_pipeline"]["fused_tone_fxaa_compute"], true);
+    // 1 uber SSAO+Contact+Blur + 1 compute dual-filter bloom + 1 fused Tone+3D LUT+FXAA = 3 passes (down from 8 fragment passes!).
+    assert_eq!(
+        caps["render_pipeline"]["post_pass_count"], 3,
+        "Full compute post stack must execute in 3 passes instead of 8 fragment passes"
+    );
+
+    // 3. Direct parity test: 1-Pass LDS Compute SSAO + Contact Shadows + Bilateral Blur vs
+    //    3-Pass Fragment SSAO + Contact Shadows + Bilateral Blur on identical geometry & depth.
+    let eye = glam::Vec3::new(0.0, 2.5, 4.0);
+    let target_pt = glam::Vec3::ZERO;
+    let view_mat = glam::Mat4::look_at_rh(eye, target_pt, glam::Vec3::Y);
+    let proj_mat = glam::Mat4::perspective_rh(45_f32.to_radians(), 1.0, 0.2, 50.0);
+    let vp = proj_mat * view_mat;
+    let inv_vp = vp.inverse();
+    let sun_dir = glam::Vec3::new(0.85, 0.52, 0.0).normalize();
+    let box_min = glam::Vec3::new(0.12, 0.0, -0.08);
+    let box_max = glam::Vec3::new(0.50, 0.55, 0.08);
+    let intersect_aabb = |origin: glam::Vec3, dir: glam::Vec3| -> Option<f32> {
+        let mut t_min = 0.0_f32;
+        let mut t_max = f32::INFINITY;
+        for axis in 0..3 {
+            let o = origin[axis];
+            let d = dir[axis];
+            if d.abs() < 1e-6 {
+                if o < box_min[axis] || o > box_max[axis] {
+                    return None;
+                }
+            } else {
+                let inv_d = 1.0 / d;
+                let mut t0 = (box_min[axis] - o) * inv_d;
+                let mut t1 = (box_max[axis] - o) * inv_d;
+                if t0 > t1 {
+                    std::mem::swap(&mut t0, &mut t1);
+                }
+                t_min = t_min.max(t0);
+                t_max = t_max.min(t1);
+                if t_min > t_max {
+                    return None;
+                }
+            }
+        }
+        (t_min > 0.0).then_some(t_min)
+    };
+    let mut scene_rgba = vec![0u8; (size * size * 4) as usize];
+    let mut depth_rgba = vec![0u8; (size * size * 4) as usize];
+    let mut depth_f32 = vec![1.0_f32; (size * size) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let idx = ((y * size + x) * 4) as usize;
+            scene_rgba[idx..idx + 4].copy_from_slice(&[200, 200, 200, 255]);
+            let uv_x = (x as f32 + 0.5) / size as f32;
+            let uv_y = (y as f32 + 0.5) / size as f32;
+            let far_h = inv_vp * glam::Vec4::new(uv_x * 2.0 - 1.0, 1.0 - uv_y * 2.0, 1.0, 1.0);
+            let dir = (far_h.truncate() / far_h.w - eye).normalize();
+            let mut best_t = f32::INFINITY;
+            if dir.y < -1e-5 {
+                let t_floor = -eye.y / dir.y;
+                if t_floor > 0.0 {
+                    best_t = best_t.min(t_floor);
+                }
+            }
+            if let Some(t_box) = intersect_aabb(eye, dir) {
+                best_t = best_t.min(t_box);
+            }
+            let d = if best_t.is_finite() {
+                let hit = eye + dir * best_t;
+                let clip = vp * hit.extend(1.0);
+                clip.z / clip.w
+            } else {
+                1.0
+            };
+            depth_f32[(y * size + x) as usize] = d;
+            depth_rgba[idx..idx + 4].copy_from_slice(&pack_depth_rgba8(d));
+        }
+    }
+    // Upload depth_f32 into a real Depth24Plus texture via a fullscreen frag_depth pass.
+    let depth_src_r32 = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("uber parity depth r32"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        depth_src_r32.as_image_copy(),
+        bytemuck::cast_slice(&depth_f32),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size * 4),
+            rows_per_image: Some(size),
+        },
+        wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+    );
+    let depth_hw_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("uber parity depth24plus"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth24Plus,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let depth_hw_view = depth_hw_tex.create_view(&Default::default());
+    let copy_depth_wgsl = r#"
+        @group(0) @binding(0) var src_d: texture_2d<f32>;
+        @vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4<f32> {
+            let pts = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+            return vec4<f32>(pts[idx], 0.0, 1.0);
+        }
+        @fragment fn fs(@builtin(position) pos: vec4<f32>) -> @builtin(frag_depth) f32 {
+            return textureLoad(src_d, vec2<i32>(floor(pos.xy)), 0).r;
+        }
+    "#;
+    let cd_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(copy_depth_wgsl.into()),
+    });
+    let cd_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    });
+    let cd_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &cd_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(
+                &depth_src_r32.create_view(&Default::default()),
+            ),
+        }],
+    });
+    let cd_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&cd_bgl)],
+        immediate_size: 0,
+    });
+    let cd_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(&cd_pl),
+        vertex: wgpu::VertexState {
+            module: &cd_mod,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &cd_mod,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let run_ssao_mode = |use_uber_compute: bool| -> (Vec<u8>, usize, bool) {
+        let make_t = |label, dim, fmt, extra: wgpu::TextureUsages| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: dim,
+                    height: dim,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: fmt,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | extra,
+                view_formats: &[],
+            })
+        };
+        let scene_t = make_t(
+            "s",
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::COPY_DST,
+        );
+        let depth_p = make_t(
+            "dp",
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::COPY_DST,
+        );
+        queue.write_texture(
+            scene_t.as_image_copy(),
+            &scene_rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 4),
+                rows_per_image: Some(size),
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.write_texture(
+            depth_p.as_image_copy(),
+            &depth_rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 4),
+                rows_per_image: Some(size),
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+        let stor = if use_uber_compute {
+            wgpu::TextureUsages::STORAGE_BINDING
+        } else {
+            wgpu::TextureUsages::empty()
+        };
+        let bloom_a = make_t(
+            "ba",
+            half,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::empty(),
+        );
+        let bloom_b = make_t(
+            "bb",
+            half,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::empty(),
+        );
+        let ssao_a = make_t("sa", half, wgpu::TextureFormat::Rgba8Unorm, stor);
+        let ssao_b = make_t(
+            "sb",
+            half,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::empty(),
+        );
+        let tone_t = make_t("tt", size, DISPLAY_FORMAT, wgpu::TextureUsages::COPY_SRC);
+        let aa_t = make_t("at", size, DISPLAY_FORMAT, wgpu::TextureUsages::COPY_SRC);
+
+        let tone = Tone::new_with_compute(
+            &device,
+            DISPLAY_FORMAT,
+            false,
+            true,
+            use_uber_compute,
+            false,
+            None,
+        );
+        let bindings = tone.bind_with_compute(
+            &device,
+            Textures {
+                scene: &scene_t.create_view(&Default::default()),
+                bloom_a: &bloom_a.create_view(&Default::default()),
+                bloom_b: &bloom_b.create_view(&Default::default()),
+                ssao_a: &ssao_a.create_view(&Default::default()),
+                ssao_b: &ssao_b.create_view(&Default::default()),
+                depth: &depth_p.create_view(&Default::default()),
+                tone: &tone_t.create_view(&Default::default()),
+                antialiased: &aa_t.create_view(&Default::default()),
+            },
+            use_uber_compute.then_some(ComputeTargetInputs {
+                size: [size, size],
+                hdr: false,
+                depth_hw_1x: Some(&depth_hw_view),
+                depth_hw_4x: None,
+                tone_storage: None,
+                antialiased_storage: None,
+            }),
+        );
+
+        let mut post = PostProcessSettings {
+            tone_mapping: ToneMapping::None,
+            ..Default::default()
+        };
+        post.ssao.enabled = true;
+        post.ssao.radius = 0.5;
+        post.ssao.intensity = 0.9;
+        post.contact_shadows.enabled = true;
+        post.contact_shadows.length = 0.85;
+        post.contact_shadows.thickness = 0.22;
+        post.contact_shadows.intensity = 0.85;
+
+        let forward = (target_pt - eye).normalize();
+        let px_per_m = size as f32 / (2.0 * (22.5_f32.to_radians()).tan());
+        let ssao_cam = SsaoCamera {
+            inverse_view_projection: inv_vp.to_cols_array_2d(),
+            eye: eye.to_array(),
+            forward: forward.to_array(),
+            pixels_per_meter: px_per_m,
+            perspective: true,
+        };
+        let uber_cam = UberPostCamera {
+            proj_scalars: [
+                1.0 / proj_mat.x_axis.x,
+                1.0 / proj_mat.y_axis.y,
+                proj_mat.z_axis.z,
+                proj_mat.w_axis.z,
+            ],
+            ndc_offset: [0.0, 0.0],
+            view_matrix: view_mat,
+            pixels_per_meter: px_per_m,
+            perspective: true,
+        };
+
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_hw_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            rpass.set_pipeline(&cd_pipe);
+            rpass.set_bind_group(0, &cd_bg, &[]);
+            rpass.draw(0..3, 0..1);
+        }
+        let passes = tone.process_with_lighting_and_uber_profiled(
+            &queue,
+            &mut enc,
+            &bindings,
+            &ToneParams {
+                post: &post,
+                exposure: 1.0,
+                hdr: false,
+                time_seconds: 0.0,
+                grade: None,
+                ssao_camera: Some(ssao_cam),
+            },
+            sun_dir.to_array(),
+            Some(vp.to_cols_array_2d()),
+            use_uber_compute.then_some(uber_cam),
+            None,
+        );
+        let rb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(size * size * 4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(
+            tone_t.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &rb,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size * 4),
+                    rows_per_image: Some(size),
+                },
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(enc.finish()));
+        let slice = rb.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range().unwrap().to_vec();
+        rb.unmap();
+        (data, passes, tone.last_uber_ssao_compute())
+    };
+
+    let (frag_ssao, frag_ssao_passes, frag_used_uber) = run_ssao_mode(false);
+    let (uber_ssao, uber_ssao_passes, uber_used_uber) = run_ssao_mode(true);
+    assert!(!frag_used_uber);
+    assert_eq!(
+        frag_ssao_passes, 4,
+        "Fragment SSAO+Contact uses 3 half-res + 1 tone"
+    );
+    assert!(uber_used_uber);
+    assert_eq!(
+        uber_ssao_passes, 2,
+        "1-pass LDS compute SSAO+Contact uses 1 compute + 1 tone"
+    );
+
+    let mean_abs_diff: f64 = frag_ssao
+        .iter()
+        .zip(&uber_ssao)
+        .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+        .sum::<f64>()
+        / (frag_ssao.len() as f64);
+    assert!(
+        mean_abs_diff < 2.0,
+        "1-pass LDS compute SSAO+Contact+Bilateral must closely match 3-pass fragment reference (mean_abs_diff={mean_abs_diff:.3})"
+    );
+}

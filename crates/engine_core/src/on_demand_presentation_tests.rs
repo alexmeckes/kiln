@@ -1404,3 +1404,178 @@ fn wave40_hierarchical_dirty_row_presentation_and_scene_codecs_zero_realloc() {
         );
     }
 }
+
+fn assert_hot_soa_matches_materialized(engine: &Engine) {
+    let mats = engine.presentation_hot_world_matrices();
+    let trs = engine.presentation_hot_trs();
+    let active = engine.presentation_hot_active();
+    let published = engine.presentation_ref();
+    assert_eq!(mats.len(), published.len());
+    assert_eq!(trs.len(), published.len());
+    assert_eq!(active.len(), published.len());
+    for (i, row) in published.iter().enumerate() {
+        assert_eq!(trs[i].translation, row.translation, "trs.translation[{i}]");
+        assert_eq!(trs[i].rotation, row.rotation, "trs.rotation[{i}]");
+        assert_eq!(trs[i].scale, row.scale, "trs.scale[{i}]");
+        assert_eq!(active[i], row.active, "active[{i}]");
+        if let Some(m) = row.world_matrix {
+            let expected = [
+                m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3], m[2][0],
+                m[2][1], m[2][2], m[2][3], m[3][0], m[3][1], m[3][2], m[3][3],
+            ];
+            assert_eq!(mats[i], expected, "world_matrix[{i}]");
+        }
+    }
+}
+
+#[test]
+fn hot_soa_updates_lazily_and_matches_materialized_across_ticks_hierarchy_structural_and_restore() {
+    const ROOT: &str = "f1000000-0000-4000-8000-000000000001";
+    const CHILD: &str = "f1000000-0000-4000-8000-000000000002";
+    const FREE_A: &str = "f1000000-0000-4000-8000-000000000003";
+    const SPAWNED: &str = "f1000000-0000-4000-8000-000000000004";
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "f1000000-0000-4000-8000-000000000000".into(),
+        label: "Hot/Cold SoA lazy materialization parity".into(),
+        entities: BTreeMap::from([
+            (
+                ROOT.into(),
+                EntityDef {
+                    label: "root".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        ("engine.transform3d@1".into(), json!(Transform::default())),
+                        (
+                            "engine.shape@1".into(),
+                            json!({"kind":"box","color":[0.2,0.5,0.9]}),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                CHILD.into(),
+                EntityDef {
+                    label: "child".into(),
+                    parent: Some(ROOT.into()),
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [1.0, 2.0, 0.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            "engine.presentation@1".into(),
+                            json!({"role":"object","active":false}),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                FREE_A.into(),
+                EntityDef {
+                    label: "free_a".into(),
+                    parent: None,
+                    components: BTreeMap::from([(
+                        "engine.transform3d@1".into(),
+                        json!(Transform::default()),
+                    )]),
+                },
+            ),
+        ]),
+    };
+
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_system(SystemDescriptor::new("drive"), |world, ctx| {
+            let t = ctx.tick as f32 * 0.25;
+            if let Some(root) = world.get_mut::<Transform>(ROOT) {
+                root.translation[0] = t;
+            }
+            if let Some(free) = world.get_mut::<Transform>(FREE_A) {
+                free.translation[1] = t * 2.0;
+            }
+            if ctx.tick == 6 {
+                world.spawn(
+                    SPAWNED,
+                    EntityDef {
+                        label: "spawned".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (
+                                "engine.transform3d@1".into(),
+                                json!(Transform {
+                                    translation: [9.0, 8.0, 7.0],
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                "engine.presentation@1".into(),
+                                json!({"role":"object","active":true}),
+                            ),
+                        ]),
+                    },
+                )?;
+            } else if ctx.tick == 8 {
+                world.despawn(FREE_A)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let mut dirty = builder.clone().build(scene.clone(), 9).unwrap();
+    let mut reference = builder.build(scene, 9).unwrap();
+    dirty.set_presentation_mode(PresentationMode::DirtyRows);
+    reference.set_presentation_mode(PresentationMode::PerTick);
+
+    // Step 5 ticks WITHOUT calling `presentation_ref()` on `dirty`:
+    // cold `RenderEntity` buffer must remain unmaterialized while hot SoA stays live.
+    let mut ring = FastSnapshotRing::new(8);
+    for _ in 0..5 {
+        dirty.step(InputState::default()).unwrap();
+        reference.step(InputState::default()).unwrap();
+        ring.capture(&dirty).unwrap();
+    }
+    assert!(
+        !dirty.presentation.is_materialized(),
+        "DirtyRows must stay lazily unmaterialized until presentation_ref() is requested"
+    );
+    assert!(
+        dirty.presentation.pending_hot_sync_len() >= 2,
+        "Expected pending hot transform sync entries across unmaterialized ticks"
+    );
+    // Hot SoA getters already reflect tick 5 before materializing &[RenderEntity].
+    assert_eq!(dirty.presentation_hot_active(), &[true, false, true]);
+    assert_eq!(dirty.presentation_hot_trs()[0].translation[0], 1.0);
+    assert_eq!(dirty.presentation_hot_trs()[1].translation[0], 2.0);
+    assert_eq!(dirty.presentation_hot_world_matrices()[1][12], 2.0);
+
+    // First `presentation_ref()` materializes lazily and matches `PerTick` bit-for-bit.
+    assert_render_entities_bit_exact(dirty.presentation_ref(), reference.presentation_ref());
+    assert!(dirty.presentation.is_materialized());
+    assert_hot_soa_matches_materialized(&dirty);
+    assert_hot_soa_matches_materialized(&reference);
+
+    // Structural spawn (tick 6) and despawn (tick 8) keep hot SoA locked with StructuralPatch.
+    for _ in 5..10 {
+        dirty.step(InputState::default()).unwrap();
+        reference.step(InputState::default()).unwrap();
+        assert_render_entities_bit_exact(dirty.presentation_ref(), reference.presentation_ref());
+        assert_hot_soa_matches_materialized(&dirty);
+    }
+
+    // FastSnapshot restore preserves exact hot/cold parity.
+    let rewind_tick = ring.latest().unwrap().tick() - 2;
+    ring.restore_tick(&mut dirty, rewind_tick).unwrap();
+    assert_hot_soa_matches_materialized(&dirty);
+
+    // Disabled mode clears hot SoA arrays cleanly.
+    dirty.set_presentation_mode(PresentationMode::Disabled);
+    assert!(dirty.presentation_hot_world_matrices().is_empty());
+    assert!(dirty.presentation_hot_trs().is_empty());
+    assert!(dirty.presentation_hot_active().is_empty());
+    assert!(dirty.presentation_ref().is_empty());
+}

@@ -198,6 +198,62 @@ impl SceneRenderer {
             "dirty_aabb_upload_ranges": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::dirty_aabb_upload_ranges),
             "full_aabb_uploads": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::full_aabb_uploads),
         });
+        if let Some(culling) = value["culling"].as_object_mut() {
+            culling.insert(
+                "multi_draw_indirect_count".into(),
+                self.gpu_cull_caps.multi_draw_indirect_count.into(),
+            );
+            culling.insert(
+                "mdi_count_draw_calls".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::mdi_count_draw_calls)
+                    .into(),
+            );
+            culling.insert(
+                "visible_object_id_bytes_allocated".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::visible_object_id_bytes_allocated)
+                    .into(),
+            );
+            culling.insert(
+                "meshlet_cull_dispatches".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::meshlet_cull_dispatches)
+                    .into(),
+            );
+            culling.insert(
+                "meshlet_cull_skipped_dispatches".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::meshlet_cull_skipped_dispatches)
+                    .into(),
+            );
+            culling.insert(
+                "meshlet_last_view_batches".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::last_view_meshlet_batches)
+                    .into(),
+            );
+            culling.insert(
+                "meshlet_last_view_tasks".into(),
+                self.gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::last_view_meshlet_tasks)
+                    .into(),
+            );
+            culling.insert(
+                "mega_buffer_meshlets".into(),
+                self.mega_buffer.meshlet_count().into(),
+            );
+            culling.insert(
+                "mega_buffer_meshlet_meshes".into(),
+                self.mega_buffer.meshlet_mesh_count().into(),
+            );
+        }
         value["z_prepass"] = serde_json::json!({
             "enabled": self.z_prepass.enabled,
             "draws": self.z_prepass.draws,
@@ -209,6 +265,8 @@ impl SceneRenderer {
             "pyramid_mips": self.hi_z.pyramid_mips(),
             "pyramid_ready": self.hi_z.pyramid_ready(),
             "frames_built": self.hi_z.frames_built(),
+            "spd_active": self.hi_z.spd_active(),
+            "last_dispatches": self.hi_z.last_dispatches(),
         });
         value["render_bundles"] = serde_json::json!({
             "supported": true,
@@ -547,6 +605,13 @@ impl SceneRenderer {
             pipeline["composition_pass_count"] = composition_passes.into();
             pipeline["direct_swapchain_compose"] = self.direct_swapchain_composed.into();
             pipeline["post_linear_filtering"] = self.post_passes.tone.linear_filtering().into();
+            pipeline["compute_post_supported"] =
+                self.post_passes.tone.compute_post_supported().into();
+            pipeline["lut_3d_hardware"] = self.post_passes.tone.uses_3d_lut().into();
+            pipeline["uber_ssao_compute"] = self.post_passes.tone.last_uber_ssao_compute().into();
+            pipeline["bloom_compute"] = self.post_passes.tone.last_bloom_compute().into();
+            pipeline["fused_tone_fxaa_compute"] =
+                self.post_passes.tone.last_fused_tone_fxaa_compute().into();
             pipeline["scene_pass_count"] = scene_passes.into();
             pipeline["total_pass_count"] = (self.post_pass_count
                 + self.outline_pass_count

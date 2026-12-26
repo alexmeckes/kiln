@@ -281,6 +281,7 @@ impl Plugin for FeaturesPlugin {
         super::ui_bundle::install_systems(builder)?;
         let mut particles = SystemDescriptor::new("features.particles")
             .after("features.rig")
+            .reads(engine_core::system_access::ENTITIES)
             .reads(PARTICLE_EMITTER)
             .reads("engine.transform3d@1")
             .writes(PARTICLE_STATE);
@@ -290,10 +291,13 @@ impl Plugin for FeaturesPlugin {
         if builder.has_tick_system("physics2d.step") {
             particles = particles.after("physics2d.step");
         }
-        builder.add_system(
+        builder.add_parallel_write_system_when(
             particles,
-            engine_particles::__particles_internal::particles_update,
+            engine_particles::__particles_internal::particles_is_active,
+            engine_particles::__particles_internal::particles_update_parallel,
         )?;
+        builder.add_optional_system_read("features.particles", "engine.physics.state@1")?;
+        builder.add_optional_system_read("features.particles", "engine.physics2d.state@1")?;
         builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.gpu_particles")
                 .after("features.particles")
@@ -467,8 +471,8 @@ mod trusted_barrier_tests {
             .filter_map(|entry| entry["name"].as_str())
             .collect();
         assert!(
-            trusted_names.len() <= 2,
-            "Expected <= 2 Trusted barriers in FeaturesPlugin (behavior + particles), got {trusted_names:?}"
+            trusted_names.len() <= 1,
+            "Expected <= 1 Trusted barrier in FeaturesPlugin (behavior only), got {trusted_names:?}"
         );
         for migrated in [
             "features.path_transform",
@@ -477,6 +481,7 @@ mod trusted_barrier_tests {
             "features.transform_constraints",
             "features.ui",
             "features.chunks",
+            "features.particles",
         ] {
             assert!(
                 !trusted_names.contains(&migrated),
