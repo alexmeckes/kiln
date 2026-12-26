@@ -611,8 +611,12 @@ fn compiled_ast_cache_and_hot_reload_preserve_entity_vars() {
             },
         ),
     )]);
+    let _cache_read_guard = host::CACHE_CLEAR_TEST_LOCK
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
     let mut engine = build_engine(scene).unwrap();
     engine.step(InputState::default()).unwrap();
+    let _pinned_first = host::cached_program_arc(CACHE_ENTITY).expect("compiled AST cached");
     let first_ptr = host::cached_program_ptr(CACHE_ENTITY).expect("compiled AST cached");
     let before_steady = compiled_script_cache_stats();
     engine.advance(9, InputState::default()).unwrap();
@@ -3213,7 +3217,11 @@ set_var("outer", x);
     for h in &hashes[1..] {
         assert_eq!(h, &hashes[0]);
     }
+    let _clear_guard = super::host::CACHE_CLEAR_TEST_LOCK
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
     clear_compiled_script_cache();
+    drop(_clear_guard);
     let mut after_clear = build_engine(scene).unwrap();
     after_clear.advance(10, InputState::default()).unwrap();
     assert_eq!(after_clear.checkpoint().unwrap().checksum, hashes[0]);
