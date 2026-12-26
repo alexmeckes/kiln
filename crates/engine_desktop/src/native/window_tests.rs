@@ -2266,3 +2266,346 @@ fn ui_world_key_stays_stable_across_unchanged_ticks_and_invalidates_on_ui_or_res
         "ui_world_key must invalidate immediately when a Ui* component mutates"
     );
 }
+
+#[test]
+fn live_inspector_keyboard_shortcuts_panel_clicks_and_gizmo_drag_lifecycle() {
+    use engine_core::{EngineBuilder, InputState, Transform};
+    use engine_features::FeaturesPlugin;
+    use inspector::{
+        GizmoAxis, InspectorAction, InspectorEdit, InspectorField, LiveInspector,
+        apply_inspector_edit_to_engine,
+    };
+
+    const HERO: &str = "b2000000-0000-4000-8000-000000000001";
+    const PROP: &str = "b2000000-0000-4000-8000-000000000002";
+
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder.add_plugin(engine_features::ScriptPlugin).unwrap();
+    let scene: engine_model::Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "b2000000-0000-4000-8000-000000000099",
+        "label": "Inspector Keyboard & Drag Fixture",
+        "entities": {
+            HERO: {
+                "label": "Hero",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {"translation": [1.0, 2.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]},
+                    "engine.shape@1": {"kind": "box", "color": [0.4, 0.6, 0.8]},
+                    "engine.material@1": {"color": [0.4, 0.6, 0.8], "roughness": 0.4, "metallic": 0.2},
+                    "engine.script@1": {
+                        "enabled": true,
+                        "source": "fn on_tick() { set_var(\"hp\", 99); }",
+                        "fuel_limit": 1000
+                    }
+                }
+            },
+            PROP: {
+                "label": "Crate",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {"translation": [-2.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]},
+                    "engine.shape@1": {"kind": "box", "color": [0.8, 0.5, 0.2]}
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let mut engine = builder.build(scene, 7).unwrap();
+    engine.step(InputState::default()).unwrap();
+
+    let mut inspector = LiveInspector::default();
+    // Closed inspector ignores keys.
+    assert!(
+        inspector
+            .handle_key("Space", true, false, false, false, &engine)
+            .is_none()
+    );
+
+    // Open inspector with F4 toggle.
+    assert!(inspector.toggle(&engine));
+    assert_eq!(inspector.selected_id.as_deref(), Some(HERO));
+
+    // Space -> TogglePause, Period -> SingleStep, KeyG -> snap toggle.
+    assert_eq!(
+        inspector.handle_key("Space", true, false, false, false, &engine),
+        Some(InspectorAction::TogglePause)
+    );
+    assert_eq!(
+        inspector.handle_key("Period", true, false, false, false, &engine),
+        Some(InspectorAction::SingleStep)
+    );
+    assert!(!inspector.snap_enabled);
+    assert_eq!(
+        inspector.handle_key("KeyG", true, false, false, false, &engine),
+        Some(InspectorAction::Consumed)
+    );
+    assert!(inspector.snap_enabled);
+
+    // BracketRight / BracketLeft cycle entities.
+    inspector.handle_key("BracketRight", true, false, false, false, &engine);
+    assert_eq!(inspector.selected_id.as_deref(), Some(PROP));
+    inspector.handle_key("BracketLeft", true, false, false, false, &engine);
+    assert_eq!(inspector.selected_id.as_deref(), Some(HERO));
+
+    // KeyX selects PosX; ArrowRight produces snapped NudgeTranslation([0.25, 0, 0]).
+    inspector.active_field = InspectorField::Active;
+    inspector.handle_key("KeyX", true, false, false, false, &engine);
+    assert_eq!(inspector.active_field, InspectorField::PosX);
+    let act = inspector
+        .handle_key("ArrowRight", true, false, false, false, &engine)
+        .expect("nudge action");
+    assert_eq!(
+        act,
+        InspectorAction::ApplyEdit {
+            entity_id: HERO.into(),
+            edit: InspectorEdit::NudgeTranslation([0.25, 0.0, 0.0]),
+        }
+    );
+    if let InspectorAction::ApplyEdit { entity_id, edit } = act {
+        engine = apply_inspector_edit_to_engine(&engine, &entity_id, &edit)
+            .unwrap()
+            .0;
+    }
+    assert_eq!(
+        engine.world().get::<Transform>(HERO).unwrap().translation,
+        [1.25, 2.0, 0.0]
+    );
+
+    // KeyL triggers ReloadScript; KeyR triggers ResetTransform; KeyT toggles Active.
+    assert_eq!(
+        inspector.handle_key("KeyL", true, false, false, false, &engine),
+        Some(InspectorAction::ReloadScript {
+            entity_id: HERO.into()
+        })
+    );
+    assert_eq!(
+        inspector.handle_key("KeyR", true, false, false, false, &engine),
+        Some(InspectorAction::ApplyEdit {
+            entity_id: HERO.into(),
+            edit: InspectorEdit::ResetTransform
+        })
+    );
+    assert_eq!(
+        inspector.handle_key("KeyT", true, false, false, false, &engine),
+        Some(InspectorAction::ApplyEdit {
+            entity_id: HERO.into(),
+            edit: InspectorEdit::SetActive(false)
+        })
+    );
+
+    // Project gizmo, start a drag on +Y, drag up, then cancel with Escape -> restores start pos!
+    inspector.update_gizmo_projection(
+        engine.presentation_ref(),
+        Some([1.25, 2.0, 8.0]),
+        [1280, 720],
+        |pts| {
+            pts.iter()
+                .map(|p| {
+                    Some([
+                        0.4 + ((p[0] as f32) - 1.25) * 0.08,
+                        0.5 - ((p[1] as f32) - 2.0) * 0.08,
+                        0.5,
+                    ])
+                })
+                .collect()
+        },
+    );
+    let y_tip = inspector.projected_gizmo.as_ref().unwrap().axes[1].1;
+    let start_ray = ([1.25, 2.0, 8.0], [0.0, 0.0, -1.0]);
+    assert_eq!(
+        inspector.try_begin_gizmo_drag(&engine, y_tip, Some(start_ray)),
+        Some(GizmoAxis::Y)
+    );
+    let moved_ray = ([1.25, 3.12, 8.0], [0.0, 0.0, -1.0]);
+    let (drag_id, drag_edit) = inspector
+        .update_gizmo_drag([y_tip[0], y_tip[1] - 40.0], Some(moved_ray))
+        .expect("drag edit");
+    assert_eq!(drag_id, HERO);
+    // Snapped to 0.25 -> 1.12 rounds to 1.0 -> y = 2.0 + 1.0 = 3.0.
+    assert_eq!(drag_edit, InspectorEdit::SetTranslation([1.25, 3.0, 0.0]));
+
+    // Pressing Escape during a drag cancels the drag and restores original [1.25, 2.0, 0.0].
+    let cancel_action = inspector.handle_key("Escape", true, false, false, false, &engine);
+    assert_eq!(
+        cancel_action,
+        Some(InspectorAction::ApplyEdit {
+            entity_id: HERO.into(),
+            edit: InspectorEdit::SetTranslation([1.25, 2.0, 0.0]),
+        })
+    );
+    assert!(inspector.active_drag.is_none());
+    // Pressing Escape again with no active drag requests Close.
+    assert_eq!(
+        inspector.handle_key("Escape", true, false, false, false, &engine),
+        Some(InspectorAction::Close)
+    );
+
+    // Emit GPU quads to populate panel hitboxes and verify clicking inside panel is captured.
+    let mut quads = Vec::new();
+    inspector.emit_gpu_quads(&engine, false, false, [1280, 720], 1, &mut quads);
+    let panel = inspector.panel_rect.expect("panel rect");
+    assert!(inspector.contains_point([panel[0] + 10.0, panel[1] + 10.0]));
+    assert!(
+        inspector
+            .handle_panel_click([panel[0] + 10.0, panel[1] + 10.0], &engine, false)
+            .is_some()
+    );
+}
+
+#[test]
+fn live_inspector_ray_pick_supports_2d_sprites_and_parented_world_matrices() {
+    use engine_core::{EngineBuilder, RenderEntity};
+    use engine_features::FeaturesPlugin;
+    use inspector::ray_pick_entity;
+
+    const SPRITE_ID: &str = "b3000000-0000-4000-8000-000000000001";
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder.add_plugin(engine_features::ScriptPlugin).unwrap();
+    let scene: engine_model::Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "b3000000-0000-4000-8000-000000000099",
+        "label": "2D Sprite Pick Fixture",
+        "entities": {
+            SPRITE_ID: {
+                "label": "Hero Sprite",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {"translation": [2.0, 1.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]},
+                    "engine.sprite@1": {"texture": "0000000000000000000000000000000000000000000000000000000000000001", "size": [2.0, 2.0], "anchor": [0.5, 0.5]}
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    let hit = ray_pick_entity(engine.presentation_ref(), [2.5, 1.5, 5.0], [0.0, 0.0, -1.0])
+        .expect("should hit 2D sprite");
+    assert_eq!(hit.entity_id, SPRITE_ID);
+    assert!(
+        ray_pick_entity(engine.presentation_ref(), [5.0, 5.0, 5.0], [0.0, 0.0, -1.0]).is_none()
+    );
+
+    // Explicit world_matrix translation overrides raw TRS translation during ray picking.
+    let mut parented: RenderEntity = engine.presentation_ref()[0].clone();
+    parented.sprite = None;
+    parented.kind = "box".into();
+    parented.translation = [0.0, 0.0, 0.0];
+    parented.world_matrix = Some([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [10.0, 0.0, 0.0, 1.0],
+    ]);
+    assert!(ray_pick_entity(&[parented.clone()], [0.0, 0.0, 5.0], [0.0, 0.0, -1.0]).is_none());
+    let parented_hit = ray_pick_entity(&[parented], [10.0, 0.0, 5.0], [0.0, 0.0, -1.0])
+        .expect("should hit translated world_matrix");
+    assert_eq!(parented_hit.entity_id, SPRITE_ID);
+}
+
+#[test]
+fn gpu_ui_renderer_renders_live_inspector_panel_and_3axis_gizmo_headless() {
+    use engine_core::EngineBuilder;
+    use engine_features::FeaturesPlugin;
+    use gpu_ui::GpuUiRenderer;
+    use inspector::LiveInspector;
+
+    const TARGET: &str = "b4000000-0000-4000-8000-000000000001";
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder.add_plugin(engine_features::ScriptPlugin).unwrap();
+    let scene: engine_model::Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "b4000000-0000-4000-8000-000000000099",
+        "label": "GPU Inspector Render Fixture",
+        "entities": {
+            TARGET: {
+                "label": "Gizmo Target",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]},
+                    "engine.shape@1": {"kind": "box", "color": [0.9, 0.3, 0.2]},
+                    "engine.material@1": {"color": [0.9, 0.3, 0.2], "roughness": 0.35, "metallic": 0.6},
+                    "engine.light@1": {"kind": "point", "color": [1.0, 0.9, 0.7], "intensity": 4.0, "range": 10.0}
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    let viewport = [640u32, 480u32];
+
+    let mut inspector = LiveInspector::default();
+    inspector.toggle(&engine);
+    inspector.update_gizmo_projection(
+        engine.presentation_ref(),
+        Some([0.0, 0.0, 6.0]),
+        viewport,
+        |pts| {
+            pts.iter()
+                .map(|p| {
+                    Some([
+                        0.32 + (p[0] as f32) * 0.1 - (p[2] as f32) * 0.05,
+                        0.50 - (p[1] as f32) * 0.1 + (p[2] as f32) * 0.05,
+                        0.5,
+                    ])
+                })
+                .collect()
+        },
+    );
+    let mut quads = Vec::new();
+    inspector.emit_gpu_quads(&engine, false, false, viewport, 1, &mut quads);
+    assert!(quads.len() > 60, "expected panel + gizmo quads");
+
+    let mut gpu = GpuUiRenderer::create_headless(wgpu::TextureFormat::Rgba8Unorm, [256, 256])
+        .expect("headless GPU UI renderer");
+    let (rgba, stats) = gpu
+        .render_offscreen_with_textures_and_readback_rgba(
+            viewport,
+            &quads,
+            std::slice::from_ref(hud::perf_hud_font_texture()),
+            &[],
+            false,
+            [256, 256],
+            None,
+        )
+        .expect("headless GPU render of inspector overlay");
+    assert_eq!(stats.quads as usize, quads.len());
+    assert!(stats.bytes_uploaded > 0);
+
+    let (pixels, _) = rgba.as_chunks::<4>();
+    let red_gizmo = pixels
+        .iter()
+        .filter(|px| px[3] > 200 && px[0] > 200 && px[1] < 120 && px[2] < 120)
+        .count();
+    let green_gizmo = pixels
+        .iter()
+        .filter(|px| px[3] > 200 && px[1] > 180 && px[0] < 120 && px[2] < 160)
+        .count();
+    let blue_gizmo = pixels
+        .iter()
+        .filter(|px| px[3] > 200 && px[2] > 200 && px[0] < 120)
+        .count();
+    let glass_panel = pixels
+        .iter()
+        .filter(|px| px[3] >= 200 && px[0] < 30 && px[1] < 35 && px[2] < 50)
+        .count();
+    assert!(
+        red_gizmo > 20,
+        "expected +X red gizmo pixels, got {red_gizmo}"
+    );
+    assert!(
+        green_gizmo > 20,
+        "expected +Y green gizmo pixels, got {green_gizmo}"
+    );
+    assert!(
+        blue_gizmo > 20,
+        "expected +Z blue gizmo pixels, got {blue_gizmo}"
+    );
+    assert!(
+        glass_panel > 5000,
+        "expected translucent dark glass inspector sidebar pixels, got {glass_panel}"
+    );
+}

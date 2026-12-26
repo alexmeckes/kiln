@@ -125,6 +125,7 @@ impl HostLoop {
         self.player.focused
             && self.player.visible
             && !self.player.paused()
+            && !self.player.inspector.enabled
             && self.player.pending.is_none()
             && !self.player.ui.pointer_captured()
             && !self.player.ui.input_captured()

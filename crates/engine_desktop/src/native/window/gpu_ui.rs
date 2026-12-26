@@ -326,10 +326,24 @@ impl GpuUiRenderer {
         overlay_quads: &[GpuUiQuad],
         overlay_textures: &[GpuUiTextureEntry],
     ) -> Result<GpuUiUploadStats> {
+        self.present_with_overlay_layers(renderer, draw_list, &[overlay_quads], overlay_textures)
+    }
+
+    /// Paint `draw_list` plus one or more host overlay quad layers (such as the F3 performance
+    /// HUD and the F4 live entity inspector + 3-axis gizmo overlay) into `renderer`'s overlay
+    /// in a single GPU pass with zero CPU RGBA rasterization.
+    pub fn present_with_overlay_layers(
+        &mut self,
+        renderer: &mut SceneRenderer,
+        draw_list: &GpuUiDrawListView<'_>,
+        overlay_layers: &[&[GpuUiQuad]],
+        overlay_textures: &[GpuUiTextureEntry],
+    ) -> Result<GpuUiUploadStats> {
         let size = [draw_list.width, draw_list.height];
         let (canvas, fresh) = renderer.ui_overlay_canvas(size)?;
         renderer.set_ui_overlay_nearest(draw_list.bitmap_text);
-        let stats = if overlay_quads.is_empty() {
+        let overlay_quad_count: usize = overlay_layers.iter().map(|layer| layer.len()).sum();
+        let stats = if overlay_quad_count == 0 {
             let stats = self.upload_frame_with_textures(
                 size,
                 draw_list.quads,
@@ -358,13 +372,17 @@ impl GpuUiRenderer {
             self.combined_textures.extend_from_slice(overlay_textures);
 
             self.combined_quads.clear();
+            self.combined_quads
+                .reserve(draw_list.quads.len().saturating_add(overlay_quad_count));
             self.combined_quads.extend_from_slice(draw_list.quads);
-            for &quad in overlay_quads {
-                let mut q = quad;
-                if q.atlas_page > 0 {
-                    q.atlas_page = q.atlas_page.saturating_add(base_tex_count);
+            for layer in overlay_layers {
+                for &quad in *layer {
+                    let mut q = quad;
+                    if q.atlas_page > 0 {
+                        q.atlas_page = q.atlas_page.saturating_add(base_tex_count);
+                    }
+                    self.combined_quads.push(q);
                 }
-                self.combined_quads.push(q);
             }
             let quads = std::mem::take(&mut self.combined_quads);
             let textures = std::mem::take(&mut self.combined_textures);

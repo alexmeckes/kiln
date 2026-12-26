@@ -34,6 +34,8 @@ pub(crate) mod gpu_ui;
 mod host_loop;
 #[path = "../window_hud.rs"]
 mod hud;
+#[path = "../window_inspector.rs"]
+pub(crate) mod inspector;
 mod player_controls;
 mod player_resources;
 #[path = "../window_script.rs"]
@@ -661,6 +663,9 @@ struct Player {
     perf_hud: PreparedPerfHud,
     perf_hud_quads: Vec<engine_desktop_ui::GpuUiQuad>,
     perf_overlay_scratch: Vec<u8>,
+    inspector: inspector::LiveInspector,
+    inspector_quads: Vec<engine_desktop_ui::GpuUiQuad>,
+    inspector_overlay_size: [u32; 2],
     runtime_ui_generation: u64,
     ui_world_key: UiWorldKeyTracker,
     particle_trail_cache: ParticleTrailCache,
@@ -963,6 +968,9 @@ pub(super) fn run(
         perf_hud: PreparedPerfHud::default(),
         perf_hud_quads: Vec::new(),
         perf_overlay_scratch: Vec::new(),
+        inspector: inspector::LiveInspector::default(),
+        inspector_quads: Vec::new(),
+        inspector_overlay_size: size,
         runtime_ui_generation: 0,
         ui_world_key: UiWorldKeyTracker::default(),
         particle_trail_cache,

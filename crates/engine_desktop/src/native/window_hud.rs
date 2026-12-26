@@ -252,6 +252,18 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
         b'(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
         b')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
         b'|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        b'+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        b'[' => [0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E],
+        b']' => [0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E],
+        b',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
+        b'*' => [0x00, 0x15, 0x0E, 0x1F, 0x0E, 0x15, 0x00],
+        b'#' => [0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A],
+        b'!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        b'?' => [0x0E, 0x11, 0x02, 0x04, 0x04, 0x00, 0x04],
+        b'<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
+        b'>' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
+        b'^' => [0x04, 0x0A, 0x11, 0x00, 0x00, 0x00, 0x00],
+        b'~' => [0x00, 0x00, 0x08, 0x15, 0x02, 0x00, 0x00],
         _ => [0x00; 7],
     }
 }
@@ -920,7 +932,6 @@ impl PreparedPerfHud {
         };
         let scale = self.scale;
         let pad = 6 * scale;
-        let char_w = 6 * scale;
         let line_h = 9 * scale;
         let bar_w = 2 * scale;
         let graph_w = (PERF_SPARKLINE_LEN as u32) * bar_w;
@@ -946,46 +957,22 @@ impl PreparedPerfHud {
 
         // 5x7 monochrome ASCII text quads sampled nearest from the pre-baked 128x64 font atlas.
         let text_color = rgba_f32([235, 248, 255, 255]);
-        let inv_atlas_x = 1.0 / 128.0_f32;
-        let inv_atlas_y = 1.0 / 64.0_f32;
         for (row_index, text) in active.iter().enumerate() {
             let base_y = self.box_y + pad + (row_index as u32) * line_h;
             if base_y >= viewport[1] {
                 break;
             }
-            for (col_index, &ch) in text.as_bytes().iter().enumerate() {
-                let upper = ch.to_ascii_uppercase();
-                if upper <= b' ' || upper >= 127 {
-                    continue;
-                }
-                let base_x = self.box_x + pad + (col_index as u32) * char_w;
-                if base_x >= viewport[0] {
-                    break;
-                }
-                let cell = (upper - 32) as u32;
-                let cell_x = (cell % 16) * 8;
-                let cell_y = (cell / 16) * 8;
-                let uv_rect = [
-                    cell_x as f32 * inv_atlas_x,
-                    cell_y as f32 * inv_atlas_y,
-                    (cell_x + 5) as f32 * inv_atlas_x,
-                    (cell_y + 7) as f32 * inv_atlas_y,
-                ];
-                out.push(engine_desktop_ui::GpuUiQuad::textured(
-                    [
-                        base_x as f32,
-                        base_y as f32,
-                        (5 * scale) as f32,
-                        (7 * scale) as f32,
-                    ],
-                    clip,
-                    text_color,
-                    uv_rect,
-                    font_page,
-                    false,
-                    false,
-                ));
-            }
+            emit_bitmap_text_quads(
+                text,
+                (self.box_x + pad) as f32,
+                base_y as f32,
+                scale,
+                text_color,
+                clip,
+                viewport,
+                font_page,
+                out,
+            );
         }
 
         // 60-frame color-coded frame-time sparkline + 16.7ms reference line.
@@ -1037,6 +1024,67 @@ impl PreparedPerfHud {
                 rgba_f32(color),
             ));
         }
+    }
+}
+
+/// Emit 5x7 monochrome ASCII text quads sampled nearest from [`perf_hud_font_texture`]
+/// bound at `font_page` (1-based external texture slot). Shared by the F3 diagnostics HUD
+/// and the F4 live entity inspector / viewport gizmo overlay.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_bitmap_text_quads(
+    text: &str,
+    x: f32,
+    y: f32,
+    scale: u32,
+    color: [f32; 4],
+    clip: [f32; 4],
+    viewport: [u32; 2],
+    font_page: u32,
+    out: &mut Vec<engine_desktop_ui::GpuUiQuad>,
+) {
+    if scale == 0 || viewport[0] == 0 || viewport[1] == 0 || !x.is_finite() || !y.is_finite() {
+        return;
+    }
+    let vp_w = viewport[0] as f32;
+    let vp_h = viewport[1] as f32;
+    let glyph_w = (5 * scale) as f32;
+    let glyph_h = (7 * scale) as f32;
+    let char_w = (6 * scale) as f32;
+    if y >= vp_h || y + glyph_h <= 0.0 {
+        return;
+    }
+    const INV_ATLAS_X: f32 = 1.0 / 128.0;
+    const INV_ATLAS_Y: f32 = 1.0 / 64.0;
+    for (col_index, &ch) in text.as_bytes().iter().enumerate() {
+        let upper = ch.to_ascii_uppercase();
+        if upper <= b' ' || upper >= 127 {
+            continue;
+        }
+        let base_x = x + (col_index as f32) * char_w;
+        if base_x >= vp_w {
+            break;
+        }
+        if base_x + glyph_w <= 0.0 {
+            continue;
+        }
+        let cell = (upper - 32) as u32;
+        let cell_x = (cell % 16) * 8;
+        let cell_y = (cell / 16) * 8;
+        let uv_rect = [
+            cell_x as f32 * INV_ATLAS_X,
+            cell_y as f32 * INV_ATLAS_Y,
+            (cell_x + 5) as f32 * INV_ATLAS_X,
+            (cell_y + 7) as f32 * INV_ATLAS_Y,
+        ];
+        out.push(engine_desktop_ui::GpuUiQuad::textured(
+            [base_x, y, glyph_w, glyph_h],
+            clip,
+            color,
+            uv_rect,
+            font_page,
+            false,
+            false,
+        ));
     }
 }
 
