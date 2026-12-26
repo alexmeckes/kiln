@@ -1,6 +1,117 @@
 use super::*;
-use engine_core::{EngineWorld, MAX_TICK, TickContext};
+use engine_core::{EngineWorld, EntityHandle, MAX_TICK, TickContext};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+const MAX_PAIR_CACHE_ENTRIES: usize = 256;
+const MAX_SAFE_CHANGE_TICK_DELTA: u32 = 1_000_000;
+
+#[derive(Clone, Copy)]
+struct BehaviorPairCacheEntry {
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    topology_epoch: u64,
+    handle: EntityHandle,
+    source_changed: u32,
+    state_changed: u32,
+}
+
+thread_local! {
+    static BEHAVIOR_PAIR_CACHE: RefCell<Vec<BehaviorPairCacheEntry>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn is_behavior_pair_cached(world: &EngineWorld, handle: EntityHandle) -> bool {
+    let Some(source_changed) = world.component_last_changed_by_handle::<Behavior>(handle) else {
+        return false;
+    };
+    let Some(state_changed) = world.component_last_changed_by_handle::<BehaviorState>(handle)
+    else {
+        return false;
+    };
+    let now = world.ecs_change_tick();
+    if now.wrapping_sub(source_changed) >= MAX_SAFE_CHANGE_TICK_DELTA
+        || now.wrapping_sub(state_changed) >= MAX_SAFE_CHANGE_TICK_DELTA
+    {
+        return false;
+    }
+    let world_instance_id = world.world_instance_id();
+    let world_swap_epoch = world.world_swap_epoch();
+    let topology_epoch = world.topology_epoch();
+    BEHAVIOR_PAIR_CACHE.with(|cell| {
+        let entries = cell.borrow();
+        entries.iter().any(|e| {
+            e.world_instance_id == world_instance_id
+                && e.world_swap_epoch == world_swap_epoch
+                && e.topology_epoch == topology_epoch
+                && e.handle == handle
+                && e.source_changed == source_changed
+                && e.state_changed == state_changed
+        })
+    })
+}
+
+fn record_behavior_pair_validated(world: &EngineWorld, handle: EntityHandle) {
+    let Some(source_changed) = world.component_last_changed_by_handle::<Behavior>(handle) else {
+        return;
+    };
+    let Some(state_changed) = world.component_last_changed_by_handle::<BehaviorState>(handle)
+    else {
+        return;
+    };
+    let entry = BehaviorPairCacheEntry {
+        world_instance_id: world.world_instance_id(),
+        world_swap_epoch: world.world_swap_epoch(),
+        topology_epoch: world.topology_epoch(),
+        handle,
+        source_changed,
+        state_changed,
+    };
+    BEHAVIOR_PAIR_CACHE.with(|cell| {
+        let mut entries = cell.borrow_mut();
+        if let Some(slot) = entries
+            .iter_mut()
+            .find(|e| e.world_instance_id == entry.world_instance_id && e.handle == entry.handle)
+        {
+            *slot = entry;
+            return;
+        }
+        if entries.len() >= MAX_PAIR_CACHE_ENTRIES {
+            entries.remove(0);
+        }
+        entries.push(entry);
+    });
+}
+
+fn empty_behavior_state() -> BehaviorState {
+    BehaviorState {
+        hierarchy: Vec::new(),
+        last_transition_owner: None,
+        source_hash: String::new(),
+        state: String::new(),
+        previous: None,
+        entered_tick: 0,
+        elapsed_ticks: 0,
+        paused: false,
+        entry_pending: false,
+        transitions: 0,
+        parameters: BTreeMap::new(),
+        previous_input: BTreeMap::new(),
+        decisions: Vec::new(),
+        evaluated_state: String::new(),
+        last_transition: None,
+        reason: String::new(),
+    }
+}
+
+#[inline]
+fn write_string_in_place(dst: &mut String, src: &str) {
+    if dst.as_str() != src {
+        dst.clear();
+        dst.push_str(src);
+    }
+}
 
 pub(super) fn registry(world: &EngineWorld) -> Result<BehaviorRegistry, String> {
     world
@@ -228,39 +339,292 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         if !handles.is_empty() {
             let registry = registry(world)?;
             for handle in handles {
-                let id = world.entity_id(handle).unwrap().to_owned();
-                let source = world.get_by_handle::<Behavior>(handle).unwrap().clone();
-                let state = {
+                if !is_behavior_pair_cached(world, handle) {
+                    let source = world.get_by_handle::<Behavior>(handle).unwrap();
                     let s = world
                         .get_by_handle::<BehaviorState>(handle)
                         .ok_or("Behavior state missing")?;
-                    validation::validate_pair(&source, s)?;
-                    s.clone()
-                };
-                let state = step_one(
-                    world,
-                    state,
-                    &StepOneContext {
-                        id: &id,
-                        source: &source,
-                        registry: &registry,
-                        delivered: &ordinary,
-                        context,
-                        region: None,
-                        paused: false,
-                    },
-                )?;
-                validation::validate_behavior_state(&state)?;
-                if let Some(current) = world.get_mut_by_handle::<BehaviorState>(handle) {
-                    *current = state;
-                } else {
-                    world.insert(&id, state)?;
+                    validation::validate_pair(source, s)?;
+                    record_behavior_pair_validated(world, handle);
                 }
+
+                let entry_pending = world
+                    .get_by_handle::<BehaviorState>(handle)
+                    .ok_or("Behavior state missing")?
+                    .entry_pending;
+
+                if entry_pending {
+                    let id = world.entity_id(handle).unwrap().to_owned();
+                    let source = world.get_by_handle::<Behavior>(handle).unwrap().clone();
+                    let state = std::mem::replace(
+                        world.get_mut_by_handle::<BehaviorState>(handle).unwrap(),
+                        empty_behavior_state(),
+                    );
+                    let state = step_one(
+                        world,
+                        state,
+                        &StepOneContext {
+                            id: &id,
+                            source: &source,
+                            registry: &registry,
+                            delivered: &ordinary,
+                            context,
+                            region: None,
+                            paused: false,
+                        },
+                    )?;
+                    validation::validate_behavior_state(&state)?;
+                    if let Some(current) = world.get_mut_by_handle::<BehaviorState>(handle) {
+                        *current = state;
+                    } else {
+                        world.insert(&id, state)?;
+                    }
+                    record_behavior_pair_validated(world, handle);
+                    continue;
+                }
+
+                // Single-pass zero-clone steady-state evaluation: borrows `&Behavior` directly
+                // from `world` and moves `BehaviorState` out with `mem::replace`. Only clones
+                // `Behavior` if a transition is actually selected on this tick.
+                step_one_steady_state(world, handle, &registry, &ordinary, context)?;
+                record_behavior_pair_validated(world, handle);
             }
         }
     }
     regions::update(world, context, &delivered)?;
     tree::update(world, context, &ordinary)
+}
+
+/// Single-pass steady-state update when `!entry_pending`:
+/// - Zero `Behavior` clone and zero `BehaviorState` clone on idle/paused ticks.
+/// - Reuses `BehaviorState.decisions` `String` buffers in place.
+/// - Only clones `Behavior` on ticks where a transition actually fires so
+///   `execute_calls` can borrow `&mut EngineWorld`.
+fn step_one_steady_state(
+    world: &mut EngineWorld,
+    handle: EntityHandle,
+    registry: &BehaviorRegistry,
+    delivered: &[BehaviorSignal],
+    context: &TickContext,
+) -> Result<(), String> {
+    let id_is_active = world.is_entity_active(world.entity_id(handle).unwrap());
+    let (paused, has_inputs) = {
+        let source = world.get_by_handle::<Behavior>(handle).unwrap();
+        let state = world.get_by_handle::<BehaviorState>(handle).unwrap();
+        (state.paused, input_action_refs(source).next().is_some())
+    };
+    if paused || !id_is_active {
+        if has_inputs {
+            let updates: Vec<(String, f32)> = {
+                let source = world.get_by_handle::<Behavior>(handle).unwrap();
+                input_action_refs(source)
+                    .map(|action| (action.to_owned(), context.input.action(action)))
+                    .collect()
+            };
+            let state = world.get_mut_by_handle::<BehaviorState>(handle).unwrap();
+            for (action, value) in updates {
+                if let Some(slot) = state.previous_input.get_mut(&action) {
+                    *slot = value;
+                } else {
+                    state.previous_input.insert(action, value);
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    let mut state = std::mem::replace(
+        world.get_mut_by_handle::<BehaviorState>(handle).unwrap(),
+        empty_behavior_state(),
+    );
+
+    // Phase 1: Evaluate all triggers/conditions in a single pass borrowing `&Behavior` (zero clone).
+    let eval_result: Result<Option<(String, usize)>, String> = (|| {
+        let id = world.entity_id(handle).unwrap();
+        let source = world.get_by_handle::<Behavior>(handle).unwrap();
+        let previous_input = if has_inputs {
+            let prev = state.previous_input.clone();
+            for action in input_action_refs(source) {
+                let value = context.input.action(action);
+                if let Some(slot) = state.previous_input.get_mut(action) {
+                    *slot = value;
+                } else {
+                    state.previous_input.insert(action.to_owned(), value);
+                }
+            }
+            prev
+        } else {
+            BTreeMap::new()
+        };
+        let node = source
+            .states
+            .iter()
+            .find(|node| node.name == state.state)
+            .ok_or("Behavior state missing")?;
+        let order = hierarchy::candidates(source, &node.name)?;
+        write_string_in_place(&mut state.evaluated_state, &node.name);
+        let hier_enabled = hierarchy::enabled(source);
+        let mut selected: Option<(String, usize)> = None;
+        let mut decision_count = 0usize;
+        for (owner, index, transition) in order {
+            let elapsed_ticks = state
+                .hierarchy
+                .iter()
+                .find(|f| f.state == owner.name)
+                .map_or(state.elapsed_ticks, |f| f.elapsed_ticks);
+            if decision_count >= state.decisions.len() {
+                state.decisions.push(BehaviorDecision {
+                    state: None,
+                    transition: 0,
+                    eligible: false,
+                    reason: String::new(),
+                });
+            }
+            let mut reason_buf = std::mem::take(&mut state.decisions[decision_count].reason);
+            let mut eligible = trigger_into(
+                world,
+                &TriggerContext {
+                    owner: id,
+                    source,
+                    parameters: &state.parameters,
+                    elapsed_ticks,
+                    previous_input: &previous_input,
+                    signals: delivered,
+                    context,
+                },
+                &transition.trigger,
+                &mut reason_buf,
+            )?;
+            if eligible {
+                for (condition_index, call) in transition.conditions.iter().enumerate() {
+                    if !registry.evaluate(world, id, source, &state, call, context)? {
+                        eligible = false;
+                        reason_buf.clear();
+                        let _ = write!(
+                            reason_buf,
+                            "condition {condition_index} ({}) returned false",
+                            call.capability
+                        );
+                        break;
+                    }
+                }
+            }
+            let slot = &mut state.decisions[decision_count];
+            if hier_enabled {
+                match &mut slot.state {
+                    Some(existing) => write_string_in_place(existing, &owner.name),
+                    None => slot.state = Some(owner.name.clone()),
+                }
+            } else {
+                slot.state = None;
+            }
+            slot.transition = index as u32;
+            slot.eligible = eligible;
+            slot.reason = reason_buf;
+            decision_count += 1;
+            if eligible {
+                selected = Some((owner.name.clone(), index));
+                break;
+            }
+        }
+        state.decisions.truncate(decision_count);
+        Ok(selected)
+    })();
+
+    let selected = match eval_result {
+        Ok(selected) => selected,
+        Err(err) => {
+            *world.get_mut_by_handle::<BehaviorState>(handle).unwrap() = state;
+            return Err(err);
+        }
+    };
+
+    // Idle fast path: no transition fired, zero `Behavior` clone, zero `execute_calls`.
+    let Some((owner_name, index)) = selected else {
+        let res = (|| -> Result<(), String> {
+            hierarchy::increment(&mut state.hierarchy)?;
+            state.elapsed_ticks = state
+                .elapsed_ticks
+                .checked_add(1)
+                .filter(|value| *value <= MAX_TICK)
+                .ok_or("Behavior timer overflow")?;
+            Ok(())
+        })();
+        *world.get_mut_by_handle::<BehaviorState>(handle).unwrap() = state;
+        return res;
+    };
+
+    // Phase 2: Transition fired; clone `Behavior` so `execute_calls` can borrow `&mut EngineWorld`.
+    let id = world.entity_id(handle).unwrap().to_owned();
+    let source = world.get_by_handle::<Behavior>(handle).unwrap().clone();
+    let owner = source
+        .states
+        .iter()
+        .find(|n| n.name == owner_name)
+        .ok_or("Transition owner not active")?;
+    let transition = &owner.transitions[index];
+    let exec_ctx = ExecuteCallsContext {
+        registry,
+        owner: &id,
+        source: &source,
+        context,
+        region: None,
+    };
+    let old_path = hierarchy::path(&source, &state.state)?;
+    let destination = hierarchy::leaf(&source, &transition.to)?;
+    let new_path = hierarchy::path(&source, &destination.name)?;
+    let common = old_path
+        .iter()
+        .zip(&new_path)
+        .take_while(|(a, b)| a.name == b.name)
+        .count();
+    let source_depth = old_path
+        .iter()
+        .position(|n| n.name == owner.name)
+        .ok_or("Transition owner not active")?;
+    let retained = common.min(source_depth);
+    for exit in old_path[retained..].iter().rev() {
+        execute_calls(world, &exec_ctx, &mut state, &exit.exit)?;
+    }
+    let old = state.state.clone();
+    write_string_in_place(&mut state.state, &destination.name);
+    state.previous = Some(old.clone());
+    state.entered_tick = context.tick;
+    state.elapsed_ticks = 0;
+    state.last_transition_owner = hierarchy::enabled(&source).then(|| owner.name.clone());
+    if hierarchy::enabled(&source) {
+        state.hierarchy.truncate(retained);
+        hierarchy::increment(&mut state.hierarchy)?;
+        state
+            .hierarchy
+            .extend(new_path[retained..].iter().map(|n| BehaviorFrame {
+                state: n.name.clone(),
+                entered_tick: context.tick,
+                elapsed_ticks: 0,
+            }));
+    }
+    state.transitions = state
+        .transitions
+        .checked_add(1)
+        .filter(|value| *value <= MAX_TICK)
+        .ok_or("Behavior transition counter overflow")?;
+    state.last_transition = Some(index as u32);
+    state.reason = format!(
+        "{old} -> {}: {}",
+        state.state,
+        state.decisions.last().unwrap().reason
+    );
+    for entry in &new_path[retained..] {
+        execute_calls(world, &exec_ctx, &mut state, &entry.enter)?;
+    }
+    world.emit("behavior.transition", &id, None, &state.reason);
+    validation::validate_behavior_state(&state)?;
+    if let Some(current) = world.get_mut_by_handle::<BehaviorState>(handle) {
+        *current = state;
+    } else {
+        world.insert(&id, state)?;
+    }
+    Ok(())
 }
 pub(super) struct StepOneContext<'a> {
     pub(super) id: &'a str,
@@ -321,36 +685,49 @@ pub(super) fn step_one(
             execute_calls(world, &exec_ctx, &mut state, &entry.enter)?;
         }
         state.entry_pending = false;
-        state.reason = "initial entry".into();
+        write_string_in_place(&mut state.reason, "initial entry");
     }
     let order = hierarchy::candidates(source, &node.name)?;
-    state.decisions.clear();
-    state.evaluated_state = node.name.clone();
+    write_string_in_place(&mut state.evaluated_state, &node.name);
+    let hier_enabled = hierarchy::enabled(source);
     let mut selected = None;
+    let mut decision_count = 0usize;
     for (owner, index, transition) in order {
         let elapsed_ticks = state
             .hierarchy
             .iter()
             .find(|f| f.state == owner.name)
             .map_or(state.elapsed_ticks, |f| f.elapsed_ticks);
-        let (mut eligible, mut reason) = trigger(
+        if decision_count >= state.decisions.len() {
+            state.decisions.push(BehaviorDecision {
+                state: None,
+                transition: 0,
+                eligible: false,
+                reason: String::new(),
+            });
+        }
+        let mut reason_buf = std::mem::take(&mut state.decisions[decision_count].reason);
+        let mut eligible = trigger_into(
             world,
             &TriggerContext {
                 owner: id,
                 source,
-                state: &state,
+                parameters: &state.parameters,
                 elapsed_ticks,
                 previous_input: &previous_input,
                 signals: delivered,
                 context,
             },
             &transition.trigger,
+            &mut reason_buf,
         )?;
         if eligible {
             for (condition_index, call) in transition.conditions.iter().enumerate() {
                 if !registry.evaluate(world, id, source, &state, call, context)? {
                     eligible = false;
-                    reason = format!(
+                    reason_buf.clear();
+                    let _ = write!(
+                        reason_buf,
                         "condition {condition_index} ({}) returned false",
                         call.capability
                     );
@@ -358,17 +735,25 @@ pub(super) fn step_one(
                 }
             }
         }
-        state.decisions.push(BehaviorDecision {
-            state: hierarchy::enabled(source).then(|| owner.name.clone()),
-            transition: index as u32,
-            eligible,
-            reason,
-        });
+        let slot = &mut state.decisions[decision_count];
+        if hier_enabled {
+            match &mut slot.state {
+                Some(existing) => write_string_in_place(existing, &owner.name),
+                None => slot.state = Some(owner.name.clone()),
+            }
+        } else {
+            slot.state = None;
+        }
+        slot.transition = index as u32;
+        slot.eligible = eligible;
+        slot.reason = reason_buf;
+        decision_count += 1;
         if eligible {
             selected = Some((owner, index, transition));
             break;
         }
     }
+    state.decisions.truncate(decision_count);
     if let Some((owner, index, transition)) = selected {
         let old_path = hierarchy::path(source, &state.state)?;
         let destination = hierarchy::leaf(source, &transition.to)?;
@@ -460,12 +845,10 @@ fn execute_calls(
     } = *ctx;
     for (index, call) in calls.iter().enumerate() {
         // Commands may use validated behavior controls, including changing this
-        // owner's parameters. Publish the current transition before the callback
-        // and reload its state so later calls see those changes. Returned errors
-        // quarantine the engine; this boundary does not claim callback rollback.
-        regions::publish_state(world, owner, region, state.clone())?;
-        registry
-            .execute(world, owner, source, state, call, context)
+        // owner's parameters. Resolve arguments first, move state into the world
+        // without cloning for ordinary FSMs, execute, and move state back out.
+        let (execute, target, args) = registry
+            .prepare_command(owner, source, &state.parameters, call)
             .map_err(|error| {
                 let lane = region
                     .map(|name| format!(" region {name}"))
@@ -475,47 +858,160 @@ fn execute_calls(
                     state.state, call.capability
                 )
             })?;
-        *state = regions::read_state(world, owner, region)?;
+        if region.is_none() {
+            validation::validate_behavior_state(state)?;
+            let mut moved = std::mem::replace(state, empty_behavior_state());
+            let active_state_name = moved.state.clone();
+            if let Some(slot) = world.get_mut::<BehaviorState>(owner) {
+                std::mem::swap(slot, &mut moved);
+            } else {
+                world.insert(owner, moved)?;
+            }
+            execute(world, &target, &args, context).map_err(|error| {
+                format!(
+                    "Behavior {owner} state {active_state_name} command {index} ({}): {error}",
+                    call.capability
+                )
+            })?;
+            let next = world
+                .get_mut::<BehaviorState>(owner)
+                .ok_or("Behavior state missing")?;
+            *state = std::mem::replace(next, empty_behavior_state());
+        } else {
+            regions::publish_state(world, owner, region, state.clone())?;
+            execute(world, &target, &args, context).map_err(|error| {
+                let lane = region
+                    .map(|name| format!(" region {name}"))
+                    .unwrap_or_default();
+                format!(
+                    "Behavior {owner}{lane} state {} command {index} ({}): {error}",
+                    state.state, call.capability
+                )
+            })?;
+            *state = regions::read_state(world, owner, region)?;
+        }
     }
     Ok(())
 }
 pub(super) struct TriggerContext<'a> {
     pub(super) owner: &'a str,
     pub(super) source: &'a Behavior,
-    pub(super) state: &'a BehaviorState,
+    pub(super) parameters: &'a BTreeMap<String, BehaviorValue>,
     pub(super) elapsed_ticks: u64,
     pub(super) previous_input: &'a BTreeMap<String, f32>,
     pub(super) signals: &'a [BehaviorSignal],
     pub(super) context: &'a TickContext,
 }
 
-pub(super) fn trigger(
+/// Evaluate trigger eligibility with zero diagnostic string formatting (used by
+/// `BehaviorTree` wait nodes and fast idle pre-checks).
+pub(super) fn trigger_matched(
     world: &EngineWorld,
     ctx: &TriggerContext<'_>,
     trigger: &BehaviorTrigger,
-) -> Result<(bool, String), String> {
+) -> Result<bool, String> {
     let TriggerContext {
         owner,
         source,
-        state,
+        parameters,
         elapsed_ticks,
         previous_input,
         signals,
         context,
     } = *ctx;
-    let (matched, reason) = match trigger {
-        BehaviorTrigger::Always => (true, "always".into()),
+    Ok(match trigger {
+        BehaviorTrigger::Always => true,
         BehaviorTrigger::After { ticks } => {
-            let BehaviorValue::Integer(ticks) = ticks.resolve(&state.parameters)? else {
+            let BehaviorValue::Integer(ticks) = ticks.resolve(parameters)? else {
+                return Err("Behavior timer type changed".into());
+            };
+            elapsed_ticks >= ticks as u64
+        }
+        BehaviorTrigger::Signal {
+            name,
+            source: binding,
+        } => {
+            let expected = binding
+                .as_deref()
+                .map(|binding| registry::resolve_target(owner, source, Some(binding)))
+                .transpose()?;
+            signals.iter().any(|signal| {
+                signal.name == *name
+                    && signal
+                        .target
+                        .as_deref()
+                        .is_none_or(|target| target == owner)
+                    && expected
+                        .as_ref()
+                        .is_none_or(|source| source == &signal.source)
+            })
+        }
+        BehaviorTrigger::Input {
+            action,
+            edge,
+            threshold,
+        } => {
+            let current = context.input.action(action) > *threshold;
+            let previous = previous_input.get(action).copied().unwrap_or(0.) > *threshold;
+            match edge {
+                BehaviorInputEdge::Held => current,
+                BehaviorInputEdge::Pressed => current && !previous,
+                BehaviorInputEdge::Released => !current && previous,
+            }
+        }
+        BehaviorTrigger::SequenceMarker {
+            source: binding,
+            name,
+        } => {
+            let target = registry::resolve_target(owner, source, Some(binding))?;
+            crate::last_sequence_cues(world).is_some_and(|frame| {
+                context.tick.checked_sub(1) == Some(frame.tick)
+                    && frame.deliveries.iter().any(|delivery| {
+                        delivery.owner == target
+                            && matches!(
+                                &delivery.action,
+                                crate::SequenceCueKind::Marker { name: marker } if marker == name
+                            )
+                    })
+            })
+        }
+    })
+}
+
+/// Evaluate trigger eligibility and write the diagnostic reason into an existing
+/// `String` buffer in place (zero steady-state heap allocations).
+pub(super) fn trigger_into(
+    world: &EngineWorld,
+    ctx: &TriggerContext<'_>,
+    trigger: &BehaviorTrigger,
+    out_reason: &mut String,
+) -> Result<bool, String> {
+    let TriggerContext {
+        owner,
+        source,
+        parameters,
+        elapsed_ticks,
+        previous_input,
+        signals,
+        context,
+    } = *ctx;
+    out_reason.clear();
+    let matched = match trigger {
+        BehaviorTrigger::Always => {
+            out_reason.push_str("always");
+            true
+        }
+        BehaviorTrigger::After { ticks } => {
+            let BehaviorValue::Integer(ticks) = ticks.resolve(parameters)? else {
                 return Err("Behavior timer type changed".into());
             };
             let matched = elapsed_ticks >= ticks as u64;
-            let reason = if matched {
-                format!("timer {elapsed_ticks}/{ticks} ticks")
+            if matched {
+                let _ = write!(out_reason, "timer {elapsed_ticks}/{ticks} ticks");
             } else {
-                format!("waiting: timer {elapsed_ticks}/{ticks} ticks")
-            };
-            (matched, reason)
+                let _ = write!(out_reason, "waiting: timer {elapsed_ticks}/{ticks} ticks");
+            }
+            matched
         }
         BehaviorTrigger::Signal {
             name,
@@ -535,12 +1031,14 @@ pub(super) fn trigger(
                         .as_ref()
                         .is_none_or(|source| source == &signal.source)
             });
-            let reason = if matched {
-                format!("signal {name}")
+            if matched {
+                out_reason.push_str("signal ");
+                out_reason.push_str(name);
             } else {
-                format!("waiting: signal {name}")
-            };
-            (matched, reason)
+                out_reason.push_str("waiting: signal ");
+                out_reason.push_str(name);
+            }
+            matched
         }
         BehaviorTrigger::Input {
             action,
@@ -554,12 +1052,12 @@ pub(super) fn trigger(
                 BehaviorInputEdge::Pressed => current && !previous,
                 BehaviorInputEdge::Released => !current && previous,
             };
-            let reason = if matched {
-                format!("input {action} {edge:?}")
+            if matched {
+                let _ = write!(out_reason, "input {action} {edge:?}");
             } else {
-                format!("waiting: input {action} {edge:?}")
-            };
-            (matched, reason)
+                let _ = write!(out_reason, "waiting: input {action} {edge:?}");
+            }
+            matched
         }
         BehaviorTrigger::SequenceMarker {
             source: binding,
@@ -576,15 +1074,15 @@ pub(super) fn trigger(
                             )
                     })
             });
-            let reason = if matched {
-                format!("sequence {binding} marker {name}")
+            if matched {
+                let _ = write!(out_reason, "sequence {binding} marker {name}");
             } else {
-                format!("waiting: sequence {binding} marker {name}")
-            };
-            (matched, reason)
+                let _ = write!(out_reason, "waiting: sequence {binding} marker {name}");
+            }
+            matched
         }
     };
-    Ok((matched, reason))
+    Ok(matched)
 }
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let mut shared_scene = None;
@@ -715,4 +1213,123 @@ pub(super) fn validate_instance(
     }
     registry.validate_source(scene, id, source, &state.parameters)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod runtime_perf_tests {
+    use super::*;
+    use engine_core::{EngineBuilder, InputState};
+    use engine_model::{EntityDef, Scene};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn behavior_steady_state_caches_pair_validation_reuses_decision_strings_and_catches_edits() {
+        const SCENE_ID: &str = "b9000000-0000-4000-8000-000000000000";
+        const OWNER_ID: &str = "b9000000-0000-4000-8000-000000000001";
+        let behavior: Behavior = serde_json::from_value(serde_json::json!({
+            "initial": "idle",
+            "states": [
+                {
+                    "name": "idle",
+                    "transitions": [{
+                        "to": "active",
+                        "trigger": {"kind": "after", "ticks": {"kind": "literal", "value": {"type": "integer", "value": 10}}}
+                    }]
+                },
+                {
+                    "name": "active",
+                    "transitions": [{
+                        "to": "idle",
+                        "trigger": {"kind": "after", "ticks": {"kind": "literal", "value": {"type": "integer", "value": 5}}}
+                    }]
+                }
+            ]
+        }))
+        .unwrap();
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Behavior Steady State".into(),
+            entities: BTreeMap::from([(
+                OWNER_ID.into(),
+                EntityDef {
+                    label: "Owner".into(),
+                    parent: None,
+                    components: BTreeMap::from([(BEHAVIOR.into(), serde_json::json!(behavior))]),
+                },
+            )]),
+        };
+        let build = || {
+            let mut builder = EngineBuilder::new();
+            builder.add_plugin(crate::FeaturesPlugin).unwrap();
+            builder.build(scene.clone(), 42).unwrap()
+        };
+        let mut engine = build();
+        let mut control = build();
+        engine.step(InputState::default()).unwrap();
+        control.step(InputState::default()).unwrap();
+
+        let handle = engine.world().entity_handle(OWNER_ID).unwrap();
+        assert!(
+            is_behavior_pair_cached(engine.world(), handle),
+            "Pair validation should be cached after tick 1"
+        );
+        // Tick 2 warms the waiting reason buffer; subsequent idle ticks must reuse its capacity in place.
+        engine.step(InputState::default()).unwrap();
+        control.step(InputState::default()).unwrap();
+        let reason_ptr = engine
+            .world()
+            .get::<BehaviorState>(OWNER_ID)
+            .unwrap()
+            .decisions[0]
+            .reason
+            .as_ptr();
+        let reason_cap = engine
+            .world()
+            .get::<BehaviorState>(OWNER_ID)
+            .unwrap()
+            .decisions[0]
+            .reason
+            .capacity();
+
+        for tick in 2..18 {
+            engine.step(InputState::default()).unwrap();
+            control.step(InputState::default()).unwrap();
+            assert_eq!(
+                engine.state_hash().unwrap(),
+                control.state_hash().unwrap(),
+                "determinism mismatch at tick {tick}"
+            );
+            assert!(is_behavior_pair_cached(engine.world(), handle));
+            if tick < 9 {
+                let st = engine.world().get::<BehaviorState>(OWNER_ID).unwrap();
+                assert_eq!(st.state, "idle");
+                assert_eq!(st.decisions[0].reason.as_ptr(), reason_ptr);
+                assert_eq!(st.decisions[0].reason.capacity(), reason_cap);
+                assert!(st.decisions[0].reason.starts_with("waiting: timer "));
+            }
+        }
+        assert_eq!(
+            engine.world().get::<BehaviorState>(OWNER_ID).unwrap().state,
+            "idle"
+        );
+        assert!(
+            engine
+                .world()
+                .get::<BehaviorState>(OWNER_ID)
+                .unwrap()
+                .transitions
+                >= 2
+        );
+
+        // Mutating Behavior source invalidates the revision cache immediately.
+        let bad = engine.edited_candidate(|world| {
+            world.get_mut::<Behavior>(OWNER_ID).unwrap().initial = "active".into();
+            Ok(())
+        });
+        assert!(
+            bad.is_err() || !is_behavior_pair_cached(bad.as_ref().unwrap().world(), handle),
+            "Edited Behavior must not reuse stale pair validation cache"
+        );
+    }
 }

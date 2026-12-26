@@ -58,9 +58,10 @@ fn tick(
     };
     Ok((travel, canonical(turn)))
 }
-pub(super) fn displacement<W: crate::world_read::AnimWorldRead>(
-    world: &W,
-    id: &str,
+pub(super) fn displacement_pure(
+    rig: &Rig,
+    joint: &Joint,
+    is_controller: bool,
     input: super::DisplacementInput<'_>,
 ) -> Result<([f32; 3], f32, [f32; 4]), String> {
     let super::DisplacementInput {
@@ -70,7 +71,6 @@ pub(super) fn displacement<W: crate::world_read::AnimWorldRead>(
         previous,
         advanced,
     } = input;
-    let joint = source(world, id, definition)?;
     if previous.len() != state.clips.len() || previous.keys().ne(state.clips.keys()) {
         return Err(
             "Root-motion previous clocks must contain exactly the current graph leaves".into(),
@@ -82,7 +82,6 @@ pub(super) fn displacement<W: crate::world_read::AnimWorldRead>(
         }
         return Ok(([0.; 3], 0., identity_rotation()));
     }
-    let rig = world.get::<Rig>(id)?.unwrap();
     let mut translations = BTreeMap::new();
     let mut rotations = BTreeMap::new();
     for (node, current) in &state.clips {
@@ -91,7 +90,7 @@ pub(super) fn displacement<W: crate::world_read::AnimWorldRead>(
             .get(&current.clip)
             .ok_or("Root-motion clock has missing clip")?;
         let before = &previous[node];
-        let steps = if crate::animation_controller::owns_read(world, id)? {
+        let steps = if is_controller {
             crate::animation_controller::interval_steps(clip, before, current)?
         } else {
             1

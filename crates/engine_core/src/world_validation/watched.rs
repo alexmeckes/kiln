@@ -56,7 +56,7 @@ impl EngineWorld {
             }
             return true;
         }
-        // Fallback when `TypedQuery<Write>` ran or step sequence jumped: scan Bevy change ticks.
+        // Fallback when world swapped or step sequence jumped: scan Bevy change ticks.
         let _ = (last_closed_tick, this_run);
         for (&handle, &ent) in self
             .entities

@@ -151,8 +151,12 @@ impl TickDirty {
     }
     #[inline]
     pub(crate) fn mark_hash_dirty_handle(&mut self, handle: EntityHandle) {
+        self.mark_hash_dirty_handle_writes(handle, 1);
+    }
+    #[inline]
+    pub(crate) fn mark_hash_dirty_handle_writes(&mut self, handle: EntityHandle, writes: u32) {
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
-        self.component_write_count = self.component_write_count.saturating_add(1);
+        self.component_write_count = self.component_write_count.saturating_add(writes);
         let idx = handle.index();
         let word = idx >> 6;
         let bit = 1u64 << (idx & 63);
@@ -163,12 +167,6 @@ impl TickDirty {
             self.curr_hash_dirty_bits[word] |= bit;
             self.curr_hash_dirty_handles.push(handle.raw());
         }
-    }
-    #[inline]
-    pub(crate) fn mark_hash_needs_ecs_scan(&mut self) {
-        self.scan_mark_seq = self.scan_mark_seq.wrapping_add(1);
-        self.mutation_seq = self.mutation_seq.wrapping_add(1);
-        self.curr_hash_needs_ecs_scan = true;
     }
     #[inline]
     pub(crate) fn world_swap_epoch(&self) -> u64 {

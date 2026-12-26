@@ -132,7 +132,10 @@ fn rate_remainder_is_exact_and_capacity_drops_have_stable_serials() {
         )
         .unwrap();
     independent.advance(60, InputState::default()).unwrap();
-    assert_eq!(state(&run).particles, state(&independent).particles[..2]);
+    assert_eq!(
+        state(&run).particles.to_vec(),
+        state(&independent).particles.to_vec()[..2]
+    );
 }
 #[test]
 fn pause_freezes_clock_stop_drains_and_restart_repeats_private_sampling() {

@@ -11,6 +11,7 @@ use std::marker::PhantomData;
 pub(crate) struct RuntimeEntityId {
     pub(crate) id: Arc<str>,
     pub(crate) uuid: Option<u128>,
+    pub(crate) handle: EntityHandle,
 }
 
 mod sealed {
@@ -33,13 +34,15 @@ pub struct Exclude<T>(PhantomData<T>);
 pub struct QueryAccess {
     ty: TypeId,
     write: bool,
+    optional: bool,
     hierarchy: bool,
     mark: fn(&mut EngineWorld, Entity, &str),
 }
-fn access<T: Component>(write: bool) -> QueryAccess {
+fn access<T: Component>(write: bool, optional: bool) -> QueryAccess {
     QueryAccess {
         ty: TypeId::of::<T>(),
         write,
+        optional,
         hierarchy: EngineWorld::is_hierarchy_component::<T>(),
         mark: mark_write::<T>,
     }
@@ -83,45 +86,62 @@ pub trait QueryTuple: sealed::Data {
     #[doc(hidden)]
     fn project<'w, 's>(item: QueryItem<'w, 's, Self::Data>) -> Self::Item<'w>;
     #[doc(hidden)]
+    fn present_write_count<'w, 's>(item: &QueryItem<'w, 's, Self::Data>) -> u32;
+    #[doc(hidden)]
     fn accesses() -> Vec<QueryAccess>;
 }
 macro_rules! shared {
-    ($marker:ident, $data:ty, $item:ty) => {
+    ($marker:ident, $data:ty, $item:ty, $optional:expr) => {
         impl<T: Component> sealed::Data for $marker<T> {}
         impl<T: Component> QueryTuple for $marker<T> {
             type Data = $data;
             type Item<'w> = $item;
+            #[inline]
             fn project<'w, 's>(item: QueryItem<'w, 's, Self::Data>) -> Self::Item<'w> {
                 item
             }
+            #[inline]
+            fn present_write_count<'w, 's>(_item: &QueryItem<'w, 's, Self::Data>) -> u32 {
+                0
+            }
             fn accesses() -> Vec<QueryAccess> {
-                vec![access::<T>(false)]
+                vec![access::<T>(false, $optional)]
             }
         }
     };
 }
-shared!(Read, &'static T, &'w T);
-shared!(OptionalRead, Option<&'static T>, Option<&'w T>);
+shared!(Read, &'static T, &'w T, false);
+shared!(OptionalRead, Option<&'static T>, Option<&'w T>, true);
 impl<T: Component<Mutability = Mutable>> sealed::Data for Write<T> {}
 impl<T: Component<Mutability = Mutable>> QueryTuple for Write<T> {
     type Data = &'static mut T;
     type Item<'w> = &'w mut T;
+    #[inline]
     fn project<'w, 's>(item: QueryItem<'w, 's, Self::Data>) -> Self::Item<'w> {
         item.into_inner()
     }
+    #[inline]
+    fn present_write_count<'w, 's>(_item: &QueryItem<'w, 's, Self::Data>) -> u32 {
+        1
+    }
     fn accesses() -> Vec<QueryAccess> {
-        vec![access::<T>(true)]
+        vec![access::<T>(true, false)]
     }
 }
 impl<T: Component<Mutability = Mutable>> sealed::Data for OptionalWrite<T> {}
 impl<T: Component<Mutability = Mutable>> QueryTuple for OptionalWrite<T> {
     type Data = Option<&'static mut T>;
     type Item<'w> = Option<&'w mut T>;
+    #[inline]
     fn project<'w, 's>(item: QueryItem<'w, 's, Self::Data>) -> Self::Item<'w> {
         item.map(|v| v.into_inner())
     }
+    #[inline]
+    fn present_write_count<'w, 's>(item: &QueryItem<'w, 's, Self::Data>) -> u32 {
+        u32::from(item.is_some())
+    }
     fn accesses() -> Vec<QueryAccess> {
-        vec![access::<T>(true)]
+        vec![access::<T>(true, true)]
     }
 }
 macro_rules! tuple {
@@ -130,7 +150,10 @@ macro_rules! tuple {
         impl<$($name: QueryTuple),+> QueryTuple for ($($name,)+) {
             type Data = ($($name::Data,)+);
             type Item<'w> = ($($name::Item<'w>,)+);
+            #[inline]
             fn project<'w, 's>(item: QueryItem<'w, 's, Self::Data>) -> Self::Item<'w> { ($($name::project(item.$index),)+) }
+            #[inline]
+            fn present_write_count<'w, 's>(item: &QueryItem<'w, 's, Self::Data>) -> u32 { 0 $(+ $name::present_write_count(&item.$index))+ }
             fn accesses() -> Vec<QueryAccess> { let mut result = Vec::new(); $(result.extend($name::accesses());)+ result }
         }
     };
@@ -158,7 +181,7 @@ impl<T: Component> sealed::Filter for Exclude<T> {}
 impl<T: Component> QueryExclusions for Exclude<T> {
     type Filter = bevy_ecs::query::Without<T>;
     fn accesses() -> Vec<QueryAccess> {
-        vec![access::<T>(false)]
+        vec![access::<T>(false, false)]
     }
 }
 macro_rules! exclusions {
@@ -192,14 +215,26 @@ pub struct QueryReport {
 }
 
 /// Retain this outside authoritative saved resources. Rebuilds on source identity
-/// or ECS WorldId replacement; Bevy discovers newly created matching archetypes.
+/// or ECS WorldId replacement; Bevy discovers newly created matching archetypes, and
+/// canonical UUID ordering is cached per `topology_epoch` to avoid per-call sorting.
 pub struct TypedQuery<Q: QueryTuple, F: QueryExclusions = ()> {
     compiled: Option<Compiled<Q, F>>,
     source: Option<Arc<()>>,
     ecs_id: Option<WorldId>,
-    scratch: Vec<(Entity, Option<u128>)>,
+    cached_shared_order: Option<crate::archetype_index::OrderedEntitySlice>,
+    cached_owned_order: Vec<(EntityHandle, Entity)>,
+    cached_order_valid: bool,
+    cached_order_is_shared: bool,
+    cached_topology_epoch: u64,
+    cached_world_swap_epoch: u64,
+    cached_archetype_count: usize,
+    cached_entity_count: usize,
+    sort_scratch: Vec<(EntityHandle, Entity, Option<u128>)>,
+    changed_scratch: Vec<(EntityHandle, Entity)>,
     access: Vec<QueryAccess>,
     data_access_count: usize,
+    #[cfg(test)]
+    order_rebuilds: u64,
 }
 impl<Q: QueryTuple, F: QueryExclusions> Default for TypedQuery<Q, F> {
     fn default() -> Self {
@@ -209,15 +244,30 @@ impl<Q: QueryTuple, F: QueryExclusions> Default for TypedQuery<Q, F> {
             compiled: None,
             source: None,
             ecs_id: None,
-            scratch: Vec::new(),
+            cached_shared_order: None,
+            cached_owned_order: Vec::new(),
+            cached_order_valid: false,
+            cached_order_is_shared: false,
+            cached_topology_epoch: 0,
+            cached_world_swap_epoch: 0,
+            cached_archetype_count: 0,
+            cached_entity_count: 0,
+            sort_scratch: Vec::new(),
+            changed_scratch: Vec::new(),
             access: data.into_iter().chain(F::accesses()).collect(),
             data_access_count,
+            #[cfg(test)]
+            order_rebuilds: 0,
         }
     }
 }
 impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
     pub fn new() -> Self {
         Self::default()
+    }
+    #[cfg(test)]
+    pub(crate) fn order_rebuilds(&self) -> u64 {
+        self.order_rebuilds
     }
     fn validate(&self, world: &EngineWorld) -> Result<(), String> {
         // Read aliases are safe, but any duplicate involving a write would alias
@@ -252,9 +302,57 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
             self.compiled = Some(QueryState::new(&mut world.ecs));
             self.ecs_id = Some(world.ecs.id());
             self.source = Some(world.derived_identity.clone());
+            self.cached_order_valid = false;
+            self.cached_shared_order = None;
         }
-        self.scratch.clear();
         Ok(usize::from(rebuild))
+    }
+    fn refresh_full_order(&mut self, world: &EngineWorld) {
+        let topology_epoch = world.topology_epoch();
+        let world_swap_epoch = world.world_swap_epoch();
+        let archetype_count = world.ecs.archetypes().len();
+        let entity_count = world.entities.len();
+        if self.cached_order_valid
+            && self.cached_topology_epoch == topology_epoch
+            && self.cached_world_swap_epoch == world_swap_epoch
+            && self.cached_archetype_count == archetype_count
+            && self.cached_entity_count == entity_count
+        {
+            return;
+        }
+        // Single required component with no exclusions shares the world's `ArchetypeOrderIndex`
+        // directly (zero sorting and zero Vec allocation even on a fresh `TypedQuery`).
+        if self.access.len() == 1 && self.data_access_count == 1 && !self.access[0].optional {
+            self.cached_shared_order = world.cached_component_order_by_type(self.access[0].ty);
+            self.cached_order_is_shared = true;
+        } else {
+            self.cached_shared_order = None;
+            self.cached_order_is_shared = false;
+            self.sort_scratch.clear();
+            self.sort_scratch.extend(
+                self.compiled
+                    .as_mut()
+                    .unwrap()
+                    .iter(&world.ecs)
+                    .map(|(entity, identity, _)| (identity.handle, entity, identity.uuid)),
+            );
+            sort_canonical(&mut self.sort_scratch, world);
+            self.cached_owned_order.clear();
+            self.cached_owned_order.extend(
+                self.sort_scratch
+                    .iter()
+                    .map(|&(handle, entity, _)| (handle, entity)),
+            );
+        }
+        self.cached_topology_epoch = topology_epoch;
+        self.cached_world_swap_epoch = world_swap_epoch;
+        self.cached_archetype_count = archetype_count;
+        self.cached_entity_count = entity_count;
+        self.cached_order_valid = true;
+        #[cfg(test)]
+        {
+            self.order_rebuilds += 1;
+        }
     }
     /// Visits complete current matches, ordered lexicographically by stable UUID.
     /// Prior row writes remain committed if a callback returns an error.
@@ -264,19 +362,25 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
         callback: impl for<'w> FnMut(&str, Q::Item<'w>) -> Result<(), String>,
     ) -> Result<QueryReport, String> {
         let cache_rebuilds = self.prepare(world)?;
-        self.scratch.extend(
-            self.compiled
-                .as_mut()
-                .unwrap()
-                .iter(&world.ecs)
-                .map(|(entity, identity, _)| (entity, identity.uuid)),
-        );
+        self.refresh_full_order(world);
+        let entries: &[(EntityHandle, Entity)] = if self.cached_order_is_shared {
+            self.cached_shared_order.as_deref().unwrap_or(&[])
+        } else {
+            &self.cached_owned_order
+        };
         let report = QueryReport {
-            candidates_visited: self.scratch.len(),
+            candidates_visited: entries.len(),
             cache_rebuilds,
             ..QueryReport::default()
         };
-        self.visit(world, report, callback)
+        visit_entries::<Q, F>(
+            self.compiled.as_mut().unwrap(),
+            &self.access,
+            entries,
+            world,
+            report,
+            callback,
+        )
     }
     /// Reads an independent checkpoint-owned journal cursor without advancing it.
     /// Rows are live current matches; removed/nonmatching entities remain journal events.
@@ -328,83 +432,117 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
             if relevant
                 && let Some(id) = record.entity_id
                 && world.entity_generation(&id) == record.generation
-                && let Some(meta) = world.entities.get(&id)
+                && let Some((handle, entity)) = world.entities.lookup(&id)
             {
-                candidates.insert(meta.entity);
+                candidates.insert((handle, entity));
             }
         }
-        self.scratch.extend(candidates.into_iter().map(|entity| {
-            let uuid = world
-                .ecs
-                .get::<RuntimeEntityId>(entity)
-                .and_then(|r| r.uuid);
-            (entity, uuid)
-        }));
+        self.sort_scratch.clear();
+        self.sort_scratch
+            .extend(candidates.into_iter().map(|(handle, entity)| {
+                let uuid = world
+                    .ecs
+                    .get::<RuntimeEntityId>(entity)
+                    .and_then(|r| r.uuid);
+                (handle, entity, uuid)
+            }));
+        sort_canonical(&mut self.sort_scratch, world);
+        self.changed_scratch.clear();
+        self.changed_scratch.extend(
+            self.sort_scratch
+                .iter()
+                .map(|&(handle, entity, _)| (handle, entity)),
+        );
         let report = QueryReport {
-            candidates_visited: self.scratch.len(),
+            candidates_visited: self.changed_scratch.len(),
             cache_rebuilds,
             through_revision: Some(changes.through_revision),
             ..QueryReport::default()
         };
-        self.visit(world, report, callback)
+        visit_entries::<Q, F>(
+            self.compiled.as_mut().unwrap(),
+            &self.access,
+            &self.changed_scratch,
+            world,
+            report,
+            callback,
+        )
     }
-    fn visit(
-        &mut self,
-        world: &mut EngineWorld,
-        mut report: QueryReport,
-        mut callback: impl for<'w> FnMut(&str, Q::Item<'w>) -> Result<(), String>,
-    ) -> Result<QueryReport, String> {
-        if !world.entities.has_custom_ids() {
-            self.scratch
-                .sort_unstable_by_key(|&(_, uuid)| uuid.unwrap_or(u128::MAX));
-        } else {
-            self.scratch.sort_unstable_by(|a, b| match (a.1, b.1) {
-                (Some(ua), Some(ub)) => ua.cmp(&ub),
-                _ => world
-                    .ecs
-                    .get::<RuntimeEntityId>(a.0)
-                    .unwrap()
-                    .id
-                    .cmp(&world.ecs.get::<RuntimeEntityId>(b.0).unwrap().id),
-            });
-        }
-        let compiled = self.compiled.as_mut().unwrap();
-        let has_write = self.access.iter().any(|a| a.write);
-        if has_write && !self.scratch.is_empty() {
-            world.tick_dirty.mark_hash_needs_ecs_scan();
-            for a in &self.access {
-                if a.write {
-                    world.bump_component_epoch_by_type(a.ty);
-                }
-            }
-        }
-        let track = world.change_tracking_enabled();
-        let hierarchy_empty = world.hierarchy_cache_is_empty();
-        let need_mark = self
-            .access
-            .iter()
-            .any(|a| a.write && (track || (a.hierarchy && !hierarchy_empty)));
-        for &(entity, _) in &self.scratch {
-            if need_mark {
-                // Membership preflight is read-only; rejected candidates create no write records.
-                if compiled.get(&world.ecs, entity).is_err() {
-                    continue;
-                }
-                let id = world.ecs.get::<RuntimeEntityId>(entity).unwrap().id.clone();
-                for a in &self.access {
-                    if a.write {
-                        (a.mark)(world, entity, &id);
-                    }
-                }
-            }
-            let Ok((_, identity, row)) = compiled.get_mut(&mut world.ecs, entity) else {
+}
+
+fn sort_canonical(scratch: &mut [(EntityHandle, Entity, Option<u128>)], world: &EngineWorld) {
+    if scratch.len() <= 1 {
+        return;
+    }
+    if !world.entities.has_custom_ids() {
+        scratch.sort_unstable_by_key(|&(_, _, uuid)| uuid.unwrap_or(u128::MAX));
+    } else {
+        scratch.sort_unstable_by(|a, b| match (a.2, b.2) {
+            (Some(ua), Some(ub)) => ua.cmp(&ub),
+            _ => world
+                .ecs
+                .get::<RuntimeEntityId>(a.1)
+                .unwrap()
+                .id
+                .cmp(&world.ecs.get::<RuntimeEntityId>(b.1).unwrap().id),
+        });
+    }
+}
+
+fn visit_entries<Q: QueryTuple, F: QueryExclusions>(
+    compiled: &mut Compiled<Q, F>,
+    access: &[QueryAccess],
+    entries: &[(EntityHandle, Entity)],
+    world: &mut EngineWorld,
+    mut report: QueryReport,
+    mut callback: impl for<'w> FnMut(&str, Q::Item<'w>) -> Result<(), String>,
+) -> Result<QueryReport, String> {
+    let has_write = access.iter().any(|a| a.write);
+    let track = world.change_tracking_enabled();
+    let hierarchy_empty = world.hierarchy_cache_is_empty();
+    let need_mark = access
+        .iter()
+        .any(|a| a.write && (track || (a.hierarchy && !hierarchy_empty)));
+    let mut bumped_epochs = false;
+    for &(handle, entity) in entries {
+        if need_mark {
+            // Membership preflight is read-only; rejected candidates create no write records.
+            if compiled.get(&world.ecs, entity).is_err() {
                 continue;
-            };
-            callback(&identity.id, Q::project(row))?;
-            report.rows_visited += 1;
+            }
+            let id = world.ecs.get::<RuntimeEntityId>(entity).unwrap().id.clone();
+            for a in access {
+                if a.write {
+                    (a.mark)(world, entity, &id);
+                }
+            }
         }
-        Ok(report)
+        let Ok((_, identity, row)) = compiled.get_mut(&mut world.ecs, entity) else {
+            continue;
+        };
+        if has_write {
+            let writes = Q::present_write_count(&row);
+            if writes > 0 {
+                world
+                    .tick_dirty
+                    .mark_hash_dirty_handle_writes(handle, writes);
+                if !bumped_epochs {
+                    for a in access {
+                        if a.write
+                            && let Some(&flags) =
+                                world.registry.component_epoch_flags_by_type.get(&a.ty)
+                        {
+                            world.epochs.bump_component_flags(flags);
+                        }
+                    }
+                    bumped_epochs = true;
+                }
+            }
+        }
+        callback(&identity.id, Q::project(row))?;
+        report.rows_visited += 1;
     }
+    Ok(report)
 }
 
 impl system_access::SystemWorld<'_> {

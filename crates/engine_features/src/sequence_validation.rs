@@ -4,7 +4,7 @@ use crate::{
     AUDIO_MIXER, AudioMixer, PARTICLE_EMITTER, ParticleEmitter, TRAIL_EMITTER, TrailEmitter,
 };
 use engine_core::EngineWorld;
-use engine_model::{Diagnostic, Scene};
+use engine_model::{Diagnostic, ValidationContext};
 use std::collections::BTreeSet;
 
 pub fn sequence_source_hash(source: &Sequence) -> Result<String, String> {
@@ -210,7 +210,8 @@ pub(super) fn validate_source_state(
     Ok(())
 }
 
-fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
+fn validate_cue_scene(context: &ValidationContext<'_>, cue: &SequenceCue) -> Result<(), String> {
+    let scene = context.scene();
     match &cue.action {
         SequenceCueKind::Marker { .. } => Ok(()),
         SequenceCueKind::Audio {
@@ -219,6 +220,16 @@ fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
             position,
             ..
         } => {
+            if let Some(mixer) = context.runtime_component::<AudioMixer>(entity_id, AUDIO_MIXER) {
+                let sound = mixer
+                    .cues
+                    .get(cue)
+                    .ok_or("Sequence references an unknown sound cue")?;
+                if sound.spatial.is_some() != position.is_some() {
+                    return Err("Sequence audio cues require a world position exactly when the sound is spatial".into());
+                }
+                return Ok(());
+            }
             let source = scene
                 .entities
                 .get(entity_id)
@@ -236,6 +247,12 @@ fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
             Ok(())
         }
         SequenceCueKind::Particles { entity_id, .. } => {
+            if context
+                .runtime_component::<ParticleEmitter>(entity_id, PARTICLE_EMITTER)
+                .is_some()
+            {
+                return Ok(());
+            }
             let source = scene
                 .entities
                 .get(entity_id)
@@ -246,6 +263,16 @@ fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
             Ok(())
         }
         SequenceCueKind::GpuParticles { entity_id, .. } => {
+            if let Some(source) = context.runtime_component::<engine_core::GpuParticleEmitter>(
+                entity_id,
+                engine_model::gpu_particles::GPU_PARTICLE_EMITTER,
+            ) {
+                source.0.validate()?;
+                if source.0.emission.is_none() {
+                    return Err("Sequence GPU cues require finite emission".into());
+                }
+                return Ok(());
+            }
             let value = scene
                 .entities
                 .get(entity_id)
@@ -263,6 +290,11 @@ fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
             Ok(())
         }
         SequenceCueKind::Trail { entity_id, .. } => {
+            if let Some(source) =
+                context.runtime_component::<TrailEmitter>(entity_id, TRAIL_EMITTER)
+            {
+                return crate::validate_trail_emitter(source);
+            }
             let value = scene
                 .entities
                 .get(entity_id)
@@ -275,12 +307,16 @@ fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
     }
 }
 
-pub(crate) fn validate_scene(scene: &Scene, targets: &SequenceTargetRegistry) -> Vec<Diagnostic> {
+pub(crate) fn validate_scene(
+    context: &ValidationContext<'_>,
+    targets: &SequenceTargetRegistry,
+) -> Vec<Diagnostic> {
+    let scene = context.scene();
     let mut errors = Vec::new();
     let mut count = 0;
     let mut owners: BTreeMap<String, Vec<(String, SequenceTarget)>> = BTreeMap::new();
     for (id, entity) in &scene.entities {
-        let Some(value) = entity.components.get(SEQUENCE) else {
+        if !entity.components.contains_key(SEQUENCE) {
             if entity.components.contains_key(SEQUENCE_STATE) {
                 errors.push(Diagnostic::new(
                     "sequence_dependency",
@@ -289,23 +325,44 @@ pub(crate) fn validate_scene(scene: &Scene, targets: &SequenceTargetRegistry) ->
                 ));
             }
             continue;
-        };
+        }
         count += 1;
-        let Ok(source) = <Sequence as serde::Deserialize>::deserialize(value) else {
-            continue;
-        };
-        if validate_sequence(&source).is_err() {
+        let decoded_source;
+        let source: &Sequence =
+            if let Some(live) = context.runtime_component::<Sequence>(id, SEQUENCE) {
+                live
+            } else {
+                let Some(value) = entity.components.get(SEQUENCE) else {
+                    continue;
+                };
+                let Ok(s) = <Sequence as serde::Deserialize>::deserialize(value) else {
+                    continue;
+                };
+                decoded_source = s;
+                &decoded_source
+            };
+        if validate_sequence(source).is_err() {
             continue;
         }
-        if let Some(value) = entity.components.get(SEQUENCE_STATE)
-            && let Ok(state) = <SequenceState as serde::Deserialize>::deserialize(value)
-            && let Err(error) = validate_source_state(&source, &state)
-        {
-            errors.push(Diagnostic::new(
-                "sequence_source_state",
-                format!("/entities/{id}/components/{SEQUENCE_STATE}"),
-                error,
-            ));
+        if entity.components.contains_key(SEQUENCE_STATE) {
+            if let Some(state) = context.runtime_component::<SequenceState>(id, SEQUENCE_STATE) {
+                if let Err(error) = validate_source_state(source, state) {
+                    errors.push(Diagnostic::new(
+                        "sequence_source_state",
+                        format!("/entities/{id}/components/{SEQUENCE_STATE}"),
+                        error,
+                    ));
+                }
+            } else if let Some(value) = entity.components.get(SEQUENCE_STATE)
+                && let Ok(state) = <SequenceState as serde::Deserialize>::deserialize(value)
+                && let Err(error) = validate_source_state(source, &state)
+            {
+                errors.push(Diagnostic::new(
+                    "sequence_source_state",
+                    format!("/entities/{id}/components/{SEQUENCE_STATE}"),
+                    error,
+                ));
+            }
         }
         for (index, track) in source.tracks.iter().enumerate() {
             let path = format!("/entities/{id}/components/{SEQUENCE}/tracks/{index}");
@@ -319,7 +376,7 @@ pub(crate) fn validate_scene(scene: &Scene, targets: &SequenceTargetRegistry) ->
             entity_owners.push((id.clone(), track.target.clone()));
             for key in &track.keys {
                 if let Err(error) =
-                    targets.validate_scene_target(scene, &track.target, Some(&key.value))
+                    targets.validate_context_scene_target(context, &track.target, Some(&key.value))
                 {
                     errors.push(Diagnostic::new("sequence_target", &path, error));
                     break;
@@ -327,7 +384,7 @@ pub(crate) fn validate_scene(scene: &Scene, targets: &SequenceTargetRegistry) ->
             }
         }
         for (index, cue) in source.cues.iter().enumerate() {
-            if let Err(error) = validate_cue_scene(scene, cue) {
+            if let Err(error) = validate_cue_scene(context, cue) {
                 errors.push(Diagnostic::new(
                     "sequence_cue",
                     format!("/entities/{id}/components/{SEQUENCE}/cues/{index}"),

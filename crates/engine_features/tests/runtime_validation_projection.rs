@@ -213,8 +213,11 @@ fn sprite_animation_and_observations_are_withheld_while_catching_scene_errors() 
 
 #[test]
 fn dynamic_scene_consumers_and_generated_content_keep_complete_projection() {
+    // Built-in Behavior, BehaviorTree, Sequence, ChunkedLevelMap, and TerrainStream
+    // validators borrow live components or declare exact narrow reads, so untouched
+    // payloads stay withheld from JSON projection.
     let builder = builder_with_late_payload();
-    for blocker in [
+    for component in [
         BEHAVIOR,
         BEHAVIOR_STATE,
         BEHAVIOR_TREE,
@@ -228,13 +231,50 @@ fn dynamic_scene_consumers_and_generated_content_keep_complete_projection() {
         terrain::stream::TERRAIN_STREAM_STATE,
         terrain::stream::TERRAIN_CHUNK,
     ] {
-        // Presence suffices, including malformed sources and orphan state. The
-        // original full validator must still own their exact diagnostics.
-        assert!(
-            omitted(&builder, &[PAYLOAD, blocker]).is_empty(),
-            "{blocker} must retain the complete scene"
+        assert_eq!(
+            omitted(&builder, &[PAYLOAD, component]),
+            BTreeSet::from([PAYLOAD.into()]),
+            "{component} with builtin validators should not project untouched payloads"
         );
     }
+
+    // When a user installs a custom BehaviorRegistry capability (whose &Scene callback
+    // may inspect arbitrary components), Behavior/BehaviorTree still fall back to
+    // complete projection so custom callbacks never see withheld payloads.
+    let mut custom_behavior_builder = EngineBuilder::new();
+    let mut registry = BehaviorRegistry::builtin();
+    registry
+        .register_condition(
+            BehaviorCapabilityDescriptor {
+                name: "test.custom_scene_check".into(),
+                version: 1,
+                description: "Custom condition".into(),
+                arguments: Default::default(),
+                required_component: None,
+                reads: vec![],
+                writes: vec![],
+            },
+            |_: &serde_json::Value| Ok(()),
+            |_, _, _: &serde_json::Value| Ok(()),
+            |_, _, _: &serde_json::Value, _| Ok(true),
+        )
+        .unwrap();
+    registry.install(&mut custom_behavior_builder).unwrap();
+    custom_behavior_builder
+        .add_plugin(FeaturesTypesPlugin)
+        .unwrap();
+    register_payload(&mut custom_behavior_builder);
+    for blocker in [BEHAVIOR, BEHAVIOR_STATE, BEHAVIOR_TREE, BEHAVIOR_TREE_STATE] {
+        assert!(
+            omitted(&custom_behavior_builder, &[PAYLOAD, blocker]).is_empty(),
+            "{blocker} with custom BehaviorRegistry must retain complete projection"
+        );
+    }
+    // Custom behavior capabilities do not block unrelated non-behavior scenes.
+    assert_eq!(
+        omitted(&custom_behavior_builder, &[PAYLOAD, SEQUENCE]),
+        BTreeSet::from([PAYLOAD.into()])
+    );
 }
 
 #[test]

@@ -1,7 +1,105 @@
 use super::*;
 use BehaviorTreeNode as Node;
 use BehaviorTreeStatus as Status;
-use engine_core::{EngineWorld, MAX_TICK, TickContext};
+use engine_core::{EngineWorld, EntityHandle, MAX_TICK, TickContext};
+use std::cell::RefCell;
+
+const MAX_TREE_PAIR_CACHE_ENTRIES: usize = 256;
+const MAX_SAFE_CHANGE_TICK_DELTA: u32 = 1_000_000;
+
+#[derive(Clone, Copy)]
+struct TreePairCacheEntry {
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    topology_epoch: u64,
+    handle: EntityHandle,
+    source_changed: u32,
+    state_changed: u32,
+}
+
+thread_local! {
+    static TREE_PAIR_CACHE: RefCell<Vec<TreePairCacheEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+fn is_tree_pair_cached(world: &EngineWorld, handle: EntityHandle) -> bool {
+    let Some(source_changed) = world.component_last_changed_by_handle::<BehaviorTree>(handle)
+    else {
+        return false;
+    };
+    let Some(state_changed) = world.component_last_changed_by_handle::<BehaviorTreeState>(handle)
+    else {
+        return false;
+    };
+    let now = world.ecs_change_tick();
+    if now.wrapping_sub(source_changed) >= MAX_SAFE_CHANGE_TICK_DELTA
+        || now.wrapping_sub(state_changed) >= MAX_SAFE_CHANGE_TICK_DELTA
+    {
+        return false;
+    }
+    let world_instance_id = world.world_instance_id();
+    let world_swap_epoch = world.world_swap_epoch();
+    let topology_epoch = world.topology_epoch();
+    TREE_PAIR_CACHE.with(|cell| {
+        let entries = cell.borrow();
+        entries.iter().any(|e| {
+            e.world_instance_id == world_instance_id
+                && e.world_swap_epoch == world_swap_epoch
+                && e.topology_epoch == topology_epoch
+                && e.handle == handle
+                && e.source_changed == source_changed
+                && e.state_changed == state_changed
+        })
+    })
+}
+
+fn record_tree_pair_validated(world: &EngineWorld, handle: EntityHandle) {
+    let Some(source_changed) = world.component_last_changed_by_handle::<BehaviorTree>(handle)
+    else {
+        return;
+    };
+    let Some(state_changed) = world.component_last_changed_by_handle::<BehaviorTreeState>(handle)
+    else {
+        return;
+    };
+    let entry = TreePairCacheEntry {
+        world_instance_id: world.world_instance_id(),
+        world_swap_epoch: world.world_swap_epoch(),
+        topology_epoch: world.topology_epoch(),
+        handle,
+        source_changed,
+        state_changed,
+    };
+    TREE_PAIR_CACHE.with(|cell| {
+        let mut entries = cell.borrow_mut();
+        if let Some(slot) = entries
+            .iter_mut()
+            .find(|e| e.world_instance_id == entry.world_instance_id && e.handle == entry.handle)
+        {
+            *slot = entry;
+            return;
+        }
+        if entries.len() >= MAX_TREE_PAIR_CACHE_ENTRIES {
+            entries.remove(0);
+        }
+        entries.push(entry);
+    });
+}
+
+fn empty_tree_state() -> BehaviorTreeState {
+    BehaviorTreeState {
+        source_hash: String::new(),
+        admitted_tick: 0,
+        sampled_tick: 0,
+        paused: false,
+        cancelled: false,
+        executing: false,
+        parameters: BTreeMap::new(),
+        previous_input: BTreeMap::new(),
+        memory: BTreeMap::new(),
+        visited: Vec::new(),
+    }
+}
+
 fn registry(w: &EngineWorld) -> Result<BehaviorRegistry, String> {
     w.extension::<BehaviorRegistry>()
         .cloned()
@@ -9,7 +107,7 @@ fn registry(w: &EngineWorld) -> Result<BehaviorRegistry, String> {
 }
 fn initial(s: &BehaviorTree, tick: u64) -> Result<BehaviorTreeState, String> {
     Ok(BehaviorTreeState {
-        source_hash: engine_core::canonical_hash(s)?,
+        source_hash: validation::tree_source_hash(s)?,
         admitted_tick: tick,
         sampled_tick: tick,
         paused: false,
@@ -124,43 +222,62 @@ struct Evaluation<'a> {
     previous: BTreeMap<String, f32>,
 }
 impl Evaluation<'_> {
-    fn control(&self, s: &BehaviorTreeState) -> Result<BehaviorState, String> {
-        let mut c = super::super::runtime::initial(&self.adapter, self.context.tick)?;
-        c.parameters = s.parameters.clone();
-        Ok(c)
-    }
     fn commands(
         &mut self,
         s: &mut BehaviorTreeState,
         calls: &[BehaviorCall],
     ) -> Result<(), String> {
         for call in calls {
-            self.world.insert(self.owner, s.clone())?;
-            self.registry.execute(
-                self.world,
-                self.owner,
-                &self.adapter,
-                &self.control(s)?,
-                call,
-                self.context,
-            )?;
-            let next = inspect_behavior_tree(self.world, self.owner)?;
-            let mut expected = s.clone();
-            expected.parameters = next.parameters.clone();
-            expected.paused = next.paused;
-            if next != expected {
+            let (execute, target, args) =
+                self.registry
+                    .prepare_command(self.owner, &self.adapter, &s.parameters, call)?;
+            // Publish `s` without cloning the full `BehaviorTreeState` into the world,
+            // execute the callback, and verify only `parameters` and `paused` may differ.
+            if let Some(slot) = self.world.get_mut::<BehaviorTreeState>(self.owner) {
+                *slot = s.clone();
+            } else {
+                self.world.insert(self.owner, s.clone())?;
+            }
+            execute(self.world, &target, &args, self.context)?;
+            let next_ref = self
+                .world
+                .get::<BehaviorTreeState>(self.owner)
+                .ok_or("Missing tree state")?;
+            if next_ref.source_hash != s.source_hash
+                || next_ref.admitted_tick != s.admitted_tick
+                || next_ref.sampled_tick != s.sampled_tick
+                || next_ref.cancelled != s.cancelled
+                || next_ref.executing != s.executing
+                || next_ref.previous_input != s.previous_input
+                || next_ref.memory != s.memory
+                || next_ref.visited != s.visited
+            {
                 return Err("Tree callback may change parameters/pause only; structural controls cannot reenter evaluation".into());
             }
-            *s = next;
+            if next_ref.parameters != s.parameters {
+                validation::state_valid(next_ref)?;
+                if next_ref.parameters.len() != self.source.parameters.len()
+                    || self.source.parameters.iter().any(|(n, v)| {
+                        next_ref
+                            .parameters
+                            .get(n)
+                            .is_none_or(|p| p.value_type() != v.value_type())
+                    })
+                {
+                    return Err("Tree source/parameters/memory do not match".into());
+                }
+                s.parameters = next_ref.parameters.clone();
+            }
+            s.paused = next_ref.paused;
         }
         Ok(())
     }
     fn condition(&self, s: &BehaviorTreeState, call: &BehaviorCall) -> Result<bool, String> {
-        self.registry.evaluate(
+        self.registry.evaluate_params(
             self.world,
             self.owner,
             &self.adapter,
-            &self.control(s)?,
+            &s.parameters,
             call,
             self.context,
         )
@@ -317,13 +434,12 @@ impl Evaluation<'_> {
                 }
             }
             Node::Wait { trigger } => {
-                let c = self.control(s)?;
-                let (eligible, _) = super::super::runtime::trigger(
+                let eligible = super::super::runtime::trigger_matched(
                     self.world,
                     &super::super::runtime::TriggerContext {
                         owner: self.owner,
                         source: &self.adapter,
-                        state: &c,
+                        parameters: &s.parameters,
                         elapsed_ticks: old.elapsed_ticks,
                         previous_input: &self.previous,
                         signals: self.signals,
@@ -438,43 +554,93 @@ pub(crate) fn update(
     context: &TickContext,
     signals: &[BehaviorSignal],
 ) -> Result<(), String> {
-    let ids = w.query::<BehaviorTree>();
-    if ids.len() > 128 {
+    if !w.has_component_type::<BehaviorTree>() {
+        return Ok(());
+    }
+    let handles: Vec<EntityHandle> = w.iter_handles::<BehaviorTree>().map(|(h, _)| h).collect();
+    if handles.is_empty() {
+        return Ok(());
+    }
+    if handles.len() > 128 {
         return Err("At most128 behavior trees".into());
     }
-    for id in ids {
-        let source = w.get::<BehaviorTree>(&id).unwrap().clone();
-        let mut s = inspect_behavior_tree(w, &id)?;
-        let previous = s.previous_input.clone();
-        for a in validation::actions(&source) {
-            s.previous_input.insert(a.clone(), context.input.action(&a));
+    let r = registry(w)?;
+    for handle in handles {
+        if !is_tree_pair_cached(w, handle) {
+            let source = w.get_by_handle::<BehaviorTree>(handle).unwrap();
+            let s = w
+                .get_by_handle::<BehaviorTreeState>(handle)
+                .ok_or("Missing tree state")?;
+            validation::pair(source, s)?;
+            record_tree_pair_validated(w, handle);
         }
-        if !s.paused
-            && w.is_entity_active(&id)
-            && !s.cancelled
-            && !matches!(
-                s.memory[&source.root].status,
-                Status::Success | Status::Failure
-            )
-        {
-            s.visited.clear();
-            s.executing = true;
-            let r = registry(w)?;
-            Evaluation {
-                world: w,
-                registry: r,
-                owner: &id,
-                source: &source,
-                adapter: adapter(&source),
-                context,
-                signals,
-                previous,
+        let id_active = w.is_entity_active(w.entity_id(handle).unwrap());
+        let (should_eval, has_inputs) = {
+            let source = w.get_by_handle::<BehaviorTree>(handle).unwrap();
+            let s = w.get_by_handle::<BehaviorTreeState>(handle).unwrap();
+            let active = !s.paused
+                && id_active
+                && !s.cancelled
+                && !matches!(
+                    s.memory[&source.root].status,
+                    Status::Success | Status::Failure
+                );
+            (active, !s.previous_input.is_empty())
+        };
+        if !should_eval {
+            if has_inputs {
+                let updates: Vec<(String, f32)> = {
+                    let s = w.get_by_handle::<BehaviorTreeState>(handle).unwrap();
+                    s.previous_input
+                        .keys()
+                        .map(|a| (a.clone(), context.input.action(a)))
+                        .collect()
+                };
+                let s = w.get_mut_by_handle::<BehaviorTreeState>(handle).unwrap();
+                for (a, val) in updates {
+                    s.previous_input.insert(a, val);
+                }
+                record_tree_pair_validated(w, handle);
             }
-            .visit(&mut s, &source.root)?;
-            s.executing = false;
-            s.sampled_tick = context.tick;
+            continue;
         }
-        w.insert(&id, s)?;
+        let id = w.entity_id(handle).unwrap().to_owned();
+        let source = w.get_by_handle::<BehaviorTree>(handle).unwrap().clone();
+        let mut s = std::mem::replace(
+            w.get_mut_by_handle::<BehaviorTreeState>(handle).unwrap(),
+            empty_tree_state(),
+        );
+        let previous = if has_inputs {
+            let prev = s.previous_input.clone();
+            for (action, slot) in &mut s.previous_input {
+                *slot = context.input.action(action);
+            }
+            prev
+        } else {
+            BTreeMap::new()
+        };
+        s.visited.clear();
+        s.executing = true;
+        let eval_res = Evaluation {
+            world: w,
+            registry: r.clone(),
+            owner: &id,
+            source: &source,
+            adapter: adapter(&source),
+            context,
+            signals,
+            previous,
+        }
+        .visit(&mut s, &source.root);
+        s.executing = false;
+        s.sampled_tick = context.tick;
+        if let Some(slot) = w.get_mut_by_handle::<BehaviorTreeState>(handle) {
+            *slot = s;
+        } else {
+            w.insert(&id, s)?;
+        }
+        eval_res?;
+        record_tree_pair_validated(w, handle);
     }
     Ok(())
 }

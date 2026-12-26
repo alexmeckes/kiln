@@ -315,8 +315,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     }), validate_sequence_state)?;
     builder
         .model_registry_mut()
-        .register_scene_validator("engine.sequence.scene@1", move |scene| {
-            validation::validate_scene(scene, &targets)
+        .register_context_scene_validator("engine.sequence.scene@1", move |context| {
+            validation::validate_scene(context, &targets)
         })?;
     Ok(())
 }

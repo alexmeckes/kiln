@@ -2,8 +2,56 @@
 //! transitions never become root displacement or bake a previous IK correction.
 use super::*;
 use crate::behavior_animation::{self, AnimationOccurrence, AnimationProducer};
-use engine_core::TickContext;
+use crate::rig::SoaPoseBuffer;
+use engine_core::{EntityHandle, TickContext};
+
+const PARALLEL_CONTROLLER_THRESHOLD: usize = 4;
+
 type Pose = BTreeMap<String, Transform>;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn evaluate_graph_dense_soa(
+    rig: &Rig,
+    dense: crate::rig::DenseRigView<'_>,
+    bindings_valid: bool,
+    graph: &AnimationBlendGraph,
+    blend: &AnimationBlendState,
+    dst_poses: &mut SoaPoseBuffer,
+    dst_weights: &mut crate::animation_blend::CompactBlendWeights,
+    scratch: &mut crate::animation_blend::BlendEvalScratch,
+) -> Result<(), String> {
+    crate::animation_blend::validate_clocks(graph, rig, blend)?;
+    let mut leaf_ticks = [("", 0u32); 32];
+    let mut leaf_len = 0usize;
+    for (k, c) in &blend.clips {
+        leaf_ticks[leaf_len] = (k.as_str(), c.position_ticks);
+        leaf_len += 1;
+    }
+    let mut sampled_params = [("", 0.0f64); 64];
+    let mut param_len = 0usize;
+    for (k, &v) in &blend.sampled_parameters {
+        if param_len >= sampled_params.len() {
+            return Err("Blend graph references more than 64 distinct numeric parameters".into());
+        }
+        sampled_params[param_len] = (k.as_str(), v);
+        param_len += 1;
+    }
+    crate::animation_blend::evaluate_dense_soa_with_scratch(
+        graph,
+        rig,
+        dense,
+        crate::animation_blend::DenseEvalInput {
+            bindings_valid,
+            leaf_ticks: &leaf_ticks[..leaf_len],
+            sampled_params: &sampled_params[..param_len],
+        },
+        crate::animation_blend::DenseEvalOutput {
+            dst_poses,
+            dst_weights,
+            scratch,
+        },
+    )
+}
 fn progress(fade: Option<&AnimationControllerFade>) -> Option<AnimationFadeProgress> {
     fade.map(|f| AnimationFadeProgress {
         transition: f.transition,
@@ -604,156 +652,748 @@ pub(crate) fn update_parallel(
     context: &TickContext,
     out: &mut engine_core::ParallelWriteBuffer<'_>,
 ) -> Result<(), String> {
+    update_parallel_with_mode(world, context, out, true)
+}
+
+pub(crate) fn update_parallel_with_mode(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+    parallel: bool,
+) -> Result<(), String> {
     if !world.has_component_type::<AnimationController>() {
         return Ok(());
     }
-    let ids = world.query::<AnimationController>()?;
-    if ids.is_empty() {
+    let mut handles = Vec::new();
+    for (handle, _) in world.iter_handles::<AnimationController>()? {
+        handles.push(handle);
+    }
+    if handles.is_empty() {
         return Ok(());
     }
-    let mut by_rig = crate::rig::joints_by_rig_read(world)?;
-    let mut controller_states = Vec::new();
-    let mut blend_states = Vec::new();
-    let mut root_states = Vec::new();
-    let mut obs_writes = Vec::new();
-    let mut transform_writes = Vec::new();
 
-    for id in ids {
-        let joints = by_rig.remove(&id).unwrap_or_default();
-        let (checked, mut state, mut blend, init_commit) = match (
-            world.get::<AnimationControllerState>(&id)?,
-            world.get::<AnimationBlendState>(&id)?,
-        ) {
-            (None, None) => {
-                let checked = definitions_with_joints(world, &id, joints)?;
-                let (state, blend) = initial_controller_state(world, &id)?;
-                let prepared = prepare_commit(world, &checked, state, blend)?;
+    let has_any_root_motion = world.has_component_type::<RootMotion>();
+    let has_any_ik = world.has_component_type::<crate::TwoBoneIk>()
+        || world.has_component_type::<crate::FullBodyIk>()
+        || world.has_component_type::<crate::FootPlant>()
+        || world.has_component_type::<crate::JointConstraint>();
+    let world_tick = world.tick();
+    let step_tick = context.tick;
+
+    struct ControllerParallelJob<'w, 'd> {
+        handle: EntityHandle,
+        id: &'w str,
+        controller: &'w AnimationController,
+        rig: &'w Rig,
+        params: &'w AnimationParameters,
+        dense: crate::rig::DenseRigView<'d>,
+        existing_state: Option<&'w AnimationControllerState>,
+        existing_blend: Option<&'w AnimationBlendState>,
+        active: bool,
+        root_motion: Option<(&'w RootMotion, Result<&'w Joint, String>)>,
+        has_ik: bool,
+        joint_transforms_range: std::ops::Range<usize>,
+    }
+
+    struct ControllerJobOutput {
+        /// Saved poses needing deferred IK validation in Phase 3 (only populated when `has_ik && existing_state.is_some()`).
+        saved_poses_for_ik: Option<SoaPoseBuffer>,
+        /// Evaluated output poses to commit (in flat SoA layout; zero `BTreeMap` in steady state).
+        commit_poses: Option<SoaPoseBuffer>,
+        state: Option<AnimationControllerState>,
+        blend: Option<AnimationBlendState>,
+        root: Option<crate::RootMotionState>,
+        transition_json: Option<String>,
+        events: Vec<(AnimationControllerEvent, String)>,
+        /// Present when inactive/paused entity initialized on this tick and needs `cleared_root`.
+        inactive_initialized: bool,
+    }
+
+    let dense_table = crate::rig::take_dense_rig_table_read(world)?;
+    let result = (|| -> Result<(), String> {
+        // Phase 1: gather immutable per-controller references and joint Transform pointers in canonical order.
+        let mut jobs = Vec::with_capacity(handles.len());
+        let mut joint_transforms: Vec<Option<&Transform>> = Vec::new();
+
+        for handle in handles {
+            let id = world
+                .entity_id(handle)?
+                .ok_or("Unknown animation controller entity")?;
+            let controller = world
+                .get_by_handle::<AnimationController>(handle)?
+                .ok_or("Entity has no animation controller")?;
+            if world
+                .get_by_handle::<AnimationBlendGraph>(handle)?
+                .is_some()
+                || world.get_by_handle::<AnimationMachine>(handle)?.is_some()
+                || world.get_by_handle::<RigState>(handle)?.is_some()
+                || world
+                    .get_by_handle::<AnimationMachineState>(handle)?
+                    .is_some()
+            {
+                return Err("AnimationController has conflicting playback authority".into());
+            }
+            let rig = world
+                .get_by_handle::<Rig>(handle)?
+                .ok_or("Controller requires Rig")?;
+            let params = world
+                .get_by_handle::<AnimationParameters>(handle)?
+                .ok_or("Controller requires parameters")?;
+            let dense = dense_table.rig_view_for_handle(handle);
+            let existing_state = world.get_by_handle::<AnimationControllerState>(handle)?;
+            let existing_blend = world.get_by_handle::<AnimationBlendState>(handle)?;
+            let active = world.is_entity_active_by_handle(handle)?;
+            let root_motion = if has_any_root_motion
+                && let Some(def) = world.get_by_handle::<RootMotion>(handle)?
+            {
+                Some((def, crate::root_motion::resolve_source(world, id, def)))
+            } else {
+                None
+            };
+            let has_ik = has_any_ik && crate::ik::owns_rig_read(world, id)?;
+            let jt_start = joint_transforms.len();
+            joint_transforms.reserve(dense.joints.len());
+            for joint in dense.joints {
+                joint_transforms.push(world.get_by_handle::<Transform>(joint.handle)?);
+            }
+            let jt_end = joint_transforms.len();
+            jobs.push(ControllerParallelJob {
+                handle,
+                id,
+                controller,
+                rig,
+                params,
+                dense,
+                existing_state,
+                existing_blend,
+                active,
+                root_motion,
+                has_ik,
+                joint_transforms_range: jt_start..jt_end,
+            });
+        }
+
+        // Phase 2: evaluate controllers in parallel across disjoint flat SoA pose buffers.
+        let mut outputs: Vec<ControllerJobOutput> = (0..jobs.len())
+            .map(|_| ControllerJobOutput {
+                saved_poses_for_ik: None,
+                commit_poses: None,
+                state: None,
+                blend: None,
+                root: None,
+                transition_json: None,
+                events: Vec::new(),
+                inactive_initialized: false,
+            })
+            .collect();
+
+        let eval_job = |job: &ControllerParallelJob<'_, '_>,
+                        out_slot: &mut ControllerJobOutput,
+                        scratch: &mut crate::animation_blend::BlendEvalScratch|
+         -> Result<(), String> {
+            // Definitions validation (O(1) rig/rest checks via DenseRigView).
+            job.dense.rest_poses_valid.clone()?;
+            validate_animation_controller(job.controller)?;
+            crate::animation_machine::validate_parameters(job.params)?;
+            let bindings_valid = crate::rig::validate_rig_with_dense(job.rig, job.dense)?;
+            validate_bindings_dense(job.controller, job.rig, job.params, job.dense.joints)?;
+
+            let rm_ref = job.root_motion.as_ref().map(|(def, res)| (*def, res));
+            let fade_ctx = fade::DenseFadeContext {
+                controller: job.controller,
+                rig: job.rig,
+                dense: job.dense,
+                bindings_valid,
+                root_motion: rm_ref,
+                tick: world_tick,
+            };
+            let cur_transforms = &joint_transforms[job.joint_transforms_range.clone()];
+
+            // Helper: prepare_commit into flat SoA poses without touching ReadWorld or BTreeMap<String, Transform>.
+            let prepare_commit_soa = |mut state: AnimationControllerState,
+                                      mut blend: AnimationBlendState,
+                                      scratch: &mut crate::animation_blend::BlendEvalScratch|
+             -> Result<
                 (
-                    checked,
-                    prepared.state,
-                    prepared.blend,
-                    Some((prepared.root, prepared.ik, prepared.transforms)),
-                )
-            }
-            (Some(state), Some(blend)) => {
-                let checked = validate_owner_with_joints(world, &id, joints)?;
-                (checked, state.clone(), blend.clone(), None)
-            }
-            _ => {
-                definitions_with_joints(world, &id, joints)?;
-                return Err(
-                    "Controller and blend observation states must initialize together".into(),
-                );
-            }
-        };
-
-        let existing_obs = world.get::<AnimationObservations>(&id)?;
-        let mut obs = existing_obs.cloned().unwrap_or_default();
-        let source_hash = if obs.streams.contains_key(&AnimationProducer::Controller) {
-            String::new()
-        } else {
-            behavior_animation::source_hash_read(world, &id, AnimationProducer::Controller)?
-        };
-        let mut obs_dirty = behavior_animation::begin_frame_in_place(
-            &mut obs,
-            AnimationProducer::Controller,
-            world.tick(),
-            &source_hash,
-        );
-
-        if !blend.playing || !world.is_entity_active(&id)? {
-            let c = world.get::<AnimationController>(&id)?.unwrap();
-            let graph = &c.graphs[&c.states[&state.state].graph];
-            let cleared_root =
-                crate::root_motion::prepare_clear_output(world, &id, &blend, Some(graph))?;
-            if let Some((init_root, init_ik, init_transforms)) = init_commit {
-                init_ik.commit_parallel(out)?;
-                if let Some(root) = cleared_root.or(init_root) {
-                    root_states.push((id.clone(), root));
+                    AnimationControllerState,
+                    AnimationBlendState,
+                    Option<crate::RootMotionState>,
+                    SoaPoseBuffer,
+                ),
+                String,
+            > {
+                let node = job
+                    .controller
+                    .states
+                    .get(&state.state)
+                    .ok_or("Unknown controller state")?;
+                let graph = &job.controller.graphs[&node.graph];
+                crate::animation_blend::validate_clocks(graph, job.rig, &blend)?;
+                validate_sync_clocks(node, job.rig, &blend.clips)?;
+                blend.sampled_parameters =
+                    crate::animation_blend::parameters(graph, &state.sampled_parameters)?;
+                blend.sampled_tick = world_tick;
+                let mut poses = SoaPoseBuffer::default();
+                let mut weights = crate::animation_blend::CompactBlendWeights::default();
+                evaluate_graph_dense_soa(
+                    job.rig,
+                    job.dense,
+                    bindings_valid,
+                    graph,
+                    &blend,
+                    &mut poses,
+                    &mut weights,
+                    scratch,
+                )?;
+                weights.write_into(graph, &mut blend.weights);
+                let root = if let Some((def, joint_res)) = rm_ref {
+                    let joint = joint_res.as_ref().map_err(Clone::clone)?;
+                    Some(crate::root_motion::prepare_sample_soa_pure(
+                        job.rig,
+                        graph,
+                        def,
+                        joint,
+                        &blend,
+                        state.advanced.then_some(&state.previous_clips),
+                        world_tick,
+                        true,
+                        job.dense.joints,
+                        &mut poses,
+                    )?)
+                } else {
+                    None
+                };
+                fade::prepare_dense(
+                    fade_ctx,
+                    &state.sampled_parameters,
+                    &mut state.fade,
+                    scratch,
+                )?;
+                fade::apply_dense(fade_ctx, &state, &mut poses, scratch)?;
+                state.events = clock::events(
+                    node,
+                    job.rig,
+                    &state.previous_clips,
+                    &blend.clips,
+                    state.advanced,
+                    &state.sampled_parameters,
+                )?;
+                validate_state(&state)?;
+                if !job.has_ik {
+                    for slot in cur_transforms {
+                        if slot.is_none() {
+                            return Err("Controller joint missing transform".into());
+                        }
+                    }
                 }
-                blend_states.push((id.clone(), blend));
-                controller_states.push((id.clone(), state));
-                transform_writes.extend(init_transforms);
-            } else if let Some(root) = cleared_root {
-                root_states.push((id.clone(), root));
+                Ok((state, blend, root, poses))
+            };
+
+            let (mut state, mut blend, init_commit) = match (job.existing_state, job.existing_blend)
+            {
+                (None, None) => {
+                    let init_blend = initial_blend(
+                        &job.controller.graphs
+                            [&job.controller.states[&job.controller.initial].graph],
+                        job.controller.autoplay,
+                        world_tick,
+                    );
+                    let init_state = AnimationControllerState {
+                        state: job.controller.initial.clone(),
+                        sampled_parameters: job.params.clone(),
+                        decision: decide(
+                            job.controller,
+                            &job.controller.initial,
+                            job.params,
+                            None,
+                            world_tick,
+                            AnimationDecisionKind::Initialize,
+                        )?,
+                        fade: None,
+                        previous_clips: init_blend.clips.clone(),
+                        advanced: false,
+                        events: Vec::new(),
+                    };
+                    let (st, bl, rm, poses) = prepare_commit_soa(init_state, init_blend, scratch)?;
+                    (st, bl, Some((rm, poses)))
+                }
+                (Some(existing_state), Some(existing_blend)) => {
+                    validate_state(existing_state)?;
+                    let node = job
+                        .controller
+                        .states
+                        .get(&existing_state.state)
+                        .ok_or("Unknown selected controller state")?;
+                    let graph = &job.controller.graphs[&node.graph];
+                    validate_bindings_dense(
+                        job.controller,
+                        job.rig,
+                        &existing_state.sampled_parameters,
+                        job.dense.joints,
+                    )?;
+                    crate::animation_blend::validate_clocks(graph, job.rig, existing_blend)?;
+                    validate_sync_clocks(node, job.rig, &existing_blend.clips)?;
+                    if existing_blend.sampled_tick > world_tick
+                        || existing_state.decision.tick != existing_blend.sampled_tick
+                    {
+                        return Err(
+                            "Controller observation tick disagrees with sampled graph".into()
+                        );
+                    }
+                    if existing_blend.sampled_parameters
+                        != crate::animation_blend::parameters(
+                            graph,
+                            &existing_state.sampled_parameters,
+                        )?
+                    {
+                        return Err("Controller sampled typed/numeric parameters disagree".into());
+                    }
+                    let decision = decide(
+                        job.controller,
+                        &existing_state.decision.from,
+                        &existing_state.sampled_parameters,
+                        existing_state.decision.fade_before.clone(),
+                        existing_state.decision.tick,
+                        existing_state.decision.kind,
+                    )?;
+                    if decision != existing_state.decision
+                        || (decision.kind == AnimationDecisionKind::Initialize
+                            && (existing_state.state != job.controller.initial
+                                || decision.from != job.controller.initial))
+                    {
+                        return Err("Controller decision disagrees with sampled parameters".into());
+                    }
+                    let expected_state = if decision.taken {
+                        job.controller.transitions[decision.selected.unwrap() as usize]
+                            .to
+                            .as_str()
+                    } else {
+                        decision.from.as_str()
+                    };
+                    if existing_state.state != expected_state
+                        || existing_state.advanced != (decision.kind == AnimationDecisionKind::Tick)
+                    {
+                        return Err(
+                            "Controller selected state/advancement disagrees with decision".into(),
+                        );
+                    }
+                    crate::animation_blend::validate_clip_map(
+                        graph,
+                        job.rig,
+                        &existing_state.previous_clips,
+                    )?;
+                    validate_sync_clocks(node, job.rig, &existing_state.previous_clips)?;
+                    let clocks_match = if existing_state.advanced {
+                        advance_clocks(node, job.rig, &existing_state.previous_clips)?
+                            == existing_blend.clips
+                    } else {
+                        existing_state.previous_clips == existing_blend.clips
+                    };
+                    if !clocks_match
+                        || clock::events(
+                            node,
+                            job.rig,
+                            &existing_state.previous_clips,
+                            &existing_blend.clips,
+                            existing_state.advanced,
+                            &existing_state.sampled_parameters,
+                        )? != existing_state.events
+                    {
+                        return Err("Controller clock interval or emitted events disagree".into());
+                    }
+                    let expected_fade = match decision.kind {
+                        AnimationDecisionKind::Initialize | AnimationDecisionKind::Seek => None,
+                        AnimationDecisionKind::Sample => decision.fade_before.clone(),
+                        AnimationDecisionKind::Tick => {
+                            let mut p = if decision.taken {
+                                Some(AnimationFadeProgress {
+                                    transition: decision.selected.unwrap(),
+                                    elapsed_ticks: 0,
+                                })
+                            } else {
+                                decision.fade_before.clone()
+                            };
+                            if let Some(fade) = &mut p {
+                                fade.elapsed_ticks += 1;
+                                if fade.elapsed_ticks
+                                    >= job.controller.transitions[fade.transition as usize]
+                                        .blend_ticks
+                                {
+                                    p = None;
+                                }
+                            }
+                            p
+                        }
+                    };
+                    if progress(existing_state.fade.as_ref()) != expected_fade {
+                        return Err("Controller fade progress disagrees with its decision".into());
+                    }
+                    let mut saved_poses = SoaPoseBuffer::default();
+                    let mut saved_weights = crate::animation_blend::CompactBlendWeights::default();
+                    evaluate_graph_dense_soa(
+                        job.rig,
+                        job.dense,
+                        bindings_valid,
+                        graph,
+                        existing_blend,
+                        &mut saved_poses,
+                        &mut saved_weights,
+                        scratch,
+                    )?;
+                    if !saved_weights.matches_map(graph, &existing_blend.weights) {
+                        return Err(
+                            "Controller graph weights disagree with sampled parameters".into()
+                        );
+                    }
+                    if let Some((def, joint_res)) = rm_ref {
+                        let joint = joint_res.as_ref().map_err(Clone::clone)?;
+                        crate::root_motion::strip_pose_soa_for_joint(
+                            def,
+                            joint,
+                            job.dense.joints,
+                            &mut saved_poses,
+                        )?;
+                    }
+                    fade::apply_dense(fade_ctx, existing_state, &mut saved_poses, scratch)?;
+                    if job.has_ik {
+                        out_slot.saved_poses_for_ik = Some(saved_poses);
+                    } else {
+                        for (i, slot) in cur_transforms.iter().enumerate() {
+                            let expected = saved_poses.to_transform(i);
+                            if *slot != Some(&expected) {
+                                return Err(
+                                    "Controller joint pose disagrees with clocks, fade and sampled modifiers"
+                                        .into(),
+                                );
+                            }
+                        }
+                    }
+                    (existing_state.clone(), existing_blend.clone(), None)
+                }
+                _ => {
+                    return Err(
+                        "Controller and blend observation states must initialize together".into(),
+                    );
+                }
+            };
+
+            if !blend.playing || !job.active {
+                let graph = &job.controller.graphs[&job.controller.states[&state.state].graph];
+                let cleared_root = if let Some((def, joint_res)) = rm_ref {
+                    let joint = joint_res.as_ref().map_err(Clone::clone)?;
+                    let mut dummy = SoaPoseBuffer::default();
+                    dummy.copy_from_soa_slices(
+                        job.dense.rest_translations,
+                        job.dense.rest_rotations,
+                        job.dense.rest_scales,
+                    );
+                    Some(crate::root_motion::prepare_sample_soa_pure(
+                        job.rig,
+                        graph,
+                        def,
+                        joint,
+                        &blend,
+                        None,
+                        world_tick,
+                        true,
+                        job.dense.joints,
+                        &mut dummy,
+                    )?)
+                } else {
+                    None
+                };
+                if let Some((init_root, init_poses)) = init_commit {
+                    out_slot.root = cleared_root.or(init_root);
+                    out_slot.blend = Some(blend);
+                    out_slot.state = Some(state);
+                    out_slot.commit_poses = Some(init_poses);
+                    out_slot.inactive_initialized = true;
+                } else {
+                    out_slot.root = cleared_root;
+                }
+                return Ok(());
             }
-            if obs_dirty {
-                obs_writes.push((id, obs));
+
+            // Advance controller tick directly with flat SoA raw_pose capture when a Frozen fade starts.
+            let decision = decide(
+                job.controller,
+                &state.state,
+                job.params,
+                progress(state.fade.as_ref()),
+                step_tick,
+                AnimationDecisionKind::Tick,
+            )?;
+            if decision.taken {
+                let index = decision.selected.unwrap();
+                let transition = &job.controller.transitions[index as usize];
+                let (from_pose, live) = match transition.fade_mode {
+                    AnimationFadeMode::Frozen => {
+                        let cur_graph =
+                            &job.controller.graphs[&job.controller.states[&state.state].graph];
+                        let mut raw_soa = SoaPoseBuffer::default();
+                        let mut raw_weights =
+                            crate::animation_blend::CompactBlendWeights::default();
+                        evaluate_graph_dense_soa(
+                            job.rig,
+                            job.dense,
+                            bindings_valid,
+                            cur_graph,
+                            &blend,
+                            &mut raw_soa,
+                            &mut raw_weights,
+                            scratch,
+                        )?;
+                        if let Some((def, joint_res)) = rm_ref {
+                            let joint = joint_res.as_ref().map_err(Clone::clone)?;
+                            crate::root_motion::strip_pose_soa_for_joint(
+                                def,
+                                joint,
+                                job.dense.joints,
+                                &mut raw_soa,
+                            )?;
+                        }
+                        fade::apply_dense(fade_ctx, &state, &mut raw_soa, scratch)?;
+                        let map: BTreeMap<String, Transform> = job
+                            .dense
+                            .joints
+                            .iter()
+                            .enumerate()
+                            .map(|(i, j)| (j.name.to_string(), raw_soa.to_transform(i)))
+                            .collect();
+                        (map, None)
+                    }
+                    AnimationFadeMode::Live => (
+                        BTreeMap::new(),
+                        Some(Box::new(AnimationControllerSource {
+                            state: state.state.clone(),
+                            blend: blend.clone(),
+                            previous_clips: blend.clips.clone(),
+                            fade: state.fade.clone(),
+                        })),
+                    ),
+                };
+                let old_clips = blend.clips.clone();
+                state.state = transition.to.clone();
+                let node = &job.controller.states[&state.state];
+                blend = initial_blend(&job.controller.graphs[&node.graph], true, step_tick);
+                if let AnimationTransitionSync::Phase {
+                    source_leaf,
+                    target_leaf,
+                } = &transition.sync
+                {
+                    let old = &old_clips[source_leaf];
+                    let source_duration = job.rig.clips[&old.clip].duration_ticks;
+                    let target = blend
+                        .clips
+                        .get_mut(target_leaf)
+                        .ok_or("Phase target leaf missing")?;
+                    let clip = &job.rig.clips[&target.clip];
+                    target.position_ticks =
+                        ((old.position_ticks as u64 * clip.duration_ticks as u64)
+                            / source_duration as u64) as u32;
+                    if clip.looped && target.position_ticks == clip.duration_ticks {
+                        target.position_ticks = 0;
+                    }
+                }
+                clock::synchronize(node, job.rig, &mut blend.clips)?;
+                state.fade = (transition.blend_ticks > 0).then_some(AnimationControllerFade {
+                    transition: index,
+                    from_pose,
+                    elapsed_ticks: 0,
+                    live,
+                });
             }
-            continue;
-        }
+            state.sampled_parameters = job.params.clone();
+            state.decision = decision;
+            state.previous_clips = blend.clips.clone();
+            state.advanced = true;
+            blend.clips = advance_clocks(
+                &job.controller.states[&state.state],
+                job.rig,
+                &state.previous_clips,
+            )?;
+            fade::advance(job.controller, job.rig, &mut state.fade, true)?;
 
-        advance_controller_tick(world, &checked, &mut state, &mut blend, context.tick)?;
-
-        let prepared = prepare_commit(world, &checked, state, blend)?;
-        let transition_json = if prepared.state.decision.taken {
-            Some(serde_json::to_string(&prepared.state.decision).map_err(|e| e.to_string())?)
-        } else {
-            None
+            let (final_state, final_blend, final_root, final_poses) =
+                prepare_commit_soa(state, blend, scratch)?;
+            if final_state.decision.taken {
+                out_slot.transition_json =
+                    Some(serde_json::to_string(&final_state.decision).map_err(|e| e.to_string())?);
+            }
+            if !final_state.events.is_empty() {
+                out_slot.events.reserve(final_state.events.len());
+                for event in &final_state.events {
+                    let payload = serde_json::to_string(event).map_err(|e| e.to_string())?;
+                    out_slot.events.push((event.clone(), payload));
+                }
+            }
+            out_slot.state = Some(final_state);
+            out_slot.blend = Some(final_blend);
+            out_slot.root = final_root;
+            out_slot.commit_poses = Some(final_poses);
+            Ok(())
         };
-        let events = if prepared.state.events.is_empty() {
-            Vec::new()
+
+        let use_parallel = parallel
+            && jobs.len() >= PARALLEL_CONTROLLER_THRESHOLD
+            && crate::parallel::worker_count() > 1;
+        if use_parallel {
+            crate::parallel::try_for_each_chunk_mut(&mut outputs, 1, |start, out_chunk| {
+                let mut chunk_scratch = crate::animation_blend::take_blend_eval_scratch();
+                let chunk_res = (|| {
+                    for (offset, out_slot) in out_chunk.iter_mut().enumerate() {
+                        eval_job(&jobs[start + offset], out_slot, &mut chunk_scratch)?;
+                    }
+                    Ok::<(), String>(())
+                })();
+                crate::animation_blend::return_blend_eval_scratch(chunk_scratch);
+                chunk_res
+            })?;
         } else {
-            prepared.state.events.clone()
-        };
-
-        prepared.ik.commit_parallel(out)?;
-        if let Some(root) = prepared.root {
-            root_states.push((id.clone(), root));
+            let mut scratch = crate::animation_blend::take_blend_eval_scratch();
+            let seq_res = (|| {
+                for (job, out_slot) in jobs.iter().zip(outputs.iter_mut()) {
+                    eval_job(job, out_slot, &mut scratch)?;
+                }
+                Ok::<(), String>(())
+            })();
+            crate::animation_blend::return_blend_eval_scratch(scratch);
+            seq_res?;
         }
-        blend_states.push((id.clone(), prepared.blend));
-        controller_states.push((id.clone(), prepared.state));
-        transform_writes.extend(prepared.transforms);
 
-        if let Some(payload) = transition_json {
-            out.emit("animation.controller.transition", &id, None, payload);
-        }
-        for event in events {
-            behavior_animation::record_in_place(
+        // Phase 3: stage IK (if any), handle-based component writes, observations, and events in canonical order.
+        let mut controller_states = Vec::with_capacity(jobs.len());
+        let mut blend_states = Vec::with_capacity(jobs.len());
+        let mut root_states = Vec::new();
+        let mut obs_writes = Vec::new();
+        let mut transform_writes = Vec::new();
+
+        for (job, out_slot) in jobs.into_iter().zip(outputs) {
+            let handle = job.handle;
+            let id = job.id;
+            let cur_transforms = &joint_transforms[job.joint_transforms_range];
+
+            // Complete IK validation on saved pose if this controller has IK modifiers.
+            if let Some(saved_poses) = out_slot.saved_poses_for_ik {
+                let mut pose_map: BTreeMap<String, Transform> = job
+                    .dense
+                    .joints
+                    .iter()
+                    .enumerate()
+                    .map(|(i, j)| (j.name.to_string(), saved_poses.to_transform(i)))
+                    .collect();
+                crate::ik::validate_sample(world, id, &mut pose_map)?;
+                for (joint, slot) in job.dense.joints.iter().zip(cur_transforms.iter()) {
+                    let expected = &pose_map[joint.name.as_ref()];
+                    if *slot != Some(expected) {
+                        return Err(
+                            "Controller joint pose disagrees with clocks, fade and sampled modifiers"
+                                .into(),
+                        );
+                    }
+                }
+            }
+
+            let existing_obs = world.get_by_handle::<AnimationObservations>(handle)?;
+            let mut obs = existing_obs.cloned().unwrap_or_default();
+            let source_hash = if obs.streams.contains_key(&AnimationProducer::Controller) {
+                String::new()
+            } else {
+                behavior_animation::source_hash_read(world, id, AnimationProducer::Controller)?
+            };
+            let mut obs_dirty = behavior_animation::begin_frame_in_place(
                 &mut obs,
                 AnimationProducer::Controller,
-                world.tick(),
+                world_tick,
                 &source_hash,
-                AnimationOccurrence {
-                    clip: event.clip.clone(),
-                    kind: event.kind.into(),
-                    marker: event.marker.clone(),
-                },
-            )?;
-            obs_dirty = true;
-            let kind = match event.kind {
-                AnimationControllerEventKind::Marker => "animation.controller.marker",
-                AnimationControllerEventKind::Looped => "animation.controller.looped",
-                AnimationControllerEventKind::Finished => "animation.controller.finished",
-            };
-            out.emit(
-                kind,
-                &id,
-                None,
-                serde_json::to_string(&event).map_err(|e| e.to_string())?,
             );
-        }
-        if obs_dirty {
-            obs_writes.push((id, obs));
-        }
-    }
 
-    if !root_states.is_empty() {
-        out.set_components(root_states)?;
-    }
-    if !blend_states.is_empty() {
-        out.set_components(blend_states)?;
-    }
-    if !controller_states.is_empty() {
-        out.set_components(controller_states)?;
-    }
-    if !transform_writes.is_empty() {
-        out.set_components(transform_writes)?;
-    }
-    if !obs_writes.is_empty() {
-        out.set_components(obs_writes)?;
-    }
-    Ok(())
+            if let Some(commit_poses) = out_slot.commit_poses {
+                if job.has_ik {
+                    let mut pose_map: BTreeMap<String, Transform> = job
+                        .dense
+                        .joints
+                        .iter()
+                        .enumerate()
+                        .map(|(i, j)| (j.name.to_string(), commit_poses.to_transform(i)))
+                        .collect();
+                    let ik = crate::ik::prepare_sample(world, id, &mut pose_map)?;
+                    for slot in cur_transforms {
+                        if slot.is_none() {
+                            return Err("Controller joint missing transform".into());
+                        }
+                    }
+                    ik.commit_parallel(out)?;
+                    for joint in job.dense.joints {
+                        if let Some(pose) = pose_map.remove(joint.name.as_ref()) {
+                            transform_writes.push((joint.handle, pose));
+                        }
+                    }
+                } else {
+                    commit_poses.push_transforms_by_handle(job.dense.joints, &mut transform_writes);
+                }
+                if let Some(root) = out_slot.root {
+                    root_states.push((handle, root));
+                }
+                if let Some(blend) = out_slot.blend {
+                    blend_states.push((handle, blend));
+                }
+                if let Some(state) = out_slot.state {
+                    controller_states.push((handle, state));
+                }
+            } else if let Some(root) = out_slot.root {
+                root_states.push((handle, root));
+            }
+
+            if !out_slot.inactive_initialized {
+                if let Some(payload) = out_slot.transition_json {
+                    out.emit("animation.controller.transition", id, None, payload);
+                }
+                for (event, payload) in out_slot.events {
+                    behavior_animation::record_in_place(
+                        &mut obs,
+                        AnimationProducer::Controller,
+                        world_tick,
+                        &source_hash,
+                        AnimationOccurrence {
+                            clip: event.clip.clone(),
+                            kind: event.kind.into(),
+                            marker: event.marker.clone(),
+                        },
+                    )?;
+                    obs_dirty = true;
+                    let kind = match event.kind {
+                        AnimationControllerEventKind::Marker => "animation.controller.marker",
+                        AnimationControllerEventKind::Looped => "animation.controller.looped",
+                        AnimationControllerEventKind::Finished => "animation.controller.finished",
+                    };
+                    out.emit(kind, id, None, payload);
+                }
+            }
+            if obs_dirty {
+                obs_writes.push((handle, obs));
+            }
+        }
+
+        if !root_states.is_empty() {
+            out.set_components_by_handle(root_states)?;
+        }
+        if !blend_states.is_empty() {
+            out.set_components_by_handle(blend_states)?;
+        }
+        if !controller_states.is_empty() {
+            out.set_components_by_handle(controller_states)?;
+        }
+        if !transform_writes.is_empty() {
+            out.set_components_by_handle(transform_writes)?;
+        }
+        if !obs_writes.is_empty() {
+            out.set_components_by_handle(obs_writes)?;
+        }
+        Ok(())
+    })();
+    crate::rig::return_dense_rig_table(dense_table);
+    result
 }
 
 fn validate_owner_with_joints<'id, W: crate::world_read::AnimWorldRead>(

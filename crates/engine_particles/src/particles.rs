@@ -12,6 +12,8 @@ pub use attached_trails::{
 
 #[path = "particles_dynamics.rs"]
 mod dynamics;
+#[path = "particles_pool.rs"]
+mod pool;
 #[path = "particles_presentation.rs"]
 mod presentation;
 #[path = "particles_preview.rs"]
@@ -23,6 +25,7 @@ mod sampling;
 pub use dynamics::{
     ParticleCollisionHit, ParticleCollisionQuery, ParticleQuery2d, ParticleQuery3d,
 };
+pub use pool::{ParticlePool, ParticlePoolIter};
 #[path = "particles_validation.rs"]
 mod validation;
 pub use presentation::{
@@ -275,7 +278,7 @@ pub struct ParticleState {
     pub expired: u64,
     pub sub_emitted: u64,
     pub sub_dropped: u64,
-    pub particles: Vec<Particle>,
+    pub particles: ParticlePool,
     pub pending: Vec<ParticleBurst>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trails: Option<ParticleTrails>,

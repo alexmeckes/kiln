@@ -302,7 +302,7 @@ fn parameter_names_match(graph: &AnimationBlendGraph, sampled: &BTreeMap<String,
 
 /// Validate graph mapping and sample referenced numeric parameters into a sorted stack
 /// buffer (zero heap allocations).
-pub(super) fn validate_mapping_and_sample_params_stack<'a>(
+pub(crate) fn validate_mapping_and_sample_params_stack<'a>(
     graph: &'a AnimationBlendGraph,
     rig: &Rig,
     values: &AnimationParameters,
@@ -363,7 +363,7 @@ pub(super) fn validate_mapping_and_sample_params_stack<'a>(
     Ok(len)
 }
 
-pub(super) fn write_sampled_parameters_in_place(
+pub(crate) fn write_sampled_parameters_in_place(
     sampled: &[(&str, f64)],
     dst: &mut BTreeMap<String, f64>,
 ) {

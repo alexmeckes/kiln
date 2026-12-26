@@ -126,8 +126,13 @@ fn component<T: DeserializeOwned>(scene: &Scene, id: &str, name: &str) -> Result
     )
     .map_err(|error| error.to_string())
 }
-fn parameter(scene: &Scene, id: &str, name: &str, boolean: bool) -> Result<(), String> {
-    let source: AnimationParameters = component(scene, id, crate::ANIMATION_PARAMETERS)?;
+fn parameter(
+    view: &registry::BehaviorSceneView<'_, '_>,
+    id: &str,
+    name: &str,
+    boolean: bool,
+) -> Result<(), String> {
+    let source = view.component::<AnimationParameters>(id, crate::ANIMATION_PARAMETERS)?;
     match (source.values.get(name), boolean) {
         (Some(AnimationParameter::Bool(_)), true)
         | (Some(AnimationParameter::Number(_)), false) => Ok(()),
@@ -350,7 +355,7 @@ fn register_trail_commands(registry: &mut BehaviorRegistry) {
 
 fn register_audio_commands(registry: &mut BehaviorRegistry) {
     registry
-        .register_command(
+        .register_builtin_command_with_view(
             descriptor(
                 "audio.play",
                 "Request a nonspatial mixer cue. Admission/cooldown/steal decisions stay in the audio mixer receipt.",
@@ -368,8 +373,8 @@ fn register_audio_commands(registry: &mut BehaviorRegistry) {
                     Err("Audio requires a cue and gain 0..4".into())
                 }
             },
-            |scene, id, args| {
-                let mixer: AudioMixer = component(scene, id, crate::AUDIO_MIXER)?;
+            |view, id, args| {
+                let mixer = view.component::<AudioMixer>(id, crate::AUDIO_MIXER)?;
                 let cue = mixer.cues.get(&args.cue).ok_or("Unknown audio cue")?;
                 if cue.spatial.is_some() {
                     return Err("audio.play requires a nonspatial cue".into());
@@ -391,7 +396,7 @@ fn register_audio_commands(registry: &mut BehaviorRegistry) {
 
 fn register_animation_commands(registry: &mut BehaviorRegistry) {
     registry
-        .register_command(
+        .register_builtin_command_with_view(
             descriptor(
                 "animation.number",
                 "Set an existing numeric animation parameter before animation decisions.",
@@ -409,7 +414,7 @@ fn register_animation_commands(registry: &mut BehaviorRegistry) {
                     Err("Invalid animation parameter".into())
                 }
             },
-            |scene, id, args| parameter(scene, id, &args.name, false),
+            |view, id, args| parameter(view, id, &args.name, false),
             |world, id, args, _| {
                 set_parameter(
                     world,
@@ -421,7 +426,7 @@ fn register_animation_commands(registry: &mut BehaviorRegistry) {
         )
         .unwrap();
     registry
-        .register_command(
+        .register_builtin_command_with_view(
             descriptor(
                 "animation.bool",
                 "Set an existing boolean animation parameter before animation decisions.",
@@ -436,7 +441,7 @@ fn register_animation_commands(registry: &mut BehaviorRegistry) {
                     Err("Invalid animation parameter".into())
                 }
             },
-            |scene, id, args| parameter(scene, id, &args.name, true),
+            |view, id, args| parameter(view, id, &args.name, true),
             |world, id, args, _| {
                 set_parameter(world, id, &args.name, AnimationParameter::Bool(args.value))
             },

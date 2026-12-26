@@ -48,36 +48,45 @@ pub(super) fn particle_state_wire_eligible(state: &ParticleState) -> bool {
     {
         return false;
     }
-    let mut checked_frame: Option<&[[f32; 4]; 4]> = None;
-    for particle in particles {
-        let Particle {
-            serial: _,
-            born_tick,
-            born_elapsed_ticks,
-            age_ticks: _,
-            lifetime_ticks: _,
-            motion,
-            birth_frame,
-        } = particle;
-        if *born_tick > WIRE_SAFE_INT || *born_elapsed_ticks > WIRE_SAFE_INT {
-            return false;
-        }
-        if let Some(ParticleMotion {
-            position,
-            velocity,
-            hits: _,
-        }) = motion
-            && (!position.iter().all(|&v| wire_f32(v)) || !velocity.iter().all(|&v| wire_f32(v)))
+    for cohort in &particles.cohorts {
+        if cohort.born_tick > WIRE_SAFE_INT
+            || cohort.born_elapsed_ticks > WIRE_SAFE_INT
+            || !wire_frame(&cohort.birth_frame)
         {
             return false;
         }
-        if checked_frame != Some(birth_frame) {
-            if !wire_frame(birth_frame) {
-                return false;
+    }
+    match &particles.motions {
+        pool::ParticleMotionStorage::None => {}
+        pool::ParticleMotionStorage::Dense(motions) => {
+            for ParticleMotion {
+                position,
+                velocity,
+                hits: _,
+            } in motions
+            {
+                if !position.iter().all(|&v| wire_f32(v)) || !velocity.iter().all(|&v| wire_f32(v))
+                {
+                    return false;
+                }
             }
-            checked_frame = Some(birth_frame);
+        }
+        pool::ParticleMotionStorage::Sparse(motions) => {
+            for motion in motions {
+                if let Some(ParticleMotion {
+                    position,
+                    velocity,
+                    hits: _,
+                }) = motion
+                    && (!position.iter().all(|&v| wire_f32(v))
+                        || !velocity.iter().all(|&v| wire_f32(v)))
+                {
+                    return false;
+                }
+            }
         }
     }
+    let mut checked_frame: Option<&[[f32; 4]; 4]> = None;
     for burst in pending {
         let ParticleBurst {
             count: _,
@@ -389,32 +398,44 @@ pub fn validate_particle_state(state: &ParticleState) -> Result<(), String> {
     {
         return Err("Particle counters disagree with admitted, dropped and live births".into());
     }
-    let mut last = None;
-    let mut validated_frame = None;
-    for particle in &state.particles {
-        if let Some(motion) = &particle.motion {
-            dynamics::validate_motion(motion)?;
-        }
-        if particle.serial >= state.next_serial
-            || last.is_some_and(|v| v >= particle.serial)
-            || particle.lifetime_ticks == 0
-            || particle.lifetime_ticks > MAX_PARTICLE_LIFETIME
-            || particle.age_ticks >= particle.lifetime_ticks
-            || u64::from(particle.age_ticks) > state.elapsed_ticks
-            || particle.born_tick > engine_core::MAX_TICK
-            || particle.born_elapsed_ticks > state.elapsed_ticks
-            || state.elapsed_ticks - particle.born_elapsed_ticks != u64::from(particle.age_ticks)
+    let mut validated_frame: Option<&[[f32; 4]; 4]> = None;
+    let pool = &state.particles;
+    // Validate each deduplicated cohort once instead of per-particle matrix checks.
+    for cohort in &pool.cohorts {
+        if cohort.born_tick > engine_core::MAX_TICK
+            || cohort.born_elapsed_ticks > state.elapsed_ticks
         {
             return Err("Particle birth ordering, serial, age or lifetime is invalid".into());
         }
-        // Bursts share a captured frame. Equality against the last admitted
-        // frame retains exact validation while avoiding thousands of identical
-        // determinant/inverse calculations for an otherwise valid large pool.
-        if validated_frame != Some(&particle.birth_frame) {
-            validate_frame(&particle.birth_frame)?;
-            validated_frame = Some(&particle.birth_frame);
+        if validated_frame != Some(&cohort.birth_frame) {
+            validate_frame(&cohort.birth_frame)?;
+            validated_frame = Some(&cohort.birth_frame);
         }
-        last = Some(particle.serial);
+    }
+    let mut last = None;
+    for i in 0..pool.len() {
+        if let Some(motion) = pool.motion(i) {
+            dynamics::validate_motion(motion)?;
+        }
+        let serial = pool.serial[i];
+        let age_ticks = pool.age_ticks[i];
+        let lifetime_ticks = pool.lifetime_ticks[i];
+        let cohort_idx = pool.cohort_idx[i] as usize;
+        if cohort_idx >= pool.cohorts.len() {
+            return Err("Particle birth ordering, serial, age or lifetime is invalid".into());
+        }
+        let cohort = &pool.cohorts[cohort_idx];
+        if serial >= state.next_serial
+            || last.is_some_and(|v| v >= serial)
+            || lifetime_ticks == 0
+            || lifetime_ticks > MAX_PARTICLE_LIFETIME
+            || age_ticks >= lifetime_ticks
+            || u64::from(age_ticks) > state.elapsed_ticks
+            || state.elapsed_ticks - cohort.born_elapsed_ticks != u64::from(age_ticks)
+        {
+            return Err("Particle birth ordering, serial, age or lifetime is invalid".into());
+        }
+        last = Some(serial);
     }
     let mut pending = 0u32;
     for burst in &state.pending {
@@ -702,14 +723,20 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             }
         }
         let need_velocity = source.billboard.is_some();
-        let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
-        for particle in &state.particles {
-            match (&source.collision, &particle.motion) {
+        let mut cached_cohort: Option<(u32, Mat4)> = None;
+        let pool = &state.particles;
+        for i in 0..pool.len() {
+            let serial = pool.serial[i];
+            let age_ticks = pool.age_ticks[i];
+            let lifetime_ticks = pool.lifetime_ticks[i];
+            let motion = pool.motion(i);
+            let c_idx = pool.cohort_idx[i];
+            let cohort = &pool.cohorts[c_idx as usize];
+            match (&source.collision, motion) {
                 (None, None) => {}
-                (Some(c), Some(m)) if m.hits < c.max_hits && m.hits <= particle.age_ticks => {
-                    if particle.age_ticks == 0
-                        && dynamics::birth_motion(source, particle.serial, particle.birth_frame)?
-                            .as_ref()
+                (Some(c), Some(m)) if m.hits < c.max_hits && m.hits <= age_ticks => {
+                    if age_ticks == 0
+                        && dynamics::birth_motion(source, serial, cohort.birth_frame)?.as_ref()
                             != Some(m)
                     {
                         return Err("Newborn particle motion disagrees with sampled birth".into());
@@ -717,25 +744,27 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 }
                 _ => return Err("Particle physical motion disagrees with source or age".into()),
             }
-            if particle.lifetime_ticks != runtime::lifetime(source, particle.serial)
-                || particle.born_tick > world_tick
-                || u64::from(particle.age_ticks) > world_tick - particle.born_tick
+            if lifetime_ticks != runtime::lifetime(source, serial)
+                || cohort.born_tick > world_tick
+                || u64::from(age_ticks) > world_tick - cohort.born_tick
             {
                 return Err(
                     "Particle seed-derived lifetime or birth age disagrees with world".into(),
                 );
             }
-            let birth_mat = match cached_frame {
-                Some((prev, mat)) if prev == &particle.birth_frame => mat,
+            let birth_mat = match cached_cohort {
+                Some((prev, mat)) if prev == c_idx => mat,
                 _ => {
-                    let mat = Mat4::from_cols_array_2d(&particle.birth_frame);
-                    cached_frame = Some((&particle.birth_frame, mat));
+                    let mat = Mat4::from_cols_array_2d(&cohort.birth_frame);
+                    cached_cohort = Some((c_idx, mat));
                     mat
                 }
             };
             presentation::particle_kinematics_with_frame(
                 source,
-                particle,
+                serial,
+                age_ticks,
+                motion,
                 birth_mat,
                 local_frame,
                 need_velocity,
@@ -765,7 +794,7 @@ mod tests {
             expired: 0,
             sub_emitted: 0,
             sub_dropped: 0,
-            particles: vec![Particle {
+            particles: ParticlePool::from(vec![Particle {
                 serial: 0,
                 born_tick: 1,
                 born_elapsed_ticks: 1,
@@ -773,14 +802,14 @@ mod tests {
                 lifetime_ticks: 60,
                 motion: None,
                 birth_frame: Mat4::IDENTITY.to_cols_array_2d(),
-            }],
+            }]),
             pending: Vec::new(),
             trails: None,
         };
         assert!(particle_state_wire_eligible(&state));
-        state.particles[0].birth_frame[0][0] = f32::NAN;
+        state.particles.cohorts[0].birth_frame[0][0] = f32::NAN;
         assert!(!particle_state_wire_eligible(&state));
-        state.particles[0].birth_frame[0][0] = 1.;
+        state.particles.cohorts[0].birth_frame[0][0] = 1.;
         state.elapsed_ticks = WIRE_SAFE_INT + 1;
         assert!(!particle_state_wire_eligible(&state));
     }
@@ -826,7 +855,7 @@ mod tests {
             expired: 0,
             sub_emitted: 0,
             sub_dropped: 0,
-            particles: Vec::new(),
+            particles: ParticlePool::new(),
             pending: Vec::new(),
             trails: Some(ParticleTrails::default()),
         };
