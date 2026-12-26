@@ -1,6 +1,6 @@
 //! Physics adapters observe completed colliders; particle motion has no solver authority.
 use super::*;
-use engine_core::EngineWorld;
+use engine_core::{EngineWorld, ReadWorld};
 use glam::{Mat4, Vec3};
 
 pub struct ParticleCollisionQuery {
@@ -17,6 +17,8 @@ pub struct ParticleCollisionHit {
 }
 pub type ParticleQueryFn =
     fn(&EngineWorld, &ParticleCollisionQuery) -> Result<Option<ParticleCollisionHit>, String>;
+pub type ParticleQueryReadFn =
+    fn(&ReadWorld<'_>, &ParticleCollisionQuery) -> Result<Option<ParticleCollisionHit>, String>;
 #[derive(Clone, Copy)]
 pub struct ParticleQuery2d {
     pub cast: ParticleQueryFn,
@@ -24,6 +26,14 @@ pub struct ParticleQuery2d {
 #[derive(Clone, Copy)]
 pub struct ParticleQuery3d {
     pub cast: ParticleQueryFn,
+}
+#[derive(Clone, Copy)]
+pub struct ParticleQueryRead2d {
+    pub cast: ParticleQueryReadFn,
+}
+#[derive(Clone, Copy)]
+pub struct ParticleQueryRead3d {
+    pub cast: ParticleQueryReadFn,
 }
 
 pub(super) fn adapter(
@@ -33,6 +43,16 @@ pub(super) fn adapter(
     match c.dimension {
         crate::PerceptionDimension::Xy => world.extension::<ParticleQuery2d>().map(|a| a.cast),
         crate::PerceptionDimension::Xyz => world.extension::<ParticleQuery3d>().map(|a| a.cast),
+    }
+    .ok_or_else(|| "Particle collision requires the matching physics plugin".into())
+}
+pub(super) fn adapter_read(
+    world: &ReadWorld<'_>,
+    c: &ParticleCollision,
+) -> Result<ParticleQueryReadFn, String> {
+    match c.dimension {
+        crate::PerceptionDimension::Xy => world.extension::<ParticleQueryRead2d>().map(|a| a.cast),
+        crate::PerceptionDimension::Xyz => world.extension::<ParticleQueryRead3d>().map(|a| a.cast),
     }
     .ok_or_else(|| "Particle collision requires the matching physics plugin".into())
 }
@@ -70,13 +90,16 @@ pub(super) fn validate_motion(m: &ParticleMotion) -> Result<(), String> {
     }
     Ok(())
 }
-pub(super) fn advance(
-    world: &EngineWorld,
+fn advance_with_cast(
     id: &str,
     source: &ParticleEmitter,
     age_ticks: &mut u32,
     lifetime_ticks: u32,
     motion: Option<&mut ParticleMotion>,
+    cast: impl FnOnce(
+        &ParticleCollision,
+        &ParticleCollisionQuery,
+    ) -> Result<Option<ParticleCollisionHit>, String>,
 ) -> Result<bool, String> {
     let Some(collision) = &source.collision else {
         return Ok(false);
@@ -99,8 +122,8 @@ pub(super) fn advance(
     let mut collided = false;
     if distance > 0.000001 {
         let direction = delta / distance;
-        if let Some(hit) = adapter(world, collision)?(
-            world,
+        if let Some(hit) = cast(
+            collision,
             &ParticleCollisionQuery {
                 origin: start.to_array(),
                 direction: direction.to_array(),
@@ -140,4 +163,38 @@ pub(super) fn advance(
     motion.velocity = next_velocity.to_array();
     validate_motion(motion)?;
     Ok(collided)
+}
+pub(super) fn advance(
+    world: &EngineWorld,
+    id: &str,
+    source: &ParticleEmitter,
+    age_ticks: &mut u32,
+    lifetime_ticks: u32,
+    motion: Option<&mut ParticleMotion>,
+) -> Result<bool, String> {
+    advance_with_cast(
+        id,
+        source,
+        age_ticks,
+        lifetime_ticks,
+        motion,
+        |collision, query| adapter(world, collision)?(world, query),
+    )
+}
+pub(super) fn advance_read(
+    world: &ReadWorld<'_>,
+    id: &str,
+    source: &ParticleEmitter,
+    age_ticks: &mut u32,
+    lifetime_ticks: u32,
+    motion: Option<&mut ParticleMotion>,
+) -> Result<bool, String> {
+    advance_with_cast(
+        id,
+        source,
+        age_ticks,
+        lifetime_ticks,
+        motion,
+        |collision, query| adapter_read(world, collision)?(world, query),
+    )
 }

@@ -191,6 +191,53 @@ impl SceneRenderer {
         self.draw_entities_with_trails_entry(None, entities, None, particles, trails)
     }
 
+    /// Draw entities together with CPU `ParticleEmitter`s directly from `world`:
+    /// - On native/WebGPU, eligible non-colliding standard billboard `ParticleEmitter`s
+    ///   auto-offload straight to GPU compute (~5.8 KiB/emitter, zero CPU billboard uploads).
+    /// - On WebGL2 or for colliding/XY/>8-key/>64-cohort emitters, particles emit directly
+    ///   as compact 48-byte GPU instances from `ParticlePool::cohorts` with zero per-particle
+    ///   `String` clones and zero intermediate 176B/160B temporary Vecs.
+    /// - Mesh particles and custom fragment surface-program emitters seamlessly fall back
+    ///   to the existing mesh/surface pipeline.
+    pub fn draw_entities_with_world_particles(
+        &mut self,
+        entities: &[RenderEntity],
+        world: &engine_core::EngineWorld,
+        trails: &[engine_features::TrailRenderStrip],
+    ) -> Result<(), RenderError> {
+        self.draw_entities_with_world_particles_hint(None, entities, None, world, trails)
+    }
+
+    pub fn draw_entities_with_world_particles_hint(
+        &mut self,
+        world_epoch: Option<(u64, u64)>,
+        entities: &[RenderEntity],
+        dirty_indices: Option<&[usize]>,
+        world: &engine_core::EngineWorld,
+        trails: &[engine_features::TrailRenderStrip],
+    ) -> Result<(), RenderError> {
+        let (legacy_particles, has_soft_depth) =
+            self.prepare_world_particles_for_frame(entities, world)?;
+        struct SoftDepthGuard(bool);
+        impl Drop for SoftDepthGuard {
+            fn drop(&mut self) {
+                gpu_particles::set_world_particles_soft_depth(self.0);
+            }
+        }
+        let _soft_guard = SoftDepthGuard(gpu_particles::set_world_particles_soft_depth(
+            has_soft_depth,
+        ));
+        let result = self.draw_entities_with_trails_entry(
+            world_epoch,
+            entities,
+            dirty_indices,
+            &legacy_particles,
+            trails,
+        );
+        self.finish_world_particles_frame();
+        result
+    }
+
     fn resolve_presence_with_hint(
         &self,
         world_epoch: Option<(u64, u64)>,
