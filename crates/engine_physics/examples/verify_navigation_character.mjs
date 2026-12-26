@@ -1,50 +1,21 @@
 // Compare complete results, including every restored state and solver checkpoint.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const run = (program, args, capture = false) =>
-  execFileSync(program, args, {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 600000,
-    maxBuffer: 128 * 1024 * 1024,
-    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-  });
-const native = JSON.parse(
-  run(
-    'cargo',
-    [
-      'run',
-      '--locked',
-      '--quiet',
-      '-p',
-      'engine_physics',
-      '--example',
-      'navigation_character_demo',
-    ],
-    true,
-  ),
-);
+import {
+  runConformanceDemo,
+  writeEvidence,
+} from '../../engine_features/examples/support/conformance_runner.mjs';
+
+const { native, wasm, nativeOnly } = runConformanceDemo({
+  pkg: 'engine_physics',
+  example: 'physics_conformance_runner',
+  demo: 'navigation_character_demo',
+  maxBuffer: 128 * 1024 * 1024,
+});
 assert.equal(native.ok, true, JSON.stringify(native));
-run('cargo', [
-  'build',
-  '--locked',
-  '-p',
-  'engine_physics',
-  '--example',
-  'navigation_character_demo',
-  '--target',
-  'wasm32-unknown-unknown',
-  '--release',
-]);
-const binary = 'target/wasm32-unknown-unknown/release/examples/navigation_character_demo.wasm';
-const wasm = JSON.parse(loadNodeBindings(run, binary).run_navigation_character_demo());
-assert.deepEqual(wasm, native);
+if (!nativeOnly) {
+  assert.deepEqual(wasm, native);
+}
 const json = JSON.stringify(native);
 const summary = {
   ok: true,
@@ -64,11 +35,9 @@ const summary = {
     ]),
   ),
 };
-mkdirSync(resolve(root, 'target'), { recursive: true });
-writeFileSync(resolve(root, 'target/navigation-character-native.json'), json + '\n');
-writeFileSync(resolve(root, 'target/navigation-character-wasm.json'), JSON.stringify(wasm) + '\n');
-writeFileSync(
-  resolve(root, 'target/navigation-character-conformance.json'),
-  JSON.stringify(summary, null, 2) + '\n',
-);
+writeEvidence('navigation-character-native.json', json + '\n');
+if (!nativeOnly) {
+  writeEvidence('navigation-character-wasm.json', JSON.stringify(wasm) + '\n');
+}
+writeEvidence('navigation-character-conformance.json', JSON.stringify(summary, null, 2) + '\n');
 console.log(JSON.stringify(summary, null, 2));

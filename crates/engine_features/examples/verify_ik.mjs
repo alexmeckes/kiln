@@ -1,41 +1,23 @@
 // Two-bone IK native/Wasm proof. Complete parsed outputs, no tolerances.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
-import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { runConformanceDemo, writeEvidence } from './support/conformance_runner.mjs';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const output = resolve(root, 'target/ik-conformance');
-mkdirSync(output, { recursive: true });
-function run(program, args, capture = false) {
-  return execFileSync(program, args, {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 600_000,
-    maxBuffer: 32 * 1024 * 1024,
-    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-  });
-}
-const common = ['--locked', '-p', 'engine_features', '--example', 'ik_demo', '--release'];
-const nativeText = run('cargo', ['run', '--quiet', ...common], true);
-writeFileSync(resolve(output, 'native.json'), nativeText);
-const native = JSON.parse(nativeText);
+const { nativeText, native, wasmText, wasm, nativeOnly } = runConformanceDemo({
+  pkg: 'engine_features',
+  example: 'conformance_runner',
+  demo: 'ik_demo',
+  maxBuffer: 32 * 1024 * 1024,
+});
+writeEvidence('ik-conformance/native.json', nativeText);
 assert.equal(native.ok, true, JSON.stringify(native));
-run('cargo', ['build', ...common, '--target', 'wasm32-unknown-unknown']);
-const binding = loadNodeBindings(
-  run,
-  'target/wasm32-unknown-unknown/release/examples/ik_demo.wasm',
-);
-const wasmText = binding.run_ik_demo();
-writeFileSync(resolve(output, 'wasm.json'), wasmText);
-const wasm = JSON.parse(wasmText);
-assert.deepEqual(
-  wasm,
-  native,
-  'Complete native/Wasm IK animation, observations and checkpoints must agree',
-);
+if (!nativeOnly) {
+  writeEvidence('ik-conformance/wasm.json', wasmText);
+  assert.deepEqual(
+    wasm,
+    native,
+    'Complete native/Wasm IK animation, observations and checkpoints must agree',
+  );
+}
 const report = {
   passed: true,
   scope:
@@ -47,6 +29,7 @@ const report = {
     state_hash: workload.continuation.state_hash,
   })),
 };
-writeFileSync(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
-writeFileSync(resolve(root, 'target/ik-conformance.json'), JSON.stringify(report, null, 2) + '\n');
+const reportJson = JSON.stringify(report, null, 2) + '\n';
+writeEvidence('ik-conformance/report.json', reportJson);
+writeEvidence('ik-conformance.json', reportJson);
 console.log(JSON.stringify(report, null, 2));

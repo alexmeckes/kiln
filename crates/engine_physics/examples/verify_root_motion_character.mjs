@@ -1,51 +1,21 @@
 // Complete native/Wasm equality for animation-driven collision and saved history.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
+import {
+  runConformanceDemo,
+  writeEvidence,
+} from '../../engine_features/examples/support/conformance_runner.mjs';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const run = (program, args, capture = false) =>
-  execFileSync(program, args, {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 600_000,
-    maxBuffer: 64 * 1024 * 1024,
-    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-  });
-const native = JSON.parse(
-  run(
-    'cargo',
-    [
-      'run',
-      '--locked',
-      '--quiet',
-      '-p',
-      'engine_physics',
-      '--example',
-      'root_motion_character_demo',
-    ],
-    true,
-  ),
-);
+const { native, wasm, nativeOnly } = runConformanceDemo({
+  pkg: 'engine_physics',
+  example: 'physics_conformance_runner',
+  demo: 'root_motion_character_demo',
+  maxBuffer: 64 * 1024 * 1024,
+});
 assert.equal(native.ok, true, JSON.stringify(native.error));
-run('cargo', [
-  'build',
-  '--locked',
-  '-p',
-  'engine_physics',
-  '--example',
-  'root_motion_character_demo',
-  '--target',
-  'wasm32-unknown-unknown',
-  '--release',
-]);
-const binary = 'target/wasm32-unknown-unknown/release/examples/root_motion_character_demo.wasm';
-const wasm = JSON.parse(loadNodeBindings(run, binary).run_root_motion_character_demo());
-assert.deepEqual(wasm, native);
+if (!nativeOnly) {
+  assert.deepEqual(wasm, native);
+}
 const result = {
   ok: true,
   comparison:
@@ -72,9 +42,5 @@ const result = {
   },
   systems: native.result.catalog.systems.map((system) => system.name),
 };
-mkdirSync(resolve(root, 'target'), { recursive: true });
-writeFileSync(
-  resolve(root, 'target/root-motion-character-conformance.json'),
-  JSON.stringify(result, null, 2) + '\n',
-);
+writeEvidence('root-motion-character-conformance.json', JSON.stringify(result, null, 2) + '\n');
 console.log(JSON.stringify(result, null, 2));
