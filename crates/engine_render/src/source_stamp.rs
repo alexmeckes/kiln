@@ -32,6 +32,7 @@ pub fn engine_shader_fingerprint() -> &'static str {
             ("fullscreen.wgsl", include_str!("fullscreen.wgsl")),
             ("gpu_cull.wgsl", include_str!("gpu_cull.wgsl")),
             ("gpu_particles.wgsl", include_str!("gpu_particles.wgsl")),
+            ("grass_scatter.wgsl", include_str!("grass_scatter.wgsl")),
             ("hiz_downsample.wgsl", include_str!("hiz_downsample.wgsl")),
             ("ibl_prefilter.wgsl", include_str!("ibl_prefilter.wgsl")),
             ("light_cull.wgsl", include_str!("light_cull.wgsl")),
@@ -47,6 +48,7 @@ pub fn engine_shader_fingerprint() -> &'static str {
             ("soft-depth.wgsl", include_str!("soft-depth.wgsl")),
             ("spd_hiz.wgsl", include_str!("spd_hiz.wgsl")),
             ("sprites.wgsl", include_str!("sprites.wgsl")),
+            ("ssr_compute.wgsl", include_str!("ssr_compute.wgsl")),
             ("tone.wgsl", include_str!("tone.wgsl")),
             (
                 "tone_fxaa_compute.wgsl",
@@ -58,6 +60,8 @@ pub fn engine_shader_fingerprint() -> &'static str {
             ("ui-overlay.wgsl", include_str!("ui-overlay.wgsl")),
             ("ui-views.wgsl", include_str!("ui-views.wgsl")),
             ("vat_crowd.wgsl", include_str!("vat_crowd.wgsl")),
+            ("volumetric_fog.wgsl", include_str!("volumetric_fog.wgsl")),
+            ("water.wgsl", include_str!("water.wgsl")),
             ("meshlet_cull.wgsl", include_str!("meshlet_cull.wgsl")),
         ] {
             hasher.update((name.len() as u64).to_le_bytes());

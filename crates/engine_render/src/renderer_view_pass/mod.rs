@@ -2108,10 +2108,18 @@ impl SceneRenderer {
                 &gpu_visible,
                 entities,
             );
-            let needs_msaa_depth_resolve =
-                target.depth_msaa.is_some() && (has_debug_lines || target.oit.is_some());
-            let needs_soft_depth_or_resolve =
-                needs_soft_depth_post || needs_soft_depth_transparent || needs_msaa_depth_resolve;
+            let visual_env = self.post_passes.visual_env;
+            let grass_active = visual_env.grass.is_active();
+            let water_active = visual_env.water.is_active();
+            let ssr_active = visual_env.ssr.is_active();
+            let volumetric_fog_active = visual_env.volumetric_fog.is_active();
+            let needs_msaa_depth_resolve = target.depth_msaa.is_some()
+                && (has_debug_lines || target.oit.is_some() || water_active);
+            let needs_soft_depth_or_resolve = needs_soft_depth_post
+                || needs_soft_depth_transparent
+                || needs_msaa_depth_resolve
+                || water_active
+                || volumetric_fog_active;
             let use_depth_blit = self.soft_depth_blit_active(target);
             self.encode_opaque_prepass(
                 &mut encoder,
@@ -2150,7 +2158,10 @@ impl SceneRenderer {
             };
             let can_merge_transparent = target.outline.is_none()
                 && target.oit.is_none()
-                && !(use_depth_blit && needs_soft_depth_transparent);
+                && !(use_depth_blit && needs_soft_depth_transparent)
+                && !grass_active
+                && !water_active
+                && !ssr_active;
             let (opaque_front_to_back_draws, mut main_culled_draws, mut main_culled_instances) =
                 self.encode_lit_scene_pass(
                     &mut encoder,
@@ -2179,6 +2190,54 @@ impl SceneRenderer {
                 );
             main_culled_draws = main_culled_draws.saturating_add(bvh_culled_draws);
             main_culled_instances = main_culled_instances.saturating_add(bvh_culled_instances);
+            let active_uniforms = if self.active_camera_slot == 0 {
+                self.camera_uniforms_uploaded.as_deref()
+            } else {
+                self.secondary_camera_uniforms
+                    .get((self.active_camera_slot - 1) as usize)
+                    .and_then(|(_, _, u)| u.as_deref())
+            };
+            let light_view_proj = active_uniforms
+                .map(|u| Mat4::from_cols_array_2d(&u.light_projection))
+                .unwrap_or(Mat4::IDENTITY);
+            let shadow_u_scale = active_uniforms
+                .map(|u| if u.shadow_cascade[0] > 1.5 { 0.5 } else { 1.0 })
+                .unwrap_or(1.0);
+            let scene_format = self.active_accumulation.format();
+            if grass_active {
+                let (color_view, resolve_target, depth_view, sample_count) =
+                    if let (Some(c_msaa), Some(d_msaa)) =
+                        (target.color_msaa.as_ref(), target.depth_msaa.as_ref())
+                    {
+                        (c_msaa, Some(&target.scene), d_msaa, 4u32)
+                    } else {
+                        (&target.scene, None, &target.depth, 1u32)
+                    };
+                self.post_passes.grass.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &visual_env.grass,
+                    &crate::grass::GrassFrameParams {
+                        view_proj: self.view_projection,
+                        light_view_proj,
+                        eye: view_camera.eye(),
+                        sun_direction: self.light_direction,
+                        sun_color: self.light_color,
+                        ambient_color: self.ambient,
+                        time_seconds: self.presentation_time,
+                        shadow_enabled: self.shadows,
+                        shadow_cascade_u_scale: shadow_u_scale,
+                    },
+                    color_view,
+                    resolve_target,
+                    depth_view,
+                    scene_format,
+                    sample_count,
+                    &self.shadow_depth,
+                    &self.shadow_sampler,
+                );
+            }
             if use_depth_blit && needs_soft_depth_or_resolve {
                 self.encode_depth_to_soft_depth_blit(
                     &mut encoder,
@@ -2202,10 +2261,14 @@ impl SceneRenderer {
             self.main_culled_draws = main_culled_draws;
             self.main_culled_instances = main_culled_instances;
             self.opaque_front_to_back_draws = opaque_front_to_back_draws;
-            if self.active_camera_slot == 0
+            let build_hiz_for_cull = self.active_camera_slot == 0
                 && self.hi_z.enabled()
-                && self.gpu_cull.as_ref().is_some_and(|c| c.enabled)
-            {
+                && self.gpu_cull.as_ref().is_some_and(|c| c.enabled);
+            let build_hiz_for_ssr = ssr_active && self.hi_z.supported();
+            if build_hiz_for_cull || build_hiz_for_ssr {
+                if build_hiz_for_ssr && !self.hi_z.enabled() {
+                    self.hi_z.set_enabled(true);
+                }
                 if let Some(depth_msaa) = target.depth_msaa.as_ref() {
                     if hiz_depth_supported {
                         self.hi_z.build(
@@ -2229,6 +2292,75 @@ impl SceneRenderer {
                         self.view_projection,
                     );
                 }
+            }
+            if ssr_active {
+                let hiz_binding = self.hi_z.cull_binding(target.size);
+                let hiz_mips = hiz_binding.as_ref().map_or(1, |b| b.mip_count);
+                let hiz_view = hiz_binding.as_ref().map(|b| b.pyramid_view);
+                self.post_passes.ssr.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &visual_env.ssr,
+                    &crate::ssr::SsrFrameParams {
+                        view_proj: self.view_projection,
+                        view_matrix: view_camera.view_matrix(),
+                        eye: view_camera.eye(),
+                        sun_direction: self.light_direction,
+                        sky: &self.sky_settings,
+                        full_size: target.size,
+                        hiz_mips,
+                    },
+                    &target.scene,
+                    scene_format,
+                    hiz_view,
+                );
+            }
+            if water_active {
+                let (ssr_view, ssr_available) = self.post_passes.ssr.reflection_view();
+                self.post_passes.water.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &visual_env.water,
+                    &crate::water::WaterFrameParams {
+                        view_proj: self.view_projection,
+                        eye: view_camera.eye(),
+                        sun_direction: self.light_direction,
+                        sun_color: self.light_color,
+                        sky: &self.sky_settings,
+                        time_seconds: self.presentation_time,
+                        ssr_available,
+                    },
+                    &target.scene,
+                    &target.depth,
+                    scene_format,
+                    &target.soft_depth,
+                    ssr_view,
+                );
+            }
+            if volumetric_fog_active {
+                self.post_passes.volumetric_fog.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &visual_env.volumetric_fog,
+                    &crate::volumetric_fog::VolumetricFogFrameParams {
+                        view_proj: self.view_projection,
+                        light_view_proj,
+                        eye: view_camera.eye(),
+                        sun_direction: self.light_direction,
+                        sun_color: self.light_color,
+                        shadow_enabled: self.shadows,
+                        shadow_cascade_u_scale: shadow_u_scale,
+                    },
+                    &target.scene,
+                    scene_format,
+                    target.size,
+                    &target.soft_depth,
+                    &self.shadow_depth,
+                    &self.shadow_sampler,
+                );
             }
             self.encode_post_and_overlay_passes(
                 &mut encoder,
@@ -2711,5 +2843,331 @@ impl SceneRenderer {
             self.vat_shadow_revision = self.vat_shadow_revision.wrapping_add(1);
         }
         Ok(())
+    }
+
+    /// Configure all 4 opt-in AAA visual environment passes (all disabled by default).
+    pub fn set_visual_environment_config(
+        &mut self,
+        config: engine_model::VisualEnvironmentConfig,
+    ) -> Result<(), RenderError> {
+        config.validate().map_err(error)?;
+        if config.volumetric_fog != self.post_passes.visual_env.volumetric_fog {
+            self.post_passes.volumetric_fog.reset_history();
+        }
+        self.post_passes.visual_env = config;
+        Ok(())
+    }
+
+    pub fn visual_environment_config(&self) -> &engine_model::VisualEnvironmentConfig {
+        &self.post_passes.visual_env
+    }
+
+    pub fn set_volumetric_fog_config(
+        &mut self,
+        config: engine_model::VolumetricFogConfig,
+    ) -> Result<(), RenderError> {
+        config.validate().map_err(error)?;
+        self.post_passes.volumetric_fog.reset_history();
+        self.post_passes.visual_env.volumetric_fog = config;
+        Ok(())
+    }
+
+    pub fn volumetric_fog_config(&self) -> &engine_model::VolumetricFogConfig {
+        &self.post_passes.visual_env.volumetric_fog
+    }
+
+    pub fn volumetric_fog_stats(&self) -> crate::volumetric_fog::VolumetricFogStats {
+        self.post_passes.volumetric_fog.stats()
+    }
+
+    pub fn set_ssr_config(&mut self, config: engine_model::SsrConfig) -> Result<(), RenderError> {
+        config.validate().map_err(error)?;
+        self.post_passes.visual_env.ssr = config;
+        Ok(())
+    }
+
+    pub fn ssr_config(&self) -> &engine_model::SsrConfig {
+        &self.post_passes.visual_env.ssr
+    }
+
+    pub fn ssr_stats(&self) -> crate::ssr::SsrStats {
+        self.post_passes.ssr.stats()
+    }
+
+    pub fn set_water_surface_config(
+        &mut self,
+        config: engine_model::WaterSurfaceConfig,
+    ) -> Result<(), RenderError> {
+        config.validate().map_err(error)?;
+        self.post_passes.visual_env.water = config;
+        Ok(())
+    }
+
+    pub fn water_surface_config(&self) -> &engine_model::WaterSurfaceConfig {
+        &self.post_passes.visual_env.water
+    }
+
+    pub fn water_stats(&self) -> crate::water::WaterStats {
+        self.post_passes.water.stats()
+    }
+
+    pub fn set_grass_scatter_config(
+        &mut self,
+        config: engine_model::GrassScatterConfig,
+    ) -> Result<(), RenderError> {
+        config.validate().map_err(error)?;
+        self.post_passes.visual_env.grass = config;
+        Ok(())
+    }
+
+    pub fn grass_scatter_config(&self) -> &engine_model::GrassScatterConfig {
+        &self.post_passes.visual_env.grass
+    }
+
+    pub fn grass_stats(&self) -> crate::grass::GrassStats {
+        self.post_passes.grass.stats()
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod visual_env_integration_tests {
+    use super::*;
+
+    fn box_entity(
+        id: &str,
+        pos: [f32; 3],
+        scale: [f32; 3],
+        color: [f32; 3],
+    ) -> engine_core::RenderEntity {
+        engine_core::RenderEntity {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            kind: "box".to_owned(),
+            role: "decoration".to_owned(),
+            active: true,
+            color,
+            roughness: 0.2,
+            metallic: 0.1,
+            material_override: false,
+            translation: pos,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale,
+            world_matrix: None,
+            color_texture: None,
+            material_features: None,
+            surface: None,
+            light: None,
+            light2d: None,
+            light2d_environment: None,
+            light2d_occluder: None,
+            light2d_receiver: None,
+            environment_lighting: None,
+            reflection_probe: None,
+            lightmap: None,
+            decal: None,
+            debug_draw: None,
+            gpu_particle_emitter: None,
+            gpu_particle_state: None,
+            instance_set: None,
+            instance_burst: None,
+            vat_crowd: None,
+            procedural_mesh: None,
+            terrain: None,
+            mesh_id: None,
+            mesh_node: None,
+            mesh_lod: None,
+            lod: None,
+            camera2d: None,
+            skin: None,
+            morph_weights: None,
+            sprite: None,
+            tilemap: None,
+            sprite_skin: None,
+            render_pipeline: None,
+            view_texture: None,
+            pixel_snap: None,
+            dither_fade: None,
+        }
+    }
+
+    #[test]
+    fn scene_renderer_visual_env_is_bit_identical_when_disabled_and_renders_all_four_features() {
+        let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([96, 96]))
+        else {
+            return;
+        };
+        let entities = vec![
+            box_entity(
+                "ground",
+                [0.0, -0.6, 0.0],
+                [20.0, 0.4, 20.0],
+                [0.22, 0.24, 0.28],
+            ),
+            box_entity(
+                "pillar",
+                [-2.2, 1.5, -1.0],
+                [1.4, 3.0, 1.4],
+                [0.85, 0.22, 0.16],
+            ),
+            box_entity(
+                "beacon",
+                [2.0, 1.5, -2.5],
+                [2.4, 3.0, 0.6],
+                [0.95, 0.12, 0.08],
+            ),
+        ];
+
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let baseline = renderer.capture_rgba().unwrap().rgba;
+
+        let diff_count = |a: &[u8], b: &[u8]| -> usize {
+            a.as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.as_chunks::<4>().0.iter())
+                .filter(|(p, q)| {
+                    p[0].abs_diff(q[0]) > 2 || p[1].abs_diff(q[1]) > 2 || p[2].abs_diff(q[2]) > 2
+                })
+                .count()
+        };
+
+        // 1. Procedural Grass Scatter
+        renderer
+            .set_grass_scatter_config(engine_model::GrassScatterConfig {
+                enabled: true,
+                bounds_min: [-6.0, -0.4, -6.0],
+                bounds_max: [6.0, -0.4, 6.0],
+                density: 40.0,
+                max_blades: 4096,
+                blade_height: 0.85,
+                blade_width: 0.14,
+                ..Default::default()
+            })
+            .unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let grass_rgba = renderer.capture_rgba().unwrap().rgba;
+        assert!(renderer.grass_stats().enabled);
+        assert!(renderer.grass_stats().blade_instances > 1000);
+        assert!(
+            diff_count(&baseline, &grass_rgba) > 200,
+            "Procedural grass scatter must visibly alter rendered scene"
+        );
+        renderer
+            .set_grass_scatter_config(engine_model::GrassScatterConfig::default())
+            .unwrap();
+
+        // 2. Procedural Water Surface
+        renderer
+            .set_water_surface_config(engine_model::WaterSurfaceConfig {
+                enabled: true,
+                center: [0.0, 0.15, 0.0],
+                size: [18.0, 18.0],
+                subdivisions: 24,
+                wave_amplitude: 0.14,
+                foam_depth: 0.9,
+                foam_intensity: 1.0,
+                ..Default::default()
+            })
+            .unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let water_rgba = renderer.capture_rgba().unwrap().rgba;
+        assert!(renderer.water_stats().enabled);
+        assert!(
+            diff_count(&baseline, &water_rgba) > 300,
+            "Procedural water surface must visibly alter rendered scene"
+        );
+        renderer
+            .set_water_surface_config(engine_model::WaterSurfaceConfig::default())
+            .unwrap();
+
+        // 3. Hi-Z Screen-Space Reflections
+        renderer
+            .set_ssr_config(engine_model::SsrConfig {
+                enabled: true,
+                max_distance: 25.0,
+                max_steps: 48,
+                thickness: 0.6,
+                intensity: 1.4,
+                surface_roughness: 0.08,
+                ..Default::default()
+            })
+            .unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let ssr_rgba = renderer.capture_rgba().unwrap().rgba;
+        if renderer.ssr_stats().supported {
+            assert!(renderer.ssr_stats().active_last_frame);
+            assert!(
+                diff_count(&baseline, &ssr_rgba) > 20,
+                "Hi-Z SSR must visibly reflect geometry in the scene"
+            );
+        }
+        renderer
+            .set_ssr_config(engine_model::SsrConfig::default())
+            .unwrap();
+
+        // 4. Volumetric Fog & Directional God-Rays
+        renderer
+            .set_volumetric_fog_config(engine_model::VolumetricFogConfig {
+                enabled: true,
+                density: 0.08,
+                scattering: 2.0,
+                anisotropy: 0.65,
+                max_distance: 40.0,
+                steps: 24,
+                temporal_blend: 0.0,
+                ..Default::default()
+            })
+            .unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let fog_rgba = renderer.capture_rgba().unwrap().rgba;
+        assert!(renderer.volumetric_fog_stats().enabled);
+        assert!(
+            diff_count(&baseline, &fog_rgba) > 500,
+            "Volumetric fog must visibly scatter light across the scene"
+        );
+
+        // 5. All 4 enabled simultaneously (combined pipeline stress check)
+        renderer
+            .set_visual_environment_config(engine_model::VisualEnvironmentConfig {
+                volumetric_fog: engine_model::VolumetricFogConfig {
+                    enabled: true,
+                    density: 0.04,
+                    ..Default::default()
+                },
+                ssr: engine_model::SsrConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                water: engine_model::WaterSurfaceConfig {
+                    enabled: true,
+                    center: [0.0, 0.1, 0.0],
+                    size: [18.0, 18.0],
+                    subdivisions: 16,
+                    ..Default::default()
+                },
+                grass: engine_model::GrassScatterConfig {
+                    enabled: true,
+                    bounds_min: [-5.0, -0.4, -5.0],
+                    bounds_max: [5.0, -0.4, 5.0],
+                    density: 24.0,
+                    max_blades: 2048,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let combined_rgba = renderer.capture_rgba().unwrap().rgba;
+        assert!(diff_count(&baseline, &combined_rgba) > 500);
+
+        // 6. Disabling all 4 returns to 100% bit-identical baseline output!
+        renderer
+            .set_visual_environment_config(engine_model::VisualEnvironmentConfig::default())
+            .unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let restored = renderer.capture_rgba().unwrap().rgba;
+        assert_eq!(
+            baseline, restored,
+            "Disabling all 4 opt-in visual features must restore 100% bit-identical baseline frame"
+        );
     }
 }
