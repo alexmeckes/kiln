@@ -289,7 +289,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
         material::reconcile(world, false)?;
         collision_exceptions::reconcile(world)?;
         apply_activation(world);
-        let joint_res = joints_backend::reconcile(world);
+        let joint_res = joints_backend::reconcile_validated(world);
         if joint_res.is_ok() {
             let p_epoch = world.presentation_epoch();
             let r_epoch = world.presentation_reset_epoch();
@@ -721,8 +721,8 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
                 });
             if structural_change || static_pose_changed {
                 physics.invalidate_query_cache();
+                physics.invalidate_character_cache();
             }
-            physics.invalidate_character_cache();
             let saved_pairs = if structural_change
                 && (!physics.contacts.is_empty() || !physics.sensors.is_empty())
             {
@@ -1043,7 +1043,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Res
         physics.ensure_collider_index();
     }
     apply_activation(world);
-    let joint_res = joints_backend::reconcile(world);
+    let joint_res = joints_backend::reconcile_validated(world);
     sync_physics_handles(world);
     if joint_res.is_ok() {
         let p_epoch = world.presentation_epoch();

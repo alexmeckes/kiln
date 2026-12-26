@@ -2123,6 +2123,16 @@ impl BakedNavMesh {
         best.map(|(idx, pt, _)| (idx, pt))
     }
 
+    /// Snap a 3D world point to the nearest walkable region index and projected 3D point.
+    pub fn snap_point_to_region_index(&self, point: [f32; 3]) -> Option<(usize, [f32; 3])> {
+        self.snap_point_to_region(point)
+            .map(|(idx, pt)| (idx, pt.to_arr()))
+    }
+
+    pub(crate) fn snap_point_to_region_public(&self, point: [f32; 3]) -> Option<(usize, [f32; 3])> {
+        self.snap_point_to_region_index(point)
+    }
+
     /// Find a shortest 3D smoothed path from `start` to `goal` over the multi-level portal graph.
     ///
     /// Uses cached CSR adjacency + thread-local A* scratch buffers over portal arrival states

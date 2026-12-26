@@ -309,6 +309,7 @@ struct PoseOverride3d {
     end_pose: Pose,
     start_aabb: Aabb,
     end_aabb: Aabb,
+    active: bool,
 }
 
 /// Non-serialized per-world cache for swept character queries.
@@ -464,6 +465,9 @@ impl CharacterQueryCache {
         self.changed_slots.clear();
         let use_partial = self.bvh.leaf_count() > 2;
         for ov in overrides {
+            if !ov.active {
+                continue;
+            }
             self.colliders[ov.handle].set_position(ov.end_pose);
             let slot = ov.handle.into_raw_parts().0;
             if use_partial {
@@ -490,6 +494,9 @@ impl CharacterQueryCache {
         self.changed_slots.clear();
         let use_partial = self.bvh.leaf_count() > 2;
         for ov in overrides {
+            if !ov.active {
+                continue;
+            }
             self.colliders[ov.handle].set_position(ov.start_pose);
             let slot = ov.handle.into_raw_parts().0;
             if use_partial {
@@ -1841,6 +1848,7 @@ fn step_with_scratch(
         // override list applied in-place on the persistent cache instead of cloning
         // the entire ColliderSet and rebuilding a second full-world Bvh.
         let mut end_overrides: Vec<PoseOverride3d> = Vec::new();
+        let mut end_override_slots: Vec<u32> = Vec::new();
         if !platforms.is_empty() {
             for id in platforms {
                 let link = &physics.links[id];
@@ -1854,12 +1862,18 @@ fn step_with_scratch(
                     let end_aabb = cache.colliders[link.collider]
                         .shape()
                         .compute_aabb(&end_pose);
+                    let slot = link.collider.into_raw_parts().0 as usize;
+                    if end_override_slots.len() <= slot {
+                        end_override_slots.resize(slot + 1, u32::MAX);
+                    }
+                    end_override_slots[slot] = end_overrides.len() as u32;
                     end_overrides.push(PoseOverride3d {
                         handle: link.collider,
                         start_pose,
                         end_pose,
                         start_aabb,
                         end_aabb,
+                        active: true,
                     });
                 }
             }
@@ -1873,12 +1887,18 @@ fn step_with_scratch(
                     let end_aabb = cache.colliders[rider.collider]
                         .shape()
                         .compute_aabb(&end_pose);
+                    let slot = rider.collider.into_raw_parts().0 as usize;
+                    if end_override_slots.len() <= slot {
+                        end_override_slots.resize(slot + 1, u32::MAX);
+                    }
+                    end_override_slots[slot] = end_overrides.len() as u32;
                     end_overrides.push(PoseOverride3d {
                         handle: rider.collider,
                         start_pose,
                         end_pose,
                         start_aabb,
                         end_aabb,
+                        active: true,
                     });
                 }
             }
@@ -1945,11 +1965,8 @@ fn step_with_scratch(
         } else {
             None
         };
-        let mut moved_char_aabbs: Vec<(Aabb, Aabb)> = if use_parallel {
-            Vec::with_capacity(scratch.inputs.len())
-        } else {
-            Vec::new()
-        };
+        let mut moved_char_bvh = Bvh::new();
+        let mut moved_char_leaf_next = 0u32;
         for (idx, input) in scratch.inputs.drain(..).enumerate() {
             let outcome = if let Some(ref mut results) = speculative {
                 let candidate = std::mem::replace(
@@ -1969,10 +1986,11 @@ fn step_with_scratch(
                         moved: false,
                     },
                 );
-                let has_conflict = moved_char_aabbs.iter().any(|(prev_start, prev_end)| {
-                    candidate.query_envelope.intersects(prev_start)
-                        || candidate.query_envelope.intersects(prev_end)
-                });
+                let has_conflict = moved_char_leaf_next > 0
+                    && moved_char_bvh
+                        .intersect_aabb(&candidate.query_envelope)
+                        .next()
+                        .is_some();
                 if has_conflict {
                     let pre = {
                         let start_ctx = CharacterSweepContext {
@@ -2066,12 +2084,16 @@ fn step_with_scratch(
             physics.mark_body_dirty(handle);
             // Parallel candidates saw the predicted rider pose. Cover it as well as
             // the endpoints so replacing it invalidates every affected candidate.
+            let collider_slot = collider_handle.into_raw_parts().0 as usize;
+            let override_idx = end_override_slots
+                .get(collider_slot)
+                .copied()
+                .filter(|&ov_idx| {
+                    ov_idx != u32::MAX && end_overrides[ov_idx as usize].handle == collider_handle
+                });
             let predicted_aabb =
                 if use_parallel && tilting_support(tilting_riders, collider_handle).is_some() {
-                    end_overrides
-                        .iter()
-                        .find(|ov| ov.handle == collider_handle)
-                        .map(|ov| ov.end_aabb)
+                    override_idx.map(|ov_idx| end_overrides[ov_idx as usize].end_aabb)
                 } else {
                     None
                 };
@@ -2079,12 +2101,18 @@ fn step_with_scratch(
             // of earlier characters. Two simultaneous sweeps must not cross through
             // each other by both treating the other's old position as stationary.
             cache.update_collider_pose(collider_handle, outcome.destination);
-            end_overrides.retain(|ov| ov.handle != collider_handle);
+            if let Some(ov_idx) = override_idx {
+                end_overrides[ov_idx as usize].active = false;
+                end_override_slots[collider_slot] = u32::MAX;
+            }
             if use_parallel && (outcome.moved || predicted_aabb.is_some()) {
                 let start = predicted_aabb.map_or(outcome.start_aabb, |predicted| {
                     outcome.start_aabb.merged(&predicted)
                 });
-                moved_char_aabbs.push((start, outcome.end_aabb));
+                moved_char_bvh.insert(start, moved_char_leaf_next);
+                moved_char_leaf_next += 1;
+                moved_char_bvh.insert(outcome.end_aabb, moved_char_leaf_next);
+                moved_char_leaf_next += 1;
             }
             if let Some(source) = input.push {
                 scratch.push_receipts.push((

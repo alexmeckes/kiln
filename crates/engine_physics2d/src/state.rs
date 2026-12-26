@@ -192,8 +192,13 @@ pub(crate) struct PhysicsState {
     pub live_dirty_links: Vec<u32>,
     pub contacts_synced_live: bool,
     pub contacts_dirty: bool,
+    pub contacts_delta_only: bool,
+    pub live_dirty_contact_pairs: Vec<(u32, u32)>,
+    pub live_dirty_sensor_pairs: Vec<(u32, u32)>,
     pub all_links_enabled: bool,
     pub no_motor_links: bool,
+    pub(crate) cached_pair_filter: Option<Arc<crate::collision_exceptions::PairFilter>>,
+    pub(crate) shadow_cache: std::sync::Mutex<crate::lighting::ColliderShadowCache>,
     query_cache: std::sync::OnceLock<crate::queries::QueryIndex>,
     pub(crate) character_cache: Option<crate::character::CharacterQueryCache2d>,
     pub(crate) top_down_cache: Option<crate::top_down::TopDownQueryCache2d>,
@@ -328,8 +333,13 @@ impl<'de> Deserialize<'de> for PhysicsState {
             live_dirty_links: Vec::new(),
             contacts_synced_live: false,
             contacts_dirty: false,
+            contacts_delta_only: false,
+            live_dirty_contact_pairs: Vec::new(),
+            live_dirty_sensor_pairs: Vec::new(),
             all_links_enabled: false,
             no_motor_links: false,
+            cached_pair_filter: None,
+            shadow_cache: std::sync::Mutex::new(crate::lighting::ColliderShadowCache::default()),
             query_cache: std::sync::OnceLock::new(),
             character_cache: None,
             top_down_cache: None,
@@ -373,8 +383,13 @@ impl Default for PhysicsState {
             live_dirty_links: Vec::new(),
             contacts_synced_live: false,
             contacts_dirty: false,
+            contacts_delta_only: false,
+            live_dirty_contact_pairs: Vec::new(),
+            live_dirty_sensor_pairs: Vec::new(),
             all_links_enabled: true,
             no_motor_links: true,
+            cached_pair_filter: None,
+            shadow_cache: std::sync::Mutex::new(crate::lighting::ColliderShadowCache::default()),
             query_cache: std::sync::OnceLock::new(),
             character_cache: None,
             top_down_cache: None,
@@ -420,8 +435,13 @@ impl Clone for PhysicsState {
             live_dirty_links: Vec::new(),
             contacts_synced_live: false,
             contacts_dirty: false,
+            contacts_delta_only: false,
+            live_dirty_contact_pairs: Vec::new(),
+            live_dirty_sensor_pairs: Vec::new(),
             all_links_enabled: empty,
             no_motor_links: empty,
+            cached_pair_filter: None,
+            shadow_cache: std::sync::Mutex::new(crate::lighting::ColliderShadowCache::default()),
             query_cache: std::sync::OnceLock::new(),
             character_cache: None,
             top_down_cache: None,
@@ -498,6 +518,20 @@ impl PhysicsState {
         self.top_down_cache = None;
     }
 
+    pub(crate) fn pair_filter(&mut self) -> Arc<crate::collision_exceptions::PairFilter> {
+        if let Some(filter) = &self.cached_pair_filter {
+            return Arc::clone(filter);
+        }
+        let filter = Arc::new(crate::collision_exceptions::PairFilter::new(self));
+        self.cached_pair_filter = Some(Arc::clone(&filter));
+        filter
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_pair_filter(&mut self) {
+        self.cached_pair_filter = None;
+    }
+
     #[inline]
     pub(crate) fn mark_body_dirty(&mut self, handle: RigidBodyHandle) {
         self.dirty_writeback_bodies.push(handle);
@@ -517,6 +551,8 @@ impl PhysicsState {
         self.collider_index_valid = false;
         self.writeback_synced = false;
         self.contacts_synced_live = false;
+        self.contacts_delta_only = false;
+        self.cached_pair_filter = None;
         self.invalidate_live_validation();
     }
 

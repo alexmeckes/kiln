@@ -3279,3 +3279,407 @@ fn integer_event_handler_contacts_and_sensors_match_full_scan_and_serde_wire_for
     .unwrap();
     assert!(event_driven.restore(bad_cp).is_err());
 }
+
+#[test]
+fn wave5a_joints_character_motion_character_cache_and_pair_filter_stay_warm_and_bit_exact() {
+    const FLOOR: &str = "75a00000-0000-4000-8000-000000000001";
+    const ANCHOR: &str = "75a00000-0000-4000-8000-000000000002";
+    const BOB: &str = "75a00000-0000-4000-8000-000000000003";
+    const JOINT: &str = "75a00000-0000-4000-8000-000000000004";
+    const CHAR: &str = "75a00000-0000-4000-8000-000000000005";
+    const DYN_BOX: &str = "75a00000-0000-4000-8000-000000000006";
+    const EXC_BOX: &str = "75a00000-0000-4000-8000-000000000007";
+
+    let mut entities = BTreeMap::new();
+    entities.insert(
+        FLOOR.into(),
+        EntityDef {
+            label: "floor".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [0., -0.5, 0.],
+                        scale: [40., 1., 40.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "fixed".into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+            ]),
+        },
+    );
+    entities.insert(
+        ANCHOR.into(),
+        EntityDef {
+            label: "anchor".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [5., 4., 0.],
+                        scale: [0.5, 0.5, 0.5],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "fixed".into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+            ]),
+        },
+    );
+    entities.insert(
+        BOB.into(),
+        EntityDef {
+            label: "bob".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [6., 3., 0.],
+                        scale: [0.6, 0.6, 0.6],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "dynamic".into(),
+                        mass: 1.,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+            ]),
+        },
+    );
+    entities.insert(
+        JOINT.into(),
+        EntityDef {
+            label: "joint".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                PHYSICS_JOINT.into(),
+                json!({
+                    "kind": "revolute",
+                    "body_a": ANCHOR,
+                    "body_b": BOB,
+                    "local_frame_a": {"translation": [0., 0., 0.], "rotation": [0., 0., 0., 1.]},
+                    "local_frame_b": {"translation": [-1., 1., 0.], "rotation": [0., 0., 0., 1.]},
+                    "enabled": true,
+                    "contacts_enabled": false
+                }),
+            )]),
+        },
+    );
+    entities.insert(
+        CHAR.into(),
+        EntityDef {
+            label: "char".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [0., 1.0, 0.],
+                        scale: [0.8, 1.8, 0.8],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "kinematic".into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "capsule".into(),
+                        sensor: false,
+                    }),
+                ),
+                (
+                    CHARACTER_CONTROLLER.into(),
+                    json!(CharacterController::default()),
+                ),
+                (CHARACTER_MOTOR.into(), json!(CharacterMotor::default())),
+                (CHARACTER_MOTION.into(), json!(CharacterMotion::default())),
+            ]),
+        },
+    );
+    entities.insert(
+        DYN_BOX.into(),
+        EntityDef {
+            label: "dyn_box".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [-4., 1.5, 0.],
+                        scale: [1., 1., 1.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "dynamic".into(),
+                        mass: 1.,
+                        velocity: [1.5, 0., 0.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+            ]),
+        },
+    );
+    entities.insert(
+        EXC_BOX.into(),
+        EntityDef {
+            label: "exc_box".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [-2.5, 1.5, 0.],
+                        scale: [1., 1., 1.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "dynamic".into(),
+                        mass: 1.,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+            ]),
+        },
+    );
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "75a00000-0000-4000-9000-000000000000".into(),
+        label: "Wave 5A 3D Warm Caches & Parity".into(),
+        entities,
+    };
+
+    let make = |force_cold: bool| {
+        fn submit_motion(
+            world: &mut EngineWorld,
+            ctx: &engine_core::TickContext,
+        ) -> Result<(), String> {
+            submit_character_motion(
+                world,
+                CHAR,
+                CharacterMotionRequest {
+                    tick: ctx.tick,
+                    displacement: [0.05, 0., 0.02],
+                    delta_yaw: 0.01,
+                },
+            )?;
+            // Also nudge the dynamic box's authored velocity on tick 5 to exercise
+            // non-structural `updates` reconciliation without destroying CharacterQueryCache.
+            if ctx.tick == 5 {
+                world.get_mut::<RigidBody>(DYN_BOX).unwrap().velocity[0] = 2.0;
+            }
+            Ok(())
+        }
+        fn force_invalidation(
+            world: &mut EngineWorld,
+            _: &engine_core::TickContext,
+        ) -> Result<(), String> {
+            if let Some(p) = world.resource_mut::<PhysicsState>() {
+                p.invalidate_live_validation();
+                p.contacts_synced_live = false;
+                p.invalidate_character_cache();
+                p.invalidate_pair_filter();
+            }
+            Ok(())
+        }
+        fn noop(_: &mut EngineWorld, _: &engine_core::TickContext) -> Result<(), String> {
+            Ok(())
+        }
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("test.submit_char_motion_3d")
+                    .before("physics.step")
+                    .writes(CHARACTER_MOTION)
+                    .writes(RIGID_BODY),
+                submit_motion,
+            )
+            .unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("test.force_cold_3d")
+                    .before("physics.step")
+                    .writes(PHYSICS_STATE),
+                if force_cold { force_invalidation } else { noop },
+            )
+            .unwrap();
+        builder.build(scene.clone(), 51).unwrap()
+    };
+
+    let mut warm = make(false);
+    let mut cold = make(true);
+
+    // Add a collision exception between DYN_BOX and EXC_BOX so PairFilter is non-empty.
+    let add_exc = |w: &mut EngineWorld| {
+        let a = w.entity_lifetime(DYN_BOX).unwrap();
+        let b = w.entity_lifetime(EXC_BOX).unwrap();
+        add_collision_exception(w, &a, &b).map(|_| ())
+    };
+    warm = warm.edited_candidate(add_exc).unwrap();
+    cold = cold.edited_candidate(add_exc).unwrap();
+
+    // Observe `live_validate_armed` right after `physics.step` completes (before
+    // `Engine::step` consumes the one-shot arm during post-tick resource validation)
+    // and verify steady-state warmth from tick 3 onward.
+    let mut prev_filter_ptr: Option<*const crate::collision_exceptions::PairFilter> = None;
+    for tick in 0..20u32 {
+        warm.step(InputState::default()).unwrap();
+        cold.step(InputState::default()).unwrap();
+
+        assert_eq!(
+            warm.state_hash().unwrap(),
+            cold.state_hash().unwrap(),
+            "3D warm vs cold state_hash diverged at tick {tick}"
+        );
+        assert_eq!(
+            warm.checkpoint().unwrap(),
+            cold.checkpoint().unwrap(),
+            "3D warm vs cold checkpoint diverged at tick {tick}"
+        );
+
+        let p = warm.world().resource::<PhysicsState>().unwrap();
+        if tick >= 2 {
+            assert!(
+                p.full_validated_once
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                "full_validated_once was unexpectedly cleared at tick {tick}"
+            );
+            assert!(
+                p.contacts_synced_live,
+                "contacts_synced_live was unexpectedly cleared at tick {tick}"
+            );
+            assert!(
+                p.character_cache.is_some(),
+                "CharacterQueryCache was unexpectedly destroyed at tick {tick}"
+            );
+            let filter_arc = p
+                .cached_pair_filter
+                .as_ref()
+                .expect("PairFilter should be cached");
+            let ptr = std::sync::Arc::as_ptr(filter_arc);
+            if let Some(prev) = prev_filter_ptr {
+                assert_eq!(
+                    ptr, prev,
+                    "PairFilter was unexpectedly rebuilt on steady-state tick {tick}"
+                );
+            }
+            prev_filter_ptr = Some(ptr);
+        }
+    }
+
+    // Verify `live_validate_armed` is armed inside a system immediately after `physics.step`.
+    thread_local! {
+        static ARMED_3D: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    ARMED_3D.with(|c| c.set(false));
+    fn check_armed_3d(w: &mut EngineWorld, ctx: &engine_core::TickContext) -> Result<(), String> {
+        if ctx.tick >= 3 {
+            let p = w.resource::<PhysicsState>().unwrap();
+            ARMED_3D.with(|c| {
+                c.set(
+                    p.live_validate_armed
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                )
+            });
+        }
+        Ok(())
+    }
+    let mut obs_builder = EngineBuilder::new();
+    obs_builder.add_plugin(PhysicsPlugin).unwrap();
+    obs_builder
+        .add_system(
+            SystemDescriptor::new("test.submit_obs_3d")
+                .before("physics.step")
+                .writes(CHARACTER_MOTION),
+            |w, ctx| {
+                submit_character_motion(
+                    w,
+                    CHAR,
+                    CharacterMotionRequest {
+                        tick: ctx.tick,
+                        displacement: [0.05, 0., 0.],
+                        delta_yaw: 0.,
+                    },
+                )
+            },
+        )
+        .unwrap();
+    obs_builder
+        .add_system(
+            SystemDescriptor::new("test.check_armed_3d").after("physics.step"),
+            check_armed_3d,
+        )
+        .unwrap();
+    let mut obs_engine = obs_builder.build(scene, 51).unwrap();
+    obs_engine.advance(6, InputState::default()).unwrap();
+    assert!(
+        ARMED_3D.with(std::cell::Cell::get),
+        "live_validate_armed must remain true after physics.step in steady-state world with joints + CharacterMotion"
+    );
+}

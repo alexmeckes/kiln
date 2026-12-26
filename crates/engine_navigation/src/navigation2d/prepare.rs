@@ -94,6 +94,14 @@ impl PreparedNavigation2d {
         &self.preparation_hash
     }
 
+    pub(crate) fn eligible_grid(&self) -> &GridMap {
+        &self.eligible
+    }
+
+    pub(crate) fn containing_cell_world(&self, point: [f32; 2]) -> Option<GridCell> {
+        self.containing_cell(point)
+    }
+
     pub(super) fn center(&self, cell: GridCell) -> [f32; 2] {
         [
             self.centers[0][usize::from(cell[0])],

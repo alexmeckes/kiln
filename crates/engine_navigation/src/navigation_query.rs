@@ -965,6 +965,17 @@ pub fn route_navigation(
     route_prepared(bake, &RouteGraph::new(bake), request)
 }
 
+/// Admissible A* variant of [`route_navigation`] using Euclidean distance to the
+/// projected goal (`g + state_point.distance(goal)`). Produces the exact same minimum
+/// path cost as Dijkstra while expanding significantly fewer states.
+pub fn route_navigation_astar(
+    bake: &NavigationBake,
+    request: &NavigationRouteRequest,
+) -> Result<NavigationRoute, NavigationError> {
+    validate_baked_input(bake)?;
+    route_prepared_astar(bake, &RouteGraph::new(bake), request)
+}
+
 fn validate_route_request(
     bake: &NavigationBake,
     request: &NavigationRouteRequest,
@@ -1034,6 +1045,257 @@ fn initialize_route<'a>(
         result.reason = format!("Goal projection rejected: {:?}", result.goal.status);
     }
     Ok((allowed, result))
+}
+
+pub(super) fn route_prepared_astar(
+    bake: &NavigationBake,
+    graph: &RouteGraph,
+    request: &NavigationRouteRequest,
+) -> Result<NavigationRoute, NavigationError> {
+    let (raw_start, raw_goal) = validate_route_request(bake, request)?;
+    with_nav_query_scratch(|scratch| {
+        let region_count = graph.region_exits.len();
+        let all_eligible = request.excluded_regions.is_empty()
+            && graph.region_bvh.root_all_satisfy_profile(&request.profile);
+        let eligible_regions = if all_eligible {
+            region_count as u32
+        } else {
+            graph.count_eligible(&request.profile, &request.excluded_regions)
+        };
+        let (start_nearest, goal_nearest) = if eligible_regions == 0 {
+            (None, None)
+        } else {
+            let start_n = graph.region_bvh.nearest_eligible(
+                &graph.region_ids,
+                &graph.region_data,
+                &request.profile,
+                &request.excluded_regions,
+                raw_start,
+            );
+            let goal_n = graph.region_bvh.nearest_eligible(
+                &graph.region_ids,
+                &graph.region_data,
+                &request.profile,
+                &request.excluded_regions,
+                raw_goal,
+            );
+            (start_n, goal_n)
+        };
+
+        let mut result = NavigationRoute {
+            traversals: BTreeMap::new(),
+            source_hash: bake.source_hash.clone(),
+            request: request.clone(),
+            status: NavigationRouteStatus::Disconnected,
+            reason:
+                "No portal route connects the projected endpoints under this profile and exclusions"
+                    .into(),
+            start: projection_report(
+                start_nearest,
+                eligible_regions,
+                request.max_projection_distance,
+            ),
+            goal: projection_report(
+                goal_nearest,
+                eligible_regions,
+                request.max_projection_distance,
+            ),
+            waypoints: Vec::new(),
+            regions: Vec::new(),
+            portals: Vec::new(),
+            distance: 0.,
+            visited: 0,
+        };
+        if result.start.projection.is_none() {
+            result.status = NavigationRouteStatus::StartNotFound;
+            result.reason = format!("Start projection rejected: {:?}", result.start.status);
+            return Ok(result);
+        }
+        if result.goal.projection.is_none() {
+            result.status = NavigationRouteStatus::GoalNotFound;
+            result.reason = format!("Goal projection rejected: {:?}", result.goal.status);
+            return Ok(result);
+        }
+
+        scratch.allowed_mask.clear();
+        scratch
+            .allowed_mask
+            .resize(region_count, if all_eligible { 2 } else { 0 });
+
+        let start = result.start.projection.as_ref().expect("Accepted start");
+        let goal = result.goal.projection.as_ref().expect("Accepted goal");
+        let start_point = Vec3::from_array(start.point);
+        let goal_point = Vec3::from_array(goal.point);
+        let goal_region = graph.region_indices[&goal.region];
+        let start_state = graph.starts[&start.region];
+
+        let state_count = graph.states.len();
+        scratch.costs.clear();
+        scratch.costs.resize(state_count, None);
+        scratch.settled.clear();
+        scratch.settled.resize(state_count, false);
+        scratch.predecessors.clear();
+        scratch.predecessors.resize(state_count, None);
+
+        // Conservative admissible f64 Euclidean lower bound prevents f32 rounding
+        // from ever over-estimating remaining distance and preserves exact shortest-path cost.
+        let heuristic = |p: Vec3| -> f64 {
+            let dx = f64::from(goal_point.x) - f64::from(p.x);
+            let dy = f64::from(goal_point.y) - f64::from(p.y);
+            let dz = f64::from(goal_point.z) - f64::from(p.z);
+            libm::sqrt(dx * dx + dy * dy + dz * dz) * (1.0 - 1e-6)
+        };
+
+        #[derive(Clone, Copy)]
+        struct Cost64(f64);
+        impl PartialEq for Cost64 {
+            fn eq(&self, other: &Self) -> bool {
+                self.0.total_cmp(&other.0).is_eq()
+            }
+        }
+        impl Eq for Cost64 {}
+        impl PartialOrd for Cost64 {
+            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+        impl Ord for Cost64 {
+            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                self.0.total_cmp(&other.0)
+            }
+        }
+
+        let mut open: std::collections::BinaryHeap<std::cmp::Reverse<(Cost64, Cost, usize)>> =
+            std::collections::BinaryHeap::new();
+        scratch.costs[start_state] = Some(0.);
+        open.push(std::cmp::Reverse((
+            Cost64(heuristic(start_point)),
+            Cost(0.),
+            start_state,
+        )));
+
+        let mut best_goal: Option<(f32, usize)> = None;
+        while let Some(std::cmp::Reverse((Cost64(f_est), Cost(cost), current_index))) = open.pop() {
+            if scratch.settled[current_index]
+                || scratch.costs[current_index].is_none_or(|best| cost.total_cmp(&best).is_ne())
+            {
+                continue;
+            }
+            if best_goal
+                .as_ref()
+                .is_some_and(|(goal_cost, _)| f64::from(*goal_cost) <= f_est)
+            {
+                break;
+            }
+            if result.visited == request.max_visited {
+                result.status = NavigationRouteStatus::BudgetExceeded;
+                result.reason =
+                    "Visited-state budget exhausted before a minimum portal route was established"
+                        .into();
+                return Ok(result);
+            }
+            scratch.settled[current_index] = true;
+            result.visited += 1;
+            let current_point = graph.state_entry_point[current_index].unwrap_or(start_point);
+            let current_region = graph.state_region[current_index];
+            if current_region == goal_region {
+                let final_cost = cost + current_point.distance(goal_point);
+                if best_goal.as_ref().is_none_or(|(old, old_idx)| {
+                    final_cost < *old || (final_cost == *old && current_index < *old_idx)
+                }) {
+                    best_goal = Some((final_cost, current_index));
+                }
+            }
+            let exits = &graph.region_exits[current_region];
+            for &(target, target_region, portal_mid) in &exits.portals {
+                if scratch.settled[target] {
+                    continue;
+                }
+                let allowed = match scratch.allowed_mask[target_region] {
+                    2 => true,
+                    1 => false,
+                    _ => {
+                        let ok = graph.is_region_idx_eligible(
+                            target_region,
+                            &request.profile,
+                            &request.excluded_regions,
+                        );
+                        scratch.allowed_mask[target_region] = if ok { 2 } else { 1 };
+                        ok
+                    }
+                };
+                if !allowed {
+                    continue;
+                }
+                let candidate = cost + current_point.distance(portal_mid);
+                if scratch.costs[target].is_none_or(|old| candidate < old) {
+                    scratch.costs[target] = Some(candidate);
+                    scratch.predecessors[target] = Some(current_index);
+                    let f = f64::from(candidate) + heuristic(portal_mid);
+                    open.push(std::cmp::Reverse((Cost64(f), Cost(candidate), target)));
+                }
+            }
+            if let Some(capabilities) = &request.traversal {
+                for (id, target, target_region) in &exits.links {
+                    if scratch.settled[*target] {
+                        continue;
+                    }
+                    let allowed = match scratch.allowed_mask[*target_region] {
+                        2 => true,
+                        1 => false,
+                        _ => {
+                            let ok = graph.is_region_idx_eligible(
+                                *target_region,
+                                &request.profile,
+                                &request.excluded_regions,
+                            );
+                            scratch.allowed_mask[*target_region] = if ok { 2 } else { 1 };
+                            ok
+                        }
+                    };
+                    if !allowed {
+                        continue;
+                    }
+                    let link = &bake.links[id];
+                    if !link.enabled
+                        || request.excluded_links.contains(id)
+                        || request.profile.radius > link.clearance.radius
+                        || request.profile.height > link.clearance.height
+                        || crate::navigation_link_flight(link, capabilities).is_none()
+                    {
+                        continue;
+                    }
+                    let entry = Vec3::from_array(link.entry);
+                    let exit = Vec3::from_array(link.exit);
+                    let candidate = cost
+                        + current_point.distance(entry)
+                        + entry.distance(exit)
+                        + link.extra_cost;
+                    if scratch.costs[*target].is_none_or(|old| candidate < old) {
+                        scratch.costs[*target] = Some(candidate);
+                        scratch.predecessors[*target] = Some(current_index);
+                        let f = f64::from(candidate) + heuristic(exit);
+                        open.push(std::cmp::Reverse((Cost64(f), Cost(candidate), *target)));
+                    }
+                }
+            }
+        }
+        if let Some((distance, end)) = best_goal {
+            result.status = NavigationRouteStatus::Found;
+            result.reason = "Minimum portal/link-anchor route; walking segments stay within center-safe regions and explicit traversal segments require physical execution".into();
+            result.distance = distance;
+            scratch.path_indices.clear();
+            scratch.path_indices.push(end);
+            while let Some(previous) =
+                scratch.predecessors[*scratch.path_indices.last().expect("Nonempty path")]
+            {
+                scratch.path_indices.push(previous);
+            }
+            scratch.path_indices.reverse();
+            fill_path_indices(bake, graph, &mut result, &scratch.path_indices);
+        }
+        Ok(result)
+    })
 }
 
 pub(super) fn route_prepared(
@@ -1632,5 +1894,105 @@ mod search_tests {
             }
         };
         assert_eq!(bvh_route, job_input.report(&output).unwrap());
+    }
+
+    #[test]
+    fn astar_3d_matches_dijkstra_cost_bit_identically_with_fewer_expansions() {
+        let id = |n: usize| format!("a5700000-0000-4000-8000-{n:012x}");
+        let clearance = NavigationClearance {
+            radius: 0.5,
+            height: 2.0,
+        };
+        let mut mesh = NavigationMesh {
+            regions: BTreeMap::new(),
+            portals: BTreeMap::new(),
+            links: BTreeMap::new(),
+        };
+        // 16x16 grid (256 regions) with a central corridor start -> east edge goal so
+        // Dijkstra floods all four quadrants while A* focuses tightly toward +X.
+        let grid = 16usize;
+        for gz in 0..grid {
+            for gx in 0..grid {
+                let idx = gz * grid + gx;
+                let x = gx as f32 * 2.0;
+                let z = gz as f32 * 2.0;
+                mesh.regions.insert(
+                    id(idx),
+                    NavigationRegion {
+                        vertices: vec![
+                            [x, 0., z],
+                            [x, 0., z + 2.0],
+                            [x + 2.0, 0., z + 2.0],
+                            [x + 2.0, 0., z],
+                        ],
+                        clearance,
+                    },
+                );
+                if gx > 0 {
+                    mesh.portals.insert(
+                        id(10_000 + idx),
+                        NavigationPortal {
+                            from: id(idx - 1),
+                            to: id(idx),
+                            endpoints: [[x, 0., z], [x, 0., z + 2.0]],
+                            bidirectional: true,
+                        },
+                    );
+                }
+                if gz > 0 {
+                    mesh.portals.insert(
+                        id(20_000 + idx),
+                        NavigationPortal {
+                            from: id(idx - grid),
+                            to: id(idx),
+                            endpoints: [[x, 0., z], [x + 2.0, 0., z]],
+                            bidirectional: true,
+                        },
+                    );
+                }
+            }
+        }
+        let prepared = PreparedNavigation::from_mesh(&mesh).unwrap();
+        let profile = NavigationQueryProfile {
+            radius: 0.4,
+            height: 1.8,
+            max_slope_degrees: 30.0,
+        };
+        let queries = [
+            ([17.0, 0., 17.0], [31.0, 0., 17.0], BTreeSet::new()),
+            (
+                [1.0, 0., 1.0],
+                [31.0, 0., 31.0],
+                BTreeSet::from([id(136), id(152)]),
+            ),
+            ([15.0, 0., 15.0], [3.0, 0., 15.0], BTreeSet::new()),
+        ];
+        for (start, goal, excluded_regions) in queries {
+            let req = NavigationRouteRequest {
+                start,
+                goal,
+                profile,
+                max_projection_distance: 2.0,
+                excluded_regions,
+                traversal: None,
+                excluded_links: BTreeSet::new(),
+                max_visited: MAX_NAVIGATION_VISITED,
+            };
+            let dijk = prepared.route(&req).unwrap();
+            let astar = prepared.route_astar(&req).unwrap();
+            assert_eq!(astar.status, NavigationRouteStatus::Found);
+            assert_eq!(dijk.status, NavigationRouteStatus::Found);
+            assert_eq!(
+                astar.distance.to_bits(),
+                dijk.distance.to_bits(),
+                "3D A* shortest-path cost diverged from Dijkstra for {start:?} -> {goal:?}"
+            );
+            assert!(
+                astar.visited < dijk.visited,
+                "expected 3D A* visited ({}) < Dijkstra visited ({}) for {start:?} -> {goal:?}",
+                astar.visited,
+                dijk.visited
+            );
+        }
     }
 }

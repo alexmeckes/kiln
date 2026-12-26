@@ -66,8 +66,9 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
             state.world.bodies[link.body].wake_up(true);
         }
     }
-    if mutated {
+    if mutated || state.collision_exceptions != next {
         state.invalidate_character_cache();
+        state.invalidate_pair_filter();
         state.invalidate_live_validation();
         state.contacts_synced_live = false;
     }
@@ -94,31 +95,40 @@ pub(crate) fn excluded_colliders(state: &PhysicsState, id: &str) -> BTreeSet<(u3
     )
 }
 type HandlePair = ((u32, u32), (u32, u32));
-pub(crate) struct PairFilter(BTreeSet<HandlePair>);
+pub(crate) struct PairFilter(Vec<HandlePair>);
 fn key(a: ColliderHandle, b: ColliderHandle) -> HandlePair {
     collision_exceptions::handle_pair_key(a.into_raw_parts(), b.into_raw_parts())
 }
 impl PairFilter {
     pub fn new(state: &PhysicsState) -> Self {
-        Self(
-            state
-                .collision_exceptions
-                .iter()
-                .map(|CollisionException { a, b }| {
-                    key(
-                        state.links[&a.entity_id].collider,
-                        state.links[&b.entity_id].collider,
-                    )
-                })
-                .collect(),
-        )
+        if state.collision_exceptions.is_empty() {
+            return Self(Vec::new());
+        }
+        let mut pairs: Vec<HandlePair> = state
+            .collision_exceptions
+            .iter()
+            .map(|CollisionException { a, b }| {
+                key(
+                    state.links[&a.entity_id].collider,
+                    state.links[&b.entity_id].collider,
+                )
+            })
+            .collect();
+        pairs.sort_unstable();
+        pairs.dedup();
+        Self(pairs)
+    }
+
+    #[inline]
+    fn is_excluded(&self, a: ColliderHandle, b: ColliderHandle) -> bool {
+        !self.0.is_empty() && self.0.binary_search(&key(a, b)).is_ok()
     }
 }
 impl PhysicsHooks for PairFilter {
     fn filter_contact_pair(&self, c: &PairFilterContext) -> Option<SolverFlags> {
-        (!self.0.contains(&key(c.collider1, c.collider2))).then_some(SolverFlags::default())
+        (!self.is_excluded(c.collider1, c.collider2)).then_some(SolverFlags::default())
     }
     fn filter_intersection_pair(&self, c: &PairFilterContext) -> bool {
-        !self.0.contains(&key(c.collider1, c.collider2))
+        !self.is_excluded(c.collider1, c.collider2)
     }
 }

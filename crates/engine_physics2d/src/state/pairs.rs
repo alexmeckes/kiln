@@ -94,6 +94,7 @@ fn apply_delta_set_2d(
     existing: &mut Vec<(u32, u32)>,
     delta_handles: &[(ColliderHandle, ColliderHandle)],
     candidates: &mut Vec<(u32, u32)>,
+    dirty_out: &mut Vec<(u32, u32)>,
     collider_index: &[Option<(u32, u32)>],
     entries: &[LinkEntry<BodyLink>],
     is_active_pair: impl Fn(ColliderHandle, ColliderHandle) -> bool,
@@ -101,6 +102,7 @@ fn apply_delta_set_2d(
     ended_kind: &'static str,
     events: &mut Vec<(&'static str, Pair)>,
 ) {
+    dirty_out.clear();
     candidates.clear();
     for &(h1, h2) in delta_handles {
         if let (Some(ia), Some(ib)) = (
@@ -141,6 +143,8 @@ fn apply_delta_set_2d(
     }
     if !to_add.is_empty() || !to_remove.is_empty() {
         merge_pair_delta_2d(existing, &to_add, &to_remove);
+        dirty_out.extend_from_slice(&to_add);
+        dirty_out.extend_from_slice(&to_remove);
         for &(ia, ib) in &to_add {
             events.push((
                 started_kind,
@@ -288,6 +292,8 @@ pub(crate) fn apply_delta_pairs(
     delta_sensors: &[(ColliderHandle, ColliderHandle)],
     events: &mut Vec<(&'static str, Pair)>,
 ) {
+    state.live_dirty_contact_pairs.clear();
+    state.live_dirty_sensor_pairs.clear();
     if delta_contacts.is_empty() && delta_sensors.is_empty() {
         cap_pair_scratch();
         return;
@@ -303,6 +309,7 @@ pub(crate) fn apply_delta_pairs(
             &mut state.contacts,
             delta_contacts,
             &mut candidates,
+            &mut state.live_dirty_contact_pairs,
             &state.collider_to_link,
             state.links.entries(),
             |c1, c2| {
@@ -321,6 +328,7 @@ pub(crate) fn apply_delta_pairs(
             &mut state.sensors,
             delta_sensors,
             &mut candidates,
+            &mut state.live_dirty_sensor_pairs,
             &state.collider_to_link,
             state.links.entries(),
             |c1, c2| state.world.intersection_pair(c1, c2) == Some(true),

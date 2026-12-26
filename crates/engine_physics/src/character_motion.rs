@@ -283,34 +283,62 @@ pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> R
     let physics = world
         .resource_mut::<PhysicsState>()
         .ok_or("Missing physics state")?;
-    let mut any_receipt = !pending.is_empty();
-    if frozen.is_empty() {
-        for link in physics.links.values_mut() {
-            link.motion_receipt = None;
-            link.motion_suspended = false;
-        }
-    } else {
-        for entry in physics.links.entries_mut() {
+    let mut dirty_motion_links = Vec::new();
+    let mut next_receipt_links = Vec::with_capacity(pending.len() + frozen.len());
+    if !physics.motion_receipt_links_valid {
+        // First tick after restore, clone, or structural body change: scan once to
+        // establish the exact set of links carrying motion receipts.
+        for (idx, entry) in physics.links.entries_mut().iter_mut().enumerate() {
             let link = &mut entry.value;
             let is_frozen = entry.handle.is_some_and(|h| frozen.contains(&h));
             if !is_frozen {
-                link.motion_receipt = None;
-                link.motion_suspended = false;
+                if link.motion_receipt.is_some() || link.motion_suspended {
+                    link.motion_receipt = None;
+                    link.motion_suspended = false;
+                    dirty_motion_links.push(idx as u32);
+                }
             } else {
-                link.motion_suspended = link.motion_receipt.is_some();
-                if link.motion_receipt.is_some() {
-                    any_receipt = true;
+                let has_receipt = link.motion_receipt.is_some();
+                if link.motion_suspended != has_receipt {
+                    link.motion_suspended = has_receipt;
+                    dirty_motion_links.push(idx as u32);
+                }
+                if has_receipt {
+                    next_receipt_links.push(idx as u32);
+                }
+            }
+        }
+        physics.motion_receipt_links_valid = true;
+    } else if !physics.motion_receipt_links.is_empty() {
+        let prev_links = std::mem::take(&mut physics.motion_receipt_links);
+        for link_idx in prev_links {
+            let entry = physics.links.get_index_mut(link_idx as usize);
+            let link = &mut entry.value;
+            let is_frozen = entry.handle.is_some_and(|h| frozen.contains(&h));
+            if !is_frozen {
+                if link.motion_receipt.is_some() || link.motion_suspended {
+                    link.motion_receipt = None;
+                    link.motion_suspended = false;
+                    dirty_motion_links.push(link_idx);
+                }
+            } else {
+                let has_receipt = link.motion_receipt.is_some();
+                if link.motion_suspended != has_receipt {
+                    link.motion_suspended = has_receipt;
+                    dirty_motion_links.push(link_idx);
+                }
+                if has_receipt {
+                    next_receipt_links.push(link_idx);
                 }
             }
         }
     }
-    physics.clean_no_motion_receipts = !any_receipt;
-    physics.invalidate_live_validation();
     for pending in pending {
-        let link = physics
+        let link_idx = physics
             .links
-            .get_by_handle_mut_checked(pending.handle, &pending.id)
+            .index_by_handle_checked(pending.handle, &pending.id)
             .ok_or("Missing character body link")?;
+        let link = &mut physics.links.get_index_mut(link_idx).value;
         let end = &link.last_transform;
         let applied =
             std::array::from_fn(|axis| end.translation[axis] - pending.start_translation[axis]);
@@ -329,7 +357,24 @@ pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> R
         };
         validate_receipt(&receipt)?;
         link.motion_receipt = Some(Box::new(receipt.clone()));
+        link.motion_suspended = false;
+        let link_idx_u32 = link_idx as u32;
+        next_receipt_links.push(link_idx_u32);
+        dirty_motion_links.push(link_idx_u32);
         receipts.push((pending.handle, pending.id, receipt));
+    }
+    next_receipt_links.sort_unstable();
+    next_receipt_links.dedup();
+    physics.clean_no_motion_receipts = next_receipt_links.is_empty();
+    physics.motion_receipt_links = next_receipt_links;
+    if !dirty_motion_links.is_empty() {
+        for link_idx in dirty_motion_links {
+            if physics.live_dirty_links.binary_search(&link_idx).is_err() {
+                physics.live_dirty_links.push(link_idx);
+            }
+        }
+        physics.live_dirty_links.sort_unstable();
+        physics.live_dirty_links.dedup();
     }
     for (handle, id, receipt) in receipts {
         if let Some(motion) = world.get_mut_by_handle::<CharacterMotion>(handle) {
