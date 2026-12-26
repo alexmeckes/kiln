@@ -134,7 +134,8 @@ pub use lighting2d::{Light2d, Light2dEnvironment, Light2dOccluder, Light2dReceiv
 pub use material::{AlphaMode, Light, LightKind, Material, RenderLight, RenderMaterialFeatures};
 pub use morph::{MAX_MORPH_TARGETS, MORPH_WEIGHTS, MorphWeights};
 pub use on_demand_presentation::{
-    FullPresentationReason, PresentationMode, PresentationModifierScope, PresentationReceipt,
+    FullPresentationReason, HotTrs, PresentationMode, PresentationModifierScope,
+    PresentationReceipt,
 };
 pub use player_controls::{PlayerControlsState, PlayerPause};
 pub use presentation2d::{Camera2d, Sprite, Tilemap};
@@ -203,7 +204,7 @@ pub(crate) use wire_codecs::{
     validate_wire_numbers,
 };
 pub use wire_codecs::{canonical_hash, f32_to_json_checked, u64_to_json_checked};
-pub use world::{EngineWorld, EntityView};
+pub use world::{ComponentWriteAccessor, EngineWorld, EntityView};
 pub(crate) use world_validation::ValidationOutput;
 
 #[cfg(test)]

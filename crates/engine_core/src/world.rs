@@ -283,6 +283,186 @@ impl<'a> EntityView<'a> {
     }
 }
 
+/// Transient per-world cache of compiled `bevy_ecs::query::QueryState<&'static mut T>`
+/// handles used by [`ComponentWriteAccessor`] and [`EngineWorld::commit_handle_component_slab`]
+/// so handle-indexed component write loops perform zero per-entity `TypeId` HashMap lookups
+/// and zero steady-state heap allocations.
+#[derive(Default)]
+pub(crate) struct WriteQueryCache {
+    ecs_id: Option<bevy_ecs::world::WorldId>,
+    entries: FastMap<TypeId, Option<Box<dyn Any + Send + Sync>>>,
+}
+
+impl WriteQueryCache {
+    fn take<T: Component<Mutability = Mutable>>(
+        &mut self,
+        ecs: &mut EcsWorld,
+    ) -> Box<bevy_ecs::query::QueryState<&'static mut T>> {
+        let current_id = ecs.id();
+        if self.ecs_id != Some(current_id) {
+            self.entries.clear();
+            self.ecs_id = Some(current_id);
+        }
+        let ty = TypeId::of::<T>();
+        if let Some(slot) = self.entries.get_mut(&ty)
+            && let Some(boxed) = slot.take()
+            && let Ok(mut state) = boxed.downcast::<bevy_ecs::query::QueryState<&'static mut T>>()
+        {
+            state.update_archetypes(ecs);
+            return state;
+        }
+        Box::new(bevy_ecs::query::QueryState::<&'static mut T>::new(ecs))
+    }
+
+    fn put<T: Component<Mutability = Mutable>>(
+        &mut self,
+        ecs_id: bevy_ecs::world::WorldId,
+        state: Box<bevy_ecs::query::QueryState<&'static mut T>>,
+    ) {
+        if self.ecs_id == Some(ecs_id) {
+            self.entries.insert(TypeId::of::<T>(), Some(state));
+        }
+    }
+}
+
+/// Pre-resolved mutable handle-indexed accessor for a single component type `T`.
+///
+/// Resolves `ComponentId`, epoch flags, hierarchy/change-tracking metadata, and the
+/// underlying `bevy_ecs` query state once before a loop, then provides O(1) direct
+/// handle-indexed mutable access ([`Self::get_mut`], [`Self::set`]) with zero per-entity
+/// `TypeId` HashMap lookups while preserving all mutation epochs (`PHYSICS3D`/`PHYSICS2D`,
+/// `ASSET_REF`, `UI`, `AUDIO`, etc.), `BoundedDirtyHandleLog`, `bevy_ecs` change ticks,
+/// `TickDirty` hash-dirty tracking, hierarchy invalidation, and change tracking.
+pub struct ComponentWriteAccessor<'w, T: Component<Mutability = Mutable>> {
+    world: &'w mut EngineWorld,
+    query: Option<Box<bevy_ecs::query::QueryState<&'static mut T>>>,
+    ecs_id: bevy_ecs::world::WorldId,
+    epoch_flags: u8,
+    is_hierarchy: bool,
+    has_phys3d: bool,
+    has_phys2d: bool,
+    tracked_name: Option<String>,
+}
+
+impl<'w, T: Component<Mutability = Mutable>> ComponentWriteAccessor<'w, T> {
+    pub(crate) fn new(world: &'w mut EngineWorld) -> Self {
+        let ecs_id = world.ecs.id();
+        let comp_id = world.ecs.components().get_id(TypeId::of::<T>());
+        let epoch_flags = world
+            .registry
+            .component_epoch_flags_by_type
+            .get(&TypeId::of::<T>())
+            .copied()
+            .unwrap_or(0);
+        let is_hierarchy = EngineWorld::is_hierarchy_component::<T>();
+        let tracked_name = if world.change_tracking_enabled() {
+            world
+                .registry
+                .component_names_by_type
+                .get(&TypeId::of::<T>())
+                .cloned()
+        } else {
+            None
+        };
+        let query = comp_id.map(|_| world.write_query_cache.take::<T>(&mut world.ecs));
+        Self {
+            world,
+            query,
+            ecs_id,
+            epoch_flags,
+            is_hierarchy,
+            has_phys3d: (epoch_flags & crate::registry::epoch_flags::PHYSICS3D) != 0,
+            has_phys2d: (epoch_flags & crate::registry::epoch_flags::PHYSICS2D) != 0,
+            tracked_name,
+        }
+    }
+
+    /// Returns `true` if component type `T` is present in this ECS world.
+    #[inline]
+    pub fn is_present(&self) -> bool {
+        self.query.is_some()
+    }
+
+    /// Read component `T` by [`EntityHandle`] using the pre-resolved accessor with zero
+    /// per-entity `TypeId` HashMap lookups.
+    #[inline]
+    pub fn get(&self, handle: EntityHandle) -> Option<&T> {
+        let query = self.query.as_ref()?;
+        let entity = self.world.entities.ecs_by_handle(handle)?;
+        query.get_manual(&self.world.ecs, entity).ok()
+    }
+
+    /// Mutably borrow component `T` directly by [`EntityHandle`] in O(1) with zero
+    /// per-entity `TypeId` HashMap lookups, preserving all mutation epochs,
+    /// `BoundedDirtyHandleLog`, change ticks, hierarchy invalidation, and change tracking.
+    #[inline]
+    pub fn get_mut(&mut self, handle: EntityHandle) -> Option<&mut T> {
+        let query = self.query.as_mut()?;
+        let entity = self.world.entities.ecs_by_handle(handle)?;
+        let need_invalidate = self.is_hierarchy && !self.world.hierarchy_cache_is_empty();
+        if need_invalidate || self.tracked_name.is_some() {
+            if query.get(&self.world.ecs, entity).is_err() {
+                return None;
+            }
+            if need_invalidate {
+                self.world
+                    .invalidate_hierarchy_component_for::<T>("", entity);
+            }
+            if let Some(name) = self.tracked_name.as_deref() {
+                let id = self.world.entities.id_by_handle_live(handle).to_owned();
+                let owned_name = name.to_owned();
+                self.world.record_component_change(
+                    &id,
+                    &owned_name,
+                    change_tracking::ChangeKind::ComponentChanged {
+                        component: owned_name.clone(),
+                    },
+                );
+            }
+        }
+        let val = query
+            .get_mut(&mut self.world.ecs, entity)
+            .ok()?
+            .into_inner();
+        self.world.tick_dirty.mark_hash_dirty_handle(handle);
+        if self.epoch_flags != 0 {
+            self.world.epochs.bump_component_flags(self.epoch_flags);
+            if self.has_phys3d {
+                self.world
+                    .physics3d_dirty_log
+                    .record(self.world.epochs.physics3d_mutation, handle);
+            }
+            if self.has_phys2d {
+                self.world
+                    .physics2d_dirty_log
+                    .record(self.world.epochs.physics2d_mutation, handle);
+            }
+        }
+        Some(val)
+    }
+
+    /// Overwrite an existing component `T` on `handle` in-place in O(1) with zero
+    /// per-entity `TypeId` HashMap lookups. Returns `true` if `handle` was live and
+    /// carried `T`, or `false` otherwise.
+    #[inline]
+    pub fn set(&mut self, handle: EntityHandle, value: T) -> bool {
+        if let Some(slot) = self.get_mut(handle) {
+            *slot = value;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl<T: Component<Mutability = Mutable>> Drop for ComponentWriteAccessor<'_, T> {
+    fn drop(&mut self) {
+        if let Some(query) = self.query.take() {
+            self.world.write_query_cache.put::<T>(self.ecs_id, query);
+        }
+    }
+}
+
 pub struct EngineWorld {
     pub(crate) world_instance_id: u64,
     pub(crate) derived_identity: Arc<()>,
@@ -299,6 +479,7 @@ pub struct EngineWorld {
         std::sync::Mutex<crate::world_presentation::PresentationArchCache>,
     pub(crate) archetype_order_index: std::sync::RwLock<archetype_index::ArchetypeOrderIndex>,
     pub(crate) typed_query_cache: typed_queries::QueryCache,
+    pub(crate) write_query_cache: WriteQueryCache,
     pub(crate) restore_projection: entity_lifecycle::RestoreProjection,
     pub(crate) ecs: EcsWorld,
     pub(crate) entities: EntityTable,
@@ -379,6 +560,7 @@ impl EngineWorld {
                 archetype_index::ArchetypeOrderIndex::default(),
             ),
             typed_query_cache: typed_queries::QueryCache::default(),
+            write_query_cache: WriteQueryCache::default(),
             restore_projection: Default::default(),
             ecs,
             entities: EntityTable::with_capacity(scene.entities.len()),
@@ -650,6 +832,7 @@ impl EngineWorld {
                 archetype_index::ArchetypeOrderIndex::default(),
             ),
             typed_query_cache: typed_queries::QueryCache::default(),
+            write_query_cache: WriteQueryCache::default(),
             restore_projection: Default::default(),
             ecs,
             entities,
@@ -732,6 +915,7 @@ impl EngineWorld {
                 archetype_index::ArchetypeOrderIndex::default(),
             ),
             typed_query_cache: typed_queries::QueryCache::default(),
+            write_query_cache: WriteQueryCache::default(),
             restore_projection: Default::default(),
             ecs,
             entities,
@@ -987,12 +1171,36 @@ impl EngineWorld {
         Some(val)
     }
 
+    /// Create a pre-resolved [`ComponentWriteAccessor`] for component type `T`.
+    ///
+    /// Resolves `ComponentId`, mutation epoch flags, hierarchy/change-tracking flags,
+    /// and the cached `bevy_ecs` query state once before a loop so repeated handle-indexed
+    /// writes via [`ComponentWriteAccessor::get_mut`] or [`ComponentWriteAccessor::set`]
+    /// perform zero per-entity `TypeId` HashMap lookups.
+    #[inline]
+    pub fn component_write_accessor<T: Component<Mutability = Mutable>>(
+        &mut self,
+    ) -> ComponentWriteAccessor<'_, T> {
+        ComponentWriteAccessor::new(self)
+    }
+
+    /// Scoped helper around [`Self::component_write_accessor`] that runs `f` with a
+    /// pre-resolved mutable accessor for component `T` and returns its result.
+    #[inline]
+    pub fn with_component_writer<T: Component<Mutability = Mutable>, R>(
+        &mut self,
+        f: impl FnOnce(&mut ComponentWriteAccessor<'_, T>) -> R,
+    ) -> R {
+        let mut writer = self.component_write_accessor::<T>();
+        f(&mut writer)
+    }
+
     /// Direct dense handle-based slab commit used by `ParallelWriteBuffer` typed slabs.
     ///
     /// Hoists all per-type metadata lookups (`ComponentId`, epoch flags, hierarchy flag,
-    /// change-tracking metadata) once for the entire slab instead of repeating `TypeId`
-    /// `HashMap` lookups per write, while preserving exact validation, epoch, dirty-handle,
-    /// hierarchy, and change-tracking semantics.
+    /// change-tracking metadata, and cached `QueryState<&mut T>`) once for the entire slab
+    /// instead of repeating `TypeId` `HashMap` lookups per write, while preserving exact
+    /// validation, epoch, dirty-handle, hierarchy, and change-tracking semantics.
     pub(crate) fn commit_handle_component_slab<T: Component<Mutability = Mutable> + Serialize>(
         &mut self,
         entries: impl Iterator<Item = (EntityHandle, T)>,
@@ -1009,12 +1217,15 @@ impl EngineWorld {
         let fast_path =
             comp_id.is_some() && !track && (!is_hierarchy || self.hierarchy_cache_is_empty());
         if fast_path {
+            let ecs_id = self.ecs.id();
+            let mut query = self.write_query_cache.take::<T>(&mut self.ecs);
             let has_phys3d = (epoch_flags & crate::registry::epoch_flags::PHYSICS3D) != 0;
             let has_phys2d = (epoch_flags & crate::registry::epoch_flags::PHYSICS2D) != 0;
             let mut bumped_epoch = false;
+            let mut result = Ok(());
             for (handle, value) in entries {
                 if let Some(entity) = self.entities.ecs_by_handle(handle)
-                    && let Some(mut slot) = self.ecs.get_mut::<T>(entity)
+                    && let Ok(mut slot) = query.get_mut(&mut self.ecs, entity)
                 {
                     *slot = value;
                     self.tick_dirty.mark_hash_dirty_handle(handle);
@@ -1031,11 +1242,16 @@ impl EngineWorld {
                             .record(self.epochs.physics2d_mutation, handle);
                     }
                 } else {
-                    self.insert_by_handle(handle, value)?;
+                    if let Err(err) = self.insert_by_handle(handle, value) {
+                        result = Err(err);
+                        break;
+                    }
+                    query.update_archetypes(&self.ecs);
                     bumped_epoch = false;
                 }
             }
-            return Ok(());
+            self.write_query_cache.put::<T>(ecs_id, query);
+            return result;
         }
         let tracked_name = if track {
             self.registry
@@ -1873,5 +2089,298 @@ fn sync_nonzero_actions(target: &mut BTreeMap<String, f32>, actions: &BTreeMap<S
                 target.insert(name.clone(), value);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod component_write_accessor_tests {
+    use crate::{
+        EngineBuilder, InputState, Material, SystemDescriptor, Transform,
+        change_tracking::{CHANGE_TRACKING, ChangeKind, ChangeTrackingPlugin},
+    };
+    use bevy_ecs::prelude::Component;
+    use engine_model::{EntityDef, Scene};
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+    struct MockBody3d {
+        vx: f32,
+    }
+
+    #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+    struct MockBody2d {
+        vx: f32,
+    }
+
+    #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+    struct DormantTag {
+        flag: bool,
+    }
+
+    const E_ROOT: &str = "fa000000-0000-4000-8000-000000000001";
+    const E_CHILD: &str = "fa000000-0000-4000-8000-000000000002";
+    const E_OTHER: &str = "fa000000-0000-4000-8000-000000000003";
+
+    fn build_parity_scene() -> Scene {
+        Scene {
+            schema_version: 1,
+            id: "fa000000-0000-4000-8000-000000000000".into(),
+            label: "ComponentWriteAccessor parity".into(),
+            entities: BTreeMap::from([
+                (
+                    E_ROOT.into(),
+                    EntityDef {
+                        label: "root".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            ("engine.rigid_body3d@1".into(), json!({"vx": 1.0})),
+                            ("engine.rigid_body2d@1".into(), json!({"vx": 2.0})),
+                            (
+                                "engine.material@1".into(),
+                                json!({"color": [0.2, 0.3, 0.4], "roughness": 0.5, "metallic": 0.1}),
+                            ),
+                        ]),
+                    },
+                ),
+                (
+                    E_CHILD.into(),
+                    EntityDef {
+                        label: "child".into(),
+                        parent: Some(E_ROOT.into()),
+                        components: BTreeMap::from([(
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [1.0, 0.0, 0.0],
+                                ..Default::default()
+                            }),
+                        )]),
+                    },
+                ),
+                (
+                    E_OTHER.into(),
+                    EntityDef {
+                        label: "other".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            ("engine.rigid_body3d@1".into(), json!({"vx": 5.0})),
+                        ]),
+                    },
+                ),
+            ]),
+        }
+    }
+
+    fn base_builder() -> EngineBuilder {
+        let mut b = EngineBuilder::new();
+        b.register_component::<MockBody3d>("engine.rigid_body3d@1", json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<MockBody2d>("engine.rigid_body2d@1", json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<DormantTag>("test.dormant_tag@1", json!({}), |_| Ok(()))
+            .unwrap();
+        b
+    }
+
+    #[test]
+    fn write_accessor_matches_get_mut_by_handle_epochs_dirty_logs_hierarchy_and_state_hash() {
+        let mut b_acc = base_builder();
+        b_acc
+            .add_system(SystemDescriptor::new("move"), |world, ctx| {
+                let h_root = world.entity_handle(E_ROOT).unwrap();
+                let h_other = world.entity_handle(E_OTHER).unwrap();
+                let h_child = world.entity_handle(E_CHILD).unwrap();
+                // Prime hierarchy cache so we prove invalidation works identically.
+                let _ = world.world_matrix(E_CHILD)?;
+                let delta = (ctx.tick + 1) as f32 * 0.5;
+                world.with_component_writer::<Transform, _>(|w| {
+                    assert!(w.is_present());
+                    assert!(w.get(h_root).is_some());
+                    let t = w.get_mut(h_root).unwrap();
+                    t.translation[0] += delta;
+                    assert!(w.set(
+                        h_other,
+                        Transform {
+                            translation: [0.0, delta, 0.0],
+                            ..Default::default()
+                        }
+                    ));
+                });
+                world.with_component_writer::<MockBody3d, _>(|w| {
+                    w.get_mut(h_root).unwrap().vx += 1.0;
+                    assert!(w.get_mut(h_child).is_none());
+                    assert!(!w.set(h_child, MockBody3d { vx: 0.0 }));
+                });
+                world.with_component_writer::<MockBody2d, _>(|w| {
+                    w.get_mut(h_root).unwrap().vx += 2.0;
+                });
+                world.with_component_writer::<Material, _>(|w| {
+                    w.get_mut(h_root).unwrap().roughness = 0.25 + (ctx.tick as f32) * 0.05;
+                });
+                // Dormant type must stay unregistered after acquiring an accessor.
+                let mut dormant = world.component_write_accessor::<DormantTag>();
+                assert!(!dormant.is_present());
+                assert!(dormant.get(h_root).is_none());
+                assert!(dormant.get_mut(h_root).is_none());
+                assert!(!dormant.set(h_root, DormantTag { flag: true }));
+                drop(dormant);
+                assert!(!world.has_component_type::<DormantTag>());
+                Ok(())
+            })
+            .unwrap();
+
+        let mut b_ref = base_builder();
+        b_ref
+            .add_system(SystemDescriptor::new("move"), |world, ctx| {
+                let h_root = world.entity_handle(E_ROOT).unwrap();
+                let h_other = world.entity_handle(E_OTHER).unwrap();
+                let _ = world.world_matrix(E_CHILD)?;
+                let delta = (ctx.tick + 1) as f32 * 0.5;
+                world
+                    .get_mut_by_handle::<Transform>(h_root)
+                    .unwrap()
+                    .translation[0] += delta;
+                *world.get_mut_by_handle::<Transform>(h_other).unwrap() = Transform {
+                    translation: [0.0, delta, 0.0],
+                    ..Default::default()
+                };
+                world.get_mut_by_handle::<MockBody3d>(h_root).unwrap().vx += 1.0;
+                world.get_mut_by_handle::<MockBody2d>(h_root).unwrap().vx += 2.0;
+                world
+                    .get_mut_by_handle::<Material>(h_root)
+                    .unwrap()
+                    .roughness = 0.25 + (ctx.tick as f32) * 0.05;
+                Ok(())
+            })
+            .unwrap();
+
+        let scene = build_parity_scene();
+        let mut eng_acc = b_acc.build(scene.clone(), 11).unwrap();
+        let mut eng_ref = b_ref.build(scene, 11).unwrap();
+
+        for tick in 0..8 {
+            let p3d_acc_before = eng_acc.world().physics3d_mutation_epoch();
+            let p2d_acc_before = eng_acc.world().physics2d_mutation_epoch();
+            let asset_acc_before = eng_acc.world().asset_ref_epoch();
+
+            eng_acc.step(InputState::default()).unwrap();
+            eng_ref.step(InputState::default()).unwrap();
+
+            assert_eq!(
+                eng_acc.state_hash().unwrap(),
+                eng_ref.state_hash().unwrap(),
+                "state_hash diverged at tick {tick}"
+            );
+            assert_eq!(
+                eng_acc.presentation_ref(),
+                eng_ref.presentation_ref(),
+                "presentation_ref diverged at tick {tick}"
+            );
+            assert_eq!(
+                eng_acc.world().world_matrix(E_CHILD).unwrap(),
+                eng_ref.world().world_matrix(E_CHILD).unwrap(),
+                "child world_matrix hierarchy invalidation diverged at tick {tick}"
+            );
+            assert_eq!(
+                eng_acc.world().physics3d_mutation_epoch(),
+                eng_ref.world().physics3d_mutation_epoch(),
+                "physics3d_mutation_epoch diverged at tick {tick}"
+            );
+            assert_eq!(
+                eng_acc.world().physics2d_mutation_epoch(),
+                eng_ref.world().physics2d_mutation_epoch(),
+                "physics2d_mutation_epoch diverged at tick {tick}"
+            );
+            assert_eq!(
+                eng_acc.world().asset_ref_epoch(),
+                eng_ref.world().asset_ref_epoch(),
+                "asset_ref_epoch diverged at tick {tick}"
+            );
+            assert!(eng_acc.world().physics3d_mutation_epoch() > p3d_acc_before);
+            assert!(eng_acc.world().physics2d_mutation_epoch() > p2d_acc_before);
+            assert!(eng_acc.world().asset_ref_epoch() > asset_acc_before);
+            assert_eq!(
+                eng_acc
+                    .world()
+                    .physics3d_dirty_handles_since(p3d_acc_before),
+                eng_ref
+                    .world()
+                    .physics3d_dirty_handles_since(p3d_acc_before),
+                "physics3d_dirty_log diverged at tick {tick}"
+            );
+            assert_eq!(
+                eng_acc
+                    .world()
+                    .physics2d_dirty_handles_since(p2d_acc_before),
+                eng_ref
+                    .world()
+                    .physics2d_dirty_handles_since(p2d_acc_before),
+                "physics2d_dirty_log diverged at tick {tick}"
+            );
+        }
+        assert_eq!(eng_acc.checkpoint().unwrap(), eng_ref.checkpoint().unwrap());
+    }
+
+    #[test]
+    fn write_accessor_preserves_change_tracking_and_system_world_access_checks() {
+        let mut b = base_builder();
+        b.add_plugin(ChangeTrackingPlugin::default()).unwrap();
+        b.add_checked_system(
+            SystemDescriptor::new("checked_writer").writes("engine.transform3d@1"),
+            |world, _| {
+                let h = world
+                    .component_write_accessor::<Transform>()?
+                    .world
+                    .entity_handle(E_ROOT)
+                    .unwrap();
+                let mut writer = world.component_write_accessor::<Transform>()?;
+                writer.get_mut(h).unwrap().translation[0] += 1.0;
+                drop(writer);
+                // Undeclared write of Material must fail and latch access violation.
+                assert!(world.component_write_accessor::<Material>().is_err());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let mut engine = b.build(build_parity_scene(), 5).unwrap();
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert!(
+            err.contains("undeclared write of engine.material@1"),
+            "unexpected error: {err}"
+        );
+
+        // Verify change-tracking journal records match `get_mut_by_handle`.
+        let mut b2 = base_builder();
+        b2.add_plugin(ChangeTrackingPlugin::default()).unwrap();
+        b2.add_system(
+            SystemDescriptor::new("tracked").writes(CHANGE_TRACKING),
+            |world, _| {
+                let h = world.entity_handle(E_ROOT).unwrap();
+                world.with_component_writer::<Transform, _>(|w| {
+                    w.get_mut(h).unwrap().translation[2] += 3.0;
+                });
+                Ok(())
+            },
+        )
+        .unwrap();
+        let mut eng2 = b2.build(build_parity_scene(), 5).unwrap();
+        eng2 = eng2
+            .edited_candidate(|w| {
+                w.subscribe_changes("c1")?;
+                Ok(())
+            })
+            .unwrap();
+        eng2.step(InputState::default()).unwrap();
+        let batch = eng2.world().read_change_cursor("c1").unwrap();
+        assert!(batch.records.iter().any(|r| {
+            r.entity_id.as_deref() == Some(E_ROOT)
+                && matches!(
+                    &r.change,
+                    ChangeKind::ComponentChanged { component } if component == "engine.transform3d@1"
+                )
+        }));
     }
 }

@@ -184,6 +184,7 @@ impl TransformPatch {
         world_matrix: [[0.0; 4]; 4],
     };
 
+    #[cfg(debug_assertions)]
     pub(super) fn apply(&self, row: &mut RenderEntity) {
         row.translation = self.translation;
         row.rotation = self.rotation;

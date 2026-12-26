@@ -1,5 +1,6 @@
 //! Direct steady-state fast path for dirty-row presentation (flat and hierarchical worlds).
 use super::dependency_index::DependencyIndex;
+use super::hot_soa::HotPresentationArrays;
 use super::scratch::{
     Commit, ComputeStats, DirectFlatOutcome, PatchChunk, PresentationScratch, Rows, TransformPatch,
 };
@@ -15,6 +16,7 @@ impl OnDemandPresentation {
     pub(super) fn try_compute_direct_flat(
         world: &EngineWorld,
         rows: &Rows,
+        hot: &HotPresentationArrays,
         published: &[RenderEntity],
         changes: &StepChanges<'_>,
         scratch: &mut PresentationScratch,
@@ -140,11 +142,7 @@ impl OnDemandPresentation {
                                     scratch.topo_mats[p_topo]
                                 } else {
                                     let p_row = topo_nodes[p_topo].row_pos as usize;
-                                    Mat4::from_cols_array_2d(
-                                        &base_rows[p_row]
-                                            .world_matrix
-                                            .expect("clean cached parent has world_matrix"),
-                                    )
+                                    hot.world_matrix_mat4(p_row)
                                 }
                             };
                             let mat = if let Some(t) = world.ecs.get::<Transform>(node.entity) {
@@ -246,10 +244,7 @@ impl OnDemandPresentation {
                     let all_pure_transform = !has_active_modifiers
                         && scratch.dirty_full_pos.is_empty()
                         && (!world_has_skins
-                            || scratch.dirty_all_pos.iter().all(|&pos| {
-                                let cached = &base_rows[pos];
-                                cached.skin.is_none() && cached.sprite_skin.is_none()
-                            }));
+                            || scratch.dirty_all_pos.iter().all(|&pos| !hot.has_skin(pos)));
                     if all_pure_transform {
                         scratch.transforms.resize(dirty_count, TransformPatch::ZERO);
                         let dirty_all = &scratch.dirty_all_pos;
@@ -263,10 +258,10 @@ impl OnDemandPresentation {
                                 for (slot, &position) in
                                     out.iter_mut().zip(&dirty_all[offset..offset + len])
                                 {
-                                    let cached = &base_rows[position];
-                                    let (transform, world_matrix) = resolve_transform(
-                                        position, &cached.id, seen_marks, topo_mats,
-                                    )?;
+                                    let id =
+                                        world.entities.id_by_handle_live(ordered_handles[position]);
+                                    let (transform, world_matrix) =
+                                        resolve_transform(position, id, seen_marks, topo_mats)?;
                                     *slot = TransformPatch {
                                         position,
                                         translation: transform.translation,
@@ -291,7 +286,6 @@ impl OnDemandPresentation {
                             |range| {
                                 let mut chunk = PatchChunk::default();
                                 for &position in &dirty_all[range] {
-                                    let cached = &base_rows[position];
                                     let entity = entities[position];
                                     let row_needs_modifier = has_active_modifiers && {
                                         let entity_ref = world.ecs.entity(entity);
@@ -299,12 +293,13 @@ impl OnDemandPresentation {
                                         gate_ids.iter().any(|&comp_id| archetype.contains(comp_id))
                                     };
                                     if dirty_full.binary_search(&position).is_err()
-                                        && cached.skin.is_none()
-                                        && cached.sprite_skin.is_none()
+                                        && !hot.has_skin(position)
                                     {
-                                        let (transform, world_matrix) = resolve_transform(
-                                            position, &cached.id, seen_marks, topo_mats,
-                                        )?;
+                                        let id = world
+                                            .entities
+                                            .id_by_handle_live(ordered_handles[position]);
+                                        let (transform, world_matrix) =
+                                            resolve_transform(position, id, seen_marks, topo_mats)?;
                                         if !row_needs_modifier {
                                             chunk.transforms.push(TransformPatch {
                                                 position,
@@ -314,7 +309,7 @@ impl OnDemandPresentation {
                                                 world_matrix,
                                             });
                                         } else {
-                                            let mut row = cached.clone();
+                                            let mut row = base_rows[position].clone();
                                             row.translation = transform.translation;
                                             row.rotation = transform.rotation;
                                             row.scale = transform.scale;
@@ -364,7 +359,6 @@ impl OnDemandPresentation {
                         }
                         let is_full =
                             full_idx < full_len && scratch.dirty_full_pos[full_idx] == position;
-                        let cached = &base_rows[position];
                         let entity = entities[position];
                         let row_needs_modifier = has_active_modifiers && {
                             let entity_ref = world.ecs.entity(entity);
@@ -374,10 +368,11 @@ impl OnDemandPresentation {
                                 .iter()
                                 .any(|&comp_id| archetype.contains(comp_id))
                         };
-                        if !is_full && cached.skin.is_none() && cached.sprite_skin.is_none() {
+                        if !is_full && !hot.has_skin(position) {
+                            let id = world.entities.id_by_handle_live(ordered_handles[position]);
                             let (transform, world_matrix) = resolve_transform(
                                 position,
-                                &cached.id,
+                                id,
                                 &scratch.seen_marks,
                                 &scratch.topo_mats,
                             )?;
@@ -390,6 +385,7 @@ impl OnDemandPresentation {
                                     world_matrix,
                                 });
                             } else {
+                                let cached = &base_rows[position];
                                 let mut row =
                                     if let Some(mut slot) = scratch.take_reusable(&cached.id) {
                                         crate::world_presentation::clone_render_entity_in_place(
@@ -516,11 +512,7 @@ impl OnDemandPresentation {
                         entries.next();
                     }
                     if all_pure_transform
-                        && (!transform_only
-                            || (world_has_skins && {
-                                let cached = &base_rows[position];
-                                cached.skin.is_some() || cached.sprite_skin.is_some()
-                            }))
+                        && (!transform_only || (world_has_skins && hot.has_skin(position)))
                     {
                         all_pure_transform = false;
                     }
@@ -561,18 +553,18 @@ impl OnDemandPresentation {
                         |range| {
                             let mut chunk = PatchChunk::default();
                             for &(entity, position, transform_only) in &collapsed[range] {
-                                let cached = &base_rows[position];
                                 let row_needs_modifier = has_active_modifiers && {
                                     let entity_ref = world.ecs.entity(entity);
                                     let archetype = entity_ref.archetype();
                                     gate_ids.iter().any(|&comp_id| archetype.contains(comp_id))
                                 };
-                                if transform_only
-                                    && (!world_has_skins
-                                        || (cached.skin.is_none() && cached.sprite_skin.is_none()))
-                                {
+                                if transform_only && (!world_has_skins || !hot.has_skin(position)) {
                                     debug_assert!(
-                                        world.entities[cached.id.as_str()].parent.is_none()
+                                        world
+                                            .entities
+                                            .meta_by_handle_live(ordered_handles[position])
+                                            .parent
+                                            .is_none()
                                     );
                                     let (transform, world_matrix) =
                                         world.root_presentation_transform_entity(entity)?;
@@ -585,7 +577,7 @@ impl OnDemandPresentation {
                                             world_matrix,
                                         });
                                     } else {
-                                        let mut row = cached.clone();
+                                        let mut row = base_rows[position].clone();
                                         row.translation = transform.translation;
                                         row.rotation = transform.rotation;
                                         row.scale = transform.scale;
@@ -631,12 +623,7 @@ impl OnDemandPresentation {
                                 .iter()
                                 .any(|&comp_id| archetype.contains(comp_id))
                         };
-                        if transform_only
-                            && (!world_has_skins || {
-                                let cached = &base_rows[position];
-                                cached.skin.is_none() && cached.sprite_skin.is_none()
-                            })
-                        {
+                        if transform_only && (!world_has_skins || !hot.has_skin(position)) {
                             let (transform, world_matrix) =
                                 world.root_presentation_transform_entity(entity)?;
                             if !row_needs_modifier {
@@ -728,12 +715,7 @@ impl OnDemandPresentation {
                             .iter()
                             .any(|&comp_id| archetype.contains(comp_id))
                     };
-                    if transform_only
-                        && (!world_has_skins || {
-                            let cached = &base_rows[position];
-                            cached.skin.is_none() && cached.sprite_skin.is_none()
-                        })
-                    {
+                    if transform_only && (!world_has_skins || !hot.has_skin(position)) {
                         let (transform, world_matrix) =
                             world.root_presentation_transform_entity(entity)?;
                         if !row_needs_modifier {
