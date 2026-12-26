@@ -497,6 +497,58 @@ impl SceneRenderer {
                         })
                         .filter_map(|part| {
                             let model = self.part_model(entity, part);
+                            if palette.is_none() && part.morph_targets.is_empty() {
+                                if entity
+                                    .morph_weights
+                                    .as_deref()
+                                    .is_some_and(|w| !w.weights.is_empty())
+                                {
+                                    return None;
+                                }
+                                let inv_part = model.inverse();
+                                if inv_part.is_finite() {
+                                    let lo = inv_part.transform_point3(origin);
+                                    let ld = inv_part.transform_vector3(direction);
+                                    ray_bounds(lo, ld, part.local_bounds.0, part.local_bounds.1)?;
+                                    return part
+                                        .triangles
+                                        .as_chunks::<3>()
+                                        .0
+                                        .iter()
+                                        .filter_map(|t| {
+                                            skin::ray_triangle(
+                                                lo,
+                                                ld,
+                                                Vec3::from_array(part.position(t[0] as usize)),
+                                                Vec3::from_array(part.position(t[1] as usize)),
+                                                Vec3::from_array(part.position(t[2] as usize)),
+                                            )
+                                        })
+                                        .min_by(f32::total_cmp);
+                                }
+                                let points = if !part.cpu_positions.is_empty() {
+                                    skin::static_positions(&part.cpu_positions, model).ok()?
+                                } else {
+                                    skin::positions(&part.cpu_vertices, None, model).ok()?
+                                };
+                                let (min, max) = skin::bounds(points.iter().copied())?;
+                                ray_bounds(origin, direction, min, max)?;
+                                return part
+                                    .triangles
+                                    .as_chunks::<3>()
+                                    .0
+                                    .iter()
+                                    .filter_map(|t| {
+                                        skin::ray_triangle(
+                                            origin,
+                                            direction,
+                                            points[t[0] as usize],
+                                            points[t[1] as usize],
+                                            points[t[2] as usize],
+                                        )
+                                    })
+                                    .min_by(f32::total_cmp);
+                            }
                             let sampled = morph::vertices(
                                 &part.cpu_vertices,
                                 &part.morph_targets,
@@ -520,15 +572,9 @@ impl SceneRenderer {
                                             skin::ray_triangle(
                                                 lo,
                                                 ld,
-                                                Vec3::from_array(
-                                                    part.cpu_vertices[t[0] as usize].position,
-                                                ),
-                                                Vec3::from_array(
-                                                    part.cpu_vertices[t[1] as usize].position,
-                                                ),
-                                                Vec3::from_array(
-                                                    part.cpu_vertices[t[2] as usize].position,
-                                                ),
+                                                Vec3::from_array(part.position(t[0] as usize)),
+                                                Vec3::from_array(part.position(t[1] as usize)),
+                                                Vec3::from_array(part.position(t[2] as usize)),
                                             )
                                         })
                                         .min_by(f32::total_cmp);
@@ -604,9 +650,9 @@ impl SceneRenderer {
                         skin::ray_triangle(
                             o,
                             d,
-                            Vec3::from_array(geometry.cpu_vertices[t[0] as usize].position),
-                            Vec3::from_array(geometry.cpu_vertices[t[1] as usize].position),
-                            Vec3::from_array(geometry.cpu_vertices[t[2] as usize].position),
+                            Vec3::from_array(geometry.position(t[0] as usize)),
+                            Vec3::from_array(geometry.position(t[1] as usize)),
+                            Vec3::from_array(geometry.position(t[2] as usize)),
                         )
                     })
                     .min_by(f32::total_cmp)
@@ -1171,25 +1217,40 @@ impl SceneRenderer {
                 .mesh_node
                 .is_none_or(|node| p.node == Some(node as usize))
         }) {
-            if vertices + part.cpu_vertices.len() > skin::MAX_DEFORMED_VERTICES {
+            let part_verts = part.vertex_count();
+            if vertices + part_verts > skin::MAX_DEFORMED_VERTICES {
                 return Err("Deformed vertex budget exceeded".into());
             }
-            vertices += part.cpu_vertices.len();
+            vertices += part_verts;
             let model = self.part_model(entity, part);
             let transform = match post {
                 Some(post) => post * model,
                 None => model,
             };
-            if let Some((lo, hi)) = skin::positions_bounds(
-                &morph::vertices(
-                    &part.cpu_vertices,
+            let bounds = if palette.is_none() && part.morph_targets.is_empty() {
+                morph::resolve_weights(
                     &part.morph_targets,
                     &part.morph_weights,
                     entity.morph_weights.as_deref(),
-                )?,
-                palette.as_deref(),
-                transform,
-            )? {
+                )?;
+                if !part.cpu_positions.is_empty() {
+                    skin::static_positions_bounds(&part.cpu_positions, transform)?
+                } else {
+                    skin::positions_bounds(&part.cpu_vertices, None, transform)?
+                }
+            } else {
+                skin::positions_bounds(
+                    &morph::vertices(
+                        &part.cpu_vertices,
+                        &part.morph_targets,
+                        &part.morph_weights,
+                        entity.morph_weights.as_deref(),
+                    )?,
+                    palette.as_deref(),
+                    transform,
+                )?
+            };
+            if let Some((lo, hi)) = bounds {
                 min = min.min(lo);
                 max = max.max(hi);
             }

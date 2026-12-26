@@ -241,17 +241,17 @@ impl FrustumPlanes {
 }
 
 /// Exact Arvo transform of a local-space AABB with precomputed `(center, half)`
-/// by an arbitrary affine 4x4 matrix stored in column-major order.
+/// by an arbitrary 3x4 row-major affine matrix.
 #[inline]
 pub(super) fn transform_aabb_center_half(
     center: glam::Vec3,
     half: glam::Vec3,
-    model: &[[f32; 4]; 4],
+    model_rows: &[[f32; 4]; 3],
 ) -> (glam::Vec3, glam::Vec3) {
-    let x = glam::Vec3::new(model[0][0], model[0][1], model[0][2]);
-    let y = glam::Vec3::new(model[1][0], model[1][1], model[1][2]);
-    let z = glam::Vec3::new(model[2][0], model[2][1], model[2][2]);
-    let w = glam::Vec3::new(model[3][0], model[3][1], model[3][2]);
+    let x = glam::Vec3::new(model_rows[0][0], model_rows[1][0], model_rows[2][0]);
+    let y = glam::Vec3::new(model_rows[0][1], model_rows[1][1], model_rows[2][1]);
+    let z = glam::Vec3::new(model_rows[0][2], model_rows[1][2], model_rows[2][2]);
+    let w = glam::Vec3::new(model_rows[0][3], model_rows[1][3], model_rows[2][3]);
     let world_center = x * center.x + y * center.y + z * center.z + w;
     let world_half = x.abs() * half.x + y.abs() * half.y + z.abs() * half.z;
     (world_center - world_half, world_center + world_half)

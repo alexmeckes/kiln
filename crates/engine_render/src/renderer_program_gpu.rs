@@ -9,9 +9,9 @@ pub(super) const MAX_PROGRAMS: usize = 32;
 pub(super) const MAX_PROGRAM_BYTES: usize = 512 * 1024;
 #[derive(Clone)]
 pub(super) struct ColorPipelines {
-    pub opaque: wgpu::RenderPipeline,
-    pub opaque_culled: wgpu::RenderPipeline,
-    pub blend: wgpu::RenderPipeline,
+    pub opaque: super::pipelines::VertexPipelinePair,
+    pub opaque_culled: super::pipelines::VertexPipelinePair,
+    pub blend: super::pipelines::VertexPipelinePair,
     pub sprite: wgpu::RenderPipeline,
     pub sprite_additive: wgpu::RenderPipeline,
     pub sprite_cutout: wgpu::RenderPipeline,
@@ -53,9 +53,9 @@ pub(super) struct TiledSurfaceEnsureParams<'a> {
 
 #[derive(Clone)]
 pub(super) struct TiledSurfaceColorPipelines {
-    pub opaque: wgpu::RenderPipeline,
-    pub opaque_culled: wgpu::RenderPipeline,
-    pub blend: wgpu::RenderPipeline,
+    pub opaque: super::pipelines::VertexPipelinePair,
+    pub opaque_culled: super::pipelines::VertexPipelinePair,
+    pub blend: super::pipelines::VertexPipelinePair,
 }
 #[derive(Clone)]
 pub(super) struct SurfacePipelines {
@@ -68,13 +68,13 @@ pub(super) struct SurfacePipelines {
     pub tiled_srgb: Option<Box<TiledSurfaceColorPipelines>>,
     pub tiled_msaa_ldr: Option<Box<TiledSurfaceColorPipelines>>,
     pub tiled_msaa_hdr: Option<Box<TiledSurfaceColorPipelines>>,
-    pub tiled_oit: Option<super::oit::Pair>,
-    pub oit: Option<super::oit::Pair>,
+    pub tiled_oit: Option<super::oit::MeshPair>,
+    pub oit: Option<super::oit::MeshPair>,
     pub effects_oit: Option<super::effect_programs::Weighted>,
-    pub shadow: wgpu::RenderPipeline,
-    pub soft_depth: wgpu::RenderPipeline,
-    pub outline_depth: wgpu::RenderPipeline,
-    pub outline_normals: wgpu::RenderPipeline,
+    pub shadow: super::pipelines::VertexPipelinePair,
+    pub soft_depth: super::pipelines::VertexPipelinePair,
+    pub outline_depth: super::pipelines::VertexPipelinePair,
+    pub outline_normals: super::pipelines::VertexPipelinePair,
 }
 impl Program {
     pub fn surface(&self) -> &SurfacePipelines {
@@ -235,7 +235,7 @@ impl Program {
             compiled += 3;
         }
         if need_oit {
-            surface.tiled_oit = Some(super::oit::Pair {
+            surface.tiled_oit = Some(super::oit::MeshPair {
                 accumulation: super::geometry_pipeline_mode(
                     device,
                     &shader,
@@ -758,7 +758,7 @@ pub(super) fn prepare(
             super::GeometryPass::OutlineNormals,
             layouts.cache,
         ),
-        oit: hdr.then(|| super::oit::Pair {
+        oit: hdr.then(|| super::oit::MeshPair {
             accumulation: super::geometry_pipeline_mode(
                 device,
                 &shader,

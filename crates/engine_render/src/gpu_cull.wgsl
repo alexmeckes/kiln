@@ -23,7 +23,7 @@ struct CullUniforms {
 };
 
 struct GpuInstance {
-    data: array<vec4<f32>, 9>,
+    data: array<vec4<f32>, 6>,
 };
 
 struct GpuAabb {
@@ -227,7 +227,8 @@ fn cull_and_local_scan(
         if visible {
             vis = 1u;
             if lod_count > 1u {
-                let inst_origin = src_instances[src_start + local_idx].data[3].xyz;
+                let inst = src_instances[src_start + local_idx];
+                let inst_origin = vec3<f32>(inst.data[0].w, inst.data[1].w, inst.data[2].w);
                 let dist = distance(uniforms.camera_pos.xyz, inst_origin);
                 let t1 = bitcast<f32>(metadata[b_base + 16u]);
                 let t2 = bitcast<f32>(metadata[b_base + 17u]);

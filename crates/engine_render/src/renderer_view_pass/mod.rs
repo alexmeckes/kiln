@@ -2272,7 +2272,7 @@ impl SceneRenderer {
             if !src_buffer.usage().contains(wgpu::BufferUsages::STORAGE) {
                 continue;
             }
-            let Ok(vertex_count) = u32::try_from(mesh.cpu_vertices.len()) else {
+            let Ok(vertex_count) = u32::try_from(mesh.vertex_count()) else {
                 continue;
             };
             if vertex_count == 0 {

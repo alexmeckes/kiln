@@ -393,18 +393,26 @@ fn etc2_ktx2_prepared_texture_native_upload_and_cpu_fallback() {
     let srgb_bytes = test_ktx2_etc2_4x4(VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK, 12, 8, 4);
     let unorm_bytes = test_ktx2_etc2_4x4(VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK, 4, 12, 8);
 
-    // 1. PreparedTexture::decode supports ETC2 sRGB & UNORM with accurate RGBA8 fallback.
+    // 1. PreparedTexture::decode supports ETC2 sRGB & UNORM with lazy RGBA8 fallback
+    // (must NOT eagerly CPU-decompress mip 0 until `.rgba()` is explicitly called).
     // 4-bit (12, 8, 4) -> 8-bit (204, 136, 68) + table 0 sel 0 (+2) = (206, 138, 70, 255).
     let prep_srgb = PreparedTexture::decode(&srgb_bytes).unwrap();
     assert!(prep_srgb.is_compressed());
+    assert!(
+        !prep_srgb.has_cached_base_rgba(),
+        "KTX2 PreparedTexture::decode must defer CPU base_rgba decompression until .rgba() is called"
+    );
     let (w, h, rgba) = prep_srgb.rgba();
+    assert!(prep_srgb.has_cached_base_rgba());
     assert_eq!((w, h), (4, 4));
     assert_eq!(&rgba[0..4], &[206, 138, 70, 255]);
 
     // 4-bit (4, 12, 8) -> 8-bit (68, 204, 136) + 2 = (70, 206, 138, 255).
     let prep_unorm = PreparedTexture::decode(&unorm_bytes).unwrap();
     assert!(prep_unorm.is_compressed());
+    assert!(!prep_unorm.has_cached_base_rgba());
     let (_, _, rgba_lin) = prep_unorm.rgba();
+    assert!(prep_unorm.has_cached_base_rgba());
     assert_eq!(&rgba_lin[0..4], &[70, 206, 138, 255]);
 
     // 2. Native GPU wgpu format + view-aliasing mapping for ETC2.

@@ -114,9 +114,7 @@ impl SceneRenderer {
                     }
                     for tri in mesh.triangles.as_chunks::<3>().0 {
                         source.push(std::array::from_fn(|i| {
-                            model.transform_point3(Vec3::from_array(
-                                mesh.cpu_vertices[tri[i] as usize].position,
-                            ))
+                            model.transform_point3(Vec3::from_array(mesh.position(tri[i] as usize)))
                         }));
                     }
                     Ok(())
@@ -597,7 +595,7 @@ impl SceneRenderer {
                                 gpu_morph_binding = Some(
                                     self.morph_gpu.acquire_slot(table, weights).map_err(error)?,
                                 );
-                                self.morph_vertices += part.cpu_vertices.len();
+                                self.morph_vertices += part.vertex_count();
                                 if self.morph_vertices > skin::MAX_DEFORMED_VERTICES {
                                     return Err(error(
                                         "Morphed vertex budget exceeds 2,000,000 per frame",
@@ -640,7 +638,7 @@ impl SceneRenderer {
                         };
                         let mut draw_center = Vec3::ZERO;
                         if palette_index.is_some() || morphed {
-                            self.skin_vertices += part.cpu_vertices.len();
+                            self.skin_vertices += part.vertex_count();
                             if self.skin_vertices > skin::MAX_DEFORMED_VERTICES {
                                 return Err(error(
                                     "Skinned CPU bounds/picking exceeds 2,000,000 vertices per frame",
@@ -844,7 +842,7 @@ impl SceneRenderer {
                             }
                         }
                         let mut instance = Instance::with_model(model, color, roughness, metallic);
-                        instance.normal[0][3] = fade;
+                        instance.meta[0] = fade;
                         instance.color[3] = features.opacity;
                         instance.material[2] = if palette_index.is_some() { 1. } else { 0. };
                         instance.material[3] += features.instance_flags();
@@ -1048,7 +1046,7 @@ impl SceneRenderer {
                     || Instance::with_model(world, e.color, e.roughness, e.metallic),
                     |p| p.instance,
                 );
-                instance.normal[0][3] = fade;
+                instance.meta[0] = fade;
                 if let Some(blend) = terrain_blend {
                     instance.material[2] = -1. - blend;
                 }
@@ -1266,7 +1264,7 @@ impl SceneRenderer {
                             *dst = gpu_bounds::transform_aabb(
                                 span.local_min,
                                 span.local_max,
-                                Mat4::from_cols_array_2d(&instances[inst_idx].model),
+                                instances[inst_idx].model_mat4(),
                             );
                         }
                     }
@@ -1399,7 +1397,7 @@ impl SceneRenderer {
                         Some(gpu_bounds::transform_aabb(
                             lmin,
                             lmax,
-                            Mat4::from_cols_array_2d(&instance.model),
+                            instance.model_mat4(),
                         ))
                     };
                     let pos = buffers.instance_index_offset + buffers.instances.len() as u32;
@@ -1747,7 +1745,7 @@ impl SceneRenderer {
                         let end = buffers.batches[idx].end as usize;
                         let encoded = mat_idx as f32;
                         for inst in &mut buffers.instances[start..end] {
-                            inst.normal[2][3] = encoded;
+                            inst.meta[2] = encoded;
                         }
                     }
                 }

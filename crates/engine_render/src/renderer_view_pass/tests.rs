@@ -3351,8 +3351,8 @@ fn wave16_transform_aabb_center_half_matches_transform_aabb_bit_exact() {
     ];
     for model in models {
         let (rmin, rmax) = gpu_bounds::transform_aabb(lmin, lmax, model);
-        let (fmin, fmax) =
-            gpu_bounds::transform_aabb_center_half(center, half, &model.to_cols_array_2d());
+        let inst = Instance::with_model(model, [1.0; 3], 0.5, 0.0);
+        let (fmin, fmax) = gpu_bounds::transform_aabb_center_half(center, half, &inst.model_rows);
         assert_eq!(
             fmin.to_array().map(f32::to_bits),
             rmin.to_array().map(f32::to_bits)

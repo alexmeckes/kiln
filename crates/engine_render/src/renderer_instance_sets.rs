@@ -593,14 +593,14 @@ impl SceneRenderer {
                         }
                         let mut value = Instance::with_model(model, color, roughness, metallic);
                         value.color[3] = features.opacity;
-                        value.normal[0][3] = fade;
+                        value.meta[0] = fade;
                         value.material[3] += features.instance_flags();
-                        value.normal[1][3] = if set.shadows == InstanceShadows::None {
+                        value.meta[1] = if set.shadows == InstanceShadows::None {
                             1.
                         } else {
                             0.
                         };
-                        value.normal[2][3] = baked_bindless_slot
+                        value.meta[2] = baked_bindless_slot
                             .map_or(record.palette_row as f32, |slot| slot as f32);
                         data.push(value);
                     }
@@ -739,8 +739,7 @@ impl SceneRenderer {
                             let vis_end = end as usize;
                             for (local_i, inst) in cpu_insts[vis_start..vis_end].iter().enumerate()
                             {
-                                let origin =
-                                    Vec3::new(inst.model[3][0], inst.model[3][1], inst.model[3][2]);
+                                let origin = inst.translation();
                                 let dist = cam_eye.distance(origin);
                                 let lod =
                                     mesh_lod::select_lod_level(dist, lod_count, chain.thresholds);
@@ -870,9 +869,9 @@ impl SceneRenderer {
                     if let Some(t) = skin::ray_triangle(
                         o,
                         d,
-                        Vec3::from_array(part.cpu_vertices[triangle[0] as usize].position),
-                        Vec3::from_array(part.cpu_vertices[triangle[1] as usize].position),
-                        Vec3::from_array(part.cpu_vertices[triangle[2] as usize].position),
+                        Vec3::from_array(part.position(triangle[0] as usize)),
+                        Vec3::from_array(part.position(triangle[1] as usize)),
+                        Vec3::from_array(part.position(triangle[2] as usize)),
                     ) {
                         best = best.min(t);
                     }

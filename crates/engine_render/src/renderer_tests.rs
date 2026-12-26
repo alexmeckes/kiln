@@ -2260,7 +2260,7 @@ fn vertex_program_assembles_identical_color_and_shadow_deformation() {
         shader
             .matches("let deformed = _engine_vertex_deform(")
             .count(),
-        2
+        4
     );
 }
 
@@ -2960,6 +2960,8 @@ fn ggx_scene_vertex_inputs_leave_slot_for_webgl2_instance_id() {
     // WebGL2/ANGLE reserves one of the 16 vertex attribute slots for gl_InstanceID
     // when `@builtin(instance_index)` is used in `_engine_vertex_main`.
     assert_eq!(std::mem::size_of::<Vertex>(), 88);
+    assert_eq!(std::mem::size_of::<super::StaticVertex>(), 40);
+    assert_eq!(std::mem::size_of::<super::Instance>(), 96);
     assert_eq!(
         std::mem::offset_of!(Vertex, uv1),
         std::mem::offset_of!(Vertex, uv) + std::mem::size_of::<[f32; 2]>(),
@@ -2971,20 +2973,28 @@ fn ggx_scene_vertex_inputs_leave_slot_for_webgl2_instance_id() {
         "joints and color must stay contiguous for packed Uint32x4 @location(12)"
     );
     let mesh = program_shader::mesh(&program_shader::default_program());
-    let start = mesh
-        .find("struct _engine_VertexInput {")
-        .expect("_engine_VertexInput must exist");
-    let end = start + mesh[start..].find("};").expect("_engine_VertexInput end");
-    let vertex_input = &mesh[start..end];
-    let attr_count = vertex_input.matches("@location(").count();
-    assert!(
-        attr_count <= 15,
-        "_engine_VertexInput declares {attr_count} attributes; WebGL2 + gl_InstanceID allows at most 15"
-    );
-    assert!(
-        !vertex_input.contains("@location(15)"),
-        "_engine_VertexInput must not occupy @location(15)"
-    );
+    for struct_name in [
+        "struct _engine_VertexInput {",
+        "struct _engine_StaticVertexInput {",
+    ] {
+        let start = mesh
+            .find(struct_name)
+            .unwrap_or_else(|| panic!("{struct_name} must exist"));
+        let end = start
+            + mesh[start..]
+                .find("};")
+                .unwrap_or_else(|| panic!("{struct_name} end"));
+        let vertex_input = &mesh[start..end];
+        let attr_count = vertex_input.matches("@location(").count();
+        assert!(
+            attr_count <= 15,
+            "{struct_name} declares {attr_count} attributes; WebGL2 + gl_InstanceID allows at most 15"
+        );
+        assert!(
+            !vertex_input.contains("@location(15)"),
+            "{struct_name} must not occupy @location(15)"
+        );
+    }
     validate_shader(&mesh);
 }
 

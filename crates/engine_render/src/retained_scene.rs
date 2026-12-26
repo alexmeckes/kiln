@@ -318,7 +318,7 @@ mod gpu {
         pub(crate) cull_back: bool,
         pub(crate) material_slot: usize,
         pub(crate) bindless_material_slot: Option<u32>,
-        /// Last bindless slot encoded into `Instance.normal[2][3]` for this batch.
+        /// Last bindless slot encoded into `Instance.meta[2]` for this batch.
         pub(crate) baked_bindless_slot: Option<u32>,
     }
 
@@ -671,7 +671,7 @@ mod gpu {
                     let batch_idx = part.batch_idx as usize;
                     let dyn_idx = part.instance_idx as usize;
                     if let Some(mat_idx) = self.dynamic_batches[batch_idx].baked_bindless_slot {
-                        inst.normal[2][3] = mat_idx as f32;
+                        inst.meta[2] = mat_idx as f32;
                     }
                     let wb =
                         gpu_bounds::transform_aabb(part.local_bounds.0, part.local_bounds.1, model);
@@ -911,7 +911,7 @@ mod gpu {
                 if !entry.alive {
                     continue;
                 }
-                let model = Mat4::from_cols_array_2d(&entry.instance.model);
+                let model = entry.instance.model_mat4();
                 let (tmin, tmax) =
                     gpu_bounds::transform_aabb(entry.local_bounds.0, entry.local_bounds.1, model);
                 min = min.min(tmin);
@@ -2265,7 +2265,7 @@ mod gpu {
                     for inst in
                         &mut retained.static_instances[spec.start as usize..spec.end as usize]
                     {
-                        inst.normal[2][3] = encoded;
+                        inst.meta[2] = encoded;
                     }
                     spec.baked_bindless_slot = new_slot;
                     static_bindless_changed = true;
@@ -2320,7 +2320,7 @@ mod gpu {
                     for inst in
                         &mut retained.dynamic_instances[spec.start as usize..spec.end as usize]
                     {
-                        inst.normal[2][3] = encoded;
+                        inst.meta[2] = encoded;
                     }
                     spec.baked_bindless_slot = new_slot;
                     dynamic_bindless_changed = true;
