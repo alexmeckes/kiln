@@ -721,3 +721,761 @@ fn wave43_indexed_blend_parity_1d_2d_override_additive_and_scratch_reuse() {
     assert_eq!(add_slice[0], a[0]);
     assert_eq!(add_slice[1], eval::additive_pose(&a[1], &b[1], &a[1], 0.5));
 }
+
+#[test]
+fn animation_blend_update_parallel_1t_matches_nt_bit_exact_across_64_ticks() {
+    use glam::Quat;
+
+    let make_clips_and_graph = || {
+        let clips = BTreeMap::from([
+            (
+                "idle".into(),
+                RigClip {
+                    duration_ticks: 10,
+                    looped: true,
+                    markers: Vec::new(),
+                    tracks: vec![
+                        JointTrack {
+                            joint: "hips".into(),
+                            property: AnimationProperty::Translation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: vec![0.0, 1.0, 0.0],
+                                },
+                                Keyframe {
+                                    tick: 10,
+                                    value: vec![0.0, 1.1, 0.2],
+                                },
+                            ],
+                        },
+                        JointTrack {
+                            joint: "spine".into(),
+                            property: AnimationProperty::Rotation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: Quat::IDENTITY.to_array().to_vec(),
+                                },
+                                Keyframe {
+                                    tick: 10,
+                                    value: Quat::from_rotation_y(0.2).to_array().to_vec(),
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ),
+            (
+                "run".into(),
+                RigClip {
+                    duration_ticks: 12,
+                    looped: true,
+                    markers: Vec::new(),
+                    tracks: vec![
+                        JointTrack {
+                            joint: "hips".into(),
+                            property: AnimationProperty::Translation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: vec![0.0, 1.0, 0.0],
+                                },
+                                Keyframe {
+                                    tick: 6,
+                                    value: vec![0.4, 1.25, 1.5],
+                                },
+                                Keyframe {
+                                    tick: 12,
+                                    value: vec![0.0, 1.0, 3.0],
+                                },
+                            ],
+                        },
+                        JointTrack {
+                            joint: "spine".into(),
+                            property: AnimationProperty::Rotation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: Quat::IDENTITY.to_array().to_vec(),
+                                },
+                                Keyframe {
+                                    tick: 12,
+                                    value: (-Quat::from_rotation_y(0.95))
+                                        .normalize()
+                                        .to_array()
+                                        .to_vec(),
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ),
+            (
+                "aim".into(),
+                RigClip {
+                    duration_ticks: 8,
+                    looped: true,
+                    markers: Vec::new(),
+                    tracks: vec![JointTrack {
+                        joint: "spine".into(),
+                        property: AnimationProperty::Rotation,
+                        keys: vec![
+                            Keyframe {
+                                tick: 0,
+                                value: Quat::from_rotation_x(0.15).to_array().to_vec(),
+                            },
+                            Keyframe {
+                                tick: 8,
+                                value: Quat::from_rotation_x(-0.25).to_array().to_vec(),
+                            },
+                        ],
+                    }],
+                },
+            ),
+        ]);
+        let graph = AnimationBlendGraph {
+            root: "additive".into(),
+            autoplay: true,
+            nodes: BTreeMap::from([
+                (
+                    "c_idle".into(),
+                    BlendNode::Clip {
+                        clip: "idle".into(),
+                    },
+                ),
+                ("c_run".into(), BlendNode::Clip { clip: "run".into() }),
+                ("c_aim".into(), BlendNode::Clip { clip: "aim".into() }),
+                (
+                    "loco".into(),
+                    BlendNode::Blend1d {
+                        parameter: "speed".into(),
+                        samples: vec![
+                            BlendSample {
+                                position: 0.0,
+                                node: "c_idle".into(),
+                            },
+                            BlendSample {
+                                position: 1.0,
+                                node: "c_run".into(),
+                            },
+                        ],
+                    },
+                ),
+                (
+                    "additive".into(),
+                    BlendNode::Layer {
+                        base: "loco".into(),
+                        overlay: "c_aim".into(),
+                        mask: vec!["spine".into()],
+                        weight: BlendWeight::Parameter {
+                            parameter: "aim_w".into(),
+                        },
+                        mode: BlendLayerMode::Additive,
+                    },
+                ),
+            ]),
+        };
+        (clips, graph)
+    };
+
+    type PoseBits = ([u32; 3], [u32; 4], [u32; 3]);
+    type HashPoseSnapshot = (String, Vec<PoseBits>);
+    let run_mode = |parallel: bool| -> Vec<HashPoseSnapshot> {
+        let (clips, graph) = make_clips_and_graph();
+        let mut entities = BTreeMap::new();
+        let mut actor_ids = Vec::new();
+        let mut joint_ids = Vec::new();
+        for i in 0..16u32 {
+            let id = format!("00000000-0000-4000-8000-0000e000{:04x}", i + 1);
+            let hips_id = format!("00000000-0000-4000-8000-0000e100{:04x}", i + 1);
+            let spine_id = format!("00000000-0000-4000-8000-0000e200{:04x}", i + 1);
+            let mut g = graph.clone();
+            g.autoplay = i != 15;
+            let params = AnimationParameters {
+                values: BTreeMap::from([
+                    (
+                        "speed".into(),
+                        AnimationParameter::Number(f64::from(i) / 15.0),
+                    ),
+                    (
+                        "aim_w".into(),
+                        AnimationParameter::Number(f64::from(i % 5) * 0.25),
+                    ),
+                ]),
+            };
+            let mut comps = BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    serde_json::to_value(Transform::default()).unwrap(),
+                ),
+                (
+                    crate::RIG.into(),
+                    serde_json::to_value(Rig {
+                        autoplay: None,
+                        clips: clips.clone().into(),
+                        clips_asset: None,
+                    })
+                    .unwrap(),
+                ),
+                (
+                    ANIMATION_BLEND_GRAPH.into(),
+                    serde_json::to_value(g).unwrap(),
+                ),
+                (
+                    crate::ANIMATION_PARAMETERS.into(),
+                    serde_json::to_value(params).unwrap(),
+                ),
+            ]);
+            if i % 2 == 0 {
+                comps.insert(
+                    crate::ROOT_MOTION.into(),
+                    serde_json::to_value(crate::RootMotion {
+                        source_joint: hips_id.clone(),
+                        axes: [true, false, true],
+                        yaw: false,
+                        rotation: false,
+                    })
+                    .unwrap(),
+                );
+            }
+            entities.insert(
+                id.clone(),
+                engine_model::EntityDef {
+                    label: format!("blend_actor_{i}"),
+                    parent: None,
+                    components: comps,
+                },
+            );
+            for (jid, parent, name) in [(&hips_id, &id, "hips"), (&spine_id, &hips_id, "spine")] {
+                entities.insert(
+                    jid.clone(),
+                    engine_model::EntityDef {
+                        label: format!("{name}_{i}"),
+                        parent: Some(parent.clone()),
+                        components: BTreeMap::from([
+                            (
+                                "engine.transform3d@1".into(),
+                                serde_json::to_value(Transform::default()).unwrap(),
+                            ),
+                            (
+                                crate::JOINT.into(),
+                                serde_json::to_value(Joint {
+                                    rig: id.clone(),
+                                    name: name.into(),
+                                    rest: Transform::default(),
+                                })
+                                .unwrap(),
+                            ),
+                        ]),
+                    },
+                );
+                joint_ids.push(jid.clone());
+            }
+            actor_ids.push(id);
+        }
+
+        let mut builder = EngineBuilder::new();
+        crate::animation_observations::register(&mut builder).unwrap();
+        crate::rig::register(&mut builder).unwrap();
+        crate::animation_lod::register(&mut builder).unwrap();
+        crate::ik::register(&mut builder).unwrap();
+        crate::full_body_ik::register(&mut builder).unwrap();
+        crate::foot_plant::register(&mut builder).unwrap();
+        crate::pose_constraints::register(&mut builder).unwrap();
+        crate::animation_machine::register(&mut builder).unwrap();
+        crate::animation_blend::register(&mut builder).unwrap();
+        crate::animation_controller::register(&mut builder).unwrap();
+        crate::root_motion::register(&mut builder).unwrap();
+
+        let runner: engine_core::system_access::ParallelWriteSystemFn = if parallel {
+            |w, c, o| super::update_parallel_with_mode(w, c, o, true)
+        } else {
+            |w, c, o| super::update_parallel_with_mode(w, c, o, false)
+        };
+        builder
+            .add_parallel_write_system(
+                engine_core::SystemDescriptor::new("features.animation_blend")
+                    .writes(crate::ANIMATION_OBSERVATIONS)
+                    .reads(engine_core::system_access::ENTITIES)
+                    .reads(ANIMATION_BLEND_GRAPH)
+                    .reads(crate::ANIMATION_CONTROLLER)
+                    .reads(crate::ANIMATION_PARAMETERS)
+                    .reads(crate::ANIMATION_MACHINE)
+                    .reads(crate::ANIMATION_MACHINE_STATE)
+                    .reads(crate::RIG)
+                    .reads(crate::RIG_STATE)
+                    .reads(crate::ANIMATION_LOD_STATE)
+                    .reads(crate::JOINT)
+                    .reads(crate::ROOT_MOTION)
+                    .reads(crate::TWO_BONE_IK)
+                    .reads(crate::FULL_BODY_IK)
+                    .reads(crate::FOOT_PLANT)
+                    .reads(crate::FOOT_PLANT_SURFACE)
+                    .reads(crate::JOINT_CONSTRAINT)
+                    .writes(crate::TWO_BONE_IK_STATE)
+                    .writes(crate::FULL_BODY_IK_STATE)
+                    .writes(crate::FOOT_PLANT_STATE)
+                    .writes(crate::JOINT_CONSTRAINT_STATE)
+                    .writes(ANIMATION_BLEND_STATE)
+                    .writes(crate::ANIMATION_CONTROLLER_STATE)
+                    .writes(crate::ROOT_MOTION_STATE)
+                    .writes("engine.transform3d@1"),
+                runner,
+            )
+            .unwrap();
+
+        let mut engine = builder
+            .build(
+                engine_model::Scene {
+                    schema_version: 1,
+                    id: "11000000-0000-4000-8000-00000000e064".into(),
+                    label: "blend update_parallel 1T==NT".into(),
+                    entities,
+                },
+                101,
+            )
+            .unwrap();
+
+        let mut snaps = Vec::with_capacity(64);
+        for tick in 0..64u32 {
+            if tick % 16 == 8 {
+                engine = engine
+                    .edited_candidate(|world| {
+                        for (idx, aid) in actor_ids.iter().enumerate() {
+                            let p = world.get_mut::<AnimationParameters>(aid).unwrap();
+                            p.values.insert(
+                                "speed".into(),
+                                AnimationParameter::Number(
+                                    ((tick as usize + idx) % 10) as f64 / 9.0,
+                                ),
+                            );
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            engine.step(Default::default()).unwrap();
+            let hash = engine.state_hash().unwrap();
+            let poses = joint_ids
+                .iter()
+                .map(|jid| {
+                    let t = engine.world().get::<Transform>(jid).unwrap();
+                    (
+                        t.translation.map(f32::to_bits),
+                        t.rotation.map(f32::to_bits),
+                        t.scale.map(f32::to_bits),
+                    )
+                })
+                .collect();
+            snaps.push((hash, poses));
+        }
+        snaps
+    };
+
+    let seq = run_mode(false);
+    let par = run_mode(true);
+    assert_eq!(seq.len(), 64);
+    for (tick, (s, p)) in seq.iter().zip(par.iter()).enumerate() {
+        assert_eq!(
+            s, p,
+            "animation_blend::update_parallel 1T vs NT mismatch on tick {tick}"
+        );
+    }
+}
+
+#[test]
+fn animation_controller_update_parallel_1t_matches_nt_and_serial_bit_exact_across_64_ticks() {
+    use crate::{
+        AnimationComparison, AnimationCondition, AnimationController, AnimationControllerNode,
+        AnimationControllerTransition, AnimationEventPolicy, AnimationFadeMode,
+        AnimationTransitionSync,
+    };
+    use glam::Quat;
+
+    let make_controller_assets = || {
+        let clips = BTreeMap::from([
+            (
+                "idle".into(),
+                RigClip {
+                    duration_ticks: 10,
+                    looped: true,
+                    markers: vec![crate::AnimationMarker {
+                        name: "breathe".into(),
+                        tick: 5,
+                    }],
+                    tracks: vec![
+                        JointTrack {
+                            joint: "hips".into(),
+                            property: AnimationProperty::Translation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: vec![0.0, 1.0, 0.0],
+                                },
+                                Keyframe {
+                                    tick: 10,
+                                    value: vec![0.0, 1.05, 0.0],
+                                },
+                            ],
+                        },
+                        JointTrack {
+                            joint: "spine".into(),
+                            property: AnimationProperty::Rotation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: Quat::IDENTITY.to_array().to_vec(),
+                                },
+                                Keyframe {
+                                    tick: 10,
+                                    value: Quat::from_rotation_y(0.15).to_array().to_vec(),
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ),
+            (
+                "run".into(),
+                RigClip {
+                    duration_ticks: 12,
+                    looped: true,
+                    markers: vec![crate::AnimationMarker {
+                        name: "footstep".into(),
+                        tick: 6,
+                    }],
+                    tracks: vec![
+                        JointTrack {
+                            joint: "hips".into(),
+                            property: AnimationProperty::Translation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: vec![0.0, 1.0, 0.0],
+                                },
+                                Keyframe {
+                                    tick: 12,
+                                    value: vec![0.0, 1.15, 2.4],
+                                },
+                            ],
+                        },
+                        JointTrack {
+                            joint: "spine".into(),
+                            property: AnimationProperty::Rotation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: Quat::IDENTITY.to_array().to_vec(),
+                                },
+                                Keyframe {
+                                    tick: 12,
+                                    value: (-Quat::from_rotation_y(0.8))
+                                        .normalize()
+                                        .to_array()
+                                        .to_vec(),
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ),
+        ]);
+
+        let idle_graph = AnimationBlendGraph {
+            root: "leaf".into(),
+            autoplay: true,
+            nodes: BTreeMap::from([(
+                "leaf".into(),
+                BlendNode::Clip {
+                    clip: "idle".into(),
+                },
+            )]),
+        };
+        let run_graph = AnimationBlendGraph {
+            root: "leaf".into(),
+            autoplay: true,
+            nodes: BTreeMap::from([("leaf".into(), BlendNode::Clip { clip: "run".into() })]),
+        };
+
+        let controller = AnimationController {
+            initial: "idle".into(),
+            autoplay: true,
+            graphs: BTreeMap::from([("g_idle".into(), idle_graph), ("g_run".into(), run_graph)]),
+            states: BTreeMap::from([
+                (
+                    "idle".into(),
+                    AnimationControllerNode {
+                        graph: "g_idle".into(),
+                        sync_groups: Vec::new(),
+                        events: AnimationEventPolicy::Leaf {
+                            leaf: "leaf".into(),
+                        },
+                    },
+                ),
+                (
+                    "run".into(),
+                    AnimationControllerNode {
+                        graph: "g_run".into(),
+                        sync_groups: Vec::new(),
+                        events: AnimationEventPolicy::Leaf {
+                            leaf: "leaf".into(),
+                        },
+                    },
+                ),
+            ]),
+            transitions: vec![
+                AnimationControllerTransition {
+                    from: "idle".into(),
+                    to: "run".into(),
+                    priority: 10,
+                    conditions: vec![AnimationCondition {
+                        parameter: "moving".into(),
+                        op: AnimationComparison::Eq,
+                        value: AnimationParameter::Bool(true),
+                    }],
+                    blend_ticks: 6,
+                    interruptible: true,
+                    sync: AnimationTransitionSync::Restart,
+                    fade_mode: AnimationFadeMode::Live,
+                },
+                AnimationControllerTransition {
+                    from: "run".into(),
+                    to: "idle".into(),
+                    priority: 10,
+                    conditions: vec![AnimationCondition {
+                        parameter: "moving".into(),
+                        op: AnimationComparison::Eq,
+                        value: AnimationParameter::Bool(false),
+                    }],
+                    blend_ticks: 5,
+                    interruptible: true,
+                    sync: AnimationTransitionSync::Restart,
+                    fade_mode: AnimationFadeMode::Frozen,
+                },
+            ],
+        };
+        (clips, controller)
+    };
+
+    #[derive(Clone, Copy)]
+    enum Mode {
+        SerialWorld,
+        Parallel1T,
+        ParallelNT,
+    }
+
+    type PoseBits = ([u32; 3], [u32; 4], [u32; 3]);
+    type HashPoseSnapshot = (String, Vec<PoseBits>);
+    let run_mode = |mode: Mode| -> Vec<HashPoseSnapshot> {
+        let (clips, controller) = make_controller_assets();
+        let mut entities = BTreeMap::new();
+        let mut actor_ids = Vec::new();
+        let mut joint_ids = Vec::new();
+        for i in 0..16u32 {
+            let id = format!("00000000-0000-4000-8000-0000f000{:04x}", i + 1);
+            let hips_id = format!("00000000-0000-4000-8000-0000f100{:04x}", i + 1);
+            let spine_id = format!("00000000-0000-4000-8000-0000f200{:04x}", i + 1);
+            let mut ctrl = controller.clone();
+            ctrl.autoplay = i != 15;
+            let params = AnimationParameters {
+                values: BTreeMap::from([("moving".into(), AnimationParameter::Bool(i % 2 == 0))]),
+            };
+            let mut comps = BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    serde_json::to_value(Transform::default()).unwrap(),
+                ),
+                (
+                    crate::RIG.into(),
+                    serde_json::to_value(Rig {
+                        autoplay: None,
+                        clips: clips.clone().into(),
+                        clips_asset: None,
+                    })
+                    .unwrap(),
+                ),
+                (
+                    crate::ANIMATION_CONTROLLER.into(),
+                    serde_json::to_value(ctrl).unwrap(),
+                ),
+                (
+                    crate::ANIMATION_PARAMETERS.into(),
+                    serde_json::to_value(params).unwrap(),
+                ),
+            ]);
+            if i % 3 == 0 {
+                comps.insert(
+                    crate::ROOT_MOTION.into(),
+                    serde_json::to_value(crate::RootMotion {
+                        source_joint: hips_id.clone(),
+                        axes: [true, false, true],
+                        yaw: false,
+                        rotation: false,
+                    })
+                    .unwrap(),
+                );
+            }
+            entities.insert(
+                id.clone(),
+                engine_model::EntityDef {
+                    label: format!("ctrl_actor_{i}"),
+                    parent: None,
+                    components: comps,
+                },
+            );
+            for (jid, parent, name) in [(&hips_id, &id, "hips"), (&spine_id, &hips_id, "spine")] {
+                entities.insert(
+                    jid.clone(),
+                    engine_model::EntityDef {
+                        label: format!("{name}_{i}"),
+                        parent: Some(parent.clone()),
+                        components: BTreeMap::from([
+                            (
+                                "engine.transform3d@1".into(),
+                                serde_json::to_value(Transform::default()).unwrap(),
+                            ),
+                            (
+                                crate::JOINT.into(),
+                                serde_json::to_value(Joint {
+                                    rig: id.clone(),
+                                    name: name.into(),
+                                    rest: Transform::default(),
+                                })
+                                .unwrap(),
+                            ),
+                        ]),
+                    },
+                );
+                joint_ids.push(jid.clone());
+            }
+            actor_ids.push(id);
+        }
+
+        let mut builder = EngineBuilder::new();
+        crate::animation_observations::register(&mut builder).unwrap();
+        crate::rig::register(&mut builder).unwrap();
+        crate::animation_lod::register(&mut builder).unwrap();
+        crate::ik::register(&mut builder).unwrap();
+        crate::full_body_ik::register(&mut builder).unwrap();
+        crate::foot_plant::register(&mut builder).unwrap();
+        crate::pose_constraints::register(&mut builder).unwrap();
+        crate::animation_machine::register(&mut builder).unwrap();
+        crate::animation_blend::register(&mut builder).unwrap();
+        crate::animation_controller::register(&mut builder).unwrap();
+        crate::root_motion::register(&mut builder).unwrap();
+
+        match mode {
+            Mode::SerialWorld => {
+                builder
+                    .add_system(
+                        engine_core::SystemDescriptor::new("features.animation_blend"),
+                        crate::animation_controller::update,
+                    )
+                    .unwrap();
+            }
+            Mode::Parallel1T | Mode::ParallelNT => {
+                let runner: engine_core::system_access::ParallelWriteSystemFn = match mode {
+                    Mode::ParallelNT => |w, c, o| {
+                        crate::animation_controller::update_parallel_with_mode(w, c, o, true)
+                    },
+                    _ => |w, c, o| {
+                        crate::animation_controller::update_parallel_with_mode(w, c, o, false)
+                    },
+                };
+                builder
+                    .add_parallel_write_system(
+                        engine_core::SystemDescriptor::new("features.animation_blend")
+                            .writes(crate::ANIMATION_OBSERVATIONS)
+                            .reads(engine_core::system_access::ENTITIES)
+                            .reads(ANIMATION_BLEND_GRAPH)
+                            .reads(crate::ANIMATION_CONTROLLER)
+                            .reads(crate::ANIMATION_PARAMETERS)
+                            .reads(crate::ANIMATION_MACHINE)
+                            .reads(crate::ANIMATION_MACHINE_STATE)
+                            .reads(crate::RIG)
+                            .reads(crate::RIG_STATE)
+                            .reads(crate::ANIMATION_LOD_STATE)
+                            .reads(crate::JOINT)
+                            .reads(crate::ROOT_MOTION)
+                            .reads(crate::TWO_BONE_IK)
+                            .reads(crate::FULL_BODY_IK)
+                            .reads(crate::FOOT_PLANT)
+                            .reads(crate::FOOT_PLANT_SURFACE)
+                            .reads(crate::JOINT_CONSTRAINT)
+                            .writes(crate::TWO_BONE_IK_STATE)
+                            .writes(crate::FULL_BODY_IK_STATE)
+                            .writes(crate::FOOT_PLANT_STATE)
+                            .writes(crate::JOINT_CONSTRAINT_STATE)
+                            .writes(ANIMATION_BLEND_STATE)
+                            .writes(crate::ANIMATION_CONTROLLER_STATE)
+                            .writes(crate::ROOT_MOTION_STATE)
+                            .writes("engine.transform3d@1"),
+                        runner,
+                    )
+                    .unwrap();
+            }
+        }
+
+        let mut engine = builder
+            .build(
+                engine_model::Scene {
+                    schema_version: 1,
+                    id: "11000000-0000-4000-8000-00000000f064".into(),
+                    label: "controller update_parallel 1T==NT".into(),
+                    entities,
+                },
+                202,
+            )
+            .unwrap();
+
+        let mut snaps = Vec::with_capacity(64);
+        for tick in 0..64u32 {
+            // Flip `moving` mid-fade and at steady intervals to exercise both Live and Frozen fades
+            // including interrupted fades!
+            if tick == 4 || tick == 12 || tick == 15 || tick == 30 || tick == 45 {
+                engine = engine
+                    .edited_candidate(|world| {
+                        for (idx, aid) in actor_ids.iter().enumerate() {
+                            let p = world.get_mut::<AnimationParameters>(aid).unwrap();
+                            let next_moving = (tick as usize + idx).is_multiple_of(2);
+                            p.values
+                                .insert("moving".into(), AnimationParameter::Bool(next_moving));
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            engine.step(Default::default()).unwrap();
+            let hash = engine.state_hash().unwrap();
+            let poses = joint_ids
+                .iter()
+                .map(|jid| {
+                    let t = engine.world().get::<Transform>(jid).unwrap();
+                    (
+                        t.translation.map(f32::to_bits),
+                        t.rotation.map(f32::to_bits),
+                        t.scale.map(f32::to_bits),
+                    )
+                })
+                .collect();
+            snaps.push((hash, poses));
+        }
+        snaps
+    };
+
+    let serial = run_mode(Mode::SerialWorld);
+    let par_1t = run_mode(Mode::Parallel1T);
+    let par_nt = run_mode(Mode::ParallelNT);
+    assert_eq!(serial.len(), 64);
+    for tick in 0..64 {
+        assert_eq!(
+            serial[tick], par_1t[tick],
+            "controller serial vs parallel 1T mismatch on tick {tick}"
+        );
+        assert_eq!(
+            par_1t[tick], par_nt[tick],
+            "controller parallel 1T vs NT mismatch on tick {tick}"
+        );
+    }
+}

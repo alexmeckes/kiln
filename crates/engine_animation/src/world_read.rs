@@ -5,6 +5,11 @@ use glam::Mat4;
 
 pub(crate) trait AnimWorldRead {
     fn tick(&self) -> u64;
+    fn world_instance_id(&self) -> u64;
+    fn world_swap_epoch(&self) -> u64;
+    fn topology_epoch(&self) -> u64;
+    fn persistent_epoch(&self) -> u64;
+    fn asset_ref_epoch(&self) -> u64;
     fn has_component_type<T: Component>(&self) -> bool;
     fn get<T: Component>(&self, id: &str) -> Result<Option<&T>, String>;
     fn get_by_handle<T: Component>(&self, handle: EntityHandle) -> Result<Option<&T>, String>;
@@ -25,6 +30,26 @@ impl AnimWorldRead for EngineWorld {
     #[inline]
     fn tick(&self) -> u64 {
         EngineWorld::tick(self)
+    }
+    #[inline]
+    fn world_instance_id(&self) -> u64 {
+        EngineWorld::world_instance_id(self)
+    }
+    #[inline]
+    fn world_swap_epoch(&self) -> u64 {
+        EngineWorld::world_swap_epoch(self)
+    }
+    #[inline]
+    fn topology_epoch(&self) -> u64 {
+        EngineWorld::topology_epoch(self)
+    }
+    #[inline]
+    fn persistent_epoch(&self) -> u64 {
+        EngineWorld::persistent_epoch(self)
+    }
+    #[inline]
+    fn asset_ref_epoch(&self) -> u64 {
+        EngineWorld::asset_ref_epoch(self)
     }
     #[inline]
     fn has_component_type<T: Component>(&self) -> bool {
@@ -97,6 +122,26 @@ impl AnimWorldRead for ReadWorld<'_> {
     #[inline]
     fn tick(&self) -> u64 {
         ReadWorld::tick(self)
+    }
+    #[inline]
+    fn world_instance_id(&self) -> u64 {
+        ReadWorld::world_instance_id(self)
+    }
+    #[inline]
+    fn world_swap_epoch(&self) -> u64 {
+        ReadWorld::world_swap_epoch(self)
+    }
+    #[inline]
+    fn topology_epoch(&self) -> u64 {
+        ReadWorld::topology_epoch(self)
+    }
+    #[inline]
+    fn persistent_epoch(&self) -> u64 {
+        ReadWorld::persistent_epoch(self)
+    }
+    #[inline]
+    fn asset_ref_epoch(&self) -> u64 {
+        ReadWorld::asset_ref_epoch(self)
     }
     #[inline]
     fn has_component_type<T: Component>(&self) -> bool {

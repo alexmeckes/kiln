@@ -1,5 +1,5 @@
 use engine_core::{Component, EngineWorld, Material, Shape, TickContext, Transform};
-use glam::Quat;
+use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 fn enabled() -> bool {
@@ -38,6 +38,266 @@ pub enum AnimationProperty {
 pub struct Keyframe {
     pub tick: u32,
     pub value: Vec<f32>,
+}
+
+/// Contiguous Structure-of-Arrays (SoA) compiled keyframe track.
+///
+/// Stores ticks and 4-lane padded float payloads in two flat `Vec`s with zero
+/// per-keyframe heap allocations, eliminating pointer chasing during sampling while
+/// producing bit-identical results to scalar [`Keyframe`] sampling.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoaTrack {
+    pub property: AnimationProperty,
+    pub width: u8,
+    pub ticks: Vec<u32>,
+    pub values: Vec<[f32; 4]>,
+}
+
+impl SoaTrack {
+    /// Expected component count for `property`.
+    #[inline]
+    pub const fn property_width(property: AnimationProperty) -> u8 {
+        match property {
+            AnimationProperty::Translation
+            | AnimationProperty::Scale
+            | AnimationProperty::Color => 3,
+            AnimationProperty::Rotation => 4,
+            AnimationProperty::Roughness | AnimationProperty::Metallic => 1,
+        }
+    }
+
+    /// Compile a slice of authored [`Keyframe`]s into a contiguous [`SoaTrack`].
+    pub fn from_keyframes(property: AnimationProperty, keys: &[Keyframe]) -> Result<Self, String> {
+        let width = Self::property_width(property);
+        let width_usize = usize::from(width);
+        let mut ticks = Vec::with_capacity(keys.len());
+        let mut values = Vec::with_capacity(keys.len());
+        for key in keys {
+            if key.value.len() != width_usize {
+                return Err("Keyframe dimensions must match its property and be finite".into());
+            }
+            let mut packed = [0.0f32; 4];
+            packed[..width_usize].copy_from_slice(&key.value);
+            ticks.push(key.tick);
+            values.push(packed);
+        }
+        Ok(Self {
+            property,
+            width,
+            ticks,
+            values,
+        })
+    }
+
+    /// Construct a [`SoaTrack`] directly from already-packed contiguous tick and value arrays.
+    #[inline]
+    pub fn from_raw(property: AnimationProperty, ticks: Vec<u32>, values: Vec<[f32; 4]>) -> Self {
+        debug_assert_eq!(ticks.len(), values.len());
+        Self {
+            property,
+            width: Self::property_width(property),
+            ticks,
+            values,
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.ticks.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.ticks.is_empty()
+    }
+
+    /// Sample this track at `tick`, returning a 4-lane value (valid lanes `0..self.width`)
+    /// bit-identical to [`sample_keyframes`].
+    #[inline]
+    pub fn sample_value(&self, tick: u32) -> [f32; 4] {
+        let len = self.ticks.len();
+        debug_assert!(len > 0 && len == self.values.len());
+        let end = self.ticks.partition_point(|&t| t <= tick);
+        if end == len {
+            return self.values[len - 1];
+        }
+        if end == 0 {
+            return self.values[0];
+        }
+        let t0 = self.ticks[end - 1];
+        let t1 = self.ticks[end];
+        let a = self.values[end - 1];
+        let b = self.values[end];
+        let factor = (tick - t0) as f32 / (t1 - t0) as f32;
+        if self.property == AnimationProperty::Rotation {
+            let qa = Quat::from_array(a);
+            let mut qb = Quat::from_array(b);
+            if qa.dot(qb) < 0. {
+                qb = -qb;
+            }
+            // Normalized linear interpolation avoids platform trigonometric differences.
+            (qa + (qb - qa) * factor).normalize().to_array()
+        } else {
+            let mut out = [0.0f32; 4];
+            let w = usize::from(self.width);
+            for i in 0..w {
+                out[i] = a[i] + (b[i] - a[i]) * factor;
+            }
+            out
+        }
+    }
+
+    /// Sample this track into a `Vec<f32>` of length `self.width`, bit-identical to `sample_keyframes`.
+    #[inline]
+    pub fn sample_vec(&self, tick: u32) -> Vec<f32> {
+        let v = self.sample_value(tick);
+        v[..usize::from(self.width)].to_vec()
+    }
+
+    /// Sample a transform track directly into `pose`, bit-identical to `sample_keyframes_into_transform`.
+    #[inline]
+    pub fn sample_into_transform(&self, tick: u32, pose: &mut Transform) -> Result<(), String> {
+        let len = self.ticks.len();
+        if len == 0 {
+            return Err("Animation track has no keyframes".into());
+        }
+        let end = self.ticks.partition_point(|&t| t <= tick);
+        if end == len {
+            let value = self.values[len - 1];
+            match self.property {
+                AnimationProperty::Translation => {
+                    pose.translation = [value[0], value[1], value[2]];
+                }
+                AnimationProperty::Rotation => pose.rotation = value,
+                AnimationProperty::Scale => pose.scale = [value[0], value[1], value[2]],
+                _ => return Err("Rig clips only animate transforms".into()),
+            }
+            return Ok(());
+        }
+        if end == 0 {
+            let value = self.values[0];
+            match self.property {
+                AnimationProperty::Translation => {
+                    pose.translation = [value[0], value[1], value[2]];
+                }
+                AnimationProperty::Rotation => pose.rotation = value,
+                AnimationProperty::Scale => pose.scale = [value[0], value[1], value[2]],
+                _ => return Err("Rig clips only animate transforms".into()),
+            }
+            return Ok(());
+        }
+        let t0 = self.ticks[end - 1];
+        let t1 = self.ticks[end];
+        let a = self.values[end - 1];
+        let b = self.values[end];
+        let factor = (tick - t0) as f32 / (t1 - t0) as f32;
+        match self.property {
+            AnimationProperty::Translation => {
+                pose.translation = [
+                    a[0] + (b[0] - a[0]) * factor,
+                    a[1] + (b[1] - a[1]) * factor,
+                    a[2] + (b[2] - a[2]) * factor,
+                ];
+            }
+            AnimationProperty::Rotation => {
+                let qa = Quat::from_array(a);
+                let mut qb = Quat::from_array(b);
+                if qa.dot(qb) < 0. {
+                    qb = -qb;
+                }
+                pose.rotation = (qa + (qb - qa) * factor).normalize().to_array();
+            }
+            AnimationProperty::Scale => {
+                pose.scale = [
+                    a[0] + (b[0] - a[0]) * factor,
+                    a[1] + (b[1] - a[1]) * factor,
+                    a[2] + (b[2] - a[2]) * factor,
+                ];
+            }
+            _ => return Err("Rig clips only animate transforms".into()),
+        }
+        Ok(())
+    }
+
+    /// Sample a transform track directly into flat SoA pose channel slices (`T`, `R`, `S`).
+    #[inline]
+    pub(crate) fn sample_into_soa(
+        &self,
+        tick: u32,
+        joint_idx: usize,
+        translations: &mut [Vec3],
+        rotations: &mut [Quat],
+        scales: &mut [Vec3],
+    ) -> Result<(), String> {
+        let len = self.ticks.len();
+        if len == 0 {
+            return Err("Animation track has no keyframes".into());
+        }
+        let end = self.ticks.partition_point(|&t| t <= tick);
+        if end == len {
+            let value = self.values[len - 1];
+            match self.property {
+                AnimationProperty::Translation => {
+                    translations[joint_idx] = Vec3::new(value[0], value[1], value[2]);
+                }
+                AnimationProperty::Rotation => {
+                    rotations[joint_idx] = Quat::from_array(value);
+                }
+                AnimationProperty::Scale => {
+                    scales[joint_idx] = Vec3::new(value[0], value[1], value[2]);
+                }
+                _ => return Err("Rig clips only animate transforms".into()),
+            }
+            return Ok(());
+        }
+        if end == 0 {
+            let value = self.values[0];
+            match self.property {
+                AnimationProperty::Translation => {
+                    translations[joint_idx] = Vec3::new(value[0], value[1], value[2]);
+                }
+                AnimationProperty::Rotation => {
+                    rotations[joint_idx] = Quat::from_array(value);
+                }
+                AnimationProperty::Scale => {
+                    scales[joint_idx] = Vec3::new(value[0], value[1], value[2]);
+                }
+                _ => return Err("Rig clips only animate transforms".into()),
+            }
+            return Ok(());
+        }
+        let t0 = self.ticks[end - 1];
+        let t1 = self.ticks[end];
+        let a = self.values[end - 1];
+        let b = self.values[end];
+        let factor = (tick - t0) as f32 / (t1 - t0) as f32;
+        match self.property {
+            AnimationProperty::Translation => {
+                translations[joint_idx] = Vec3::new(
+                    a[0] + (b[0] - a[0]) * factor,
+                    a[1] + (b[1] - a[1]) * factor,
+                    a[2] + (b[2] - a[2]) * factor,
+                );
+            }
+            AnimationProperty::Rotation => {
+                let qa = Quat::from_array(a);
+                let mut qb = Quat::from_array(b);
+                if qa.dot(qb) < 0. {
+                    qb = -qb;
+                }
+                rotations[joint_idx] = (qa + (qb - qa) * factor).normalize();
+            }
+            AnimationProperty::Scale => {
+                scales[joint_idx] = Vec3::new(
+                    a[0] + (b[0] - a[0]) * factor,
+                    a[1] + (b[1] - a[1]) * factor,
+                    a[2] + (b[2] - a[2]) * factor,
+                );
+            }
+            _ => return Err("Rig clips only animate transforms".into()),
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

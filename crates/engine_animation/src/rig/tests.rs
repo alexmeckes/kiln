@@ -1337,3 +1337,1041 @@ fn rig_supports_over_32_clips_and_over_128_joints_in_json_and_krig2() {
     assert_eq!(decoded.clips.len(), 64);
     assert_eq!(decoded.clips["clip_000"].tracks.len(), 160);
 }
+
+#[test]
+fn dense_rig_table_retains_over_10000_joints_across_ticks_with_zero_rebuilds() {
+    use super::dense::{
+        RigEvalTarget, SoaPoseBuffer, cached_dense_rig_table_stats, evaluate_rig_poses_soa,
+        return_dense_rig_table, take_dense_rig_table_read,
+    };
+    use crate::world_read::AnimWorldRead;
+    use engine_core::EntityHandle;
+    use std::any::Any;
+
+    // Part A: 160 rigs x 64 joints = 10,240 joints (well above the old 8,192 thrash cliff!)
+    // exercising DenseRigTable's O(1) epoch cache, O(R) Rig rebind, and Joint invalidation.
+    const CROWD_RIGS: usize = 160;
+    const CROWD_JOINTS_PER_RIG: usize = 64;
+    const CROWD_TOTAL_JOINTS: usize = CROWD_RIGS * CROWD_JOINTS_PER_RIG;
+
+    let mut crowd_tracks = Vec::with_capacity(CROWD_JOINTS_PER_RIG);
+    for j in 0..CROWD_JOINTS_PER_RIG {
+        crowd_tracks.push(JointTrack {
+            joint: format!("bone_{j:02}"),
+            property: AnimationProperty::Translation,
+            keys: vec![
+                Keyframe {
+                    tick: 0,
+                    value: vec![0.0, 0.0, 0.0],
+                },
+                Keyframe {
+                    tick: 20,
+                    value: vec![0.25 * (j as f32 + 1.0), 0.5, -0.125],
+                },
+            ],
+        });
+    }
+    let crowd_clips: SharedRigClips = BTreeMap::from([(
+        "walk".to_owned(),
+        RigClip {
+            duration_ticks: 20,
+            looped: true,
+            markers: Vec::new(),
+            tracks: crowd_tracks,
+        },
+    )])
+    .into();
+
+    struct SyntheticCrowdWorld {
+        world_instance_id: u64,
+        world_swap_epoch: u64,
+        topology_epoch: u64,
+        persistent_epoch: u64,
+        asset_ref_epoch: u64,
+        rig_ids: Vec<String>,
+        rig_handles: Vec<EntityHandle>,
+        rigs: Vec<Rig>,
+        joint_ids: Vec<String>,
+        joint_handles: Vec<EntityHandle>,
+        joints: Vec<Joint>,
+        handle_to_rig_idx: BTreeMap<EntityHandle, usize>,
+        handle_to_parent: BTreeMap<EntityHandle, EntityHandle>,
+        id_to_handle: BTreeMap<String, EntityHandle>,
+    }
+
+    impl SyntheticCrowdWorld {
+        fn new(
+            rig_count: usize,
+            joints_per_rig: usize,
+            clips: SharedRigClips,
+            real_handles: &[EntityHandle],
+        ) -> Self {
+            assert!(real_handles.len() >= rig_count * 2);
+            let mut rig_ids = Vec::with_capacity(rig_count);
+            let mut rig_handles = Vec::with_capacity(rig_count);
+            let mut rigs = Vec::with_capacity(rig_count);
+            let mut joint_ids = Vec::with_capacity(rig_count * joints_per_rig);
+            let mut joint_handles = Vec::with_capacity(rig_count * joints_per_rig);
+            let mut joints = Vec::with_capacity(rig_count * joints_per_rig);
+            let mut handle_to_rig_idx = BTreeMap::new();
+            let mut handle_to_parent = BTreeMap::new();
+            let mut id_to_handle = BTreeMap::new();
+            for r in 0..rig_count {
+                let rid = format!("00000000-0000-4000-8000-0000c0{:06x}", r + 1);
+                let rh = real_handles[r];
+                let jh = real_handles[rig_count + r];
+                handle_to_rig_idx.insert(rh, r);
+                handle_to_parent.insert(jh, rh);
+                id_to_handle.insert(rid.clone(), rh);
+                rig_ids.push(rid.clone());
+                rig_handles.push(rh);
+                rigs.push(Rig {
+                    autoplay: Some("walk".into()),
+                    clips: clips.clone(),
+                    clips_asset: None,
+                });
+                for j in 0..joints_per_rig {
+                    let j_global = r * joints_per_rig + j;
+                    let jid = format!("00000000-0000-4000-8000-0000c1{:06x}", j_global + 1);
+                    id_to_handle.insert(jid.clone(), jh);
+                    joint_ids.push(jid);
+                    joint_handles.push(jh);
+                    joints.push(Joint {
+                        rig: rid.clone(),
+                        name: format!("bone_{j:02}"),
+                        rest: Transform::default(),
+                    });
+                }
+            }
+            Self {
+                world_instance_id: 0x00C0_FFEE_0001_0240,
+                world_swap_epoch: 1,
+                topology_epoch: 1,
+                persistent_epoch: 1,
+                asset_ref_epoch: 1,
+                rig_ids,
+                rig_handles,
+                rigs,
+                joint_ids,
+                joint_handles,
+                joints,
+                handle_to_rig_idx,
+                handle_to_parent,
+                id_to_handle,
+            }
+        }
+    }
+
+    impl AnimWorldRead for SyntheticCrowdWorld {
+        fn tick(&self) -> u64 {
+            0
+        }
+        fn world_instance_id(&self) -> u64 {
+            self.world_instance_id
+        }
+        fn world_swap_epoch(&self) -> u64 {
+            self.world_swap_epoch
+        }
+        fn topology_epoch(&self) -> u64 {
+            self.topology_epoch
+        }
+        fn persistent_epoch(&self) -> u64 {
+            self.persistent_epoch
+        }
+        fn asset_ref_epoch(&self) -> u64 {
+            self.asset_ref_epoch
+        }
+        fn has_component_type<T: engine_core::Component>(&self) -> bool {
+            std::any::TypeId::of::<T>() == std::any::TypeId::of::<Rig>()
+                || std::any::TypeId::of::<T>() == std::any::TypeId::of::<Joint>()
+        }
+        fn get<T: engine_core::Component>(&self, id: &str) -> Result<Option<&T>, String> {
+            let Some(&h) = self.id_to_handle.get(id) else {
+                return Ok(None);
+            };
+            self.get_by_handle(h)
+        }
+        fn get_by_handle<T: engine_core::Component>(
+            &self,
+            handle: EntityHandle,
+        ) -> Result<Option<&T>, String> {
+            if std::any::TypeId::of::<T>() == std::any::TypeId::of::<Rig>()
+                && let Some(&r_idx) = self.handle_to_rig_idx.get(&handle)
+            {
+                return Ok((&self.rigs[r_idx] as &dyn Any).downcast_ref::<T>());
+            }
+            Ok(None)
+        }
+        fn entity_handle(&self, id: &str) -> Result<Option<EntityHandle>, String> {
+            Ok(self.id_to_handle.get(id).copied())
+        }
+        fn entity_id(&self, handle: EntityHandle) -> Result<Option<&str>, String> {
+            if let Some(&r_idx) = self.handle_to_rig_idx.get(&handle) {
+                Ok(Some(self.rig_ids[r_idx].as_str()))
+            } else if let Some(&parent) = self.handle_to_parent.get(&handle)
+                && let Some(&r_idx) = self.handle_to_rig_idx.get(&parent)
+            {
+                Ok(Some(self.joint_ids[r_idx * CROWD_JOINTS_PER_RIG].as_str()))
+            } else {
+                Ok(None)
+            }
+        }
+        fn parent(&self, _id: &str) -> Result<Option<&str>, String> {
+            Ok(None)
+        }
+        fn parent_handle(&self, handle: EntityHandle) -> Result<Option<EntityHandle>, String> {
+            Ok(self.handle_to_parent.get(&handle).copied())
+        }
+        fn contains(&self, id: &str) -> Result<bool, String> {
+            Ok(self.id_to_handle.contains_key(id))
+        }
+        fn ids(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn query<T: engine_core::Component>(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn world_matrix(&self, _id: &str) -> Result<glam::Mat4, String> {
+            Ok(glam::Mat4::IDENTITY)
+        }
+        fn world_transform(&self, _id: &str) -> Result<Transform, String> {
+            Ok(Transform::default())
+        }
+        fn for_each<T: engine_core::Component>(
+            &self,
+            _f: impl FnMut(&str, &T),
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn for_each_handle<T: engine_core::Component>(
+            &self,
+            mut f: impl FnMut(EntityHandle, &T),
+        ) -> Result<(), String> {
+            if std::any::TypeId::of::<T>() == std::any::TypeId::of::<Joint>() {
+                for (i, joint) in self.joints.iter().enumerate() {
+                    if let Some(v) = (joint as &dyn Any).downcast_ref::<T>() {
+                        f(self.joint_handles[i], v);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // Mint 320 real opaque EntityHandles from a minimal helper EngineWorld.
+    let mut handle_entities = BTreeMap::new();
+    let default_t = serde_json::to_value(Transform::default()).unwrap();
+    for i in 0..(CROWD_RIGS * 2) {
+        let eid = format!("00000000-0000-4000-8000-0000c2{:06x}", i + 1);
+        handle_entities.insert(
+            eid,
+            engine_model::EntityDef {
+                label: format!("h_{i}"),
+                parent: None,
+                components: BTreeMap::from([("engine.transform3d@1".into(), default_t.clone())]),
+            },
+        );
+    }
+    let handle_engine = EngineBuilder::new()
+        .build(
+            engine_model::Scene {
+                schema_version: 1,
+                id: "11000000-0000-4000-8000-00000000c159".into(),
+                label: "handle pool".into(),
+                entities: handle_entities,
+            },
+            1,
+        )
+        .unwrap();
+    let real_handles = handle_engine.world().handles().to_vec();
+
+    let mut crowd =
+        SyntheticCrowdWorld::new(CROWD_RIGS, CROWD_JOINTS_PER_RIG, crowd_clips, &real_handles);
+    let crowd_wid = crowd.world_instance_id;
+    let rig0_handle = crowd.rig_handles[0];
+    let mut pose_buf = SoaPoseBuffer::default();
+
+    // Tick 1 builds DenseRigTable once for all 10,240 joints (> old 8,192 cap!).
+    {
+        let table = take_dense_rig_table_read(&crowd).unwrap();
+        assert_eq!(table.cached_joint_count(), CROWD_TOTAL_JOINTS);
+        assert_eq!(table.rebuild_count(), 1);
+        let dense0 = table.rig_view_for_handle(rig0_handle);
+        assert_eq!(dense0.joints.len(), CROWD_JOINTS_PER_RIG);
+        evaluate_rig_poses_soa(
+            &crowd.rigs[0],
+            RigEvalTarget {
+                clip_name: Some("walk"),
+                clip_idx: Some(0),
+                position_ticks: 10,
+                blend: None,
+            },
+            dense0,
+            &mut pose_buf,
+            true,
+        )
+        .unwrap();
+        assert_eq!(pose_buf.to_transform(0).translation, [0.125, 0.25, -0.0625]);
+        return_dense_rig_table(table);
+    }
+
+    // Steady-state ticks 2..=15 must retain all 10,240 joints with ZERO rebuilds!
+    for tick in 2..=15u32 {
+        let table = take_dense_rig_table_read(&crowd).unwrap();
+        assert_eq!(table.cached_joint_count(), CROWD_TOTAL_JOINTS);
+        assert_eq!(
+            table.rebuild_count(),
+            1,
+            "10,240-joint DenseRigTable must not rebuild on steady-state tick {tick}"
+        );
+        return_dense_rig_table(table);
+    }
+
+    // Mutate one Rig clip in-place (bumps asset_ref_epoch): rebinds ONLY that rig with ZERO table rebuilds!
+    crowd.rigs[0].clips.get_mut("walk").unwrap().tracks[0].keys[1].value = vec![8.0, 4.0, -2.0];
+    crowd.asset_ref_epoch += 1;
+    {
+        let table = take_dense_rig_table_read(&crowd).unwrap();
+        assert_eq!(table.rebuild_count(), 1);
+        let dense0 = table.rig_view_for_handle(rig0_handle);
+        evaluate_rig_poses_soa(
+            &crowd.rigs[0],
+            RigEvalTarget {
+                clip_name: Some("walk"),
+                clip_idx: Some(0),
+                position_ticks: 10,
+                blend: None,
+            },
+            dense0,
+            &mut pose_buf,
+            true,
+        )
+        .unwrap();
+        assert_eq!(pose_buf.to_transform(0).translation, [4.0, 2.0, -1.0]);
+        return_dense_rig_table(table);
+    }
+
+    // Mutate one Joint rest pose in-place (bumps persistent_epoch): invalidates & rebuilds cleanly once!
+    crowd.joints[0].rest.scale = [2.5, 2.5, 2.5];
+    crowd.persistent_epoch += 1;
+    {
+        let table = take_dense_rig_table_read(&crowd).unwrap();
+        assert_eq!(table.rebuild_count(), 2);
+        let dense0 = table.rig_view_for_handle(rig0_handle);
+        evaluate_rig_poses_soa(
+            &crowd.rigs[0],
+            RigEvalTarget {
+                clip_name: Some("walk"),
+                clip_idx: Some(0),
+                position_ticks: 10,
+                blend: None,
+            },
+            dense0,
+            &mut pose_buf,
+            true,
+        )
+        .unwrap();
+        assert_eq!(pose_buf.to_transform(0).scale, [2.5, 2.5, 2.5]);
+        return_dense_rig_table(table);
+    }
+    assert_eq!(
+        cached_dense_rig_table_stats(crowd_wid),
+        Some((2, CROWD_TOTAL_JOINTS))
+    );
+
+    // Part B: live EngineWorld + rig::update_parallel with 32 rigs x 64 joints = 2,048 joints
+    // confirms zero DenseRigTable rebuilds across Engine::step() ticks and live invalidation.
+    const LIVE_RIGS: usize = 32;
+    const LIVE_JOINTS_PER_RIG: usize = 64;
+    let mut live_tracks = Vec::with_capacity(LIVE_JOINTS_PER_RIG);
+    for j in 0..LIVE_JOINTS_PER_RIG {
+        live_tracks.push(JointTrack {
+            joint: format!("bone_{j:02}"),
+            property: AnimationProperty::Translation,
+            keys: vec![
+                Keyframe {
+                    tick: 0,
+                    value: vec![0.0, 0.0, 0.0],
+                },
+                Keyframe {
+                    tick: 20,
+                    value: vec![0.25 * (j as f32 + 1.0), 0.5, -0.125],
+                },
+            ],
+        });
+    }
+    let live_clips = BTreeMap::from([(
+        "walk".to_owned(),
+        RigClip {
+            duration_ticks: 20,
+            looped: true,
+            markers: Vec::new(),
+            tracks: live_tracks,
+        },
+    )]);
+    let mut entities = BTreeMap::new();
+    let default_t = serde_json::to_value(Transform::default()).unwrap();
+    let rig_val = serde_json::to_value(Rig {
+        autoplay: Some("walk".into()),
+        clips: live_clips.into(),
+        clips_asset: None,
+    })
+    .unwrap();
+    let first_joint_id = "00000000-0000-4000-8000-0000c9000001".to_owned();
+    for r in 0..LIVE_RIGS {
+        let rig_id = format!("00000000-0000-4000-8000-0000c8{:06x}", r + 1);
+        entities.insert(
+            rig_id.clone(),
+            engine_model::EntityDef {
+                label: format!("live_rig_{r}"),
+                parent: None,
+                components: BTreeMap::from([
+                    ("engine.transform3d@1".into(), default_t.clone()),
+                    (RIG.into(), rig_val.clone()),
+                ]),
+            },
+        );
+        for j in 0..LIVE_JOINTS_PER_RIG {
+            let joint_id = format!(
+                "00000000-0000-4000-8000-0000c9{:06x}",
+                r * LIVE_JOINTS_PER_RIG + j + 1
+            );
+            entities.insert(
+                joint_id,
+                engine_model::EntityDef {
+                    label: format!("live_bone_{r}_{j}"),
+                    parent: Some(rig_id.clone()),
+                    components: BTreeMap::from([
+                        ("engine.transform3d@1".into(), default_t.clone()),
+                        (
+                            JOINT.into(),
+                            serde_json::to_value(Joint {
+                                rig: rig_id.clone(),
+                                name: format!("bone_{j:02}"),
+                                rest: Transform::default(),
+                            })
+                            .unwrap(),
+                        ),
+                    ]),
+                },
+            );
+        }
+    }
+
+    let mut builder = EngineBuilder::new();
+    crate::animation_observations::register(&mut builder).unwrap();
+    crate::rig::register(&mut builder).unwrap();
+    crate::animation_lod::register(&mut builder).unwrap();
+    crate::ik::register(&mut builder).unwrap();
+    crate::full_body_ik::register(&mut builder).unwrap();
+    crate::foot_plant::register(&mut builder).unwrap();
+    crate::pose_constraints::register(&mut builder).unwrap();
+    crate::animation_machine::register(&mut builder).unwrap();
+    crate::animation_blend::register(&mut builder).unwrap();
+    crate::animation_controller::register(&mut builder).unwrap();
+    builder
+        .add_parallel_write_system(
+            engine_core::SystemDescriptor::new("features.rig")
+                .writes(crate::ANIMATION_OBSERVATIONS)
+                .reads(engine_core::system_access::ENTITIES)
+                .reads(RIG)
+                .reads(JOINT)
+                .reads(crate::ANIMATION_LOD)
+                .reads(crate::ANIMATION_LOD_FOCUS)
+                .reads(crate::ANIMATION_BLEND_GRAPH)
+                .reads(crate::ANIMATION_CONTROLLER)
+                .writes(RIG_STATE)
+                .writes(crate::ANIMATION_LOD_STATE)
+                .reads(crate::TWO_BONE_IK)
+                .reads(crate::FULL_BODY_IK)
+                .reads(crate::FOOT_PLANT)
+                .reads(crate::FOOT_PLANT_SURFACE)
+                .reads(crate::JOINT_CONSTRAINT)
+                .writes(crate::TWO_BONE_IK_STATE)
+                .writes(crate::FULL_BODY_IK_STATE)
+                .writes(crate::FOOT_PLANT_STATE)
+                .writes(crate::JOINT_CONSTRAINT_STATE)
+                .writes("engine.transform3d@1"),
+            super::runtime::update_parallel,
+        )
+        .unwrap();
+
+    let mut engine = builder
+        .build(
+            engine_model::Scene {
+                schema_version: 1,
+                id: "11000000-0000-4000-8000-00000000c160".into(),
+                label: "32 rig live cache retention".into(),
+                entities,
+            },
+            42,
+        )
+        .unwrap();
+
+    let live_wid = engine.world().world_instance_id();
+    // Tick 1 inserts RigState (1 topology change); tick 2 warms the steady-state cache.
+    engine.step(Default::default()).unwrap();
+    engine.step(Default::default()).unwrap();
+    let (rebuilds_warmed, cached_live) = cached_dense_rig_table_stats(live_wid).unwrap();
+    assert_eq!(cached_live, LIVE_RIGS * LIVE_JOINTS_PER_RIG);
+    for _ in 0..10 {
+        engine.step(Default::default()).unwrap();
+    }
+    assert_eq!(
+        cached_dense_rig_table_stats(live_wid).unwrap().0,
+        rebuilds_warmed,
+        "steady-state live Engine::step() ticks must perform zero DenseRigTable rebuilds"
+    );
+    assert!(
+        engine
+            .world()
+            .get::<Transform>(&first_joint_id)
+            .unwrap()
+            .translation[0]
+            > 0.0
+    );
+}
+
+#[test]
+fn soa_track_sampling_matches_scalar_keyframes_bit_exact_including_krig2() {
+    use crate::SoaTrack;
+    use glam::{Quat, Vec3};
+
+    let q0 = Quat::from_rotation_y(0.15).normalize().to_array().to_vec();
+    let q1 = (-Quat::from_rotation_y(1.35) * Quat::from_rotation_x(0.4))
+        .normalize()
+        .to_array()
+        .to_vec(); // antipodal hemisphere
+    let q2 = Quat::from_rotation_z(-0.85).normalize().to_array().to_vec();
+
+    // 1. Direct scalar Keyframe vs SoaTrack parity across all AnimationProperty variants,
+    // including single-key constant/step tracks, linear vec3/scalar tracks, and antipodal quaternion nlerp.
+    let direct_cases: Vec<(AnimationProperty, Vec<Keyframe>)> = vec![
+        (
+            AnimationProperty::Translation,
+            vec![
+                Keyframe {
+                    tick: 0,
+                    value: vec![-1.5, 2.25, 0.75],
+                },
+                Keyframe {
+                    tick: 7,
+                    value: vec![3.125, -4.5, 1.875],
+                },
+                Keyframe {
+                    tick: 20,
+                    value: vec![0.0, 1.0, -2.0],
+                },
+            ],
+        ),
+        (
+            AnimationProperty::Rotation,
+            vec![
+                Keyframe { tick: 0, value: q0 },
+                Keyframe { tick: 9, value: q1 },
+                Keyframe {
+                    tick: 20,
+                    value: q2,
+                },
+            ],
+        ),
+        (
+            AnimationProperty::Scale,
+            vec![
+                Keyframe {
+                    tick: 0,
+                    value: vec![1.0, 1.0, 1.0],
+                },
+                Keyframe {
+                    tick: 12,
+                    value: vec![1.5, 0.75, 2.25],
+                },
+                Keyframe {
+                    tick: 20,
+                    value: vec![0.5, 1.25, 0.875],
+                },
+            ],
+        ),
+        // Constant / step single-key track.
+        (
+            AnimationProperty::Translation,
+            vec![Keyframe {
+                tick: 0,
+                value: vec![4.25, -3.5, 9.125],
+            }],
+        ),
+        (
+            AnimationProperty::Color,
+            vec![
+                Keyframe {
+                    tick: 0,
+                    value: vec![0.1, 0.2, 0.3],
+                },
+                Keyframe {
+                    tick: 20,
+                    value: vec![0.9, 0.5, 0.1],
+                },
+            ],
+        ),
+        (
+            AnimationProperty::Roughness,
+            vec![
+                Keyframe {
+                    tick: 0,
+                    value: vec![0.25],
+                },
+                Keyframe {
+                    tick: 20,
+                    value: vec![0.85],
+                },
+            ],
+        ),
+        (
+            AnimationProperty::Metallic,
+            vec![Keyframe {
+                tick: 0,
+                value: vec![0.75],
+            }],
+        ),
+    ];
+
+    for (case_idx, (prop, keys)) in direct_cases.iter().enumerate() {
+        let soa = SoaTrack::from_keyframes(*prop, keys).unwrap();
+        for tick in 0..=25u32 {
+            let scalar_vec = crate::animation::sample_keyframes(*prop, keys, tick);
+            let soa_vec = soa.sample_vec(tick);
+            let scalar_bits: Vec<u32> = scalar_vec.iter().map(|v| v.to_bits()).collect();
+            let soa_bits: Vec<u32> = soa_vec.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(
+                scalar_bits, soa_bits,
+                "SoaTrack::sample_vec mismatch on case={case_idx} prop={prop:?} tick={tick}"
+            );
+
+            if matches!(
+                prop,
+                AnimationProperty::Translation
+                    | AnimationProperty::Rotation
+                    | AnimationProperty::Scale
+            ) {
+                let mut t_scalar = Transform::default();
+                let mut t_soa = Transform::default();
+                crate::animation::sample_keyframes_into_transform(*prop, keys, tick, &mut t_scalar)
+                    .unwrap();
+                soa.sample_into_transform(tick, &mut t_soa).unwrap();
+                assert_eq!(
+                    t_scalar.translation.map(f32::to_bits),
+                    t_soa.translation.map(f32::to_bits)
+                );
+                assert_eq!(
+                    t_scalar.rotation.map(f32::to_bits),
+                    t_soa.rotation.map(f32::to_bits)
+                );
+                assert_eq!(
+                    t_scalar.scale.map(f32::to_bits),
+                    t_soa.scale.map(f32::to_bits)
+                );
+
+                let mut ts = [Vec3::ZERO];
+                let mut rs = [Quat::IDENTITY];
+                let mut ss = [Vec3::ONE];
+                soa.sample_into_soa(tick, 0, &mut ts, &mut rs, &mut ss)
+                    .unwrap();
+                assert_eq!(
+                    ts[0].to_array().map(f32::to_bits),
+                    t_scalar.translation.map(f32::to_bits)
+                );
+                assert_eq!(
+                    rs[0].to_array().map(f32::to_bits),
+                    t_scalar.rotation.map(f32::to_bits)
+                );
+                assert_eq!(
+                    ss[0].to_array().map(f32::to_bits),
+                    t_scalar.scale.map(f32::to_bits)
+                );
+            }
+        }
+    }
+
+    // 2. KRIG2 round-trip: direct SoA decode vs scalar Keyframe decode bit-identical at every tick.
+    let asset = RigClipsAsset {
+        format: RIG_CLIPS_FORMAT.into(),
+        version: RIG_CLIPS_VERSION,
+        clips: BTreeMap::from([(
+            "action".into(),
+            RigClip {
+                duration_ticks: 24,
+                looped: true,
+                markers: vec![AnimationMarker {
+                    name: "hit".into(),
+                    tick: 12,
+                }],
+                tracks: vec![
+                    JointTrack {
+                        joint: "hips".into(),
+                        property: AnimationProperty::Translation,
+                        keys: direct_cases[0].1.clone(),
+                    },
+                    JointTrack {
+                        joint: "spine".into(),
+                        property: AnimationProperty::Rotation,
+                        keys: direct_cases[1].1.clone(),
+                    },
+                    JointTrack {
+                        joint: "head".into(),
+                        property: AnimationProperty::Scale,
+                        keys: direct_cases[2].1.clone(),
+                    },
+                    JointTrack {
+                        joint: "socket_hand".into(),
+                        property: AnimationProperty::Translation,
+                        keys: direct_cases[3].1.clone(),
+                    },
+                ],
+            },
+        )]),
+    };
+
+    let krig2_bytes = encode_rig_clips_v2(&asset, RigCompressConfig::default()).unwrap();
+    let decoded_scalar = decode_rig_clips_v2(&krig2_bytes).unwrap();
+    let decoded_soa = decode_rig_clips_v2_soa(&krig2_bytes).unwrap();
+
+    let clip_scalar = &decoded_scalar.clips["action"];
+    let clip_soa = &decoded_soa.clips["action"];
+    assert_eq!(clip_scalar.tracks.len(), clip_soa.tracks.len());
+    for (ts, tsoa) in clip_scalar.tracks.iter().zip(clip_soa.tracks.iter()) {
+        assert_eq!(ts.joint, tsoa.joint);
+        assert_eq!(ts.property, tsoa.track.property);
+        for tick in 0..=clip_scalar.duration_ticks {
+            let a: Vec<u32> = crate::animation::sample_keyframes(ts.property, &ts.keys, tick)
+                .into_iter()
+                .map(f32::to_bits)
+                .collect();
+            let b: Vec<u32> = tsoa
+                .track
+                .sample_vec(tick)
+                .into_iter()
+                .map(f32::to_bits)
+                .collect();
+            assert_eq!(
+                a, b,
+                "KRIG2 SoA vs scalar mismatch on joint={} tick={tick}",
+                ts.joint
+            );
+        }
+    }
+
+    // Wire JSON serialization of SharedRigClips built from SoA matches scalar decode bit-identically.
+    let shared_from_soa = decoded_soa.into_shared_rig_clips();
+    assert_eq!(
+        serde_json::to_string(&shared_from_soa).unwrap(),
+        serde_json::to_string(&decoded_scalar.clips).unwrap()
+    );
+}
+
+#[test]
+fn rig_update_parallel_1t_matches_nt_bit_exact_across_64_ticks() {
+    use glam::Quat;
+
+    type PoseBits = ([u32; 3], [u32; 4], [u32; 3]);
+    type HashPoseSnapshot = (String, Vec<PoseBits>);
+    let run_mode = |parallel: bool| -> Vec<HashPoseSnapshot> {
+        let clips = BTreeMap::from([
+            (
+                "walk".to_owned(),
+                RigClip {
+                    duration_ticks: 16,
+                    looped: true,
+                    markers: vec![AnimationMarker {
+                        name: "step".into(),
+                        tick: 8,
+                    }],
+                    tracks: vec![
+                        JointTrack {
+                            joint: "hips".into(),
+                            property: AnimationProperty::Translation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: vec![0.0, 1.0, 0.0],
+                                },
+                                Keyframe {
+                                    tick: 8,
+                                    value: vec![0.3, 1.15, 0.6],
+                                },
+                                Keyframe {
+                                    tick: 16,
+                                    value: vec![0.0, 1.0, 0.0],
+                                },
+                            ],
+                        },
+                        JointTrack {
+                            joint: "spine".into(),
+                            property: AnimationProperty::Rotation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: Quat::IDENTITY.to_array().to_vec(),
+                                },
+                                Keyframe {
+                                    tick: 8,
+                                    value: (-Quat::from_rotation_y(0.75))
+                                        .normalize()
+                                        .to_array()
+                                        .to_vec(),
+                                },
+                                Keyframe {
+                                    tick: 16,
+                                    value: Quat::IDENTITY.to_array().to_vec(),
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ),
+            (
+                "attack".to_owned(),
+                RigClip {
+                    duration_ticks: 12,
+                    looped: false,
+                    markers: vec![AnimationMarker {
+                        name: "impact".into(),
+                        tick: 6,
+                    }],
+                    tracks: vec![
+                        JointTrack {
+                            joint: "hips".into(),
+                            property: AnimationProperty::Translation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: vec![0.0, 1.0, 0.0],
+                                },
+                                Keyframe {
+                                    tick: 12,
+                                    value: vec![0.0, 0.9, 1.2],
+                                },
+                            ],
+                        },
+                        JointTrack {
+                            joint: "spine".into(),
+                            property: AnimationProperty::Rotation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: Quat::IDENTITY.to_array().to_vec(),
+                                },
+                                Keyframe {
+                                    tick: 12,
+                                    value: Quat::from_rotation_x(0.6).to_array().to_vec(),
+                                },
+                            ],
+                        },
+                        JointTrack {
+                            joint: "hand".into(),
+                            property: AnimationProperty::Scale,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: vec![1.0, 1.0, 1.0],
+                                },
+                                Keyframe {
+                                    tick: 12,
+                                    value: vec![1.2, 1.2, 1.2],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ),
+        ]);
+
+        let mut entities = BTreeMap::new();
+        let mut rig_ids = Vec::new();
+        let mut joint_ids = Vec::new();
+        for i in 0..16u32 {
+            let rig_id = format!("00000000-0000-4000-8000-0000d000{:04x}", i + 1);
+            let hips_id = format!("00000000-0000-4000-8000-0000d100{:04x}", i + 1);
+            let spine_id = format!("00000000-0000-4000-8000-0000d200{:04x}", i + 1);
+            let hand_id = format!("00000000-0000-4000-8000-0000d300{:04x}", i + 1);
+            let autoplay = if i == 15 {
+                None
+            } else if i % 3 == 0 {
+                Some("attack".into())
+            } else {
+                Some("walk".into())
+            };
+            let mut comps = BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    serde_json::to_value(Transform {
+                        translation: [(i as f32) * 5.0, 0.0, 0.0],
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                ),
+                (
+                    RIG.into(),
+                    serde_json::to_value(Rig {
+                        autoplay,
+                        clips: clips.clone().into(),
+                        clips_asset: None,
+                    })
+                    .unwrap(),
+                ),
+            ]);
+            if i % 2 == 0 {
+                comps.insert(
+                    crate::ANIMATION_LOD.into(),
+                    serde_json::to_value(crate::AnimationLod::default()).unwrap(),
+                );
+            }
+            entities.insert(
+                rig_id.clone(),
+                engine_model::EntityDef {
+                    label: format!("rig_{i}"),
+                    parent: None,
+                    components: comps,
+                },
+            );
+            for (jid, parent, name) in [
+                (&hips_id, &rig_id, "hips"),
+                (&spine_id, &hips_id, "spine"),
+                (&hand_id, &spine_id, "hand"),
+            ] {
+                entities.insert(
+                    jid.clone(),
+                    engine_model::EntityDef {
+                        label: format!("{name}_{i}"),
+                        parent: Some(parent.clone()),
+                        components: BTreeMap::from([
+                            (
+                                "engine.transform3d@1".into(),
+                                serde_json::to_value(Transform::default()).unwrap(),
+                            ),
+                            (
+                                JOINT.into(),
+                                serde_json::to_value(Joint {
+                                    rig: rig_id.clone(),
+                                    name: name.into(),
+                                    rest: Transform::default(),
+                                })
+                                .unwrap(),
+                            ),
+                        ]),
+                    },
+                );
+                joint_ids.push(jid.clone());
+            }
+            rig_ids.push(rig_id);
+        }
+
+        let mut builder = EngineBuilder::new();
+        crate::animation_observations::register(&mut builder).unwrap();
+        crate::rig::register(&mut builder).unwrap();
+        crate::animation_lod::register(&mut builder).unwrap();
+        crate::ik::register(&mut builder).unwrap();
+        crate::full_body_ik::register(&mut builder).unwrap();
+        crate::foot_plant::register(&mut builder).unwrap();
+        crate::pose_constraints::register(&mut builder).unwrap();
+        crate::animation_machine::register(&mut builder).unwrap();
+        crate::animation_blend::register(&mut builder).unwrap();
+        crate::animation_controller::register(&mut builder).unwrap();
+        let runner: engine_core::system_access::ParallelWriteSystemFn = if parallel {
+            |w, c, o| super::runtime::update_parallel_with_mode(w, c, o, true)
+        } else {
+            |w, c, o| super::runtime::update_parallel_with_mode(w, c, o, false)
+        };
+        builder
+            .add_parallel_write_system(
+                engine_core::SystemDescriptor::new("features.rig")
+                    .writes(crate::ANIMATION_OBSERVATIONS)
+                    .reads(engine_core::system_access::ENTITIES)
+                    .reads(RIG)
+                    .reads(JOINT)
+                    .reads(crate::ANIMATION_LOD)
+                    .reads(crate::ANIMATION_LOD_FOCUS)
+                    .reads(crate::ANIMATION_BLEND_GRAPH)
+                    .reads(crate::ANIMATION_CONTROLLER)
+                    .writes(RIG_STATE)
+                    .writes(crate::ANIMATION_LOD_STATE)
+                    .reads(crate::TWO_BONE_IK)
+                    .reads(crate::FULL_BODY_IK)
+                    .reads(crate::FOOT_PLANT)
+                    .reads(crate::FOOT_PLANT_SURFACE)
+                    .reads(crate::JOINT_CONSTRAINT)
+                    .writes(crate::TWO_BONE_IK_STATE)
+                    .writes(crate::FULL_BODY_IK_STATE)
+                    .writes(crate::FOOT_PLANT_STATE)
+                    .writes(crate::JOINT_CONSTRAINT_STATE)
+                    .writes("engine.transform3d@1"),
+                runner,
+            )
+            .unwrap();
+
+        let mut engine = builder
+            .build(
+                engine_model::Scene {
+                    schema_version: 1,
+                    id: "11000000-0000-4000-8000-00000000d064".into(),
+                    label: "rig update_parallel 1T==NT".into(),
+                    entities,
+                },
+                99,
+            )
+            .unwrap();
+
+        engine = engine
+            .edited_candidate(|world| {
+                *world.resource_mut::<crate::AnimationLodFocus>().unwrap() =
+                    crate::AnimationLodFocus::single([0.0, 0.0, 0.0]);
+                // Trigger crossfades on half the rigs.
+                for (idx, rid) in rig_ids.iter().enumerate() {
+                    initialize_rig(world, rid)?;
+                    if idx % 2 == 1 && idx < 15 {
+                        play_rig(world, rid, "attack", 6)?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let mut snaps = Vec::with_capacity(64);
+        for tick in 0..64u32 {
+            if tick == 24 {
+                engine = engine
+                    .edited_candidate(|world| {
+                        for rid in &rig_ids[..8] {
+                            restart_rig(world, rid, "walk", 5)?;
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            engine.step(Default::default()).unwrap();
+            let hash = engine.state_hash().unwrap();
+            let poses = joint_ids
+                .iter()
+                .map(|jid| {
+                    let t = engine.world().get::<Transform>(jid).unwrap();
+                    (
+                        t.translation.map(f32::to_bits),
+                        t.rotation.map(f32::to_bits),
+                        t.scale.map(f32::to_bits),
+                    )
+                })
+                .collect();
+            snaps.push((hash, poses));
+        }
+        snaps
+    };
+
+    let seq = run_mode(false);
+    let par = run_mode(true);
+    assert_eq!(seq.len(), 64);
+    for (tick, (s, p)) in seq.iter().zip(par.iter()).enumerate() {
+        assert_eq!(
+            s, p,
+            "rig::update_parallel 1T vs NT mismatch on tick {tick}"
+        );
+    }
+}

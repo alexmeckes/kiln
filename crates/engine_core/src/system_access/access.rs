@@ -340,6 +340,31 @@ impl ReadWorld<'_> {
         self.world.tick()
     }
 
+    #[inline]
+    pub fn world_instance_id(&self) -> u64 {
+        self.world.world_instance_id()
+    }
+
+    #[inline]
+    pub fn world_swap_epoch(&self) -> u64 {
+        self.world.world_swap_epoch()
+    }
+
+    #[inline]
+    pub fn topology_epoch(&self) -> u64 {
+        self.world.topology_epoch()
+    }
+
+    #[inline]
+    pub fn persistent_epoch(&self) -> u64 {
+        self.world.persistent_epoch()
+    }
+
+    #[inline]
+    pub fn asset_ref_epoch(&self) -> u64 {
+        self.world.asset_ref_epoch()
+    }
+
     pub fn is_entity_active(&self, id: &str) -> Result<bool, String> {
         self.permit_cap(CAP_ENTITIES, ENTITIES)?;
         Ok(self.world.is_entity_active(id))
