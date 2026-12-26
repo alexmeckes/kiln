@@ -8,17 +8,15 @@ use super::stores::{
 use super::{canonical_f32, transform_scale, transform_yaw};
 use crate::script_vm::eval::{HostValueTag, ScriptHost};
 use crate::script_vm::{
-    DEFAULT_SCRIPT_ACTION_THRESHOLD, MAX_SCRIPT_CUES, MAX_SCRIPT_ENTITIES_WITH_VARS,
-    MAX_SCRIPT_ENTITY_VARS, MAX_SCRIPT_EVENTS, MAX_SCRIPT_GLOBALS, MAX_SCRIPT_SIGNALS,
-    ScriptComponent, ScriptCueRequest, ScriptEvent, ScriptState, ScriptValue, canonical_f64,
-    is_valid_script_name, validate_script_value,
+    DEFAULT_SCRIPT_ACTION_THRESHOLD, MAX_SCRIPT_CUES, MAX_SCRIPT_EVENTS, MAX_SCRIPT_GLOBALS,
+    MAX_SCRIPT_SIGNALS, ScriptComponent, ScriptCueRequest, ScriptEvent, ScriptState, ScriptValue,
+    canonical_f64, is_valid_script_name, validate_script_value,
 };
 use engine_audio::audio_mixer::{AudioMixer, AudioPlayOptions};
 use engine_core::{
     EngineWorld, EntityHandle, TickContext, Transform, activation::Activation, random::RandomStream,
 };
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 
 pub(super) struct WorldScriptHost<'a> {
     pub(super) world: &'a mut EngineWorld,
@@ -350,8 +348,7 @@ impl ScriptHost for WorldScriptHost<'_> {
         }
         self.state
             .entity_vars
-            .get(self.entity_id)
-            .and_then(|vars| vars.get(key))
+            .get_var_by_handle(self.entity_handle, self.entity_id, key)
             .cloned()
     }
 
@@ -372,33 +369,9 @@ impl ScriptHost for WorldScriptHost<'_> {
         if !is_valid_script_name(key) {
             return Err(format!("Invalid entity variable name '{key}'"));
         }
-        let value = value.canonicalize();
-        validate_script_value(&value)?;
-        if let Some(vars) = self.state.entity_vars.get_mut(self.entity_id) {
-            if let Some(slot) = vars.get_mut(key) {
-                *slot = value;
-                return Ok(());
-            }
-            if vars.len() >= MAX_SCRIPT_ENTITY_VARS {
-                return Err(format!(
-                    "Entity variable limit ({MAX_SCRIPT_ENTITY_VARS}) exceeded for {}",
-                    self.entity_id
-                ));
-            }
-            vars.insert(key.to_owned(), value);
-            return Ok(());
-        }
-        if self.state.entity_vars.len() >= MAX_SCRIPT_ENTITIES_WITH_VARS {
-            return Err(format!(
-                "ScriptState entity_vars entity limit ({MAX_SCRIPT_ENTITIES_WITH_VARS}) exceeded"
-            ));
-        }
-        let mut vars = BTreeMap::new();
-        vars.insert(key.to_owned(), value);
         self.state
             .entity_vars
-            .insert(self.entity_id.to_owned(), vars);
-        Ok(())
+            .set_unshadowed(self.entity_handle, self.entity_id, key, value)
     }
 
     fn get_var_lit(&mut self, lit_idx: u16, key: &str) -> Option<ScriptValue> {

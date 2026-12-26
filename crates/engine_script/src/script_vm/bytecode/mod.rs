@@ -12,10 +12,12 @@ mod builder;
 mod emit_expr;
 mod emit_stmt;
 mod opcodes;
+pub(crate) mod reg_tier;
 
 pub(crate) use opcodes::{
     BinKind, BytecodeChunk, BytecodeProgram, CmpKind, Op, ScriptPurity, WorldGetKind, WorldSetKind,
 };
+pub(crate) use reg_tier::{RegChunk, RegKind, RegOp, compile_reg_chunk};
 
 use crate::script_vm::compiler::{CompiledProgram, EntityBuiltin, WorldBuiltin};
 use crate::script_vm::parser::Span;
@@ -124,15 +126,21 @@ fn classify_world_builtin(
                 purity.self_only = false;
             }
         }
-        WorldBuiltin::PlayCue
-        | WorldBuiltin::SetGlobal
+        WorldBuiltin::PlayCue | WorldBuiltin::EmitSignal | WorldBuiltin::EmitEvent => {
+            purity.emits_ordered_outputs = true;
+        }
+        WorldBuiltin::SetColor | WorldBuiltin::SetEmissive | WorldBuiltin::SetSpriteTint => {
+            purity.writes_visual = true;
+        }
+        WorldBuiltin::GameAdd => {
+            purity.writes_game_add = true;
+            purity.reads_globals = true;
+            if lit_key.is_none_or(|k| k.starts_with("__cd:")) {
+                purity.reads_cd_global = true;
+            }
+        }
+        WorldBuiltin::SetGlobal
         | WorldBuiltin::GameSet
-        | WorldBuiltin::GameAdd
-        | WorldBuiltin::EmitSignal
-        | WorldBuiltin::EmitEvent
-        | WorldBuiltin::SetColor
-        | WorldBuiltin::SetEmissive
-        | WorldBuiltin::SetSpriteTint
         | WorldBuiltin::SetUiText
         | WorldBuiltin::TriggerCameraShake => {
             purity.self_only = false;
@@ -194,15 +202,26 @@ fn classify_chunk(purity: &mut ScriptPurity, ops: &[Op], strings: &[Box<str>]) {
                     }
                 }
             }
-            Op::WorldSetLitSlot { kind, .. }
-            | Op::WorldSetLitSmallInt { kind, .. }
-            | Op::WorldSetLitFloat { kind, .. }
-            | Op::WorldSetLitBool { kind, .. }
-            | Op::WorldSetLitPop(kind, _)
-                if !matches!(kind, WorldSetKind::SetVar) =>
-            {
-                purity.self_only = false;
-            }
+            Op::WorldSetLitSlot { kind, key_idx, .. }
+            | Op::WorldSetLitSmallInt { kind, key_idx, .. }
+            | Op::WorldSetLitFloat { kind, key_idx, .. }
+            | Op::WorldSetLitBool { kind, key_idx, .. }
+            | Op::WorldSetLitPop(kind, key_idx) => match kind {
+                WorldSetKind::SetVar => {}
+                WorldSetKind::GameAdd => {
+                    purity.writes_game_add = true;
+                    purity.reads_globals = true;
+                    if strings
+                        .get(key_idx as usize)
+                        .is_none_or(|k| k.starts_with("__cd:"))
+                    {
+                        purity.reads_cd_global = true;
+                    }
+                }
+                WorldSetKind::SetGlobal => {
+                    purity.self_only = false;
+                }
+            },
             _ => {}
         }
     }
@@ -215,14 +234,17 @@ pub(crate) fn compile_bytecode(ir: &CompiledProgram) -> BytecodeProgram {
         let mut chunk = ChunkBuilder::new();
         emitter.emit_stmts(&func.body, &mut chunk);
         chunk.emit(Op::ReturnNull, func.span);
-        functions.push(BytecodeChunk {
+        let mut bc_chunk = BytecodeChunk {
             ops: chunk.ops,
             spans: chunk.spans,
             fused_spans: chunk.fused_spans,
+            reg: None,
             slot_count: func.slot_count,
             param_count: func.param_count,
             name_str: func.name_str,
-        });
+        };
+        bc_chunk.reg = compile_reg_chunk(&bc_chunk);
+        functions.push(bc_chunk);
     }
 
     let mut top_chunk = ChunkBuilder::new();
@@ -238,19 +260,23 @@ pub(crate) fn compile_bytecode(ir: &CompiledProgram) -> BytecodeProgram {
         classify_chunk(&mut purity, &func.ops, &ir.strings);
     }
 
+    let mut top_bc = BytecodeChunk {
+        ops: top_chunk.ops,
+        spans: top_chunk.spans,
+        fused_spans: top_chunk.fused_spans,
+        reg: None,
+        slot_count: ir.top_slot_count,
+        param_count: 0,
+        name_str: 0,
+    };
+    top_bc.reg = compile_reg_chunk(&top_bc);
+
     BytecodeProgram {
         strings: ir.strings.clone(),
         ints: emitter.ints,
         floats: emitter.floats,
         functions,
-        top: BytecodeChunk {
-            ops: top_chunk.ops,
-            spans: top_chunk.spans,
-            fused_spans: top_chunk.fused_spans,
-            slot_count: ir.top_slot_count,
-            param_count: 0,
-            name_str: 0,
-        },
+        top: top_bc,
         has_top_statements: !ir.statements.is_empty(),
         on_tick_fn: ir.on_tick_fn,
         purity,

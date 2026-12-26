@@ -288,6 +288,76 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         initial_call_depth: usize,
         fuel_remaining: &mut u32,
     ) -> Result<VmValue, EvalError> {
+        let chunk = match initial_fn {
+            Some(idx) => &self.program.functions[idx as usize],
+            None => &self.program.top,
+        };
+        self.scratch
+            .var_values
+            .resize(chunk.slot_count as usize, VmValue::Null);
+        self.run_bytecode_inner::<false>(
+            initial_fn,
+            0,
+            0,
+            initial_call_depth,
+            usize::MAX,
+            0,
+            fuel_remaining,
+        )
+    }
+
+    pub(super) fn run_bytecode_resume(
+        &mut self,
+        initial_fn: Option<u16>,
+        start_ip: usize,
+        initial_frame_base: usize,
+        initial_call_depth: usize,
+        fuel_remaining: &mut u32,
+    ) -> Result<VmValue, EvalError> {
+        self.run_bytecode_inner::<false>(
+            initial_fn,
+            start_ip,
+            initial_frame_base,
+            initial_call_depth,
+            usize::MAX,
+            0,
+            fuel_remaining,
+        )
+    }
+
+    pub(super) fn run_bytecode_subrange(
+        &mut self,
+        current_fn: Option<u16>,
+        start_ip: usize,
+        end_ip: usize,
+        frame_base: usize,
+        call_depth: usize,
+        fuel_remaining: &mut u32,
+    ) -> Result<(), EvalError> {
+        let stop_frame_depth = self.scratch.call_frames.len();
+        self.run_bytecode_inner::<true>(
+            current_fn,
+            start_ip,
+            frame_base,
+            call_depth,
+            end_ip,
+            stop_frame_depth,
+            fuel_remaining,
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_bytecode_inner<const HAS_STOP: bool>(
+        &mut self,
+        initial_fn: Option<u16>,
+        start_ip: usize,
+        initial_frame_base: usize,
+        initial_call_depth: usize,
+        stop_ip: usize,
+        stop_frame_depth: usize,
+        fuel_remaining: &mut u32,
+    ) -> Result<VmValue, EvalError> {
         let program = self.program;
         let strings = program.strings.as_slice();
         let ints = program.ints.as_slice();
@@ -298,14 +368,10 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             None => &program.top,
         };
         let mut ops = chunk.ops.as_slice();
-        let mut ip: usize = 0;
-        let mut frame_base: usize = 0;
+        let mut ip: usize = start_ip;
+        let mut frame_base: usize = initial_frame_base;
         let mut call_depth: usize = initial_call_depth;
         let mut fuel: u32 = *fuel_remaining;
-
-        self.scratch
-            .var_values
-            .resize(chunk.slot_count as usize, VmValue::Null);
 
         macro_rules! charge1 {
             ($op_ip:expr) => {{
@@ -355,6 +421,9 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         }
 
         let result: Result<VmValue, EvalError> = loop {
+            if HAS_STOP && ip == stop_ip && self.scratch.call_frames.len() == stop_frame_depth {
+                break Ok(VmValue::Null);
+            }
             let op_ip = ip;
             let op = ops[op_ip];
             ip = op_ip + 1;
