@@ -2960,7 +2960,9 @@ fn ggx_scene_vertex_inputs_leave_slot_for_webgl2_instance_id() {
     // WebGL2/ANGLE reserves one of the 16 vertex attribute slots for gl_InstanceID
     // when `@builtin(instance_index)` is used in `_engine_vertex_main`.
     assert_eq!(std::mem::size_of::<Vertex>(), 88);
+    #[cfg(feature = "native")]
     assert_eq!(std::mem::size_of::<super::StaticVertex>(), 40);
+    #[cfg(feature = "native")]
     assert_eq!(std::mem::size_of::<super::Instance>(), 96);
     assert_eq!(
         std::mem::offset_of!(Vertex, uv1),
