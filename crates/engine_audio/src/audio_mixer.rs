@@ -401,6 +401,20 @@ pub struct AudioMixFrame {
     pub buses: BTreeMap<String, f32>,
 }
 
+pub(crate) fn project_voice_acoustics(
+    world: &engine_core::EngineWorld,
+    listener: &AudioListenerFrame,
+    position: [f32; 3],
+    spatial: &AudioSpatial,
+    gain: &mut f32,
+    dsp: &mut AudioDsp,
+    room: &mut Option<AudioRoomFrame>,
+) -> Result<(), String> {
+    environment::project_single_voice(world, listener, position, spatial, gain, dsp)?;
+    rooms::project_single_voice(world, listener, position, spatial, dsp, room)?;
+    Ok(())
+}
+
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_resource(
         "engine.audio_source_cache@1",

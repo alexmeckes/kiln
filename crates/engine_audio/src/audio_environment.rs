@@ -442,6 +442,52 @@ fn intersects(inverse: Mat4, size: Vec3, a: Vec3, b: Vec3) -> bool {
     }
     far > near
 }
+pub(super) fn project_single_voice(
+    world: &EngineWorld,
+    listener: &AudioListenerFrame,
+    position: [f32; 3],
+    spatial: &super::AudioSpatial,
+    gain: &mut f32,
+    dsp: &mut AudioDsp,
+) -> Result<(), String> {
+    if spatial.occlusion_mask == 0 && spatial.physics.is_none() {
+        return Ok(());
+    }
+    let eye = Vec3::from_array(listener.eye);
+    let point = Vec3::from_array(position);
+    let mut occlusion_gain = 1.0_f32;
+    let mut cutoff = dsp.low_pass_hz.unwrap_or(20_000.0);
+    if spatial.occlusion_mask != 0 && world.has_component_type::<AudioOccluder>() {
+        for (handle, source) in world.iter_handles::<AudioOccluder>() {
+            if !source.enabled || (source.mask & spatial.occlusion_mask) == 0 {
+                continue;
+            }
+            let id = world
+                .entity_id(handle)
+                .ok_or("Audio occluder handle missing")?;
+            let inverse = world.world_matrix(id)?.inverse();
+            if intersects(inverse, source.size.into(), eye, point) {
+                occlusion_gain *= source.gain;
+                cutoff = cutoff.min(source.low_pass_hz);
+            }
+        }
+    }
+    if let Some(config) = &spatial.physics
+        && world.has_component_type::<AudioListener>()
+        && let Some((listener_handle, _)) = world.iter_handles::<AudioListener>().next()
+        && let Some(listener_id) = world.entity_id(listener_handle)
+    {
+        let (hit, _) = super::physics::query(world, listener_id, listener.eye, position, config)?;
+        if hit.is_some() {
+            occlusion_gain *= config.gain;
+            cutoff = cutoff.min(config.low_pass_hz);
+        }
+    }
+    *gain *= occlusion_gain;
+    dsp.low_pass_hz = Some(cutoff);
+    Ok(())
+}
+
 pub(super) fn project(world: &EngineWorld, frame: &mut AudioMixFrame) -> Result<(), String> {
     if !world.has_component_type::<AudioListener>() {
         return Ok(());

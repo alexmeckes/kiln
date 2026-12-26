@@ -55,6 +55,8 @@ pub mod camera_shake2d;
 pub mod camera_shake3d;
 pub mod chunked_tiles;
 mod composition;
+pub mod haptics;
+pub mod hitstop;
 pub use chunked_tiles::*;
 mod dormancy;
 pub use engine_navigation::{
@@ -114,6 +116,8 @@ pub use engine_audio::*;
 pub use engine_script::*;
 pub use engine_ui::*;
 pub use grid::*;
+pub use haptics::*;
+pub use hitstop::*;
 pub use input::*;
 pub use interaction::*;
 pub use navigation::*;

@@ -273,18 +273,18 @@ mod tests {
     fn fractional_segment_and_authored_loop_end_share_exact_interpolation() {
         let (clip, clips) = fixture();
         let mut mixer = Mixer::default();
-        mixer.apply(PreparedAudio {
-            voices: vec![voice(clip.clone(), &clips, 7999.5)],
-        });
+        mixer.apply(PreparedAudio::from_voices(vec![voice(
+            clip.clone(),
+            &clips,
+            7999.5,
+        )]));
         assert_eq!(mixer.next_frame(16000), [0.5; 2]);
         assert_eq!(mixer.next_frame(16000), [1.; 2]);
         assert_eq!(mixer.segment_crossings, 1);
         let mut intent = voice(clip, &clips, 8001.25);
         intent.end = 8001.5;
         mixer.clear();
-        mixer.apply(PreparedAudio {
-            voices: vec![intent],
-        });
+        mixer.apply(PreparedAudio::from_voices(vec![intent]));
         assert_eq!(mixer.next_frame(16000), [0.75; 2]);
         assert_eq!(mixer.next_frame(16000), [0.; 2]);
     }
@@ -346,27 +346,27 @@ mod tests {
         let (clip, mut clips) = fixture();
         clips.remove(&"b".repeat(64));
         let mut mixer = Mixer::default();
-        mixer.apply(PreparedAudio {
-            voices: vec![voice(clip.clone(), &clips, 7999.5)],
-        });
+        mixer.apply(PreparedAudio::from_voices(vec![voice(
+            clip.clone(),
+            &clips,
+            7999.5,
+        )]));
         assert_eq!(mixer.next_frame(16000), [0.; 2]);
         assert_eq!(mixer.underrun_frames, 1);
         let (_, all) = fixture();
         let mut paused = voice(clip.clone(), &all, 8000.);
         paused.paused = true;
-        mixer.apply(PreparedAudio {
-            voices: vec![paused],
-        });
+        mixer.apply(PreparedAudio::from_voices(vec![paused]));
         assert_eq!(mixer.next_frame(16000), [0.; 2]);
-        mixer.apply(PreparedAudio {
-            voices: vec![voice(clip.clone(), &all, 8100.)],
-        });
+        mixer.apply(PreparedAudio::from_voices(vec![voice(
+            clip.clone(),
+            &all,
+            8100.,
+        )]));
         assert_eq!(mixer.positions().next().unwrap().1, 8100.);
         assert_eq!(mixer.next_frame(16000), [1.; 2]);
         mixer.clear(); // Device graph reset at successful save-load publication.
-        mixer.apply(PreparedAudio {
-            voices: vec![voice(clip, &all, 7999.5)],
-        });
+        mixer.apply(PreparedAudio::from_voices(vec![voice(clip, &all, 7999.5)]));
         assert_eq!(mixer.next_frame(16000), [0.5; 2]);
     }
 }
