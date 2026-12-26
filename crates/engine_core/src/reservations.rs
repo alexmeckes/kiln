@@ -110,7 +110,7 @@ impl Plugin for ReservationsPlugin {
             "restore":"validate_only_no_grants_or_cleanup", "transfer":"scene_local",
         });
         builder.register_scope_adapter(cancel_scoped, has_scope_references);
-        builder.add_restore_validator(validate_world);
+        builder.add_resource_gated_restore_validator::<Ledger>(validate_world);
         Ok(())
     }
 }

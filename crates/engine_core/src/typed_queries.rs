@@ -503,6 +503,19 @@ fn visit_entries<Q: QueryTuple, F: QueryExclusions>(
     let need_mark = access
         .iter()
         .any(|a| a.write && (track || (a.hierarchy && !hierarchy_empty)));
+    let mut write_epoch_flags = 0u8;
+    if has_write {
+        for a in access {
+            if a.write
+                && let Some(&flags) = world.registry.component_epoch_flags_by_type.get(&a.ty)
+            {
+                write_epoch_flags |= flags;
+            }
+        }
+    }
+    let tracks_physics_handles = (write_epoch_flags
+        & (crate::registry::epoch_flags::PHYSICS3D | crate::registry::epoch_flags::PHYSICS2D))
+        != 0;
     let mut bumped_epochs = false;
     for &(handle, entity) in entries {
         if need_mark {
@@ -526,15 +539,21 @@ fn visit_entries<Q: QueryTuple, F: QueryExclusions>(
                 world
                     .tick_dirty
                     .mark_hash_dirty_handle_writes(handle, writes);
-                if !bumped_epochs {
-                    for a in access {
-                        if a.write
-                            && let Some(&flags) =
-                                world.registry.component_epoch_flags_by_type.get(&a.ty)
-                        {
-                            world.epochs.bump_component_flags(flags);
-                        }
+                if tracks_physics_handles {
+                    world.epochs.bump_component_flags(write_epoch_flags);
+                    if (write_epoch_flags & crate::registry::epoch_flags::PHYSICS3D) != 0 {
+                        world
+                            .physics3d_dirty_log
+                            .record(world.epochs.physics3d_mutation, handle);
                     }
+                    if (write_epoch_flags & crate::registry::epoch_flags::PHYSICS2D) != 0 {
+                        world
+                            .physics2d_dirty_log
+                            .record(world.epochs.physics2d_mutation, handle);
+                    }
+                    bumped_epochs = true;
+                } else if !bumped_epochs {
+                    world.epochs.bump_component_flags(write_epoch_flags);
                     bumped_epochs = true;
                 }
             }

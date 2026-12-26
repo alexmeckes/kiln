@@ -171,7 +171,7 @@ pub fn register_body_influences<const D: u8>(b: &mut EngineBuilder) -> Result<()
         "gravity":"highest_priority_then_oldest_id_replaces_world_vector_before_body_scale",
         "inspection":"requested_records_and_saved_last_sample","restore":"validate_history_without_resampling"
     });
-    b.add_restore_validator(validate_world::<D>);
+    b.add_resource_gated_restore_validator::<BodyInfluences<D>>(validate_world::<D>);
     Ok(())
 }
 fn live(w: &EngineWorld, r: &BodyInfluenceRecord) -> bool {

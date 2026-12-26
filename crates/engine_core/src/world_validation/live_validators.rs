@@ -2,11 +2,16 @@
 use super::{SURFACE_SUPPORTED_GEOMETRY, WorldValidationScratch, with_world_validation_scratch};
 use crate::*;
 
-type DirectLiveCodecEntry<'a> = (
+pub(crate) enum DirectCodecKind<'a> {
+    Live(&'a RuntimeComponentBinding),
+    NonLive,
+}
+
+pub(crate) type DirectLiveCodecEntry<'a> = (
     bevy_ecs::component::ComponentId,
     &'a String,
     &'a ComponentBinding,
-    &'a RuntimeComponentBinding,
+    DirectCodecKind<'a>,
 );
 
 #[derive(Default)]
@@ -138,7 +143,7 @@ struct DirectLiveEntityContext<'a, 's, F, G> {
 impl<'a, 's, F, G> DirectLiveEntityContext<'a, 's, F, G>
 where
     F: Fn(&str) -> bool,
-    G: Fn(usize) -> &'a engine_model::LiveComponentValidation,
+    G: Fn(usize) -> Option<&'a engine_model::LiveComponentValidation>,
 {
     #[inline]
     fn push_missing_component_diags(
@@ -236,7 +241,33 @@ where
         let mut references = 0usize;
         let mut asset_error: Option<engine_model::Diagnostic> = None;
         for &(codec_idx, ref missing) in members {
-            let (_, comp_name, binding, adapter) = self.codecs[codec_idx];
+            let (_, comp_name, binding, ref kind) = self.codecs[codec_idx];
+            let adapter = match kind {
+                DirectCodecKind::Live(adapter) => adapter,
+                DirectCodecKind::NonLive => {
+                    let Some(typed_diags) =
+                        (binding.validate_typed_only)(self.ecs, entity.id(), self.model, comp_name)
+                    else {
+                        return false;
+                    };
+                    if !typed_diags.is_empty() {
+                        ensure_entity_path(path, id, meta.canonical_uuid);
+                        let segment = engine_model::pointer_segment_escaped(comp_name);
+                        for mut diag in typed_diags {
+                            diag.path = format!("{path}/components/{segment}{}", diag.path);
+                            diagnostics.push(diag);
+                        }
+                    }
+                    self.push_missing_component_diags(
+                        diagnostics,
+                        path,
+                        id,
+                        meta.canonical_uuid,
+                        missing,
+                    );
+                    continue;
+                }
+            };
             if let Some((delta_visits, delta_refs)) = try_fast_live_component(
                 adapter.fast_kind,
                 entity,
@@ -259,7 +290,9 @@ where
                 }
                 continue;
             }
-            let validator = (self.get_validator)(codec_idx);
+            let Some(validator) = (self.get_validator)(codec_idx) else {
+                return false;
+            };
             let Some(value) = (binding.read_ref)(entity) else {
                 return false;
             };
@@ -492,30 +525,126 @@ impl EngineWorld {
         // Resolve live validators once per component type without allocating on <= 64 codecs.
         let mut stack_validators: [Option<&engine_model::LiveComponentValidation>;
             STACK_VALIDATORS] = [None; STACK_VALIDATORS];
-        let mut heap_validators: Option<Vec<&engine_model::LiveComponentValidation>> = None;
+        let mut heap_validators: Option<Vec<Option<&engine_model::LiveComponentValidation>>> = None;
+        let mut has_non_live = false;
         if codecs.len() <= STACK_VALIDATORS {
-            for (slot, (_, name, _, _)) in stack_validators[..codecs.len()].iter_mut().zip(codecs) {
-                let Some(validator) = self.registry.model.live_component_validator(name) else {
-                    return Ok(None);
-                };
-                *slot = Some(validator);
+            for (slot, (_, name, _, kind)) in
+                stack_validators[..codecs.len()].iter_mut().zip(codecs)
+            {
+                match kind {
+                    DirectCodecKind::Live(_) => {
+                        let Some(validator) = self.registry.model.live_component_validator(name)
+                        else {
+                            return Ok(None);
+                        };
+                        *slot = Some(validator);
+                    }
+                    DirectCodecKind::NonLive => {
+                        has_non_live = true;
+                        *slot = None;
+                    }
+                }
             }
         } else {
             let mut vec = Vec::with_capacity(codecs.len());
-            for (_, name, _, _) in codecs {
-                let Some(validator) = self.registry.model.live_component_validator(name) else {
-                    return Ok(None);
-                };
-                vec.push(validator);
+            for (_, name, _, kind) in codecs {
+                match kind {
+                    DirectCodecKind::Live(_) => {
+                        let Some(validator) = self.registry.model.live_component_validator(name)
+                        else {
+                            return Ok(None);
+                        };
+                        vec.push(Some(validator));
+                    }
+                    DirectCodecKind::NonLive => {
+                        has_non_live = true;
+                        vec.push(None);
+                    }
+                }
             }
             heap_validators = Some(vec);
         }
-        let get_validator = |codec_idx: usize| -> &engine_model::LiveComponentValidation {
+        let get_validator = |codec_idx: usize| -> Option<&engine_model::LiveComponentValidation> {
             match heap_validators.as_deref() {
                 Some(vec) => vec[codec_idx],
-                None => stack_validators[codec_idx].expect("validated stack codec"),
+                None => stack_validators[codec_idx],
             }
         };
+
+        // For mixed worlds (live + non-live typed components), run projection-equivalent wire
+        // checks BEFORE any semantic validation:
+        // 1) Verify every live component is eligible (pure read-only) so we never speculatively
+        //    serialize a non-live component and then fall back to `scene_projection`.
+        // 2) Run zero-DOM streaming `check_wire_typed` on non-live components in exact canonical
+        //    entity/component order, returning wire errors immediately without re-serializing.
+        if has_non_live {
+            let mut live_ids_by_arch: Vec<Option<Vec<usize>>> =
+                vec![None; self.ecs.archetypes().len()];
+            let mut non_live_ids_by_arch: Vec<Option<Vec<usize>>> =
+                vec![None; self.ecs.archetypes().len()];
+            for archetype in self.ecs.archetypes().iter() {
+                if archetype.is_empty() {
+                    continue;
+                }
+                let mut live_list = Vec::new();
+                let mut non_live_list = Vec::new();
+                for (codec_idx, &(comp_id, _, _, ref kind)) in codecs.iter().enumerate() {
+                    if archetype.contains(comp_id) {
+                        match kind {
+                            DirectCodecKind::Live(_) => live_list.push(codec_idx),
+                            DirectCodecKind::NonLive => non_live_list.push(codec_idx),
+                        }
+                    }
+                }
+                live_ids_by_arch[archetype.id().index()] = Some(live_list);
+                non_live_ids_by_arch[archetype.id().index()] = Some(non_live_list);
+            }
+            for (id, meta) in &self.entities {
+                if skip(id) {
+                    continue;
+                }
+                let entity = self.ecs.entity(meta.entity);
+                let arch_idx = entity.archetype().id().index();
+                if let Some(live_list) = live_ids_by_arch[arch_idx].as_deref() {
+                    for &codec_idx in live_list {
+                        let (_, _, binding, ref kind) = codecs[codec_idx];
+                        let DirectCodecKind::Live(adapter) = kind else {
+                            continue;
+                        };
+                        let Some(value) = (binding.read_ref)(entity) else {
+                            return Ok(None);
+                        };
+                        if !(adapter.eligible)(value) {
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
+            for (id, meta) in &self.entities {
+                if skip(id) {
+                    continue;
+                }
+                let entity = self.ecs.entity(meta.entity);
+                let arch_idx = entity.archetype().id().index();
+                if let Some(non_live_list) = non_live_ids_by_arch[arch_idx].as_deref() {
+                    for &codec_idx in non_live_list {
+                        let (_, comp_name, binding, _) = codecs[codec_idx];
+                        match (binding.check_wire_typed)(&self.ecs, meta.entity, comp_name) {
+                            Ok(canonical_hash::InsertWireStatus::Clean) => {}
+                            Ok(canonical_hash::InsertWireStatus::NeedsJsonFallback) => {
+                                return Ok(None);
+                            }
+                            Err(err) => {
+                                if bail_on_error {
+                                    return Ok(None);
+                                }
+                                return Err(err);
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         with_world_validation_scratch(|scratch| {
             let archetype_count = self.ecs.archetypes().len();
@@ -569,7 +698,8 @@ impl EngineWorld {
                         let mut has_live_assets = false;
                         for (codec_idx, &(comp_id, _, _, _)) in codecs.iter().enumerate() {
                             if archetype.contains(comp_id) {
-                                if get_validator(codec_idx).has_live_asset_refs() {
+                                if get_validator(codec_idx).is_some_and(|v| v.has_live_asset_refs())
+                                {
                                     has_live_assets = true;
                                 }
                                 let first = scratch.missing_req_indices.len();
@@ -674,7 +804,8 @@ impl EngineWorld {
                         let mut has_live_assets = false;
                         for (codec_idx, &(comp_id, _, _, _)) in codecs.iter().enumerate() {
                             if archetype.contains(comp_id) {
-                                if get_validator(codec_idx).has_live_asset_refs() {
+                                if get_validator(codec_idx).is_some_and(|v| v.has_live_asset_refs())
+                                {
                                     has_live_assets = true;
                                 }
                                 // Record missing siblings per member so their diagnostics
@@ -868,9 +999,6 @@ impl EngineWorld {
                 return None;
             }
         }
-        if live_names.len() < present_codecs.len() {
-            return None;
-        }
         let mut direct_codecs = Vec::with_capacity(present_codecs.len());
         for &(id, name, binding) in present_codecs {
             if live_names.contains(name)
@@ -883,7 +1011,11 @@ impl EngineWorld {
                     .model
                     .runtime_component_registration_matches(name, &adapter.registration)
             {
-                direct_codecs.push((id, name, binding, adapter));
+                direct_codecs.push((id, name, binding, DirectCodecKind::Live(adapter)));
+            } else if (binding.can_validate_typed)(&self.registry.model, name)
+                && !self.registry.model.component_has_asset_references(name)
+            {
+                direct_codecs.push((id, name, binding, DirectCodecKind::NonLive));
             } else {
                 return None;
             }

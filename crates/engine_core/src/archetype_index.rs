@@ -152,6 +152,45 @@ impl ArchetypeOrderIndex {
         build_component_order(ecs, entities, comp_id)
     }
 
+    /// Partially invalidate ONLY the cached slices for `touched` component IDs on a
+    /// structural edit (spawn, despawn, insert/remove component, reparent) instead of
+    /// wiping all unaffected component slices.
+    ///
+    /// Safe because `EntityTable` slot indices (`EntityHandle`) and `bevy_ecs::Entity`
+    /// IDs of surviving entities never move across in-place spawns, despawns, or component
+    /// additions/removals, so every untouched component's canonical UUID-sorted slice
+    /// remains 100% exact.
+    pub(crate) fn invalidate_components(
+        &mut self,
+        ecs: &EcsWorld,
+        entity_count: usize,
+        new_topology_epoch: u64,
+        world_swap_epoch: u64,
+        touched: &[ComponentId],
+    ) {
+        if self.ecs_id != Some(ecs.id())
+            || self.world_swap_epoch != world_swap_epoch
+            || self.topology_epoch.wrapping_add(1) != new_topology_epoch
+        {
+            // Not yet populated or missed an epoch transition: let the next `get_or_build`
+            // perform a full reset cleanly.
+            return;
+        }
+        let component_count = ecs.components().len();
+        if component_count > self.by_component.len() {
+            self.by_component.resize(component_count, None);
+        }
+        for &comp_id in touched {
+            let idx = comp_id.index();
+            if idx < self.by_component.len() {
+                self.by_component[idx] = None;
+            }
+        }
+        self.topology_epoch = new_topology_epoch;
+        self.archetype_count = ecs.archetypes().len();
+        self.entity_count = entity_count;
+    }
+
     #[cfg(test)]
     pub(crate) fn stats(lock: &RwLock<Self>) -> ArchetypeOrderIndexStats {
         let guard = lock.read().expect("ArchetypeOrderIndex lock");
@@ -1058,13 +1097,19 @@ mod tests {
             stats_before.epoch_resets
         );
 
-        // Adding a component to an entity lacking it bumps topology_epoch and triggers 1 rebuild.
+        // Adding SparseTag to an entity lacking it bumps topology_epoch and partially invalidates
+        // ONLY SparseTag without wiping unaffected cached component slices like DenseTag.
         world.insert(&uuid(1), SparseTag(99)).unwrap();
         assert!(world.topology_epoch() > topo_before);
         assert_eq!(world.iter::<SparseTag>().count(), 5);
+        assert_eq!(world.iter::<DenseTag>().count(), 32);
         q_compound.for_each(&mut world, |_, _| Ok(())).unwrap();
         let stats_post_add = ArchetypeOrderIndex::stats(&world.archetype_order_index);
-        assert_eq!(stats_post_add.epoch_resets, stats_before.epoch_resets + 1);
+        assert_eq!(stats_post_add.epoch_resets, stats_before.epoch_resets);
+        assert_eq!(
+            stats_post_add.component_builds,
+            stats_before.component_builds + 1
+        );
         assert_eq!(q_compound.order_rebuilds(), compound_rebuilds_before + 1);
     }
 
@@ -1229,5 +1274,97 @@ mod tests {
             eng_invalid.step(InputState::default()).is_err(),
             "WorldValidationCache O(dirty) path must immediately reject NaN written via TypedQuery<Write<Transform>>"
         );
+    }
+
+    #[test]
+    fn partial_invalidation_and_structural_presentation_patch_preserve_unaffected_slices() {
+        let mut b = EngineBuilder::new();
+        register_tags(&mut b);
+        b.add_plugin(crate::entity_pools::EntityPoolsPlugin)
+            .unwrap();
+
+        let mut entities = BTreeMap::new();
+        for i in 0..80 {
+            entities.insert(
+                uuid(i * 2 + 10),
+                make_entity(i, i % 2 == 0, i % 10 == 0, i % 15 == 0),
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            label: "partial-invalidation".into(),
+            entities,
+        };
+        let mut engine = b.build(scene, 55).unwrap();
+        let pool_id = engine
+            .world
+            .create_entity_pool(vec![BTreeMap::from([(
+                uuid(5),
+                make_entity(500, false, true, false),
+            )])])
+            .unwrap();
+        engine.step(InputState::default()).unwrap();
+
+        // Warm all 4 component caches.
+        let dense_count = engine.world.iter::<DenseTag>().count();
+        let extra_count = engine.world.iter::<ExtraTag>().count();
+        let sparse_count = engine.world.iter::<SparseTag>().count();
+        let tf_count = engine.world.iter::<Transform>().count();
+        let stats0 = ArchetypeOrderIndex::stats(&engine.world.archetype_order_index);
+
+        // 1. Spawn 1 entity with ONLY Transform + SparseTag -> DenseTag & ExtraTag stay cached!
+        engine
+            .world
+            .spawn(&uuid(51), make_entity(501, false, true, false))
+            .unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(engine.world.iter::<DenseTag>().count(), dense_count);
+        assert_eq!(engine.world.iter::<ExtraTag>().count(), extra_count);
+        assert_eq!(engine.world.iter::<SparseTag>().count(), sparse_count + 1);
+        assert_eq!(engine.world.iter::<Transform>().count(), tf_count + 1);
+        let stats1 = ArchetypeOrderIndex::stats(&engine.world.archetype_order_index);
+        assert_eq!(stats1.epoch_resets, stats0.epoch_resets);
+        assert_eq!(stats1.component_builds, stats0.component_builds + 2); // Transform + SparseTag only!
+
+        // 2. Despawn that entity -> DenseTag & ExtraTag STILL stay cached!
+        engine.world.despawn(&uuid(51)).unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(engine.world.iter::<DenseTag>().count(), dense_count);
+        assert_eq!(engine.world.iter::<ExtraTag>().count(), extra_count);
+        assert_eq!(engine.world.iter::<SparseTag>().count(), sparse_count);
+        let stats2 = ArchetypeOrderIndex::stats(&engine.world.archetype_order_index);
+        assert_eq!(stats2.epoch_resets, stats0.epoch_resets);
+
+        // 3. Reparent -> ZERO component slices rebuilt!
+        engine.world.set_parent(&uuid(12), Some(&uuid(10))).unwrap();
+        engine.step(InputState::default()).unwrap();
+        let builds_before_reparent_read =
+            ArchetypeOrderIndex::stats(&engine.world.archetype_order_index).component_builds;
+        assert_eq!(engine.world.iter::<DenseTag>().count(), dense_count);
+        assert_eq!(engine.world.iter::<ExtraTag>().count(), extra_count);
+        assert_eq!(engine.world.iter::<SparseTag>().count(), sparse_count);
+        assert_eq!(
+            ArchetypeOrderIndex::stats(&engine.world.archetype_order_index).component_builds,
+            builds_before_reparent_read
+        );
+
+        // 4. Entity pool acquire & return -> DenseTag & ExtraTag stay cached!
+        let lease = engine
+            .world
+            .acquire_entity_pool(&pool_id)
+            .unwrap()
+            .expect("slot available");
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(engine.world.iter::<DenseTag>().count(), dense_count);
+        assert_eq!(engine.world.iter::<ExtraTag>().count(), extra_count);
+        assert_eq!(engine.world.iter::<SparseTag>().count(), sparse_count + 1);
+        engine.world.return_entity_pool(&lease).unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(engine.world.iter::<DenseTag>().count(), dense_count);
+        assert_eq!(engine.world.iter::<ExtraTag>().count(), extra_count);
+        assert_eq!(engine.world.iter::<SparseTag>().count(), sparse_count);
+        let stats_final = ArchetypeOrderIndex::stats(&engine.world.archetype_order_index);
+        assert_eq!(stats_final.epoch_resets, stats0.epoch_resets);
     }
 }

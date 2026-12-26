@@ -105,10 +105,36 @@ pub fn validate_chunked_level_map(s: &ChunkedLevelMap) -> Result<(), String> {
     }
     Ok(())
 }
-pub fn chunk_source_hash(s: &ChunkedLevelMap) -> Result<String, String> {
+static CHUNK_SOURCE_HASH_CACHE: crate::SourceHashCache<ChunkedLevelMap> =
+    crate::SourceHashCache::new();
+
+fn compute_chunk_source_hash(s: &ChunkedLevelMap) -> Result<String, String> {
     validate_chunked_level_map(s)?;
     engine_core::canonical_hash(s)
 }
+
+pub fn chunk_source_hash(s: &ChunkedLevelMap) -> Result<String, String> {
+    CHUNK_SOURCE_HASH_CACHE.get_or_compute(
+        s,
+        |cached, source| cached == source,
+        Clone::clone,
+        compute_chunk_source_hash,
+    )
+}
+
+pub(super) fn chunk_source_hash_matches(
+    s: &ChunkedLevelMap,
+    expected: &str,
+) -> Result<bool, String> {
+    CHUNK_SOURCE_HASH_CACHE.matches_hash(
+        s,
+        expected,
+        |cached, source| cached == source,
+        Clone::clone,
+        compute_chunk_source_hash,
+    )
+}
+
 fn distance(a: [i32; 2], b: [i32; 2]) -> u32 {
     a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1]))
 }
@@ -118,6 +144,13 @@ pub fn select_chunks(
     previous: &BTreeSet<[i32; 2]>,
 ) -> Result<BTreeSet<[i32; 2]>, String> {
     validate_chunked_level_map(s)?;
+    select_chunks_validated(s, center, previous)
+}
+pub(super) fn select_chunks_validated(
+    s: &ChunkedLevelMap,
+    center: [i32; 2],
+    previous: &BTreeSet<[i32; 2]>,
+) -> Result<BTreeSet<[i32; 2]>, String> {
     if !valid_coord(center)
         || previous.len() > 16
         || previous

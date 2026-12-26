@@ -79,7 +79,7 @@ impl Plugin for DeferredCommandsPlugin {
             DeferredCommands::default(),
             validate_queue,
         )?;
-        builder.add_restore_validator(validate_world);
+        builder.add_resource_gated_restore_validator::<DeferredCommands>(validate_world);
         Ok(())
     }
 }

@@ -40,7 +40,7 @@ pub struct ScopeObservation {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Scopes {
+pub(crate) struct Scopes {
     serial: u64,
     entries: BTreeMap<u64, ScopeObservation>,
 }
@@ -66,7 +66,7 @@ impl Plugin for OwnershipScopesPlugin {
             "release": "cancelled_subtree_without_retained_adapter_references",
             "transfer": "scene_local_no_entity_only_transfer",
         });
-        builder.add_restore_validator(validate_world);
+        builder.add_resource_gated_restore_validator::<Scopes>(validate_world);
         Ok(())
     }
 }

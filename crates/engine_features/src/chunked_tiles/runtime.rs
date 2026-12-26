@@ -1,6 +1,83 @@
 use super::*;
-use engine_core::{EngineWorld, RenderEntity, TickContext, Transform};
+use engine_core::{EngineWorld, EntityHandle, RenderEntity, TickContext, Transform};
 use engine_model::{Diagnostic, Scene};
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ChunkSourceCacheKey {
+    world_instance_id: u64,
+    world_swap_epoch: u64,
+    topology_epoch: u64,
+    handle: u32,
+    changed_tick: u32,
+}
+
+static CHUNK_OWNER_HASH_CACHE: OnceLock<Mutex<Vec<(ChunkSourceCacheKey, String)>>> =
+    OnceLock::new();
+
+fn verify_chunk_source_hash_for_handle(
+    world: &EngineWorld,
+    handle: EntityHandle,
+    s: &ChunkedLevelMap,
+    expected_hash: &str,
+) -> Result<bool, String> {
+    let changed_tick = world.component_last_changed_by_handle::<ChunkedLevelMap>(handle);
+    let current_tick = world.ecs_change_tick();
+    // Only reuse/populate the O(1) change-tick cache once the component's last write
+    // occurred in a closed earlier tick so repeated in-tick mutations are never masked.
+    if let Some(changed_tick) = changed_tick
+        && changed_tick != current_tick
+    {
+        let key = ChunkSourceCacheKey {
+            world_instance_id: world.world_instance_id(),
+            world_swap_epoch: world.world_swap_epoch(),
+            topology_epoch: world.topology_epoch(),
+            handle: handle.raw(),
+            changed_tick,
+        };
+        let cache = CHUNK_OWNER_HASH_CACHE.get_or_init(|| Mutex::new(Vec::new()));
+        {
+            let entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, cached_hash)) = entries.iter().find(|(k, _)| *k == key) {
+                return Ok(cached_hash == expected_hash);
+            }
+        }
+        let hash = chunk_source_hash(s)?;
+        let matches = hash == expected_hash;
+        let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| *k == key) {
+            *slot = hash;
+        } else {
+            if entries.len() >= 64 {
+                entries.remove(0);
+            }
+            entries.push((key, hash));
+        }
+        return Ok(matches);
+    }
+    source::chunk_source_hash_matches(s, expected_hash)
+}
+
+fn expected_for_handle<'a>(
+    world: &EngineWorld,
+    handle: EntityHandle,
+    s: &'a ChunkedLevelMap,
+    state: &ChunkStreamState,
+) -> Result<std::borrow::Cow<'a, ChunkedLevelMap>, String> {
+    state_valid(state)?;
+    if !verify_chunk_source_hash_for_handle(world, handle, s, &state.source_hash)?
+        || (state.ready
+            && source::select_chunks_validated(s, state.sampled_center, &state.previous)?
+                != state.resident)
+        || (!state.ready
+            && (!state.resident.is_empty()
+                || !state.previous.is_empty()
+                || !state.pages.is_empty()))
+    {
+        return Err("Chunk source or deterministic residency differs from saved selection; restart explicitly after source edits".into());
+    }
+    pages::resolve_chunk_pages_cow(s, &state.pages, &state.resident)
+}
 
 fn initial(s: &ChunkedLevelMap) -> Result<ChunkStreamState, String> {
     let resident = select_chunks(s, s.initial_center, &BTreeSet::new())?;
@@ -22,9 +99,10 @@ fn expected<'a>(
     state: &ChunkStreamState,
 ) -> Result<std::borrow::Cow<'a, ChunkedLevelMap>, String> {
     state_valid(state)?;
-    if chunk_source_hash(s)? != state.source_hash
+    if !source::chunk_source_hash_matches(s, &state.source_hash)?
         || (state.ready
-            && select_chunks(s, state.sampled_center, &state.previous)? != state.resident)
+            && source::select_chunks_validated(s, state.sampled_center, &state.previous)?
+                != state.resident)
         || (!state.ready
             && (!state.resident.is_empty()
                 || !state.previous.is_empty()
@@ -202,11 +280,13 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if !world.has_component_type::<ChunkedLevelMap>() {
         return Ok(());
     }
-    for (owner, source) in world.iter::<ChunkedLevelMap>() {
-        expected(
+    for (handle, source) in world.iter_handles::<ChunkedLevelMap>() {
+        expected_for_handle(
+            world,
+            handle,
             source,
             world
-                .get::<ChunkStreamState>(owner)
+                .get_by_handle::<ChunkStreamState>(handle)
                 .ok_or("Chunk source missing initialized state")?,
         )?;
     }
@@ -248,11 +328,12 @@ pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), S
             residency_unchanged,
             pages_unchanged,
         ) = {
-            let source = world.get::<ChunkedLevelMap>(&owner).unwrap();
-            let state = world.get::<ChunkStreamState>(&owner).unwrap();
-            expected(source, state)?;
+            let handle = world.entity_handle(&owner).unwrap();
+            let source = world.get_by_handle::<ChunkedLevelMap>(handle).unwrap();
+            let state = world.get_by_handle::<ChunkStreamState>(handle).unwrap();
+            expected_for_handle(world, handle, source, state)?;
             let center = center(world, source, state)?;
-            let selected = select_chunks(source, center, &state.resident)?;
+            let selected = source::select_chunks_validated(source, center, &state.resident)?;
             let required = pages::required(source, &selected);
             let available = required.iter().all(|id| state.pages.contains_key(id));
             let next_ticks = if state.playing && !source.tileset.frame_animations.is_empty() {
@@ -388,4 +469,107 @@ pub(super) fn project_animation(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{TileDefinition, Tileset};
+    use engine_core::{EngineBuilder, InputState};
+
+    #[test]
+    fn chunk_source_hash_cache_stays_fast_and_catches_in_place_edits_immediately() {
+        const OWNER: &str = "cc100000-0000-4000-8000-000000000001";
+        let mut b = EngineBuilder::new();
+        super::register(&mut b).unwrap();
+        b.add_startup_system(
+            engine_core::SystemDescriptor::new("features.chunks.initialize"),
+            initialize,
+        )
+        .unwrap();
+        b.add_system(
+            engine_core::SystemDescriptor::new("features.chunks"),
+            update,
+        )
+        .unwrap();
+        b.add_system(
+            engine_core::SystemDescriptor::new("test.chunk.mutator").after("features.chunks"),
+            |world, ctx| {
+                if ctx.tick == 5 {
+                    world
+                        .get_mut::<ChunkedLevelMap>(OWNER)
+                        .unwrap()
+                        .chunks
+                        .get_mut("0,0")
+                        .unwrap()[0] = None;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        b.add_restore_validator(validate_world);
+
+        let mut tiles = BTreeMap::new();
+        tiles.insert(
+            "floor".into(),
+            TileDefinition {
+                frame: 0,
+                solid: false,
+                collision: None,
+                terrain: None,
+                tags: Vec::new(),
+            },
+        );
+        let source = ChunkedLevelMap {
+            tileset: Tileset {
+                texture: "a".repeat(64),
+                atlas_columns: 2,
+                atlas_rows: 2,
+                tiles,
+                frame_animations: Vec::new(),
+            },
+            chunk_size: [4, 4],
+            cell_size: [1.0, 1.0],
+            chunks: BTreeMap::from([("0,0".into(), vec![Some("floor".into()); 16])]),
+            chunk_assets: BTreeMap::new(),
+            origin: [0.0, 0.0],
+            initial_center: [0, 0],
+            focus: None,
+            load_radius: 0,
+            keep_radius: 1,
+            max_resident: 4,
+            layer: 0,
+            tint: [1.0; 4],
+            filter: "nearest".into(),
+            animation_autoplay: false,
+        };
+        let scene = Scene {
+            schema_version: 1,
+            id: "cc100000-0000-4000-8000-ffffffffffff".into(),
+            label: "ChunkCacheTest".into(),
+            entities: BTreeMap::from([(
+                OWNER.into(),
+                EntityDef {
+                    label: "Map".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        ("engine.transform3d@1".into(), json!(Transform::default())),
+                        (CHUNKED_LEVEL_MAP.into(), json!(source)),
+                    ]),
+                },
+            )]),
+        };
+        let mut engine = b.build(scene, 7).unwrap();
+        // Steady-state ticks (0..5) warm and hit the O(1) change-tick source hash cache.
+        for _ in 0..5 {
+            engine.step(InputState::default()).unwrap();
+        }
+        // Tick 5: in-place edit to ChunkedLevelMap AFTER features.chunks ran MUST be caught
+        // IMMEDIATELY at the end of the very same tick by `validate_world`!
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert!(
+            err.contains("Chunk source or deterministic residency differs"),
+            "expected source mismatch error, got {err}"
+        );
+    }
 }

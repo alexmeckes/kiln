@@ -179,7 +179,7 @@ pub fn register_body_controls<const D: u8>(b: &mut EngineBuilder) -> Result<(), 
         "commands":["impulse","angular_impulse","set_velocity","set_forces","clear_forces","wake"],
         "forces":"persistent_replacement_not_accumulation","lifetime":"target_incarnation","receipts":"explicit_acknowledgement"
     });
-    b.add_restore_validator(validate_world::<D>);
+    b.add_resource_gated_restore_validator::<BodyControls<D>>(validate_world::<D>);
     Ok(())
 }
 #[doc(hidden)]
