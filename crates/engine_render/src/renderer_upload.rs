@@ -52,6 +52,7 @@ enum Output {
     Texture {
         size: [u32; 2],
         environment: environment::ImageLighting,
+        prefiltered_ldr_mips: Option<Vec<(u32, u32, Vec<u8>)>>,
         bytes: usize,
     },
 }
@@ -159,6 +160,7 @@ impl PendingUpload {
             output: Output::Texture {
                 size,
                 environment: prepared.environment,
+                prefiltered_ldr_mips: prepared.prefiltered_ldr_mips,
                 bytes,
             },
         })
@@ -249,6 +251,8 @@ impl PendingUpload {
                     resident_bytes,
                     texture_bytes,
                     textures: BTreeMap::new(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    embedded_default_sampler: BTreeSet::new(),
                 },
             },
         })
@@ -378,9 +382,29 @@ impl PendingUpload {
                     renderer.free_asset_mega_allocations(&mut asset);
                     return Err(error("Mesh cache changed during staged admission"));
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                let mut embedded_default_sampler = BTreeSet::new();
+                #[cfg(not(target_arch = "wasm32"))]
+                let mut linear_embedded_indices = BTreeSet::new();
+                #[cfg(not(target_arch = "wasm32"))]
+                for part in &asset.parts {
+                    if let Some(idx) = part.normal_texture {
+                        linear_embedded_indices.insert(idx);
+                    }
+                    if let Some(idx) = part.metallic_roughness_texture {
+                        linear_embedded_indices.insert(idx);
+                    }
+                    if let Some(idx) = part.occlusion_texture {
+                        linear_embedded_indices.insert(idx);
+                    }
+                }
                 asset.textures = descriptors
                     .into_iter()
                     .map(|(id, descriptor)| {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if descriptor.sampler == texture::Sampler::default() {
+                            embedded_default_sampler.insert(id);
+                        }
                         (
                             id,
                             GpuTexture {
@@ -395,15 +419,49 @@ impl PendingUpload {
                         )
                     })
                     .collect();
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    asset.embedded_default_sampler = embedded_default_sampler;
+                }
                 if !renderer.instance_sets.is_empty() {
                     renderer.instance_sets.retain(|_, c| c.mesh != self.id);
                     renderer.instance_set_generation =
                         renderer.instance_set_generation.wrapping_add(1);
                 }
                 let existing_mesh_id = renderer.assets.get_id(&self.id);
-                let (_, replaced) = renderer.assets.insert_replace(self.id, asset);
+                let (mesh_id, replaced) = renderer.assets.insert_replace(self.id, asset);
+                #[cfg(target_arch = "wasm32")]
+                let _ = mesh_id;
                 if let Some(mut old_asset) = replaced {
                     renderer.free_asset_mega_allocations(&mut old_asset);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    if let Some(old_mesh_id) = existing_mesh_id {
+                        renderer.bindless_textures.unregister_mesh(old_mesh_id.0);
+                    }
+                    if renderer.bindless_textures.is_supported() {
+                        let published = renderer.assets.by_id(mesh_id);
+                        for (&tex_idx, gpu_tex) in &published.textures {
+                            if published.embedded_default_sampler.contains(&tex_idx) {
+                                let is_linear = linear_embedded_indices.contains(&tex_idx);
+                                let view = if is_linear {
+                                    gpu_tex.linear.clone()
+                                } else {
+                                    gpu_tex.srgb.clone()
+                                };
+                                let _ = renderer.bindless_textures.register_with_flags(
+                                    crate::bindless_textures::BindlessTextureKey::Embedded(
+                                        mesh_id.0,
+                                        tex_idx as u32,
+                                    ),
+                                    view,
+                                    is_linear,
+                                    false,
+                                );
+                            }
+                        }
+                    }
                 }
                 if let Some(mesh_id) = existing_mesh_id {
                     renderer.invalidate_materials_for_mesh(mesh_id);
@@ -420,6 +478,7 @@ impl PendingUpload {
             Output::Texture {
                 size,
                 environment,
+                prefiltered_ldr_mips,
                 bytes,
             } => {
                 renderer.check_texture_budget(bytes, 3, Some(&self.id))?;
@@ -428,6 +487,16 @@ impl PendingUpload {
                 let linear_view = views
                     .remove(&(0, false))
                     .expect("staged linear texture view");
+                let prefiltered_env = prefiltered_ldr_mips.map(|mips| {
+                    let max_mip = mips.len().saturating_sub(1) as f32;
+                    let view = texture_gpu::upload_srgb_rgba8_mips(
+                        &renderer.device,
+                        &renderer.queue,
+                        &mips,
+                        "Prefiltered LDR equirectangular environment",
+                    );
+                    (view, max_mip)
+                });
                 let sprite_nearest = texture_gpu::bind(
                     &renderer.device,
                     &renderer.texture_layout,
@@ -453,6 +522,7 @@ impl PendingUpload {
                             renderer.anisotropy_clamp,
                         ),
                     },
+                    prefiltered_env,
                     #[cfg(not(target_arch = "wasm32"))]
                     default_sampler: true,
                     sprite_nearest,
@@ -463,9 +533,17 @@ impl PendingUpload {
                 let bindless_view = asset.maps.srgb.clone();
                 let tex_handle = renderer.textures.insert(self.id, asset);
                 if existing_tex_id.is_some() {
+                    let _ = renderer.bindless_textures.unregister_key(
+                        crate::bindless_textures::BindlessTextureKey::EnvPrefiltered(tex_handle.0),
+                    );
                     if renderer
                         .bindless_textures
-                        .update(tex_handle.0, bindless_view.clone())
+                        .update_with_flags(
+                            crate::bindless_textures::BindlessTextureKey::External(tex_handle.0),
+                            bindless_view.clone(),
+                            false,
+                            false,
+                        )
                         .is_none()
                     {
                         renderer

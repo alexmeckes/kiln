@@ -192,6 +192,7 @@ pub(super) fn geometry_pipeline_kind(
 pub(super) enum GeometryPass {
     Opaque,
     OpaqueCulled,
+    OpaqueEqual,
     Blend,
     Shadow,
     Soft,
@@ -279,7 +280,7 @@ pub(super) fn geometry_pipeline_mode_samples(
             module: shader,
             entry_point: Some(if shadow {
                 "_engine_fragment_shadow"
-            } else if mode == GeometryPass::OpaqueCulled {
+            } else if matches!(mode, GeometryPass::OpaqueCulled | GeometryPass::OpaqueEqual) {
                 "_engine_fragment_opaque"
             } else if mode == GeometryPass::Oit(oit::Phase::Accumulation) {
                 "_engine_fragment_oit"
@@ -308,7 +309,8 @@ pub(super) fn geometry_pipeline_mode_samples(
             },
         }),
         primitive: wgpu::PrimitiveState {
-            cull_mode: (mode == GeometryPass::OpaqueCulled).then_some(wgpu::Face::Back),
+            cull_mode: matches!(mode, GeometryPass::OpaqueCulled | GeometryPass::OpaqueEqual)
+                .then_some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -317,8 +319,12 @@ pub(super) fn geometry_pipeline_mode_samples(
             } else {
                 wgpu::TextureFormat::Depth24Plus
             },
-            depth_write_enabled: Some(!blended),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            depth_write_enabled: Some(!blended && mode != GeometryPass::OpaqueEqual),
+            depth_compare: Some(if mode == GeometryPass::OpaqueEqual {
+                wgpu::CompareFunction::Equal
+            } else {
+                wgpu::CompareFunction::LessEqual
+            }),
             stencil: Default::default(),
             bias: if shadow {
                 wgpu::DepthBiasState {
@@ -742,22 +748,288 @@ pub(super) fn shadow_clear_pipeline(
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) struct BindlessMaterialPipelineVariant {
+pub(super) struct SpecializedMeshPipelineVariant {
     pub(super) format: wgpu::TextureFormat,
     pub(super) sample_count: u32,
+    pub(super) permutation: program_shader::ShaderPermutation,
+    pub(super) tiled: bool,
     pub(super) opaque: wgpu::RenderPipeline,
     pub(super) opaque_culled: wgpu::RenderPipeline,
     pub(super) opaque_equal: Option<wgpu::RenderPipeline>,
 }
 
-/// Lazily compiled native-only bindless PBR pipelines sharing one `@group(2)` bind group
-/// (`storage materials` + `binding_array textures` + `tex_sampler`). Never compiled on `wasm32`.
+/// Lazily compiled specialized native/WebGPU mesh pipelines composed from the single shared
+/// `arena.wgsl` source (`PbrBasic`, `PbrAdvanced`, `SplatmapTerrain`, `Toon`, `Unlit`),
+/// eliminating Voronoi/FBM3 splatmap, clearcoat/sheen/transmission, and toon VGPR pressure
+/// from basic opaque PBR draws. WebGL2 (`backend == Gl`) keeps the monolithic pipeline.
+#[derive(Default)]
+pub(super) struct SpecializedMeshPipelines {
+    shaders: Vec<(
+        (program_shader::ShaderPermutation, bool),
+        std::sync::Arc<wgpu::ShaderModule>,
+    )>,
+    standard_layout: Option<wgpu::PipelineLayout>,
+    tiled_layout: Option<wgpu::PipelineLayout>,
+    variants: Vec<SpecializedMeshPipelineVariant>,
+}
+
+pub(super) struct SpecializedMeshPipelineInputs<'a> {
+    pub(super) device: &'a wgpu::Device,
+    pub(super) shader_cache: &'a mut crate::shader_cache::ShaderModuleCache,
+    pub(super) camera_layout: &'a wgpu::BindGroupLayout,
+    pub(super) shadow_layout: &'a wgpu::BindGroupLayout,
+    pub(super) tiled_shadow_layout: Option<&'a wgpu::BindGroupLayout>,
+    pub(super) material_layout: &'a wgpu::BindGroupLayout,
+    pub(super) skin_layout: &'a wgpu::BindGroupLayout,
+    pub(super) pipeline_cache: Option<&'a wgpu::PipelineCache>,
+}
+
+impl SpecializedMeshPipelines {
+    #[allow(clippy::too_many_arguments)]
+    fn build_pipeline(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        cull_back: bool,
+        depth_equal: bool,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> wgpu::RenderPipeline {
+        let mode = if depth_equal && cull_back {
+            GeometryPass::OpaqueEqual
+        } else if cull_back {
+            GeometryPass::OpaqueCulled
+        } else {
+            GeometryPass::Opaque
+        };
+        geometry_pipeline_mode_samples(device, shader, layout, format, mode, sample_count, cache)
+    }
+
+    fn shader_for(
+        &mut self,
+        device: &wgpu::Device,
+        shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+        permutation: program_shader::ShaderPermutation,
+        tiled: bool,
+    ) -> std::sync::Arc<wgpu::ShaderModule> {
+        if let Some((_, module)) = self
+            .shaders
+            .iter()
+            .find(|((p, t), _)| *p == permutation && *t == tiled)
+        {
+            return std::sync::Arc::clone(module);
+        }
+        let default_program = program_shader::default_program();
+        let source = program_shader::compose_mesh(
+            &default_program,
+            program_shader::MeshShaderOptions {
+                permutation,
+                tiled,
+                bindless_capacity: None,
+            },
+        );
+        let label = match (permutation, tiled) {
+            (program_shader::ShaderPermutation::PbrBasic, false) => "Specialized PBR basic mesh",
+            (program_shader::ShaderPermutation::PbrBasic, true) => {
+                "Specialized PBR basic tiled mesh"
+            }
+            (program_shader::ShaderPermutation::PbrAdvanced, false) => {
+                "Specialized PBR advanced mesh"
+            }
+            (program_shader::ShaderPermutation::PbrAdvanced, true) => {
+                "Specialized PBR advanced tiled mesh"
+            }
+            (program_shader::ShaderPermutation::SplatmapTerrain, false) => {
+                "Specialized splatmap/terrain mesh"
+            }
+            (program_shader::ShaderPermutation::SplatmapTerrain, true) => {
+                "Specialized splatmap/terrain tiled mesh"
+            }
+            (program_shader::ShaderPermutation::Toon, false) => "Specialized toon mesh",
+            (program_shader::ShaderPermutation::Toon, true) => "Specialized toon tiled mesh",
+            (program_shader::ShaderPermutation::Unlit, false) => "Specialized unlit mesh",
+            (program_shader::ShaderPermutation::Unlit, true) => "Specialized unlit tiled mesh",
+            (program_shader::ShaderPermutation::Monolithic, false) => "Monolithic mesh",
+            (program_shader::ShaderPermutation::Monolithic, true) => "Monolithic tiled mesh",
+        };
+        let module = shader_cache.get_or_compile(device, Some(label), &source);
+        self.shaders
+            .push(((permutation, tiled), std::sync::Arc::clone(&module)));
+        module
+    }
+
+    pub(super) fn ensure(
+        &mut self,
+        inputs: SpecializedMeshPipelineInputs<'_>,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        permutation: program_shader::ShaderPermutation,
+        tiled: bool,
+        need_equal: bool,
+    ) {
+        let shadow_layout = if tiled {
+            let Some(tiled_layout) = inputs.tiled_shadow_layout else {
+                return;
+            };
+            tiled_layout
+        } else {
+            inputs.shadow_layout
+        };
+        if let Some(idx) = self.variants.iter().position(|v| {
+            v.format == format
+                && v.sample_count == sample_count
+                && v.permutation == permutation
+                && v.tiled == tiled
+        }) {
+            if need_equal && self.variants[idx].opaque_equal.is_none() {
+                let shader =
+                    self.shader_for(inputs.device, inputs.shader_cache, permutation, tiled);
+                let layout = if tiled {
+                    self.tiled_layout
+                        .as_ref()
+                        .expect("specialized tiled layout")
+                } else {
+                    self.standard_layout
+                        .as_ref()
+                        .expect("specialized standard layout")
+                };
+                self.variants[idx].opaque_equal = Some(Self::build_pipeline(
+                    inputs.device,
+                    &shader,
+                    layout,
+                    format,
+                    sample_count,
+                    true,
+                    true,
+                    inputs.pipeline_cache,
+                ));
+            }
+            return;
+        }
+        let shader = self.shader_for(inputs.device, inputs.shader_cache, permutation, tiled);
+        let layout = if tiled {
+            self.tiled_layout.get_or_insert_with(|| {
+                inputs
+                    .device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("Specialized tiled mesh pipeline layout"),
+                        bind_group_layouts: &[
+                            Some(inputs.camera_layout),
+                            Some(shadow_layout),
+                            Some(inputs.material_layout),
+                            Some(inputs.skin_layout),
+                        ],
+                        immediate_size: 0,
+                    })
+            })
+        } else {
+            self.standard_layout.get_or_insert_with(|| {
+                inputs
+                    .device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("Specialized mesh pipeline layout"),
+                        bind_group_layouts: &[
+                            Some(inputs.camera_layout),
+                            Some(shadow_layout),
+                            Some(inputs.material_layout),
+                            Some(inputs.skin_layout),
+                        ],
+                        immediate_size: 0,
+                    })
+            })
+        };
+        let opaque = Self::build_pipeline(
+            inputs.device,
+            &shader,
+            layout,
+            format,
+            sample_count,
+            false,
+            false,
+            inputs.pipeline_cache,
+        );
+        let opaque_culled = Self::build_pipeline(
+            inputs.device,
+            &shader,
+            layout,
+            format,
+            sample_count,
+            true,
+            false,
+            inputs.pipeline_cache,
+        );
+        let opaque_equal = need_equal.then(|| {
+            Self::build_pipeline(
+                inputs.device,
+                &shader,
+                layout,
+                format,
+                sample_count,
+                true,
+                true,
+                inputs.pipeline_cache,
+            )
+        });
+        self.variants.push(SpecializedMeshPipelineVariant {
+            format,
+            sample_count,
+            permutation,
+            tiled,
+            opaque,
+            opaque_culled,
+            opaque_equal,
+        });
+    }
+
+    #[inline]
+    pub(super) fn get(
+        &self,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        permutation: program_shader::ShaderPermutation,
+        tiled: bool,
+        cull_back: bool,
+        depth_equal: bool,
+    ) -> Option<&wgpu::RenderPipeline> {
+        let variant = self.variants.iter().find(|v| {
+            v.format == format
+                && v.sample_count == sample_count
+                && v.permutation == permutation
+                && v.tiled == tiled
+        })?;
+        if depth_equal && cull_back {
+            variant.opaque_equal.as_ref()
+        } else if cull_back {
+            Some(&variant.opaque_culled)
+        } else {
+            Some(&variant.opaque)
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct BindlessMaterialPipelineVariant {
+    pub(super) format: wgpu::TextureFormat,
+    pub(super) sample_count: u32,
+    pub(super) permutation: program_shader::ShaderPermutation,
+    pub(super) tiled: bool,
+    pub(super) opaque: wgpu::RenderPipeline,
+    pub(super) opaque_culled: wgpu::RenderPipeline,
+    pub(super) opaque_equal: Option<wgpu::RenderPipeline>,
+}
+
+/// Lazily compiled native-only bindless PBR pipelines composed from the single shared
+/// `arena.wgsl` lighting/material source (`PbrBasic` / `PbrAdvanced` × standard / Tiled Forward+).
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(super) struct BindlessMaterialPipelines {
-    shader: Option<std::sync::Arc<wgpu::ShaderModule>>,
-    layout: Option<wgpu::PipelineLayout>,
+    shaders: Vec<(
+        (program_shader::ShaderPermutation, bool),
+        std::sync::Arc<wgpu::ShaderModule>,
+    )>,
+    standard_layout: Option<wgpu::PipelineLayout>,
+    tiled_layout: Option<wgpu::PipelineLayout>,
     variants: Vec<BindlessMaterialPipelineVariant>,
 }
 
@@ -767,6 +1039,7 @@ pub(super) struct BindlessMaterialPipelineInputs<'a> {
     pub(super) shader_cache: &'a mut crate::shader_cache::ShaderModuleCache,
     pub(super) camera_layout: &'a wgpu::BindGroupLayout,
     pub(super) shadow_layout: &'a wgpu::BindGroupLayout,
+    pub(super) tiled_shadow_layout: Option<&'a wgpu::BindGroupLayout>,
     pub(super) bindless_material_layout: &'a wgpu::BindGroupLayout,
     pub(super) skin_layout: &'a wgpu::BindGroupLayout,
     pub(super) pipeline_cache: Option<&'a wgpu::PipelineCache>,
@@ -851,25 +1124,79 @@ impl BindlessMaterialPipelines {
         })
     }
 
+    fn shader_for(
+        &mut self,
+        device: &wgpu::Device,
+        shader_cache: &mut crate::shader_cache::ShaderModuleCache,
+        capacity: u32,
+        permutation: program_shader::ShaderPermutation,
+        tiled: bool,
+    ) -> std::sync::Arc<wgpu::ShaderModule> {
+        if let Some((_, module)) = self
+            .shaders
+            .iter()
+            .find(|((p, t), _)| *p == permutation && *t == tiled)
+        {
+            return std::sync::Arc::clone(module);
+        }
+        let source = program_shader::mesh_bindless(capacity, permutation, tiled);
+        let label = match (permutation, tiled) {
+            (program_shader::ShaderPermutation::PbrAdvanced, true) => {
+                "Native bindless PBR advanced tiled"
+            }
+            (program_shader::ShaderPermutation::PbrAdvanced, false) => {
+                "Native bindless PBR advanced"
+            }
+            (_, true) => "Native bindless PBR basic tiled",
+            (_, false) => "Native bindless PBR basic",
+        };
+        let module = shader_cache.get_or_compile(device, Some(label), &source);
+        self.shaders
+            .push(((permutation, tiled), std::sync::Arc::clone(&module)));
+        module
+    }
+
     pub(super) fn ensure(
         &mut self,
         inputs: BindlessMaterialPipelineInputs<'_>,
         format: wgpu::TextureFormat,
         sample_count: u32,
+        permutation: program_shader::ShaderPermutation,
+        tiled: bool,
         need_equal: bool,
-    ) -> u32 {
-        let mut compiled = 0u32;
-        if let Some(variant) = self
-            .variants
-            .iter_mut()
-            .find(|v| v.format == format && v.sample_count == sample_count)
-        {
-            if need_equal && variant.opaque_equal.is_none() {
-                let shader = self.shader.as_deref().expect("bindless shader compiled");
-                let layout = self.layout.as_ref().expect("bindless layout created");
-                variant.opaque_equal = Some(Self::build_pipeline(
+    ) -> bool {
+        let shadow_layout = if tiled {
+            let Some(tiled_layout) = inputs.tiled_shadow_layout else {
+                return false;
+            };
+            tiled_layout
+        } else {
+            inputs.shadow_layout
+        };
+        if let Some(idx) = self.variants.iter().position(|v| {
+            v.format == format
+                && v.sample_count == sample_count
+                && v.permutation == permutation
+                && v.tiled == tiled
+        }) {
+            if need_equal && self.variants[idx].opaque_equal.is_none() {
+                let shader = self.shader_for(
                     inputs.device,
-                    shader,
+                    inputs.shader_cache,
+                    inputs.capacity,
+                    permutation,
+                    tiled,
+                );
+                let layout = if tiled {
+                    self.tiled_layout.as_ref().expect("bindless tiled layout")
+                } else {
+                    self.standard_layout
+                        .as_ref()
+                        .expect("bindless standard layout")
+                };
+                self.variants[idx].opaque_equal = Some(Self::build_pipeline(
+                    inputs.device,
+                    &shader,
                     layout,
                     format,
                     sample_count,
@@ -877,36 +1204,50 @@ impl BindlessMaterialPipelines {
                     true,
                     inputs.pipeline_cache,
                 ));
-                compiled += 1;
             }
-            return compiled;
+            return true;
         }
-        let shader = self.shader.get_or_insert_with(|| {
-            let source = include_str!("bindless_pbr.wgsl")
-                .replace("{{BINDLESS_CAPACITY}}", &inputs.capacity.to_string());
-            inputs.shader_cache.get_or_compile(
-                inputs.device,
-                Some("Native bindless PBR opaque scene"),
-                &source,
-            )
-        });
-        let layout = self.layout.get_or_insert_with(|| {
-            inputs
-                .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("Native bindless PBR pipeline layout"),
-                    bind_group_layouts: &[
-                        Some(inputs.camera_layout),
-                        Some(inputs.shadow_layout),
-                        Some(inputs.bindless_material_layout),
-                        Some(inputs.skin_layout),
-                    ],
-                    immediate_size: 0,
-                })
-        });
+        let shader = self.shader_for(
+            inputs.device,
+            inputs.shader_cache,
+            inputs.capacity,
+            permutation,
+            tiled,
+        );
+        let layout = if tiled {
+            self.tiled_layout.get_or_insert_with(|| {
+                inputs
+                    .device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("Native bindless PBR tiled pipeline layout"),
+                        bind_group_layouts: &[
+                            Some(inputs.camera_layout),
+                            Some(shadow_layout),
+                            Some(inputs.bindless_material_layout),
+                            Some(inputs.skin_layout),
+                        ],
+                        immediate_size: 0,
+                    })
+            })
+        } else {
+            self.standard_layout.get_or_insert_with(|| {
+                inputs
+                    .device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("Native bindless PBR pipeline layout"),
+                        bind_group_layouts: &[
+                            Some(inputs.camera_layout),
+                            Some(shadow_layout),
+                            Some(inputs.bindless_material_layout),
+                            Some(inputs.skin_layout),
+                        ],
+                        immediate_size: 0,
+                    })
+            })
+        };
         let opaque = Self::build_pipeline(
             inputs.device,
-            shader,
+            &shader,
             layout,
             format,
             sample_count,
@@ -916,7 +1257,7 @@ impl BindlessMaterialPipelines {
         );
         let opaque_culled = Self::build_pipeline(
             inputs.device,
-            shader,
+            &shader,
             layout,
             format,
             sample_count,
@@ -924,30 +1265,28 @@ impl BindlessMaterialPipelines {
             false,
             inputs.pipeline_cache,
         );
-        compiled += 2;
-        let opaque_equal = if need_equal {
-            compiled += 1;
-            Some(Self::build_pipeline(
+        let opaque_equal = need_equal.then(|| {
+            Self::build_pipeline(
                 inputs.device,
-                shader,
+                &shader,
                 layout,
                 format,
                 sample_count,
                 true,
                 true,
                 inputs.pipeline_cache,
-            ))
-        } else {
-            None
-        };
+            )
+        });
         self.variants.push(BindlessMaterialPipelineVariant {
             format,
             sample_count,
+            permutation,
+            tiled,
             opaque,
             opaque_culled,
             opaque_equal,
         });
-        compiled
+        true
     }
 
     #[inline]
@@ -955,13 +1294,20 @@ impl BindlessMaterialPipelines {
         &self,
         format: wgpu::TextureFormat,
         sample_count: u32,
+        permutation: program_shader::ShaderPermutation,
+        tiled: bool,
         cull_back: bool,
         depth_equal: bool,
     ) -> &wgpu::RenderPipeline {
         let variant = self
             .variants
             .iter()
-            .find(|v| v.format == format && v.sample_count == sample_count)
+            .find(|v| {
+                v.format == format
+                    && v.sample_count == sample_count
+                    && v.permutation == permutation
+                    && v.tiled == tiled
+            })
             .expect("bindless material pipeline variant initialized before drawing");
         if depth_equal && cull_back {
             variant

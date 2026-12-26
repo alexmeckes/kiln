@@ -27,6 +27,8 @@ fn test_batch(bounds: Option<(Vec3, Vec3)>, blended: bool) -> Batch {
         },
         material_slot: 0,
         bindless_material_slot: None,
+        baked_bindless_slot: None,
+        has_splatmap: false,
         blended,
         cull_back: !blended,
         geometry: Geometry::Cube,
@@ -1779,13 +1781,19 @@ fn gpu_distance_mesh_lod_matches_cpu_lod_fallback_bit_for_bit() {
                     expected_coalesced
                 );
             }
-            // Static repeat skips GPU compute dispatch and hits the RenderBundle cache.
+            // Static repeat skips GPU compute dispatch; when coalesced MDI is active it executes
+            // `multi_draw_indexed_indirect` directly on the RenderPass (bypassing RenderBundle
+            // unrolling), and falls back to cached RenderBundles when MDI is unavailable/disabled.
             let disp_before = renderer.gpu_cull_dispatches();
             let hits_before = renderer.render_bundle_hits();
             renderer.draw_entities(entities, &[]).unwrap();
             assert_eq!(renderer.capture_rgba().unwrap().pixel_sha256(), cpu_sha);
             assert_eq!(renderer.gpu_cull_dispatches(), disp_before);
-            assert_eq!(renderer.render_bundle_hits(), hits_before + 1);
+            if renderer.multi_draw_indirect_supported() {
+                assert_eq!(renderer.render_bundle_hits(), hits_before);
+            } else {
+                assert_eq!(renderer.render_bundle_hits(), hits_before + 1);
+            }
         }
     }
     assert!(renderer.fault.lock().unwrap().is_none());
@@ -3131,6 +3139,8 @@ fn wave16_packed_opaque_front_to_back_sort_matches_reference_and_reuses_scratch(
         material: MaterialKey::DEFAULT,
         material_slot: 0,
         bindless_material_slot: None,
+        baked_bindless_slot: None,
+        has_splatmap: false,
         blended: false,
         cull_back: true,
         geometry: Geometry::Cube,
@@ -5504,4 +5514,70 @@ fn retained_scene_200_static_5_dynamic_renders_bit_identical_with_o_k_uploads_an
             >= 42
     );
     assert!(retained.fault.lock().unwrap().is_none());
+}
+
+#[test]
+fn phase4a_bucketed_opaque_sort_groups_bindless_mega_buckets_front_to_back() {
+    let make = |dist_z: f32,
+                bindless_slot: Option<u32>,
+                cull_back: bool,
+                alpha_mode: f32,
+                clearcoat: f32,
+                geom: Geometry| {
+        let mut mat = MaterialKey::DEFAULT;
+        mat.parameters[4] = alpha_mode.to_bits();
+        mat.parameters[19] = clearcoat.to_bits();
+        Batch {
+            static_instances: None,
+            static_buffer_id: 0,
+            static_bounds: None,
+            lod_chain: None,
+            casts_shadow: true,
+            is_dynamic: false,
+            world_bounds: Some((
+                Vec3::new(-0.5, -0.5, dist_z),
+                Vec3::new(0.5, 0.5, dist_z + 1.0),
+            )),
+            skin: None,
+            morph: None,
+            material: mat,
+            material_slot: 0,
+            bindless_material_slot: bindless_slot,
+            baked_bindless_slot: None,
+            has_splatmap: false,
+            blended: false,
+            cull_back,
+            geometry: geom,
+            start: 0,
+            end: 1,
+        }
+    };
+
+    // Interleave opaque_culled (PbrBasic & PbrAdvanced), opaque_double_sided, alpha_mask, and non-bindless.
+    let batches = vec![
+        make(10.0, Some(0), false, 1.0, 0.0, Geometry::Cube), // 0: alpha_mask far
+        make(8.0, Some(1), true, 0.0, 0.0, Geometry::Cube),   // 1: opaque_culled basic far
+        make(2.0, None, true, 0.0, 0.0, Geometry::Sphere),    // 2: non-bindless near
+        make(5.0, Some(2), false, 0.0, 0.0, Geometry::Cube),  // 3: double_sided near
+        make(3.0, Some(3), true, 0.0, 0.0, Geometry::Cube),   // 4: opaque_culled basic near
+        make(4.0, Some(4), true, 0.0, 0.5, Geometry::Cube),   // 5: opaque_culled advanced
+        make(6.0, Some(5), false, 1.0, 0.0, Geometry::Cube),  // 6: alpha_mask near
+    ];
+    let mut visible: Vec<(usize, bool)> = (0..batches.len()).map(|i| (i, true)).collect();
+    let mut scratch = Vec::new();
+    super::order_visible_opaque_batches_bucketed_with_scratch(
+        &batches,
+        Vec3::ZERO,
+        &mut visible,
+        &mut scratch,
+        |g| g == Geometry::Cube,
+    );
+    let ordered: Vec<usize> = visible.iter().map(|&(idx, _)| idx).collect();
+    // Expected contiguous buckets:
+    // - bucket 0 (opaque_culled PbrBasic): 4 (z=3), 1 (z=8)
+    // - bucket 1 (opaque_culled PbrAdvanced): 5 (z=4)
+    // - bucket 2 (opaque_double_sided PbrBasic): 3 (z=5)
+    // - bucket 4 (alpha_mask PbrBasic): 6 (z=6), 0 (z=10)
+    // - bucket 6 (non-bindless / non-mega): 2 (z=2)
+    assert_eq!(ordered, vec![4, 1, 5, 3, 6, 0, 2]);
 }

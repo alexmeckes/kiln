@@ -19,7 +19,18 @@ use std::num::NonZeroU32;
 
 /// Maximum number of 2D texture slots (including reserved fallback slot `0`) backed by one
 /// [`BindlessTextureTable`].
-pub const MAX_BINDLESS_TEXTURES: u32 = 256;
+pub const MAX_BINDLESS_TEXTURES: u32 = 1024;
+
+/// Key identifying a 2D texture resident in [`BindlessTextureTable`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BindlessTextureKey {
+    /// External texture registered via `import_texture` / `admit_hdr_environment`.
+    External(u32),
+    /// Embedded texture belonging to GLB mesh `(mesh_id, texture_index)`.
+    Embedded(u32, u32),
+    /// GGX-prefiltered roughness mip chain generated for an LDR equirectangular environment texture.
+    EnvPrefiltered(u32),
+}
 
 /// Minimum `max_binding_array_elements_per_shader_stage` limit required to enable bindless
 /// texture indexing on an adapter.
@@ -91,17 +102,17 @@ pub struct BindlessTextureStats {
 /// Slot `0` is permanently reserved for the fallback texture (`slots[0]` always stays `None`),
 /// and freed slots are recycled in deterministic ascending order via a `BTreeSet`.
 #[derive(Debug)]
-struct SlotTable<T> {
+struct SlotTable<T, K = u32> {
     capacity: u32,
     slots: Vec<Option<T>>,
-    id_to_slot: BTreeMap<u32, u32>,
+    id_to_slot: BTreeMap<K, u32>,
     free_slots: BTreeSet<u32>,
     next_slot: u32,
     dirty: bool,
     overflow_fallbacks: u64,
 }
 
-impl<T> SlotTable<T> {
+impl<T, K: Ord + Copy> SlotTable<T, K> {
     fn new(capacity: u32) -> Self {
         let cap = capacity.min(MAX_BINDLESS_TEXTURES);
         let slots = (0..cap).map(|_| None).collect();
@@ -121,7 +132,7 @@ impl<T> SlotTable<T> {
         self.id_to_slot.len() as u32
     }
 
-    fn register(&mut self, id: u32, value: T) -> Option<u32> {
+    fn register(&mut self, id: K, value: T) -> Option<u32> {
         if self.capacity <= 1 {
             return None;
         }
@@ -147,7 +158,7 @@ impl<T> SlotTable<T> {
         Some(slot)
     }
 
-    fn update(&mut self, id: u32, value: T) -> Option<u32> {
+    fn update(&mut self, id: K, value: T) -> Option<u32> {
         if self.capacity <= 1 {
             return None;
         }
@@ -157,7 +168,7 @@ impl<T> SlotTable<T> {
         Some(slot)
     }
 
-    fn unregister(&mut self, id: u32) -> Option<u32> {
+    fn unregister(&mut self, id: K) -> Option<u32> {
         let slot = self.id_to_slot.remove(&id)?;
         self.slots[slot as usize] = None;
         self.free_slots.insert(slot);
@@ -176,16 +187,23 @@ impl<T> SlotTable<T> {
     }
 
     #[inline]
-    fn slot_for(&self, id: u32) -> Option<u32> {
+    fn slot_for(&self, id: K) -> Option<u32> {
         self.id_to_slot.get(&id).copied()
     }
 
     #[inline]
-    fn slot_or_fallback(&self, id: Option<u32>) -> u32 {
+    fn entry_for(&self, id: K) -> Option<&T> {
+        let slot = self.slot_for(id)?;
+        self.slots[slot as usize].as_ref()
+    }
+
+    #[inline]
+    fn slot_or_fallback(&self, id: Option<K>) -> u32 {
         id.and_then(|id| self.slot_for(id))
             .unwrap_or(FALLBACK_TEXTURE_SLOT)
     }
 
+    #[cfg(test)]
     fn padded_entries<'a>(&'a self, fallback: &'a T) -> Vec<&'a T> {
         let mut out = Vec::with_capacity(self.capacity as usize);
         for index in 0..self.capacity as usize {
@@ -197,6 +215,28 @@ impl<T> SlotTable<T> {
         }
         out
     }
+
+    fn padded_mapped<'a, U>(
+        &'a self,
+        fallback: &'a U,
+        project: impl Fn(&'a T) -> &'a U,
+    ) -> Vec<&'a U> {
+        let mut out = Vec::with_capacity(self.capacity as usize);
+        for index in 0..self.capacity as usize {
+            if index == FALLBACK_TEXTURE_SLOT as usize {
+                out.push(fallback);
+            } else {
+                out.push(self.slots[index].as_ref().map(&project).unwrap_or(fallback));
+            }
+        }
+        out
+    }
+}
+
+struct SlotEntry {
+    view: wgpu::TextureView,
+    is_linear: bool,
+    is_hdr: bool,
 }
 
 /// Opt-in bindless 2D texture descriptor array with deterministic slot reuse,
@@ -204,7 +244,7 @@ impl<T> SlotTable<T> {
 pub struct BindlessTextureTable {
     supported: bool,
     enabled: bool,
-    table: SlotTable<wgpu::TextureView>,
+    table: SlotTable<SlotEntry, BindlessTextureKey>,
     bind_group_layout: Option<wgpu::BindGroupLayout>,
     bind_group: Option<wgpu::BindGroup>,
     material_bind_group_layout: Option<wgpu::BindGroupLayout>,
@@ -297,46 +337,145 @@ impl BindlessTextureTable {
         self.table.dirty
     }
 
-    /// Register `view` under interned texture `id`, returning its assigned slot in `1..capacity`.
+    /// Register `view` under interned external texture `id`, returning its assigned slot in `1..capacity`.
     ///
     /// If `id` is already registered, updates its view in place without changing its slot.
     /// Returns `None` if unsupported or if all `capacity - 1` usable slots are occupied
     /// (incrementing `overflow_fallbacks` on overflow).
     pub fn register(&mut self, id: u32, view: wgpu::TextureView) -> Option<u32> {
+        self.register_with_flags(BindlessTextureKey::External(id), view, false, false)
+    }
+
+    /// Register `view` under `key` with explicit linear/HDR color-space flags.
+    pub fn register_with_flags(
+        &mut self,
+        key: BindlessTextureKey,
+        view: wgpu::TextureView,
+        is_linear: bool,
+        is_hdr: bool,
+    ) -> Option<u32> {
         if !self.supported {
             return None;
         }
-        let slot = self.table.register(id, view);
+        let slot = self.table.register(
+            key,
+            SlotEntry {
+                view,
+                is_linear,
+                is_hdr,
+            },
+        );
         if slot.is_some() {
             self.material_dirty = true;
         }
         slot
     }
 
-    /// Replace the `wgpu::TextureView` for an already-registered `id` in place.
+    /// Replace the `wgpu::TextureView` for an already-registered external `id` in place.
     ///
     /// Returns `Some(slot)` on success, or `None` if unsupported or `id` is not registered.
     pub fn update(&mut self, id: u32, view: wgpu::TextureView) -> Option<u32> {
+        self.update_with_flags(BindlessTextureKey::External(id), view, false, false)
+    }
+
+    /// Replace the `wgpu::TextureView` and color-space flags for an already-registered `key`.
+    pub fn update_with_flags(
+        &mut self,
+        key: BindlessTextureKey,
+        view: wgpu::TextureView,
+        is_linear: bool,
+        is_hdr: bool,
+    ) -> Option<u32> {
         if !self.supported {
             return None;
         }
-        let slot = self.table.update(id, view);
+        let slot = self.table.update(
+            key,
+            SlotEntry {
+                view,
+                is_linear,
+                is_hdr,
+            },
+        );
         if slot.is_some() {
             self.material_dirty = true;
         }
         slot
     }
 
-    /// Unregister `id` and return its freed slot to the deterministic lowest-slot free list.
+    /// Ensure an already-registered `key` binds a linear `TextureView` so normal,
+    /// metallic-roughness, and occlusion reads observe undecoded linear bytes. Color channels
+    /// sharing the same texture check [`Self::needs_srgb_decode`] and decode sRGB in shader.
+    pub fn ensure_linear_view(
+        &mut self,
+        key: BindlessTextureKey,
+        linear_view: impl FnOnce() -> wgpu::TextureView,
+    ) -> Option<u32> {
+        if !self.supported {
+            return None;
+        }
+        let slot = self.table.slot_for(key)?;
+        let already_linear = self
+            .table
+            .entry_for(key)
+            .is_some_and(|entry| entry.is_linear);
+        if already_linear {
+            return Some(slot);
+        }
+        let is_hdr = self.table.entry_for(key).is_some_and(|entry| entry.is_hdr);
+        self.update_with_flags(key, linear_view(), true, is_hdr)
+    }
+
+    /// Unregister an arbitrary [`BindlessTextureKey`] without touching other keys.
+    pub fn unregister_key(&mut self, key: BindlessTextureKey) -> Option<u32> {
+        if !self.supported {
+            return None;
+        }
+        let slot = self.table.unregister(key);
+        if slot.is_some() {
+            self.material_dirty = true;
+        }
+        slot
+    }
+
+    /// Unregister external texture `id` (and any associated prefiltered environment slot) and
+    /// return its freed slot to the deterministic lowest-slot free list.
     pub fn unregister(&mut self, id: u32) -> Option<u32> {
         if !self.supported {
             return None;
         }
-        let slot = self.table.unregister(id);
-        if slot.is_some() {
+        let env_removed = self
+            .table
+            .unregister(BindlessTextureKey::EnvPrefiltered(id));
+        let slot = self.table.unregister(BindlessTextureKey::External(id));
+        if slot.is_some() || env_removed.is_some() {
             self.material_dirty = true;
         }
         slot
+    }
+
+    /// Unregister all embedded GLB textures belonging to `mesh_id`.
+    pub fn unregister_mesh(&mut self, mesh_id: u32) -> usize {
+        if !self.supported {
+            return 0;
+        }
+        let keys: Vec<BindlessTextureKey> = self
+            .table
+            .id_to_slot
+            .range(
+                BindlessTextureKey::Embedded(mesh_id, 0)
+                    ..=BindlessTextureKey::Embedded(mesh_id, u32::MAX),
+            )
+            .map(|(&k, _)| k)
+            .collect();
+        let count = keys.len();
+        for key in keys {
+            let _ = self.table.unregister(key);
+        }
+        if count > 0 {
+            self.material_dirty = true;
+        }
+        count
     }
 
     /// Clear all registered textures and drop the cached GPU bind group while retaining the
@@ -349,24 +488,44 @@ impl BindlessTextureTable {
         self.material_bind_group_generation = self.material_bind_group_generation.wrapping_add(1);
     }
 
-    /// Resolve the bindless slot index for `id`, returning `None` when disabled, unsupported,
-    /// or unregistered.
+    /// Resolve the bindless slot index for external texture `id`, returning `None` when disabled,
+    /// unsupported, or unregistered.
     #[inline]
     pub fn slot_for(&self, id: u32) -> Option<u32> {
+        self.slot_for_key(BindlessTextureKey::External(id))
+    }
+
+    /// Resolve the bindless slot index for `key`, returning `None` when disabled, unsupported,
+    /// or unregistered.
+    #[inline]
+    pub fn slot_for_key(&self, key: BindlessTextureKey) -> Option<u32> {
         if !self.enabled {
             return None;
         }
-        self.table.slot_for(id)
+        self.table.slot_for(key)
     }
 
-    /// Resolve the bindless slot index for `id`, falling back to reserved white slot `0` when
-    /// `id` is `None`, disabled, unsupported, or unregistered.
+    /// Returns `true` when `key` is bound as a non-HDR linear view and therefore requires
+    /// shader-side sRGB-to-linear decoding when sampled as color, emissive, LDR IBL, or lightmap.
+    #[inline]
+    pub fn needs_srgb_decode(&self, key: BindlessTextureKey) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        self.table
+            .entry_for(key)
+            .is_some_and(|entry| entry.is_linear && !entry.is_hdr)
+    }
+
+    /// Resolve the bindless slot index for external texture `id`, falling back to reserved white
+    /// slot `0` when `id` is `None`, disabled, unsupported, or unregistered.
     #[inline]
     pub fn slot_or_fallback(&self, id: Option<u32>) -> u32 {
         if !self.enabled {
             return FALLBACK_TEXTURE_SLOT;
         }
-        self.table.slot_or_fallback(id)
+        self.table
+            .slot_or_fallback(id.map(BindlessTextureKey::External))
     }
 
     /// Lazily create and return the bindless descriptor `wgpu::BindGroupLayout`:
@@ -424,7 +583,7 @@ impl BindlessTextureTable {
                 .bind_group_layout
                 .as_ref()
                 .expect("bindless layout initialized");
-            let views = self.table.padded_entries(fallback_view);
+            let views = self.table.padded_mapped(fallback_view, |entry| &entry.view);
             debug_assert_eq!(views.len(), self.table.capacity as usize);
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Bindless 2D texture descriptor table"),
@@ -451,7 +610,10 @@ impl BindlessTextureTable {
     /// `wgpu::BindGroupLayout` used by native bindless PBR pipelines:
     /// - `binding 0`: read-only storage buffer (`array<GpuMaterialEntry>`)
     /// - `binding 1`: `Texture { sample_type: Float { filterable: true }, view_dimension: D2, count: Some(capacity) }`
-    /// - `binding 2`: `Sampler(Filtering)`
+    /// - `binding 2`: `Sampler(Filtering)` (material texture sampler)
+    /// - `binding 3`: `Texture { sample_type: Float { filterable: true }, view_dimension: D2 }` (IBL BRDF LUT)
+    /// - `binding 4`: `Sampler(Filtering)` (IBL BRDF LUT sampler)
+    /// - `binding 5`: `Sampler(Filtering)` (equirectangular environment clamp-V sampler)
     pub fn ensure_material_bind_group_layout(
         &mut self,
         device: &wgpu::Device,
@@ -492,6 +654,28 @@ impl BindlessTextureTable {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 5,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
                 ],
             })
         });
@@ -500,12 +684,16 @@ impl BindlessTextureTable {
 
     /// Lazily build (or return cached) combined bindless material + texture-array
     /// `wgpu::BindGroup`, padding reserved slot `0` and every vacant slot with `fallback_view`.
+    #[allow(clippy::too_many_arguments)]
     pub fn ensure_material_bind_group(
         &mut self,
         device: &wgpu::Device,
         material_buffer: &wgpu::Buffer,
         fallback_view: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
+        brdf_lut_view: &wgpu::TextureView,
+        brdf_lut_sampler: &wgpu::Sampler,
+        environment_sampler: &wgpu::Sampler,
     ) -> Option<&wgpu::BindGroup> {
         if !self.supported || !self.enabled || self.table.capacity == 0 {
             return None;
@@ -516,7 +704,7 @@ impl BindlessTextureTable {
                 .material_bind_group_layout
                 .as_ref()
                 .expect("bindless material layout initialized");
-            let views = self.table.padded_entries(fallback_view);
+            let views = self.table.padded_mapped(fallback_view, |entry| &entry.view);
             debug_assert_eq!(views.len(), self.table.capacity as usize);
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Bindless material table + 2D texture array"),
@@ -533,6 +721,18 @@ impl BindlessTextureTable {
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(brdf_lut_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(brdf_lut_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(environment_sampler),
                     },
                 ],
             });

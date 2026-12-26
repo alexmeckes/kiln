@@ -290,6 +290,24 @@ impl Values {
     }
 }
 
+/// Pack the 5-bit absent/white-fallback texture skip mask (`bit 0 = skip base_color`,
+/// `bit 1 = skip normal`, `bit 2 = skip metallic_roughness`, `bit 3 = skip emissive`,
+/// `bit 4 = skip occlusion`) alongside `tex_coord_3` into `params[42]`
+/// (`_engine_surface.transforms[3].rotation_set.z`). Default `0.0` skips nothing,
+/// preserving compatibility with direct `arena.wgsl` unit tests while skipping white
+/// fallback fetches on all admitted scene materials.
+#[inline]
+pub(super) fn encode_texture_skip_mask(params: &mut [u32; 52], present: [bool; 5]) {
+    let mut skip_mask = 0u32;
+    for (i, &has_map) in present.iter().enumerate() {
+        if !has_map {
+            skip_mask |= 1u32 << i;
+        }
+    }
+    let tc = (f32::from_bits(params[42]).abs().round() as u32) & 1u32;
+    params[42] = (((skip_mask << 1) | tc) as f32).to_bits();
+}
+
 /// Bound expanded primitive draws before cloning keys or allocating instance data.
 /// Cached GLB parts can multiply the authored entity count substantially.
 pub(super) fn admit_instances(current: usize, additional: usize) -> Result<usize, String> {

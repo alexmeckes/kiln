@@ -3135,3 +3135,125 @@ fn gpu_mipmap_blit_and_halfres_contact_shadow_tone_translate_to_webgl2_glsl_es_3
     assert!(program_shader::TONE.contains("fn sample_ssao_upsample("));
     validate_shader(program_shader::TONE);
 }
+
+#[test]
+fn composed_shader_permutations_and_bindless_validate_with_naga_and_strip_dead_features() {
+    use program_shader::{MeshShaderOptions, ShaderPermutation};
+
+    let default = program_shader::default_program();
+    let validate_naga = |label: &str, wgsl: &str| {
+        let module = naga::front::wgsl::parse_str(wgsl).unwrap_or_else(|err| {
+            panic!("{label}: WGSL parse failed:\n{}", err.emit_to_string(wgsl))
+        });
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|err| {
+            panic!(
+                "{label}: Naga validation failed:\n{}",
+                err.emit_to_string(wgsl)
+            )
+        });
+    };
+
+    // 1. Monolithic arena.wgsl MUST keep 100% WebGL2 GLSL ES 300 translation parity.
+    let monolithic = program_shader::mesh(&default);
+    validate_shader(&monolithic);
+    assert!(
+        monolithic.contains("_engine_sample_environment_texel"),
+        "arena.wgsl must use single-tap prefiltered environment sampling"
+    );
+    assert!(
+        !monolithic.contains("for (var i = 0u; i < 16u; i += 1u)"),
+        "legacy 16-tap atan2/acos LDR IBL loop must be removed from arena.wgsl"
+    );
+    assert!(
+        monolithic.contains("let needs_shadow = nl > 0.0"),
+        "arena.wgsl must gate 9-tap shadow PCF on nl > 0.0"
+    );
+
+    // 2. Validate ALL 6 specialized permutations x {standard, tiled}.
+    let all_perms = [
+        ShaderPermutation::Monolithic,
+        ShaderPermutation::PbrBasic,
+        ShaderPermutation::PbrAdvanced,
+        ShaderPermutation::SplatmapTerrain,
+        ShaderPermutation::Toon,
+        ShaderPermutation::Unlit,
+    ];
+    for perm in all_perms {
+        for tiled in [false, true] {
+            let wgsl = program_shader::compose_mesh(
+                &default,
+                MeshShaderOptions {
+                    permutation: perm,
+                    tiled,
+                    bindless_capacity: None,
+                },
+            );
+            validate_naga(&format!("standard {perm:?} tiled={tiled}"), &wgsl);
+
+            if perm == ShaderPermutation::PbrBasic {
+                for forbidden in [
+                    "_engine_moldpack_splatmap",
+                    "_engine_voronoi_cobble",
+                    "_engine_clearcoat_spec",
+                    "_engine_sheen_lobe",
+                    "_engine_subsurface_sss",
+                    "_engine_toon_color",
+                ] {
+                    assert!(
+                        !wgsl.contains(forbidden),
+                        "PbrBasic (tiled={tiled}) must strip {forbidden}"
+                    );
+                }
+            }
+            if perm == ShaderPermutation::Toon {
+                for forbidden in [
+                    "_engine_brdf(",
+                    "_engine_environment_specular",
+                    "_engine_moldpack_splatmap",
+                ] {
+                    assert!(
+                        !wgsl.contains(forbidden),
+                        "Toon (tiled={tiled}) must strip {forbidden}"
+                    );
+                }
+            }
+            if perm == ShaderPermutation::Unlit {
+                for forbidden in [
+                    "_engine_shadow_visibility",
+                    "_engine_brdf(",
+                    "_engine_environment_specular",
+                    "_engine_moldpack_splatmap",
+                    "_engine_toon_color",
+                ] {
+                    assert!(
+                        !wgsl.contains(forbidden),
+                        "Unlit (tiled={tiled}) must strip {forbidden}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 3. Validate native bindless PBR shaders composed from the single shared arena.wgsl source
+    //    across capacities (256, 1024), permutations (PbrBasic, PbrAdvanced), and tiled mode.
+    for cap in [256u32, 1024u32] {
+        for perm in [ShaderPermutation::PbrBasic, ShaderPermutation::PbrAdvanced] {
+            for tiled in [false, true] {
+                let wgsl = program_shader::mesh_bindless(cap, perm, tiled);
+                validate_naga(&format!("bindless cap={cap} {perm:?} tiled={tiled}"), &wgsl);
+                assert!(wgsl.contains(&format!("binding_array<texture_2d<f32>, {cap}>")));
+                if perm == ShaderPermutation::PbrBasic {
+                    assert!(!wgsl.contains("_engine_moldpack_splatmap"));
+                    assert!(!wgsl.contains("_engine_clearcoat_spec"));
+                    assert!(!wgsl.contains("_engine_sheen_lobe"));
+                    assert!(!wgsl.contains("_engine_toon_color"));
+                }
+            }
+        }
+    }
+}

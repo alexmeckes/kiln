@@ -190,6 +190,8 @@ pub(super) struct Asset {
     pub(super) bytes: usize,
     pub(super) resident_bytes: usize,
     pub(super) textures: BTreeMap<usize, GpuTexture>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) embedded_default_sampler: BTreeSet<usize>,
     pub(super) texture_bytes: usize,
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -339,6 +341,8 @@ impl MaterialKey {
 pub(super) struct TextureAsset {
     pub(super) size: [u32; 2],
     pub(super) maps: GpuTexture,
+    /// GGX-prefiltered sRGB roughness mip view + `max_mip` for LDR 2:1 equirectangular textures.
+    pub(super) prefiltered_env: Option<(wgpu::TextureView, f32)>,
     /// True when `maps.sampler` uses the default repeat/trilinear sampler compatible with the
     /// shared bindless texture sampler.
     #[cfg(not(target_arch = "wasm32"))]
@@ -608,6 +612,10 @@ pub(crate) struct Batch {
     /// `Some(slot)` when this batch is eligible for the native bindless material table +
     /// texture-array path; `None` falls back to standard per-material bind groups.
     pub(super) bindless_material_slot: Option<u32>,
+    /// Bindless material slot pre-baked into `static_instances` `normal[2][3]` when built.
+    pub(super) baked_bindless_slot: Option<u32>,
+    /// True when any instance in this batch carries the MOLDPAK1 procedural terrain splatmap flag.
+    pub(super) has_splatmap: bool,
     pub(super) blended: bool,
     /// True when the entire batch is single-sided, non-cutout, positive-determinant,
     /// and non-LOD-fading so it can use hardware backface culling + early-Z (`opaque_culled`).
@@ -851,6 +859,7 @@ pub(super) enum GeometryBufferSource {
 #[derive(Default)]
 pub(super) struct BatchPassState {
     pub(super) program: Option<Option<ProgramId>>,
+    pub(super) permutation: Option<program_shader::ShaderPermutation>,
     pub(super) cull_back: Option<bool>,
     pub(super) bindless: Option<bool>,
     pub(super) material_slot: Option<usize>,

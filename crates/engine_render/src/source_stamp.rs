@@ -22,7 +22,10 @@ pub fn engine_shader_fingerprint() -> &'static str {
         }
         for (name, src) in [
             ("arena.wgsl", include_str!("arena.wgsl")),
-            ("bindless_pbr.wgsl", include_str!("bindless_pbr.wgsl")),
+            (
+                "renderer_program_shader.rs",
+                include_str!("renderer_program_shader.rs"),
+            ),
             ("compose.wgsl", include_str!("compose.wgsl")),
             ("depth_pack.wgsl", include_str!("depth_pack.wgsl")),
             ("fullscreen.wgsl", include_str!("fullscreen.wgsl")),

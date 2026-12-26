@@ -295,6 +295,7 @@ pub struct PreparedTexture {
     texture: texture::DecodedTexture,
     base_rgba: Vec<u8>,
     environment: environment::ImageLighting,
+    prefiltered_ldr_mips: Option<Vec<(u32, u32, Vec<u8>)>>,
 }
 impl PreparedTexture {
     /// Borrow the decoded sRGB base level for bounded host-side UI painting.
@@ -343,10 +344,17 @@ impl PreparedTexture {
                 (base_rgba, env)
             }
         };
+        let (width, height) = decoded.dimensions();
+        let prefiltered_ldr_mips = if environment.equirectangular {
+            Some(ibl::prefilter_ggx_equirect_rgba8(width, height, &base_rgba)?.to_srgb_rgba8_mips())
+        } else {
+            None
+        };
         Ok(Self {
             texture: decoded,
             base_rgba,
             environment,
+            prefiltered_ldr_mips,
         })
     }
 }
@@ -797,6 +805,7 @@ pub struct SceneRenderer {
     material_table: crate::material_table::GpuMaterialTable,
     material_table_flushed_dirty_this_frame: bool,
     bindless_textures: crate::bindless_textures::BindlessTextureTable,
+    specialized_pipelines: pipelines::SpecializedMeshPipelines,
     #[cfg(not(target_arch = "wasm32"))]
     bindless_pipelines: pipelines::BindlessMaterialPipelines,
     mega_buffer: crate::mega_buffer::GeometryMegaBuffer,
@@ -1496,28 +1505,78 @@ impl SceneRenderer {
             self.bindless_textures.ensure_material_bind_group(
                 &self.device,
                 material_buffer,
-                &self.white_texture.srgb,
+                &self.white_texture.linear,
                 &self.white_texture.sampler,
+                &self.brdf_lut_view,
+                &self.brdf_lut_sampler,
+                &self.environment_sampler,
             )
         } else {
             self.bindless_textures.ensure_bind_group(
                 &self.device,
-                &self.white_texture.srgb,
+                &self.white_texture.linear,
                 &self.white_texture.sampler,
             )
         }
     }
 
-    /// Lazily prepare the native bindless PBR pipeline variant and combined `@group(2)`
+    /// True on native/WebGPU adapters where specialized fragment shader permutations are used
+    /// instead of the monolithic WebGL2 shader.
+    #[inline]
+    pub(super) fn use_specialized_mesh_permutations(&self) -> bool {
+        self.backend_name != "Gl"
+    }
+
+    /// Lazily compile a specialized mesh pipeline permutation for non-bindless opaque draws on
+    /// native/WebGPU adapters (skipped on WebGL2 fallback).
+    pub(super) fn ensure_specialized_mesh_pipeline(
+        &mut self,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        permutation: program_shader::ShaderPermutation,
+        tiled: bool,
+        need_equal: bool,
+    ) {
+        if !self.use_specialized_mesh_permutations()
+            || permutation == program_shader::ShaderPermutation::Monolithic
+        {
+            return;
+        }
+        self.specialized_pipelines.ensure(
+            pipelines::SpecializedMeshPipelineInputs {
+                device: &self.device,
+                shader_cache: &mut self.shader_cache,
+                camera_layout: &self.camera_layout,
+                shadow_layout: &self.shadow_layout,
+                tiled_shadow_layout: self.tiled_shadow_layout.as_ref(),
+                material_layout: &self.material_layout,
+                skin_layout: &self.skin_layout,
+                pipeline_cache: self.pipeline_cache.as_ref(),
+            },
+            format,
+            sample_count,
+            permutation,
+            tiled,
+            need_equal,
+        );
+    }
+
+    /// Lazily prepare the native bindless PBR pipeline variant(s) and combined `@group(2)`
     /// bind group before recording an opaque color pass. Returns `true` when ready.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn ensure_bindless_material_pass_resources(
         &mut self,
         format: wgpu::TextureFormat,
         sample_count: u32,
+        tiled: bool,
         need_equal: bool,
+        need_basic: bool,
+        need_advanced: bool,
     ) -> bool {
         if !self.bindless_textures.is_enabled() || !self.material_table.is_supported() {
+            return false;
+        }
+        if tiled && self.tiled_shadow_layout.is_none() {
             return false;
         }
         let Some(material_buffer) = self.material_table.buffer() else {
@@ -1528,8 +1587,11 @@ impl SceneRenderer {
             .ensure_material_bind_group(
                 &self.device,
                 material_buffer,
-                &self.white_texture.srgb,
+                &self.white_texture.linear,
                 &self.white_texture.sampler,
+                &self.brdf_lut_view,
+                &self.brdf_lut_sampler,
+                &self.environment_sampler,
             )
             .is_none()
         {
@@ -1542,23 +1604,48 @@ impl SceneRenderer {
         else {
             return false;
         };
-        let compiled = self.bindless_pipelines.ensure(
-            pipelines::BindlessMaterialPipelineInputs {
-                device: &self.device,
-                shader_cache: &mut self.shader_cache,
-                camera_layout: &self.camera_layout,
-                shadow_layout: &self.shadow_layout,
-                bindless_material_layout,
-                skin_layout: &self.skin_layout,
-                pipeline_cache: self.pipeline_cache.as_ref(),
-                capacity,
-            },
-            format,
-            sample_count,
-            need_equal,
-        );
-        self.pipeline_prepares += compiled;
-        true
+        let mut ready = true;
+        if need_basic {
+            ready &= self.bindless_pipelines.ensure(
+                pipelines::BindlessMaterialPipelineInputs {
+                    device: &self.device,
+                    shader_cache: &mut self.shader_cache,
+                    camera_layout: &self.camera_layout,
+                    shadow_layout: &self.shadow_layout,
+                    tiled_shadow_layout: self.tiled_shadow_layout.as_ref(),
+                    bindless_material_layout,
+                    skin_layout: &self.skin_layout,
+                    pipeline_cache: self.pipeline_cache.as_ref(),
+                    capacity,
+                },
+                format,
+                sample_count,
+                program_shader::ShaderPermutation::PbrBasic,
+                tiled,
+                need_equal,
+            );
+        }
+        if need_advanced {
+            ready &= self.bindless_pipelines.ensure(
+                pipelines::BindlessMaterialPipelineInputs {
+                    device: &self.device,
+                    shader_cache: &mut self.shader_cache,
+                    camera_layout: &self.camera_layout,
+                    shadow_layout: &self.shadow_layout,
+                    tiled_shadow_layout: self.tiled_shadow_layout.as_ref(),
+                    bindless_material_layout,
+                    skin_layout: &self.skin_layout,
+                    pipeline_cache: self.pipeline_cache.as_ref(),
+                    capacity,
+                },
+                format,
+                sample_count,
+                program_shader::ShaderPermutation::PbrAdvanced,
+                tiled,
+                need_equal,
+            );
+        }
+        ready
     }
 
     #[inline]
