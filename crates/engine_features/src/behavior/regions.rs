@@ -118,6 +118,20 @@ fn scene_source(
     id: &str,
     source: &BehaviorRegions,
 ) -> Result<(), String> {
+    scene_source_view(
+        registry,
+        &registry::BehaviorSceneView::Scene(scene),
+        id,
+        source,
+    )
+}
+fn scene_source_view(
+    registry: &BehaviorRegistry,
+    view: &registry::BehaviorSceneView<'_, '_>,
+    id: &str,
+    source: &BehaviorRegions,
+) -> Result<(), String> {
+    let scene = view.scene();
     validate_behavior_regions(source)?;
     if scene.entities[id].components.contains_key(BEHAVIOR)
         || scene.entities[id].components.contains_key(BEHAVIOR_TREE)
@@ -125,7 +139,7 @@ fn scene_source(
         return Err("FSM, region group and behavior tree are exclusive on one entity".into());
     }
     for r in &source.regions {
-        registry.validate_source(scene, id, &r.behavior, &r.behavior.parameters)?;
+        registry.validate_source_view(view, id, &r.behavior, &r.behavior.parameters)?;
     }
     Ok(())
 }
@@ -142,19 +156,20 @@ pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
         "fields":{"regions":"ordered array {name,behavior: complete engine.behavior@1 graph}"}}),validate_behavior_regions)?;
     b.register_component::<BehaviorRegionsState>(BEHAVIOR_REGIONS_STATE,json!({"scope":"runtime","requires":[BEHAVIOR_REGIONS],"description":"Group pause and exact ordered per-region FSM state; restoration never repeats entry effects."}),validate_state)?;
     let registry = b.extension::<BehaviorRegistry>().unwrap().clone();
-    b.model_registry_mut().register_scene_validator(
+    b.model_registry_mut().register_context_scene_validator(
         "engine.behavior_regions.scene@1",
-        move |scene| {
+        move |context| {
+            let view = registry::BehaviorSceneView::Context(context);
             let mut errors = Vec::new();
             let mut count = 0;
-            for (id, e) in &scene.entities {
+            for (id, e) in &context.scene().entities {
                 if e.components.contains_key(BEHAVIOR) {
                     count += 1;
                 }
-                if let Some(v) = e.components.get(BEHAVIOR_REGIONS) {
+                if e.components.contains_key(BEHAVIOR_REGIONS) {
                     count += 1;
-                    if let Ok(source) = <BehaviorRegions as serde::Deserialize>::deserialize(v)
-                        && let Err(error) = scene_source(&registry, scene, id, &source)
+                    if let Ok(source) = view.component::<BehaviorRegions>(id, BEHAVIOR_REGIONS)
+                        && let Err(error) = scene_source_view(&registry, &view, id, &source)
                     {
                         errors.push(Diagnostic::new(
                             "behavior_regions_contract",

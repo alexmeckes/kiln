@@ -158,7 +158,7 @@ pub fn collision_trial() -> Result<Value, String> {
                 return Err("Collision kill did not detach trail".into());
             }
         } else {
-            let motion = state(&run).particles[0].motion.as_ref().unwrap();
+            let motion = state(&run).particles.motion(0).unwrap();
             if motion.velocity[1] <= 0.
                 || history.points.last().unwrap().position != motion.position
             {

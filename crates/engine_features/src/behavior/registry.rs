@@ -1,9 +1,45 @@
 use super::*;
 use engine_core::{EngineWorld, TickContext};
-use engine_model::{Diagnostic, Scene};
+use engine_model::{Diagnostic, Scene, ValidationContext};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::sync::Arc;
+
+pub(crate) enum BehaviorSceneView<'a, 'scene> {
+    Scene(&'a Scene),
+    Context(&'a ValidationContext<'scene>),
+}
+
+impl<'a, 'scene> BehaviorSceneView<'a, 'scene> {
+    #[inline]
+    pub(crate) fn scene(&self) -> &Scene {
+        match self {
+            Self::Scene(scene) => scene,
+            Self::Context(ctx) => ctx.scene(),
+        }
+    }
+
+    pub(crate) fn component<T: engine_core::Component + Clone + DeserializeOwned>(
+        &self,
+        id: &str,
+        key: &str,
+    ) -> Result<Cow<'_, T>, String> {
+        if let Self::Context(ctx) = self
+            && let Some(live) = ctx.runtime_component::<T>(id, key)
+        {
+            return Ok(Cow::Borrowed(live));
+        }
+        let value = self
+            .scene()
+            .entities
+            .get(id)
+            .and_then(|entity| entity.components.get(key))
+            .ok_or("Behavior target component missing")?;
+        let decoded: T = serde::Deserialize::deserialize(value).map_err(|e| e.to_string())?;
+        Ok(Cow::Owned(decoded))
+    }
+}
 
 /// A capability is executable trusted Rust with a versioned, discoverable
 /// contract. Parameters are scalars; entity arguments resolve explicit named bindings.
@@ -20,7 +56,8 @@ pub struct BehaviorCapabilityDescriptor {
 }
 
 type Validate = Arc<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
-type ValidateScene = Arc<dyn Fn(&Scene, &str, &Value) -> Result<(), String> + Send + Sync>;
+type ValidateScene =
+    Arc<dyn Fn(&BehaviorSceneView<'_, '_>, &str, &Value) -> Result<(), String> + Send + Sync>;
 type Execute =
     Arc<dyn Fn(&mut EngineWorld, &str, &Value, &TickContext) -> Result<(), String> + Send + Sync>;
 type Evaluate =
@@ -43,17 +80,29 @@ struct Condition {
 pub struct BehaviorRegistry {
     commands: BTreeMap<String, Command>,
     conditions: BTreeMap<String, Condition>,
+    has_custom_capabilities: bool,
 }
 
 impl BehaviorRegistry {
     pub fn builtin() -> Self {
-        builtin::registry()
+        let mut reg = builtin::registry();
+        reg.has_custom_capabilities = false;
+        reg
     }
-    pub fn register_command<P: DeserializeOwned + 'static>(
+
+    #[inline]
+    pub(crate) fn has_custom_capabilities(&self) -> bool {
+        self.has_custom_capabilities
+    }
+
+    pub(crate) fn register_builtin_command_with_view<P: DeserializeOwned + 'static>(
         &mut self,
         descriptor: BehaviorCapabilityDescriptor,
         validate: impl Fn(&P) -> Result<(), String> + Send + Sync + 'static,
-        scene: impl Fn(&Scene, &str, &P) -> Result<(), String> + Send + Sync + 'static,
+        scene: impl Fn(&BehaviorSceneView<'_, '_>, &str, &P) -> Result<(), String>
+        + Send
+        + Sync
+        + 'static,
         execute: impl Fn(&mut EngineWorld, &str, &P, &TickContext) -> Result<(), String>
         + Send
         + Sync
@@ -76,11 +125,15 @@ impl BehaviorRegistry {
         );
         Ok(())
     }
-    pub fn register_condition<P: DeserializeOwned + 'static>(
+
+    pub(crate) fn register_builtin_condition_with_view<P: DeserializeOwned + 'static>(
         &mut self,
         descriptor: BehaviorCapabilityDescriptor,
         validate: impl Fn(&P) -> Result<(), String> + Send + Sync + 'static,
-        scene: impl Fn(&Scene, &str, &P) -> Result<(), String> + Send + Sync + 'static,
+        scene: impl Fn(&BehaviorSceneView<'_, '_>, &str, &P) -> Result<(), String>
+        + Send
+        + Sync
+        + 'static,
         evaluate: impl Fn(&EngineWorld, &str, &P, &TickContext) -> Result<bool, String>
         + Send
         + Sync
@@ -105,6 +158,43 @@ impl BehaviorRegistry {
             },
         );
         Ok(())
+    }
+
+    pub fn register_command<P: DeserializeOwned + 'static>(
+        &mut self,
+        descriptor: BehaviorCapabilityDescriptor,
+        validate: impl Fn(&P) -> Result<(), String> + Send + Sync + 'static,
+        scene: impl Fn(&Scene, &str, &P) -> Result<(), String> + Send + Sync + 'static,
+        execute: impl Fn(&mut EngineWorld, &str, &P, &TickContext) -> Result<(), String>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<(), String> {
+        self.has_custom_capabilities = true;
+        self.register_builtin_command_with_view(
+            descriptor,
+            validate,
+            move |view, target, args| scene(view.scene(), target, args),
+            execute,
+        )
+    }
+    pub fn register_condition<P: DeserializeOwned + 'static>(
+        &mut self,
+        descriptor: BehaviorCapabilityDescriptor,
+        validate: impl Fn(&P) -> Result<(), String> + Send + Sync + 'static,
+        scene: impl Fn(&Scene, &str, &P) -> Result<(), String> + Send + Sync + 'static,
+        evaluate: impl Fn(&EngineWorld, &str, &P, &TickContext) -> Result<bool, String>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<(), String> {
+        self.has_custom_capabilities = true;
+        self.register_builtin_condition_with_view(
+            descriptor,
+            validate,
+            move |view, target, args| scene(view.scene(), target, args),
+            evaluate,
+        )
     }
     fn validate_descriptor(&self, descriptor: &BehaviorCapabilityDescriptor) -> Result<(), String> {
         if self.commands.len() + self.conditions.len() >= 128
@@ -176,17 +266,29 @@ impl BehaviorRegistry {
         json!({"commands":self.command_descriptors(),"conditions":self.condition_descriptors()})
     }
     pub fn validate_scene(&self, scene: &Scene) -> Vec<Diagnostic> {
+        self.validate_scene_view(&BehaviorSceneView::Scene(scene))
+    }
+
+    pub(crate) fn validate_context_scene(
+        &self,
+        context: &ValidationContext<'_>,
+    ) -> Vec<Diagnostic> {
+        self.validate_scene_view(&BehaviorSceneView::Context(context))
+    }
+
+    fn validate_scene_view(&self, view: &BehaviorSceneView<'_, '_>) -> Vec<Diagnostic> {
+        let scene = view.scene();
         let mut errors = Vec::new();
         let mut count = 0;
         for (id, entity) in &scene.entities {
-            let Some(value) = entity.components.get(BEHAVIOR) else {
+            if !entity.components.contains_key(BEHAVIOR) {
                 continue;
-            };
+            }
             count += 1;
-            let Ok(source) = <Behavior as serde::Deserialize>::deserialize(value) else {
+            let Ok(source) = view.component::<Behavior>(id, BEHAVIOR) else {
                 continue;
             };
-            if let Err(error) = self.validate_source(scene, id, &source, &source.parameters) {
+            if let Err(error) = self.validate_source_view(view, id, &source, &source.parameters) {
                 errors.push(Diagnostic::new(
                     "behavior_contract",
                     format!("/entities/{id}/components/{BEHAVIOR}"),
@@ -203,6 +305,7 @@ impl BehaviorRegistry {
         }
         errors
     }
+
     pub fn validate_source(
         &self,
         scene: &Scene,
@@ -210,6 +313,17 @@ impl BehaviorRegistry {
         source: &Behavior,
         parameters: &BTreeMap<String, BehaviorValue>,
     ) -> Result<(), String> {
+        self.validate_source_view(&BehaviorSceneView::Scene(scene), owner, source, parameters)
+    }
+
+    pub(crate) fn validate_source_view(
+        &self,
+        view: &BehaviorSceneView<'_, '_>,
+        owner: &str,
+        source: &Behavior,
+        parameters: &BTreeMap<String, BehaviorValue>,
+    ) -> Result<(), String> {
+        let scene = view.scene();
         validate_behavior(source)?;
         for binding in &source.bindings {
             if !scene.entities.contains_key(&binding.entity_id) {
@@ -218,7 +332,7 @@ impl BehaviorRegistry {
         }
         for node in &source.states {
             for call in node.enter.iter().chain(&node.exit) {
-                self.validate_call(scene, owner, source, parameters, call, false)?;
+                self.validate_call_view(view, owner, source, parameters, call, false)?;
             }
             for transition in &node.transitions {
                 validation::validate_trigger(source, parameters, &transition.trigger)?;
@@ -235,12 +349,13 @@ impl BehaviorRegistry {
                     }
                 }
                 for call in &transition.conditions {
-                    self.validate_call(scene, owner, source, parameters, call, true)?;
+                    self.validate_call_view(view, owner, source, parameters, call, true)?;
                 }
             }
         }
         Ok(())
     }
+
     pub(super) fn validate_call(
         &self,
         scene: &Scene,
@@ -250,6 +365,26 @@ impl BehaviorRegistry {
         call: &BehaviorCall,
         condition: bool,
     ) -> Result<(), String> {
+        self.validate_call_view(
+            &BehaviorSceneView::Scene(scene),
+            owner,
+            source,
+            parameters,
+            call,
+            condition,
+        )
+    }
+
+    pub(super) fn validate_call_view(
+        &self,
+        view: &BehaviorSceneView<'_, '_>,
+        owner: &str,
+        source: &Behavior,
+        parameters: &BTreeMap<String, BehaviorValue>,
+        call: &BehaviorCall,
+        condition: bool,
+    ) -> Result<(), String> {
+        let scene = view.scene();
         let (descriptor, validate, scene_validate) = if condition {
             let entry = self
                 .conditions
@@ -279,7 +414,7 @@ impl BehaviorRegistry {
         }
         let arguments = arguments(call, source, parameters, descriptor)?;
         validate(&arguments)?;
-        scene_validate(scene, &target, &arguments)
+        scene_validate(view, &target, &arguments)
     }
     pub(super) fn execute_bound(
         &self,
@@ -320,23 +455,39 @@ impl BehaviorRegistry {
         (condition.validate)(&args)?;
         (condition.evaluate)(world, &target, &args, context)
     }
-    pub(super) fn execute(
+    pub(super) fn prepare_command(
         &self,
-        world: &mut EngineWorld,
         owner: &str,
         source: &Behavior,
-        state: &BehaviorState,
+        parameters: &BTreeMap<String, BehaviorValue>,
         call: &BehaviorCall,
-        context: &TickContext,
-    ) -> Result<(), String> {
+    ) -> Result<(Execute, String, Value), String> {
         let command = self
             .commands
             .get(&call.capability)
             .ok_or("Unknown behavior command")?;
         let target = resolve_target(owner, source, call.target.as_deref())?;
-        let args = arguments(call, source, &state.parameters, &command.descriptor)?;
+        let args = arguments(call, source, parameters, &command.descriptor)?;
         (command.validate)(&args)?;
-        (command.execute)(world, &target, &args, context)
+        Ok((Arc::clone(&command.execute), target, args))
+    }
+    pub(super) fn evaluate_params(
+        &self,
+        world: &EngineWorld,
+        owner: &str,
+        source: &Behavior,
+        parameters: &BTreeMap<String, BehaviorValue>,
+        call: &BehaviorCall,
+        context: &TickContext,
+    ) -> Result<bool, String> {
+        let condition = self
+            .conditions
+            .get(&call.capability)
+            .ok_or("Unknown behavior condition")?;
+        let target = resolve_target(owner, source, call.target.as_deref())?;
+        let args = arguments(call, source, parameters, &condition.descriptor)?;
+        (condition.validate)(&args)?;
+        (condition.evaluate)(world, &target, &args, context)
     }
     pub(super) fn evaluate(
         &self,
@@ -347,14 +498,7 @@ impl BehaviorRegistry {
         call: &BehaviorCall,
         context: &TickContext,
     ) -> Result<bool, String> {
-        let condition = self
-            .conditions
-            .get(&call.capability)
-            .ok_or("Unknown behavior condition")?;
-        let target = resolve_target(owner, source, call.target.as_deref())?;
-        let args = arguments(call, source, &state.parameters, &condition.descriptor)?;
-        (condition.validate)(&args)?;
-        (condition.evaluate)(world, &target, &args, context)
+        self.evaluate_params(world, owner, source, &state.parameters, call, context)
     }
 }
 fn decode<P: DeserializeOwned>(args: &Value) -> Result<P, String> {

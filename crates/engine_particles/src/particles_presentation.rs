@@ -92,16 +92,20 @@ fn empty_render_instance() -> ParticleRenderInstance {
 
 #[inline]
 fn write_string_slot(slot: &mut String, value: &str) {
-    slot.clear();
-    slot.push_str(value);
+    if slot.as_str() != value {
+        slot.clear();
+        slot.push_str(value);
+    }
 }
 
 #[inline]
 fn write_opt_string_slot(slot: &mut Option<String>, value: Option<&str>) {
     match (slot, value) {
         (Some(existing), Some(src)) => {
-            existing.clear();
-            existing.push_str(src);
+            if existing.as_str() != src {
+                existing.clear();
+                existing.push_str(src);
+            }
         }
         (slot @ None, Some(src)) => *slot = Some(src.to_owned()),
         (slot, None) => *slot = None,
@@ -141,16 +145,19 @@ struct EmitterExtractWork<'a> {
 
 fn fill_particle_slice(
     work: &EmitterExtractWork<'_>,
-    particles: &[Particle],
+    start: usize,
     out_slice: &mut [ParticleRenderInstance],
 ) -> Result<(), String> {
-    let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
-    for (particle, slot) in particles.iter().zip(out_slice.iter_mut()) {
-        let birth_mat = match cached_frame {
-            Some((prev, mat)) if prev == &particle.birth_frame => mat,
+    let pool = &work.state.particles;
+    let mut cached_cohort: Option<(u32, Mat4)> = None;
+    for (offset, slot) in out_slice.iter_mut().enumerate() {
+        let idx = start + offset;
+        let c_idx = pool.cohort_idx[idx];
+        let birth_mat = match cached_cohort {
+            Some((prev, mat)) if prev == c_idx => mat,
             _ => {
-                let mat = Mat4::from_cols_array_2d(&particle.birth_frame);
-                cached_frame = Some((&particle.birth_frame, mat));
+                let mat = Mat4::from_cols_array_2d(&pool.cohorts[c_idx as usize].birth_frame);
+                cached_cohort = Some((c_idx, mat));
                 mat
             }
         };
@@ -158,7 +165,10 @@ fn fill_particle_slice(
             slot,
             work.id,
             work.source,
-            particle,
+            pool.serial[idx],
+            pool.age_ticks[idx],
+            pool.lifetime_ticks[idx],
+            pool.motion(idx),
             birth_mat,
             work.local_frame,
             &work.meta,
@@ -240,8 +250,7 @@ fn extract_particles_impl(
         crate::parallel::try_for_each_chunk_mut(&mut jobs, 1, |_, batch| {
             for (emitter_idx, start, dst_slice) in batch.iter_mut() {
                 let work = &emitters[*emitter_idx];
-                let src_slice = &work.state.particles[*start..*start + dst_slice.len()];
-                fill_particle_slice(work, src_slice, dst_slice)?;
+                fill_particle_slice(work, *start, dst_slice)?;
             }
             Ok::<(), String>(())
         })
@@ -250,9 +259,7 @@ fn extract_particles_impl(
         let mut outcome = Ok(());
         for work in &emitters {
             let len = work.state.particles.len();
-            if let Err(err) =
-                fill_particle_slice(work, &work.state.particles, &mut out[cursor..cursor + len])
-            {
+            if let Err(err) = fill_particle_slice(work, 0, &mut out[cursor..cursor + len]) {
                 outcome = Err(err);
                 break;
             }
@@ -298,26 +305,38 @@ pub fn extract_particles(world: &EngineWorld) -> Result<Vec<ParticleRenderInstan
 }
 /// Shared by rendering and restore admission. Position checks must not allocate
 /// render IDs/textures or sample unrelated color/atlas curves for every birth.
-pub(super) fn particle_position(
+pub(super) fn particle_position_at(
     source: &ParticleEmitter,
-    particle: &Particle,
+    pool: &ParticlePool,
+    index: usize,
     local_frame: Mat4,
 ) -> Result<Vec3, String> {
-    let birth_mat = Mat4::from_cols_array_2d(&particle.birth_frame);
+    let birth_mat = Mat4::from_cols_array_2d(&pool.cohort_of(index).birth_frame);
     let local = (source.space == ParticleSpace::Local).then_some(local_frame);
-    particle_kinematics_with_frame(source, particle, birth_mat, local, false).map(|(pos, _)| pos)
+    particle_kinematics_with_frame(
+        source,
+        pool.serial[index],
+        pool.age_ticks[index],
+        pool.motion(index),
+        birth_mat,
+        local,
+        false,
+    )
+    .map(|(pos, _)| pos)
 }
 
 /// Fused position + optional velocity evaluation reusing a caller-cached birth matrix
 /// and skipping `Mat4::IDENTITY` multiplication in `ParticleSpace::World`.
 pub(super) fn particle_kinematics_with_frame(
     source: &ParticleEmitter,
-    particle: &Particle,
+    serial: u32,
+    age_ticks: u32,
+    motion: Option<&ParticleMotion>,
     birth_mat: Mat4,
     local_frame: Option<Mat4>,
     need_velocity: bool,
 ) -> Result<(Vec3, Option<[f32; 3]>), String> {
-    if let Some(motion) = &particle.motion {
+    if let Some(motion) = motion {
         let position = Vec3::from_array(motion.position);
         let velocity = if need_velocity {
             let v = Vec3::from_array(motion.velocity);
@@ -330,9 +349,9 @@ pub(super) fn particle_kinematics_with_frame(
         };
         return Ok((position, velocity));
     }
-    let start = birth_mat.transform_point3(sampling::position(source, particle.serial));
-    let initial_velocity = birth_mat.transform_vector3(sampling::velocity(source, particle.serial));
-    let time = particle.age_ticks as f32 / 60.;
+    let start = birth_mat.transform_point3(sampling::position(source, serial));
+    let initial_velocity = birth_mat.transform_vector3(sampling::velocity(source, serial));
+    let time = age_ticks as f32 / 60.;
     let accel = Vec3::from_array(source.acceleration);
     let local_pos = start + initial_velocity * time + accel * (0.5 * time * time);
     let position = match local_frame {
@@ -358,41 +377,41 @@ pub(super) fn particle_kinematics_with_frame(
     Ok((position, velocity))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_particle_with_frame(
     slot: &mut ParticleRenderInstance,
     id: &str,
     source: &ParticleEmitter,
-    particle: &Particle,
+    serial: u32,
+    age_ticks: u32,
+    lifetime_ticks: u32,
+    motion: Option<&ParticleMotion>,
     birth_mat: Mat4,
     local_frame: Option<Mat4>,
     meta: &HoistedEmitterMeta<'_>,
 ) -> Result<(), String> {
     let (position, velocity) = particle_kinematics_with_frame(
         source,
-        particle,
+        serial,
+        age_ticks,
+        motion,
         birth_mat,
         local_frame,
         meta.need_velocity,
     )?;
-    let time = particle.age_ticks as f32 / 60.;
-    let phase = particle.age_ticks as f32 / particle.lifetime_ticks as f32;
+    let time = age_ticks as f32 / 60.;
+    let phase = age_ticks as f32 / lifetime_ticks as f32;
     let size = size_at(&source.size, phase);
     let color = color_at(&source.color, phase);
     let base_rot = match meta.const_rotation {
         Some(value) => value,
-        None => runtime::sample_range(
-            source,
-            particle.serial,
-            7,
-            source.rotation[0],
-            source.rotation[1],
-        ),
+        None => runtime::sample_range(source, serial, 7, source.rotation[0], source.rotation[1]),
     };
     let ang_vel = match meta.const_angular_velocity {
         Some(value) => value,
         None => runtime::sample_range(
             source,
-            particle.serial,
+            serial,
             8,
             source.angular_velocity[0],
             source.angular_velocity[1],
@@ -401,7 +420,7 @@ fn write_particle_with_frame(
     let rotation = base_rot + ang_vel * time;
     let uv_rect = source.texture.as_ref().map_or([0., 0., 1., 1.], |texture| {
         let count = texture.columns * texture.rows;
-        let clock = particle.age_ticks / texture.frame_ticks;
+        let clock = age_ticks / texture.frame_ticks;
         let frame = if texture.looped {
             clock % count
         } else {
@@ -417,7 +436,7 @@ fn write_particle_with_frame(
         ]
     });
     write_string_slot(&mut slot.emitter, id);
-    slot.serial = particle.serial;
+    slot.serial = serial;
     slot.position = position.to_array();
     slot.size = size;
     slot.rotation = rotation;
@@ -433,22 +452,39 @@ fn write_particle_with_frame(
     slot.layer = source.layer;
     Ok(())
 }
+#[inline]
 fn size_at(keys: &[ParticleSizeKey], phase: f32) -> f32 {
-    let next = keys
-        .iter()
-        .position(|k| k.time >= phase)
-        .unwrap_or(keys.len() - 1)
-        .max(1);
+    if keys.len() == 2 && keys[0].time == 0. && keys[1].time == 1. {
+        let blend = phase.clamp(0., 1.);
+        return keys[0].value + (keys[1].value - keys[0].value) * blend;
+    }
+    let mut next = 1usize;
+    let last = keys.len() - 1;
+    while next < last && keys[next].time < phase {
+        next += 1;
+    }
     let (a, b) = (&keys[next - 1], &keys[next]);
     let blend = ((phase - a.time) / (b.time - a.time)).clamp(0., 1.);
     a.value + (b.value - a.value) * blend
 }
+#[inline]
 fn color_at(keys: &[ParticleColorKey], phase: f32) -> [f32; 4] {
-    let next = keys
-        .iter()
-        .position(|k| k.time >= phase)
-        .unwrap_or(keys.len() - 1)
-        .max(1);
+    if keys.len() == 2 && keys[0].time == 0. && keys[1].time == 1. {
+        let blend = phase.clamp(0., 1.);
+        let a = keys[0].value;
+        let b = keys[1].value;
+        return [
+            a[0] + (b[0] - a[0]) * blend,
+            a[1] + (b[1] - a[1]) * blend,
+            a[2] + (b[2] - a[2]) * blend,
+            a[3] + (b[3] - a[3]) * blend,
+        ];
+    }
+    let mut next = 1usize;
+    let last = keys.len() - 1;
+    while next < last && keys[next].time < phase {
+        next += 1;
+    }
     let (a, b) = (&keys[next - 1], &keys[next]);
     let blend = ((phase - a.time) / (b.time - a.time)).clamp(0., 1.);
     std::array::from_fn(|i| a.value[i] + (b.value[i] - a.value[i]) * blend)

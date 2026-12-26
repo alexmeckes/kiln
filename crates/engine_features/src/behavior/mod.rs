@@ -11,6 +11,7 @@ pub mod interaction;
 mod invocation;
 mod registry;
 pub use invocation::BoundBehaviorCall;
+pub(crate) use registry::BehaviorSceneView;
 mod runtime;
 mod validation;
 
@@ -374,8 +375,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     )?;
     builder
         .model_registry_mut()
-        .register_scene_validator("engine.behavior.scene@1", move |scene| {
-            registry.validate_scene(scene)
+        .register_context_scene_validator("engine.behavior.scene@1", move |context| {
+            registry.validate_context_scene(context)
         })?;
     tree::register(builder)?;
     regions::register(builder)?;

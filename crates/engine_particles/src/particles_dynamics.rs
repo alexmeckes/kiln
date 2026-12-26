@@ -74,15 +74,14 @@ pub(super) fn advance(
     world: &EngineWorld,
     id: &str,
     source: &ParticleEmitter,
-    p: &mut Particle,
+    age_ticks: &mut u32,
+    lifetime_ticks: u32,
+    motion: Option<&mut ParticleMotion>,
 ) -> Result<bool, String> {
     let Some(collision) = &source.collision else {
         return Ok(false);
     };
-    let motion = p
-        .motion
-        .as_mut()
-        .ok_or("Colliding particle has no physical motion")?;
+    let motion = motion.ok_or("Colliding particle has no physical motion")?;
     let start = Vec3::from_array(motion.position);
     let velocity = Vec3::from_array(motion.velocity);
     let acceleration = Vec3::from_array(source.acceleration);
@@ -128,7 +127,7 @@ pub(super) fn advance(
                 || motion.hits >= collision.max_hits
                 || normal == Vec3::ZERO
             {
-                p.age_ticks = p.lifetime_ticks;
+                *age_ticks = lifetime_ticks;
             } else {
                 let into = next_velocity.dot(normal).min(0.);
                 let tangent = next_velocity - normal * next_velocity.dot(normal);

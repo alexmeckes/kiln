@@ -170,11 +170,14 @@ pub(super) fn validate_source_state(
     for history in &tails.histories {
         let parent = state
             .particles
-            .binary_search_by_key(&history.particle_serial, |p| p.serial)
-            .ok()
-            .map(|i| &state.particles[i]);
+            .serials()
+            .binary_search(&history.particle_serial)
+            .ok();
         match (parent, history.died_elapsed_ticks) {
-            (Some(p), None) if p.born_elapsed_ticks == history.born_elapsed_ticks => {
+            (Some(i), None)
+                if state.particles.cohort_of(i).born_elapsed_ticks
+                    == history.born_elapsed_ticks =>
+            {
                 live_histories += 1;
             }
             (None, Some(death)) if style.retain_after_death && !history.points.is_empty() => {
@@ -247,10 +250,11 @@ pub(super) fn sample_existing(
     let (Some(style), Some(tails)) = (&source.trail, &mut state.trails) else {
         return Ok(());
     };
-    for particle in &state.particles {
+    for i in 0..state.particles.len() {
+        let serial = state.particles.serial[i];
         let Ok(index) = tails
             .histories
-            .binary_search_by_key(&particle.serial, |h| h.particle_serial)
+            .binary_search_by_key(&serial, |h| h.particle_serial)
         else {
             continue;
         };
@@ -261,9 +265,9 @@ pub(super) fn sample_existing(
             style,
             history,
             age,
-            presentation::particle_position(source, particle, Mat4::IDENTITY)?,
+            presentation::particle_position_at(source, &state.particles, i, Mat4::IDENTITY)?,
         );
-        if particle.age_ticks >= particle.lifetime_ticks {
+        if state.particles.age_ticks[i] >= state.particles.lifetime_ticks[i] {
             history.died_elapsed_ticks = Some(state.elapsed_ticks);
         }
     }
@@ -282,13 +286,14 @@ pub(super) fn admit(
     let (Some(style), Some(tails)) = (&source.trail, &mut state.trails) else {
         return Ok(());
     };
-    for particle in &state.particles[state.particles.len() - count..] {
+    let start = state.particles.len() - count;
+    for i in start..state.particles.len() {
         if tails.histories.len() == style.capacity as usize {
             tails.dropped += 1;
             continue;
         }
         let mut history = ParticleTrailHistory {
-            particle_serial: particle.serial,
+            particle_serial: state.particles.serial[i],
             born_elapsed_ticks: state.elapsed_ticks,
             died_elapsed_ticks: None,
             points: Vec::new(),
@@ -297,7 +302,7 @@ pub(super) fn admit(
             style,
             &mut history,
             0,
-            presentation::particle_position(source, particle, Mat4::IDENTITY)?,
+            presentation::particle_position_at(source, &state.particles, i, Mat4::IDENTITY)?,
         );
         tails.histories.push(history);
     }

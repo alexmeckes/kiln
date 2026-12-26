@@ -532,7 +532,7 @@ fn billboard_velocity_is_the_trajectory_derivative_and_survives_restoration() {
             );
         let mut run = demo::builder().unwrap().build(scene, 7).unwrap();
         run.advance(25, InputState::default()).unwrap();
-        let particle = &state(&run).particles[0];
+        let particle = state(&run).particles.get(0).unwrap();
         let time = particle.age_ticks as f32 / 60.;
         let m = run.world().world_matrix(demo::EMITTER).unwrap();
         let expected = if space == ParticleSpace::World {
@@ -646,7 +646,7 @@ fn billboard_uses_completed_collision_velocity_instead_of_birth_velocity() {
         .unwrap();
     let mut run = builder.build(scene(source), 7).unwrap();
     run.advance(2, InputState::default()).unwrap();
-    let motion = state(&run).particles[0].motion.as_ref().unwrap();
+    let motion = state(&run).particles.motion(0).unwrap();
     assert_eq!(motion.hits, 1);
     assert!(motion.velocity[1] > 0.);
     assert_eq!(
