@@ -2585,12 +2585,13 @@ impl SceneRenderer {
                         && b.morph.is_none()
                         && self.geometry_buffer_source(b.geometry)
                             == GeometryBufferSource::MegaBuffer;
-                    let min_instances = if is_mega && culler.mdi_enabled {
+                    let joined = is_mega && culler.mdi_enabled && culler.join_small_shadows;
+                    let min_instances = if joined {
                         1
                     } else {
                         gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES
                     };
-                    (!is_inside || has_lod || (is_mega && culler.mdi_enabled))
+                    (!is_inside || has_lod || joined)
                         && !b.blended
                         && b.casts_shadow
                         && b.world_bounds.is_some()

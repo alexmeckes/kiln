@@ -1542,6 +1542,9 @@ fn cross_mesh_mega_buffer_mdi_coalesces_distinct_static_meshes_and_preserves_pix
 
     // 3. Cross-mesh mega-buffer MDI direct RenderPass.
     let shared_before = renderer.mega_buffer_stats().shared_buffer_draws;
+    if let Some(culler) = renderer.gpu_cull.as_mut() {
+        culler.join_small_shadows = true;
+    }
     renderer.set_multi_draw_indirect_enabled(true);
     renderer.set_render_bundles_enabled(false);
     renderer.draw_entities(entities, &[]).unwrap();
@@ -4993,6 +4996,9 @@ fn depth_only_shadow_pipeline_coalesces_cross_material_mega_buffer_mdi_draws() {
 
     renderer.set_gpu_culling_enabled(true);
     renderer.set_multi_draw_indirect_enabled(true);
+    if let Some(culler) = renderer.gpu_cull.as_mut() {
+        culler.join_small_shadows = true;
+    }
     renderer.set_render_bundles_enabled(false);
 
     // 1. Legacy per-material shadow pipeline cannot coalesce across 3 distinct materials.
@@ -6651,6 +6657,9 @@ fn phase5a_msaa4_hiz_and_shadow_megabuffer_single_mdi() {
     }
 
     pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    if let Some(culler) = renderer.gpu_cull.as_mut() {
+        culler.join_small_shadows = true;
+    }
     for _ in 0..3 {
         renderer.draw_entities(&entities, &[]).unwrap();
     }
@@ -7072,6 +7081,9 @@ fn mega_buffer_64_tri_meshlet_gpu_normal_cone_and_frustum_culling_matches_whole_
         .to_string()
     };
 
+    if let Some(culler) = renderer.gpu_cull.as_mut() {
+        culler.meshlet_cull_enabled = true;
+    }
     for yaw in [0.0_f32, 1.2, 2.5] {
         renderer.set_camera(&cam(yaw)).unwrap();
         renderer.set_depth_prepass_enabled(yaw > 2.0);

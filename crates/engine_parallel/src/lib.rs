@@ -776,7 +776,7 @@ mod native {
     const SPIN_CHUNK_ITERS: u32 = 256;
     /// Minimum spin chunks when a worker wakes cold (512 spin-loop iterations).
     const MIN_SPIN_ROUNDS: u32 = 2;
-    /// Warm adaptive spin budget after completing work (4096 spin-loop iterations,
+    /// Most that the spin budget grows to while spinning keeps finding work (4096 iterations,
     /// bridging 10–100 µs gaps between consecutive waves without OS futex wakeups).
     const MAX_SPIN_ROUNDS: u32 = 16;
     /// Bounded cooperative yields before OS condvar park when warm.
@@ -1642,14 +1642,14 @@ mod native {
         let mut spin_rounds = MIN_SPIN_ROUNDS;
         loop {
             if let Some(slot_idx) = shared.pick_worker_slot(worker_id) {
-                if shared.help_slot(slot_idx, None) {
-                    spin_rounds = MAX_SPIN_ROUNDS;
-                }
+                let _ = shared.help_slot(slot_idx, None);
                 continue;
             }
 
             // Bounded adaptive spin-then-park: stay warm across short 10–100 µs wave gaps
-            // without OS condvar wakeups, then decay back to power-friendly parking when idle.
+            // without OS condvar wakeups. The budget follows what the spin brings in: it doubles
+            // each time work turns up during it and halves each time it runs out. Most workers of
+            // a large pool come too late for most waves, and would only burn power waiting.
             let mut found = false;
             let rounds = spin_rounds;
             'spin: for _ in 0..rounds {
@@ -1663,7 +1663,7 @@ mod native {
                         && let Some(slot_idx) = shared.pick_worker_slot(worker_id)
                     {
                         if shared.help_slot(slot_idx, None) {
-                            spin_rounds = MAX_SPIN_ROUNDS;
+                            spin_rounds = (spin_rounds * 2).min(MAX_SPIN_ROUNDS);
                         }
                         found = true;
                         break 'spin;
@@ -1681,7 +1681,7 @@ mod native {
                     }
                     if let Some(slot_idx) = shared.pick_worker_slot(worker_id) {
                         if shared.help_slot(slot_idx, None) {
-                            spin_rounds = MAX_SPIN_ROUNDS;
+                            spin_rounds = (spin_rounds * 2).min(MAX_SPIN_ROUNDS);
                         }
                         found = true;
                         break;
