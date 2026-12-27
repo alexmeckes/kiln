@@ -519,12 +519,14 @@ mod tests {
         let (_temp, root, package) = test_package();
         let server = serve(package, &root.join("saves")).unwrap();
         let address = server.origin.strip_prefix("http://").unwrap();
+        // The server starts the deadline at accept. It can accept before
+        // connect returns, especially when the client thread is descheduled.
+        let started = Instant::now();
         let mut stream = TcpStream::connect(address).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let mut writer = stream.try_clone().unwrap();
-        let started = Instant::now();
         let trickle = thread::spawn(move || {
             for byte in b"GET /a-very-long-path-that-never-finishes-the-header HTTP/1.1\r\n" {
                 if writer.write_all(&[*byte]).is_err() {
@@ -535,9 +537,16 @@ mod tests {
         });
         let mut response = String::new();
         let _ = stream.read_to_string(&mut response);
+        let elapsed = started.elapsed();
         assert!(response.starts_with("HTTP/1.1 400"));
-        assert!(started.elapsed() >= REQUEST_DEADLINE);
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(
+            elapsed >= REQUEST_DEADLINE,
+            "Early response after {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "Late response after {elapsed:?}"
+        );
         trickle.join().unwrap();
     }
 
