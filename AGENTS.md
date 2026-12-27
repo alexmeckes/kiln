@@ -1,13 +1,13 @@
 # Working on Kiln
 
-Kiln is a deterministic, safe-Rust 2D & 3D game engine for browser, native desktop, and Android/iOS. Align every design, feature, and optimization with [`CONSTITUTION.md`](CONSTITUTION.md) and [`ARCHITECTURE.md`](ARCHITECTURE.md). *(Primary CLI: `kiln` + `kiln_*` MCP tools; legacy `engine` / `engine_*` aliases remain supported alongside `engine.toml` and `engine.*@1` schemas.)*
+Kiln is a deterministic, safe-Rust 2D & 3D game engine for native desktop (Metal/DX12/Vulkan), browser (WebGPU/WebGL2), and Android/iOS. Its core value proposition is one verifiable closed loop: **bit-exact `1T == NT == Wasm` determinism → fast headless bot playtesting (hundreds of episodes/sec) → exact failing input tapes → Studio replay & causal `why` writer tracing → exported regression tests**. Align every design, feature, and optimization with [`CONSTITUTION.md`](CONSTITUTION.md) and [`ARCHITECTURE.md`](ARCHITECTURE.md). *(Primary CLI: `kiln` + `kiln_*` MCP tools; legacy `engine` / `engine_*` aliases remain supported alongside `engine.toml` and `engine.*@1` schemas.)*
 
 ## Orient first
 
 1. Check `git status --short` and your branch; preserve unrelated changes and start engine work on a short-lived branch from `main`.
-2. **Repo layout:** read [`ARCHITECTURE.md`](ARCHITECTURE.md) (all 24 crates, data flow, "Where to Look First") and [`docs/architecture.json`](docs/architecture.json).
+2. **Repo layout:** read [`ARCHITECTURE.md`](ARCHITECTURE.md) (all 39 workspace crates, data flow, "Where to Look First") and [`docs/architecture.json`](docs/architecture.json).
 3. **Scoped guides:** read [`crates/engine_cli/AGENTS.md`](crates/engine_cli/AGENTS.md) for CLI/MCP/HTTP/transactions and [`web/AGENTS.md`](web/AGENTS.md) for Kiln Studio/browser player.
-4. **Game authoring & contracts:** use [`docs/guides/agent-quickstart.md`](docs/guides/agent-quickstart.md), [`docs/architecture/engine-contracts.md`](docs/architecture/engine-contracts.md), and [`docs/README.md`](docs/README.md). Read only the guide for the subsystem you touch.
+4. **Game authoring, testing & contracts:** use [`docs/guides/agent-quickstart.md`](docs/guides/agent-quickstart.md), [`docs/guides/testing-and-ci.md`](docs/guides/testing-and-ci.md), [`docs/architecture/engine-contracts.md`](docs/architecture/engine-contracts.md), and [`docs/README.md`](docs/README.md). Read only the guide for the subsystem you touch.
 
 ## Core agent loop
 
@@ -39,26 +39,26 @@ CLI (`kiln`), MCP (`kiln mcp`), HTTP (`kiln serve`), and Kiln Studio share one R
 
 ## Gameplay and verification
 
-Run the smallest focused crate/test target first (`--test it -- module_name::` for `tests/it.rs` suites), then the repo gates before committing:
+Run the smallest focused crate/test target first (`--test it -- module_name::` for `tests/it.rs` suites; pass `-- --test-threads=4` for `engine_render --features native` GPU tests on macOS Metal to avoid simultaneous device contention), then run the one-command local fast pre-PR gate before committing ([testing & CI guide](docs/guides/testing-and-ci.md)):
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
-cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
-cargo test --workspace --lib --bins --tests --locked -j2
-python3 scripts/check-architecture.py && python3 scripts/check-arena-isolation.py
-python3 scripts/check-determinism-math.py && python3 scripts/check-unsafe-policy.py
-python3 scripts/check-docs.py && python3 scripts/check-doc-examples.py --self-test
-npm run format:check && npm run test:host
+# One-command pre-PR fast gate (fmt, parallel policy checks, example lockfiles, clippy, nextest/tests, parallel host suite):
+python3 scripts/check-fast.py --changed
+
+# Or run full workspace verification (same checks CI runs on main / `full-ci` label):
+python3 scripts/check-fast.py
+python3 scripts/sync-example-lockfiles.py --check   # use --sync if root Cargo.lock changed
+npm run format:check
 ```
 
 | Area changed | Additional required check |
 | --- | --- |
-| Simulation, schemas, or checkpoints | Matching native/Wasm builds and exact state/save parity |
+| Simulation, schemas, or checkpoints | Matching native/Wasm builds, `full_stack_determinism`, and exact state/save parity |
 | CLI, MCP, HTTP, or transactions | Failure-path tests (stale revision, retry dedupe, recovery) + `check-doc-examples.py --kiln` |
-| Renderer, shaders, or Studio UI | `wasm32` Clippy, `npm run format:check`, `npm run test:host`, and real browser checks |
-| Native desktop or mobile hosts | Target-feature Clippy (`engine_desktop --features native`) and real OS execution |
-| Parallel passes or hot paths | Sequential-vs-parallel bit-exact parity tests and `python3 scripts/verify/check-perf-smoke.py` |
+| Renderer, shaders, or Studio UI | `engine_render` tests both with (`-- --test-threads=4`) and without `--features native`, `wasm32` Clippy, `npm run format:check`, `npm run test:host`, and `node scripts/browser/run-suite.mjs --tier fast` |
+| Native desktop or mobile hosts | Target-feature Clippy (`engine_desktop --features native` and `--no-default-features`) and real OS execution |
+| Parallel passes or hot paths | Sequential-vs-parallel bit-exact parity tests, `0` Trusted barriers in `FeaturesPlugin`, and `--release` benchmarks (`flagship_fullstack_bench`, `flagship_gpu_bench`) |
+| Root `Cargo.lock` or workspace deps | `python3 scripts/sync-example-lockfiles.py --sync` so all 8 standalone `examples/*/Cargo.lock` files stay `--locked` |
 
 ## Build & artifact hygiene
 
