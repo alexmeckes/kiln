@@ -1339,6 +1339,68 @@ Click Check &amp; Dry-Run to validate syntax and estimate fuel budget.
               ><button id="compare-button">Compare with Wasm</button
               ><span id="test-summary">Run the saved scene and inspect reproducible evidence.</span>
             </div>
+            <div id="replay-panel">
+              <div class="replay-row">
+                <input type="file" hidden id="replay-file" accept=".json,application/json" />
+                <button id="replay-load" class="accent-outline">Open replay…</button>
+                <button id="replay-latest">Latest recording</button>
+                <span id="replay-title">Inspect a recorded scenario or playtest report.</span>
+              </div>
+              <div id="replay-controls" hidden>
+                <div class="replay-row">
+                  <label>Input <input type="number" id="replay-at" min="0" step="1" /></label>
+                  <input
+                    type="range"
+                    aria-label="Replay input boundary"
+                    id="replay-scrub"
+                    min="0"
+                    step="1"
+                  />
+                  <span id="replay-tick"></span>
+                  <button id="replay-preview" disabled>Preview frame</button>
+                </div>
+                <div class="replay-row">
+                  <label class="replay-watch"
+                    >Watch
+                    <input
+                      id="replay-pointer"
+                      type="text"
+                      value="/tick"
+                      maxlength="4096"
+                      spellcheck="false"
+                  /></label>
+                  <output id="replay-value" for="replay-pointer"></output>
+                  <button id="replay-explain" disabled>Explain writer</button>
+                </div>
+                <div class="replay-row replay-trace">
+                  <span id="replay-writer" role="status"></span>
+                  <button id="replay-jump" hidden></button>
+                </div>
+                <details id="replay-review">
+                  <summary>Review regression</summary>
+                  <p>
+                    Set the expected final value for the watched path. The download keeps inputs and
+                    pauses and removes the old hashes.
+                  </p>
+                  <div class="replay-row">
+                    <select aria-label="Assertion comparison" id="replay-op">
+                      <option value="eq">Equals</option>
+                      <option value="gte">At least</option>
+                      <option value="lte">At most</option>
+                    </select>
+                    <input
+                      id="replay-expected"
+                      type="text"
+                      aria-label="Expected JSON value"
+                      placeholder="Expected value as JSON"
+                      maxlength="4096"
+                    />
+                    <button id="replay-save" disabled>Download scenario</button>
+                  </div>
+                </details>
+              </div>
+              <div id="replay-status" role="status"></div>
+            </div>
             <pre id="test-report"></pre>
           </section>
         </div>

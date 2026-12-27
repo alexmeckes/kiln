@@ -38,6 +38,7 @@ export const hostChecks = [
   'check-signal-mission-workload.mjs',
   'check-verification-snapshots.mjs',
   'check-studio-debug-preview.mjs',
+  'check-studio-replay.mjs',
   'check-visual-preview-host.mjs',
   'check-character-authoring.mjs',
   'check-studio-progress.mjs',

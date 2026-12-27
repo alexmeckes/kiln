@@ -539,6 +539,7 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
             work.ticks = 0;
             work.actions = session.actions.clone();
             work.explain = Some(crate::why::ExplainWorkerRequest {
+                playtest: None,
                 tick: target_tick,
                 pointer: pointer.clone(),
                 lookback: *lookback,

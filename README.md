@@ -101,8 +101,8 @@ target/debug/kiln why --project examples/scripted-arcade --scenario tests/playth
 | `kiln health` / `kiln_project_health` | 5-pillar zero-compile gate (scene schemas, all-scenes scripts, assets, budgets & perf; MCP shorthand `kiln_health`). |
 | `kiln see` / `kiln_see` | Structured 2D/3D framing report, HUD overlap warnings, `image_health` 4×4 grid & PNG capture (with automatic software `wgpu` fallback). |
 | `kiln set` / `kiln_set` | Guarded single-field edit via automatic revision inspect + atomic `apply` (supports `--dry-run`). |
-| `kiln playtest` / `kiln_playtest` | Parallel deterministic bot runs measuring pacing, reachability, action entropy, skill spread & outlier seeds. |
-| `kiln why` / `kiln_why` | Retroactive causal provenance explaining why any snapshot JSON pointer holds its value at tick `T`. |
+| `kiln playtest` / `kiln_playtest` | Compare bots and [record a selected run as a verified scenario](docs/guides/playtest-recording.md#from-a-bot-loss-to-a-regression). |
+| `kiln why` / `kiln_why` | [Trace the last writer](docs/guides/playtest-recording.md#inspect-a-recording-in-studio) of a watched value at an input boundary, including pauses and checkpoint starts. |
 | `kiln discover` / `kiln_discover` | On-demand lookup of all 70+ domain operations, components, and recipes ([agent quickstart](docs/guides/agent-quickstart.md)). |
 
 ---

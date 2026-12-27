@@ -264,6 +264,7 @@ pub(crate) fn execute_bridge_bytes(
         | "ui_layout"
         | "ui_layout_batch"
         | "scenario"
+        | "playtest"
         | "asset_pipeline"
         | "progress"
         | "platform"
@@ -316,6 +317,10 @@ pub(crate) fn execute_bridge_bytes(
                 "scenario" => {
                     project.scenario(serde_json::from_slice(bytes).map_err(decode_typed)?)
                 }
+                "playtest" => crate::playtest::run_selected(
+                    &project,
+                    serde_json::from_slice(bytes).map_err(decode_typed)?,
+                ),
                 "asset_pipeline" => {
                     project.asset_pipeline(serde_json::from_slice(bytes).map_err(decode_typed)?)
                 }
@@ -497,6 +502,17 @@ fn test_project_scope(
 ) -> Result<Value, CliError> {
     let (root, manifest) = manifest(root)?;
     if manifest.runtime == ManifestRuntime::Scripted {
+        if !matches!(scope, RustTestScope::WithScenarios) {
+            return Err(CliError::new(
+                "scripted_rust_tests_unsupported",
+                "Scripted projects have no Rust tests. Run kiln test without a Rust scope.",
+                json!({"runtime":"scripted","rust_tests":"not_run",
+                "rust_target": match scope {
+                    RustTestScope::IntegrationTarget(name) => Some(name),
+                    _ => None
+                }}),
+            ));
+        }
         return crate::scripted_runtime::run_test_suite(&root, options);
     }
     let native_host =

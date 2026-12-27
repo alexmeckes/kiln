@@ -227,9 +227,8 @@ pub(super) fn execute_scene(command: Command) -> Result<Value, CliError> {
             })
         }
         Command::Playtest(args) => {
-            let request = playtest::PlaytestRequest::from_cli_args(&args)?;
             let project = project::Project::open(&args.project)?;
-            playtest::run_project_playtest(&project, request)
+            playtest::run_cli(&project, &args)
         }
         Command::Why(args) => project::Project::open(&args.project)?.why(why::WhyRequest {
             scene: args.scene,

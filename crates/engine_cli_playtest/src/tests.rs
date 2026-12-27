@@ -468,6 +468,125 @@ fn passive_win_warning_fires_when_noop_wins_above_threshold() {
 }
 
 #[test]
+fn recording_rejects_invalid_selection_and_reports_an_absent_outlier() {
+    for request in [
+        json!({"replay":"first","max_ticks":3601}),
+        json!({"policy":"compare","replay":"first"}),
+        json!({"replay":"first","replay_policy":"noop"}),
+        json!({"policy":"compare","replay_policy":"noop"}),
+        json!({"policy":"compare","replay":"first","replay_policy":"compare"}),
+    ] {
+        let request: PlaytestRequest = serde_json::from_value(request).unwrap();
+        assert!(validate_request(&request).is_err());
+    }
+    let request = PlaytestRequest {
+        runs: 2,
+        max_ticks: 1,
+        policy: BotPolicyKind::Noop,
+        replay: Some(ReplaySelector::FirstFault),
+        ..Default::default()
+    };
+    let error = run_scene_playtest_with_factory(
+        "scene.json",
+        &mini_arena_scene(),
+        request,
+        Some(mini_arena_factory),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "playtest_replay_unavailable");
+}
+
+#[test]
+fn failed_attempt_is_separate_from_the_completed_prefix_and_never_a_gameplay_death() {
+    fn faulty() -> Result<EngineBuilder, String> {
+        let mut builder = mini_arena_factory()?;
+        builder.add_system(SystemDescriptor::new("test_arena.fail"), |_, ctx| {
+            if ctx.tick >= 3 {
+                return Err(format!("injected failure {}", "⚠".repeat(5000)));
+            }
+            Ok(())
+        })?;
+        Ok(builder)
+    }
+    let request = PlaytestRequest {
+        runs: 4,
+        max_ticks: 8,
+        policy: BotPolicyKind::Compare,
+        replay_policy: Some(BotPolicyKind::Random),
+        replay: Some(ReplaySelector::FirstFault),
+        ..Default::default()
+    };
+    let report =
+        run_scene_playtest_with_factory("scene.json", &mini_arena_scene(), request, Some(faulty))
+            .unwrap();
+    let episode = &report["replay"];
+    let random = &report["policies"]["random"];
+    assert_eq!(report["passed"], false);
+    assert_eq!(random["passed"], false);
+    assert_eq!(random["outcomes"]["faults"], 4);
+    assert!(random["time_to_first_death"].is_null());
+    assert_eq!(episode["episode_index"], 0);
+    assert_eq!(episode["verified"], false);
+    assert!(episode.get("scenario").is_none());
+    assert!(
+        episode["failure"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("injected failure")
+    );
+    assert!(episode["failure"]["input"]["actions"].is_object());
+    assert_eq!(episode["failure"]["reproduced"], true);
+    assert!(episode["failure"]["divergence"].is_null());
+    let diagnostic = episode["failure"]["error"].as_str().unwrap();
+    assert!(diagnostic.len() <= 2048 && diagnostic.ends_with("[truncated]"));
+    assert_eq!(random["outliers"]["first_fault"]["fault"], diagnostic);
+    let completed = episode["completed_actions"].as_array().unwrap().len();
+    assert!(completed > 0);
+    assert_eq!(episode["completed_inputs"], completed);
+    assert_eq!(episode["failure"]["boundary"], completed);
+    let hashes = episode["completed_hashes"].as_array().unwrap();
+    assert_eq!(hashes.len(), completed + 1);
+    assert_eq!(hashes[completed], episode["failure"]["last_completed_hash"]);
+    assert_eq!(random["outliers"]["first_fault"]["ticks"], completed);
+}
+
+#[test]
+fn failure_recheck_distinguishes_different_errors_after_the_same_truncated_prefix() {
+    fn different_error() -> Result<EngineBuilder, String> {
+        let mut builder = mini_arena_factory()?;
+        builder.add_system(SystemDescriptor::new("test_arena.ambiguous"), |_, _| {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static ATTEMPTS: AtomicU32 = AtomicU32::new(0);
+            let attempt = ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+            Err(format!("{} {attempt}", "⚠".repeat(1000)))
+        })?;
+        Ok(builder)
+    }
+    let request = PlaytestRequest {
+        runs: 1,
+        max_ticks: 1,
+        policy: BotPolicyKind::Noop,
+        replay: Some(ReplaySelector::FirstFault),
+        ..Default::default()
+    };
+    let report = run_scene_playtest_with_factory(
+        "scene.json",
+        &mini_arena_scene(),
+        request,
+        Some(different_error),
+    )
+    .unwrap();
+    let failure = &report["replay"]["failure"];
+    let divergence = &failure["divergence"];
+    assert_eq!(report["passed"], false);
+    assert_eq!(failure["boundary"], 0);
+    assert_eq!(failure["reproduced"], false);
+    assert_eq!(divergence["kind"], "different_fault");
+    assert_eq!(failure["error"], divergence["error"]);
+    assert_ne!(failure["error_digest"], divergence["error_digest"]);
+}
+
+#[test]
 fn validation_rejects_out_of_bounds_options() {
     let bad_runs = PlaytestRequest {
         runs: 0,

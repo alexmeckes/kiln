@@ -29,6 +29,11 @@ the default component catalog hash or save schema.
 - `ScriptPlugin`: installs `ScriptTypesPlugin`, registers the
   `features.script_vm` fixed-tick system, and installs the checkpoint restore
   validator so tampered or over-limit script state is rejected deterministically.
+  It also enables `engine.previous_actions@1` so a button held across a save
+  and restore cannot trigger `input_pressed` twice. Games can explicitly call
+  `enable_action_edges()` in either plugin order. This changes the scripted
+  resource catalog. Rebuild native and Wasm together and record new exact
+  checkpoints and replay hashes for the new build.
 
 ### Component & checkpointed resource
 

@@ -613,6 +613,10 @@ impl ProjectService {
                 }
                 Ok(Reply::Json(self.project.feedback(body)?))
             }
+            ("POST", "/api/why") => Ok(Reply::Json(
+                self.project
+                    .explain_recording(read_json_bounded(request, 8 * 1024 * 1024)?)?,
+            )),
             ("POST", "/api/scenario") => {
                 let body: crate::scenario::ScenarioRequest = read_json(request)?;
                 if body.ticks > 10000 {
@@ -765,7 +769,9 @@ impl ProjectService {
                 } else {
                     path.strip_prefix('/').unwrap_or(&path)
                 };
-                let selected_web = if crate::toolchain::has_manifest(self.project.root()) {
+                let selected_web = if crate::toolchain::has_manifest(self.project.root())
+                    && !crate::scripted_runtime::is_scripted_project(self.project.root())
+                {
                     crate::toolchain::selected_web(self.project.root())
                         .unwrap_or_else(|| self.web.clone())
                 } else {

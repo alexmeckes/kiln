@@ -68,6 +68,18 @@ impl SpatialPlane {
     }
 }
 
+/// A single episode, chosen in input order on ties, to keep as a scenario.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplaySelector {
+    First,
+    FastestWin,
+    FastestDeath,
+    HighestScore,
+    LongestStall,
+    FirstFault,
+}
+
 #[derive(Clone, Debug, Args)]
 pub struct PlaytestArgs {
     /// Project directory containing `engine.toml` or scene files (defaults to `.`).
@@ -124,6 +136,15 @@ pub struct PlaytestArgs {
     /// Optional JSON object mapping action names to weights (for `--policy weighted`).
     #[arg(long)]
     pub weights: Option<String>,
+    /// Keep one resolved input tape and verify it against a fresh scenario.
+    #[arg(long, value_enum)]
+    pub replay: Option<ReplaySelector>,
+    /// Select a single policy for replay in compare mode.
+    #[arg(long, value_enum)]
+    pub replay_policy: Option<BotPolicyKind>,
+    /// Write the verified scenario to a new project-relative .scenario.json file.
+    #[arg(long)]
+    pub replay_out: Option<String>,
     /// Force single-threaded execution (produces bit-identical output to parallel mode).
     #[arg(long)]
     pub serial: bool,
@@ -225,6 +246,10 @@ pub struct PlaytestRequest {
     pub weights: BTreeMap<String, ActionWeightSpec>,
     #[serde(default)]
     pub compare_policies: Vec<BotPolicyKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<ReplaySelector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_policy: Option<BotPolicyKind>,
     #[serde(default)]
     pub serial: bool,
 }
@@ -270,6 +295,8 @@ impl Default for PlaytestRequest {
             actions: None,
             weights: BTreeMap::new(),
             compare_policies: Vec::new(),
+            replay: None,
+            replay_policy: None,
             serial: false,
         }
     }
@@ -319,6 +346,8 @@ impl PlaytestRequest {
                 actions: args.actions.as_deref().map(parse_csv_actions),
                 weights: parse_weights_arg(args.weights.as_deref())?,
                 compare_policies: Vec::new(),
+                replay: None,
+                replay_policy: None,
                 serial: args.serial,
             }
         };
@@ -330,6 +359,8 @@ impl PlaytestRequest {
                 req.serial = true;
             }
         }
+        req.replay = args.replay.or(req.replay);
+        req.replay_policy = args.replay_policy.or(req.replay_policy);
         Ok(req)
     }
 }
@@ -360,6 +391,23 @@ fn parse_weights_arg(raw: Option<&str>) -> Result<BTreeMap<String, ActionWeightS
 // ---------------------------------------------------------------------------
 
 pub fn validate_request(request: &PlaytestRequest) -> Result<(), CliError> {
+    if request.replay.is_some() && request.max_ticks > super::MAX_REPLAY_TICKS {
+        return Err(CliError::new(
+            "playtest_replay_limit",
+            "Recording accepts up to 3600 ticks. Lower max_ticks or omit replay to run a longer batch.",
+            json!({"max_ticks":request.max_ticks,"limit":super::MAX_REPLAY_TICKS}),
+        ));
+    }
+    if request.replay_policy.is_some()
+        != (request.replay.is_some() && request.policy == BotPolicyKind::Compare)
+        || request.replay_policy == Some(BotPolicyKind::Compare)
+    {
+        return Err(CliError::new(
+            "invalid_playtest_request",
+            "Set replay_policy to one participating policy when recording a compare batch. Omit it otherwise.",
+            json!({"policy":request.policy,"replay_policy":request.replay_policy}),
+        ));
+    }
     let run_count = request.seeds.as_ref().map_or(request.runs, Vec::len);
     if run_count == 0 || run_count > MAX_PLAYTEST_RUNS {
         return Err(CliError::new(
@@ -468,6 +516,8 @@ pub fn mcp_properties() -> Value {
         "player_entity": { "type": "string", "description": "Player entity UUID or exact label" },
         "actions": { "type": "array", "items": { "type": "string" } },
         "weights": { "type": "object", "description": "Action weights for weighted policy" },
+        "replay": {"type":"string","enum":["first","fastest_win","fastest_death","highest_score","longest_stall","first_fault"]},
+        "replay_policy": {"type":"string","enum":["noop","random","explore","goal_seek","weighted"]},
         "config": {
             "type": "object",
             "description": "Optional advanced fields: seeds, cell_size, plane, win_value, loss_value, goal_entities, hazard_entities, target_points, reach_radius, compare_policies, serial"

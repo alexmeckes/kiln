@@ -465,14 +465,14 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "kiln_playtest",
-            "Run N parallel deterministic bot playtests to measure pacing, reachability, entropy, and skill spread.",
+            "Run deterministic bots and replay one episode. Compare pacing, reachability, entropy and skill across policies. Set replay_policy when recording a comparison.",
             crate::playtest::mcp_properties(),
             vec![],
             true,
         ),
         (
             "kiln_why",
-            "Retroactively explain why a snapshot JSON pointer holds its value at tick T (writer, triggers, causal chain).",
+            "Trace a snapshot value to its last writer. With a scenario, tick selects an input boundary, including pauses. Returns triggers and a causal chain.",
             json!({
                 "scene": {"type": "string"},
                 "scenario": {"type": "string"},
@@ -663,7 +663,7 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "kiln_debug",
-            "Create isolated paused game experiments, step with guards, query bounded state, inspect event provenance, replay, restore checkpoints, and export evidence. Game callbacks execute in deadline-supervised processes.",
+            "Step, inspect and replay isolated games. Use guarded steps, bounded queries, event provenance, checkpoint restore and evidence export. Game callbacks execute in deadline-supervised processes.",
             json!({"request":crate::debug::schema::request_schema()}),
             vec!["request"],
             false,
@@ -684,7 +684,7 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "kiln_scenario",
-            "Run named actions in scene or session mode and evaluate complete state assertions; failed assertions return passed:false",
+            "Replay a scene or session and check assertions. Failed assertions return passed:false.",
             json!({"request":crate::scenario::request_schema()}),
             vec!["request"],
             true,

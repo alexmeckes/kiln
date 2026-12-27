@@ -2294,10 +2294,13 @@ mod p2_parity_tests {
         let mut seq_builder = EngineBuilder::new();
         ScriptTypesPlugin.build(&mut seq_builder).unwrap();
         seq_builder
+            .enable_action_edges()
+            .unwrap()
             .add_system(
                 SystemDescriptor::new("features.script_vm")
                     .reads(SCRIPT)
                     .reads(engine_core::activation::ACTIVATION)
+                    .reads(engine_core::PREVIOUS_ACTIONS)
                     .writes(SCRIPT_STATE)
                     .writes(engine_model::TRANSFORM),
                 step_scripts_sequential_for_test,
@@ -2551,10 +2554,13 @@ mod p2_parity_tests {
         let mut seq_builder = EngineBuilder::new();
         ScriptTypesPlugin.build(&mut seq_builder).unwrap();
         seq_builder
+            .enable_action_edges()
+            .unwrap()
             .add_system(
                 SystemDescriptor::new("features.script_vm")
                     .reads(SCRIPT)
                     .reads(engine_core::activation::ACTIVATION)
+                    .reads(engine_core::PREVIOUS_ACTIONS)
                     .writes(SCRIPT_STATE)
                     .writes(engine_model::TRANSFORM),
                 step_scripts_sequential_for_test,

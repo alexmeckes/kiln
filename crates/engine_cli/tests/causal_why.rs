@@ -728,6 +728,7 @@ fn end_to_end_project_why_mcp_alias_and_debugger_explain() {
         replay_hashes: None,
         baseline_hash: None,
         explain: Some(ExplainWorkerRequest {
+            playtest: None,
             tick: 4,
             pointer: "/tick".into(),
             lookback: 10,

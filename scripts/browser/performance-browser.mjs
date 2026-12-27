@@ -187,6 +187,56 @@ export function distribution(values) {
   };
 }
 
+// These fixtures publish an explicit boot promise. Network idleness says
+// nothing about Wasm startup, and the next software-rendered frame (including
+// a screenshot) can take longer than Playwright's default action timeout.
+export async function openPreview(
+  page,
+  url,
+  { studio = false, navigationTimeout = 120_000, actionTimeout = 120_000 } = {},
+) {
+  page.setDefaultTimeout(actionTimeout);
+  return withPageStartup(
+    page,
+    async () => {
+      const response = await page.goto(url, {
+        waitUntil: 'domcontentloaded',
+        timeout: navigationTimeout,
+      });
+      if (!response?.ok()) throw new Error(`Loading ${url} failed (${response?.status()})`);
+      if (studio) {
+        await page.waitForFunction(() => Boolean(window.engineStudio), null, { polling: 50 });
+      }
+      return page.evaluate((studio) => {
+        const ready = studio ? window.engineStudio.ready : window.ready;
+        if (typeof ready?.then !== 'function') throw new Error('Missing preview startup promise');
+        return ready;
+      }, studio);
+    },
+    120_000,
+    `Preview startup for ${url}`,
+  );
+}
+
+// A Wasm trap can leave the page's ready promise pending forever. Listen before
+// navigation so an early exception reports the original error and stack.
+export async function withPageStartup(page, load, milliseconds, label) {
+  let onError;
+  const fault = new Promise((_, reject) => {
+    onError = reject;
+  });
+  page.on('pageerror', onError);
+  try {
+    return await withTimeout(
+      Promise.race([fault, Promise.resolve().then(load)]),
+      milliseconds,
+      label,
+    );
+  } finally {
+    page.off('pageerror', onError);
+  }
+}
+
 export async function withTimeout(promise, milliseconds, label) {
   let timer;
   try {

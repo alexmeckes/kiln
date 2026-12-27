@@ -1071,8 +1071,20 @@ impl EngineBuilder {
     }
     /// Opt into checkpointing previous-tick action values (`engine.previous_actions@1`)
     /// so `EngineWorld::previous_action`, `action_pressed`, and `action_released` continue
-    /// identically across save/restore boundaries.
+    /// identically across save/restore boundaries. Multiple plugins can opt in.
     pub fn enable_action_edges(&mut self) -> Result<&mut Self, String> {
+        // Only reuse this built-in binding. A game resource with the same
+        // name or type must still trip register_resource's duplicate check.
+        if self
+            .registry
+            .resources
+            .get(PREVIOUS_ACTIONS)
+            .is_some_and(|binding| {
+                binding.ty == TypeId::of::<PreviousActions>() && binding.encode_checked.is_some()
+            })
+        {
+            return Ok(self);
+        }
         self.register_resource(
             PREVIOUS_ACTIONS,
             PreviousActions::default(),

@@ -284,6 +284,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                 &cli.command,
                 Command::Doctor { .. }
                     | Command::Test { .. }
+                    | Command::Playtest(_)
                     | Command::Scenario { .. }
                     | Command::Feedback { .. }
                     | Command::Profile { .. }

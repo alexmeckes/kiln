@@ -9,7 +9,6 @@ use engine_model::Scene;
 use engine_runtime::{ApplicationFactory, Simulation};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 // ---------------------------------------------------------------------------
@@ -56,6 +55,7 @@ pub(super) struct WeightedCandidate {
 
 #[derive(Clone, Debug)]
 pub(super) struct ResolvedConfig {
+    pub(super) replay_options: BTreeMap<String, Value>,
     pub(super) scene_path: String,
     pub(super) runs: usize,
     pub(super) seeds: Vec<u64>,
@@ -97,9 +97,11 @@ pub fn resolve_scene_path(project_root: &Path, explicit: Option<&str>) -> Result
     }
     let manifest_path = project_root.join("engine.toml");
     if manifest_path.is_file() {
-        let raw =
-            fs::read_to_string(&manifest_path).map_err(|err| CliError::io(&manifest_path, err))?;
-        if let Ok(parsed) = toml::from_str::<toml::Value>(&raw)
+        let path = engine_cli_core::confined_path(project_root, "engine.toml", false)?;
+        let raw = engine_cli_core::read_bounded(&path, engine_cli_core::MAX_DOCUMENT_BYTES)?;
+        let text = std::str::from_utf8(&raw)
+            .map_err(|err| CliError::new("invalid_manifest", err.to_string(), json!({})))?;
+        if let Ok(parsed) = toml::from_str::<toml::Value>(text)
             && let Some(entry) = parsed.get("entry_scene").and_then(toml::Value::as_str)
             && !entry.trim().is_empty()
         {
@@ -391,6 +393,7 @@ pub(super) fn resolve_config(
     }
 
     Ok(ResolvedConfig {
+        replay_options: replay_options(request)?,
         scene_path: scene_path.to_owned(),
         runs: seeds.len(),
         seeds,
@@ -417,6 +420,37 @@ pub(super) fn resolve_config(
         weighted_total,
         serial: request.serial,
     })
+}
+
+// The compact recipe on every outlier is itself a one-run PlaytestRequest.
+// Preserve caller overrides without duplicating the batch seed list or selector.
+// An exported scenario is independent of this recipe and future policy changes.
+fn replay_options(request: &PlaytestRequest) -> Result<BTreeMap<String, Value>, CliError> {
+    let raw = serde_json::to_value(request).map_err(crate::serialization_error)?;
+    let defaults =
+        serde_json::to_value(PlaytestRequest::default()).map_err(crate::serialization_error)?;
+    let mut options = BTreeMap::from([("runs".into(), json!(1))]);
+    for (key, value) in raw.as_object().expect("playtest request") {
+        if !matches!(
+            key.as_str(),
+            "scene"
+                | "policy"
+                | "seed"
+                | "seeds"
+                | "runs"
+                | "max_ticks"
+                | "hold_ticks"
+                | "actions"
+                | "serial"
+                | "compare_policies"
+                | "replay"
+                | "replay_policy"
+        ) && defaults.get(key) != Some(value)
+        {
+            options.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(options)
 }
 
 fn resolve_plane(requested: SpatialPlane, scene: &Scene, actions: &[ActionSpec]) -> SpatialPlane {

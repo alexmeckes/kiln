@@ -181,6 +181,45 @@ pub struct PlaytestPause {
     pub paused: bool,
 }
 
+impl PlaytestScenario {
+    /// Controls precede the state hash at every input boundary, including
+    /// boundary zero and the boundary after the final input.
+    pub(crate) fn apply_boundary(
+        &self,
+        engine: &mut engine_core::Engine,
+        boundary: u32,
+    ) -> Result<Option<Value>, CliError> {
+        for pause in self.pauses.iter().filter(|p| p.at == boundary) {
+            engine
+                .set_player_paused(pause.paused)
+                .map_err(crate::runtime_error)?;
+        }
+        self.check_hash(engine, boundary)
+    }
+
+    fn check_hash(
+        &self,
+        engine: &engine_core::Engine,
+        boundary: u32,
+    ) -> Result<Option<Value>, CliError> {
+        if let Some(hashes) = &self.hashes {
+            let expected = hashes.get(boundary as usize).ok_or_else(|| {
+                CliError::new(
+                    "invalid_playtest",
+                    "Missing hash at the requested boundary",
+                    json!({"input_boundary":boundary}),
+                )
+            })?;
+            let actual = engine.state_hash().map_err(crate::runtime_error)?;
+            if &actual != expected {
+                return Ok(Some(json!({"code":"playtest_divergence",
+                    "input_boundary":boundary,"tick":engine.tick(),"expected":expected,"actual":actual})));
+            }
+        }
+        Ok(None)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum ScenarioMode {
@@ -265,6 +304,14 @@ pub struct ScenarioRun {
 }
 
 pub fn validate_request(request: &ScenarioRequest) -> Result<(), CliError> {
+    validate_replay_inputs(request)?;
+    validate_assertions(&request.assertions)?;
+    ui::validate(request)
+}
+
+/// A causal query can inspect a tape without requiring a passing assertion.
+/// Keep its input, checkpoint, pause, platform and hash bounds identical.
+pub fn validate_replay_inputs(request: &ScenarioRequest) -> Result<(), CliError> {
     if request.ticks > 100_000 || request.actions.len() > request.ticks as usize {
         return Err(CliError::new(
             "tick_limit",
@@ -319,8 +366,6 @@ pub fn validate_request(request: &ScenarioRequest) -> Result<(), CliError> {
     if let Some(response) = &request.response {
         response.validate()?;
     }
-    validate_assertions(&request.assertions)?;
-    ui::validate(request)?;
     for action in &request.actions {
         validate_scenario_input_state(action)
             .map_err(|error| CliError::new("invalid_actions", error, json!({})))?;
@@ -629,26 +674,12 @@ impl PreparedScenario {
         let mut ui_bytes = 4096usize;
         for boundary in 0..=self.request.ticks {
             if let Some(tape) = &self.request.playtest {
-                for pause in tape.pauses.iter().filter(|p| p.at == boundary) {
-                    run.runtime.set_playtest_pause(pause.paused)?;
-                    if let Some(restored) = &mut continuation {
-                        restored.runtime.set_playtest_pause(pause.paused)?;
-                    }
-                }
-                if let Some(expected) = tape.hashes.as_ref().map(|h| &h[boundary as usize]) {
-                    let ScenarioRuntime::Scene(simulation) = &run.runtime else {
-                        unreachable!()
-                    };
-                    let actual = simulation
-                        .engine()
-                        .state_hash()
-                        .map_err(crate::runtime_error)?;
-                    if &actual != expected {
-                        run.fault = Some(
-                            json!({"code":"playtest_divergence", "input_boundary":boundary, "tick":simulation.engine().tick(), "expected":expected, "actual":actual}),
-                        );
-                        break;
-                    }
+                let ScenarioRuntime::Scene(simulation) = &mut run.runtime else {
+                    unreachable!()
+                };
+                if let Some(fault) = tape.apply_boundary(simulation.engine_mut(), boundary)? {
+                    run.fault = Some(fault);
+                    break;
                 }
             }
             if self.request.checkpoint_at == Some(boundary) {
@@ -663,6 +694,22 @@ impl PreparedScenario {
                     ui_start_boundary: boundary,
                     pages_admitted: true,
                 });
+            }
+            if let (Some(tape), Some(restored)) = (&self.request.playtest, &mut continuation) {
+                let ScenarioRuntime::Scene(simulation) = &mut restored.runtime else {
+                    unreachable!()
+                };
+                // The save already includes controls from its own boundary.
+                // Compare immediately, before a later input can mask a bad restore.
+                let fault = if self.request.checkpoint_at == Some(boundary) {
+                    tape.check_hash(simulation.engine(), boundary)?
+                } else {
+                    tape.apply_boundary(simulation.engine_mut(), boundary)?
+                };
+                if fault.is_some() {
+                    restored.fault = fault;
+                    break;
+                }
             }
             if !self.request.ui_observations.is_empty() {
                 run.observe_ui(&self.request, boundary, &mut ui_bytes)?;
@@ -755,20 +802,6 @@ impl ScenarioRuntime {
             index,
         )
     }
-    fn set_playtest_pause(&mut self, paused: bool) -> Result<(), CliError> {
-        let Self::Scene(simulation) = self else {
-            return Err(CliError::new(
-                "invalid_playtest",
-                "Playtests require a single scene",
-                json!({}),
-            ));
-        };
-        simulation
-            .engine_mut()
-            .set_player_paused(paused)
-            .map_err(crate::runtime_error)
-    }
-
     pub fn saved_continuation(&self, materialize_save: bool) -> Result<(Value, Self), CliError> {
         // Exercise the serialized public save envelope, not an in-memory clone.
         match self {
