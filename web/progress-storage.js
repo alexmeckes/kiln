@@ -1,6 +1,6 @@
 import { SaveSlots } from './game-host.js';
 
-const MAX_PROGRESS_BYTES = 1024 * 1024;
+export const MAX_PROGRESS_BYTES = 1024 * 1024;
 
 export async function progressRevision(json) {
   if (typeof json !== 'string') throw new Error('Progress save must be a JSON string');
@@ -44,7 +44,7 @@ export class ProgressSlots extends SaveSlots {
     return { ...item, revision };
   }
 
-  async write(slot, json, expectedRevision) {
+  async write(slot, json, expectedRevision, pass = null) {
     if (!validGuard(expectedRevision)) {
       throw new Error('Inspect the progress slot before saving');
     }
@@ -67,7 +67,7 @@ export class ProgressSlots extends SaveSlots {
     if (this.storage) {
       await this.storage.put(item, expectedRevision);
     } else {
-      await this.compareAndMutate(item.id, item, expectedRevision);
+      await this.compareAndMutate(item.id, item, expectedRevision, pass);
     }
     const { json: _json, ...metadata } = item;
     return metadata;
@@ -82,7 +82,7 @@ export class ProgressSlots extends SaveSlots {
     else await this.compareAndMutate(id, null, expectedRevision);
   }
 
-  async compareAndMutate(id, item, expectedRevision) {
+  async compareAndMutate(id, item, expectedRevision, pass = null) {
     // Hash before opening the write transaction: awaiting Web Crypto inside an
     // IndexedDB callback would allow that transaction to auto-commit. Its final
     // get/compare/put below remains one transaction and compares the exact bytes
@@ -90,26 +90,16 @@ export class ProgressSlots extends SaveSlots {
     const observed = await this.operation('readonly', (store) => store.get(id));
     const revision = observed ? await progressRevision(observed.json) : null;
     if (revision !== expectedRevision) throw conflict();
-    const db = await this.db();
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction('saves', 'readwrite');
-      const store = transaction.objectStore('saves');
-      let failure;
-      const read = store.get(id);
-      read.onsuccess = () => {
-        const current = read.result;
-        if (Boolean(current) !== Boolean(observed) || current?.json !== observed?.json) {
-          failure = conflict();
-          transaction.abort();
-          return;
-        }
-        if (item) store.put(item);
-        else store.delete(id);
-      };
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(failure || transaction.error);
-      transaction.onabort = () =>
-        reject(failure || transaction.error || new Error('Progress save transaction aborted'));
+    const check = (current) => {
+      if (Boolean(current) !== Boolean(observed) || current?.json !== observed?.json) {
+        throw conflict();
+      }
+    };
+    if (pass) return pass.put(item, check);
+    return this.update([id], (store, current) => {
+      check(current);
+      if (item) store.put(item);
+      else store.delete(id);
     });
   }
 }

@@ -1,6 +1,10 @@
 # Public project service lifecycle
 
-`engine serve --project GAME --port PORT --web web` builds or reuses the current
+For a project with `runtime = "scripted"`, `kiln serve --project GAME --port PORT --web web`
+runs the service in the current process using the supplied web bindings.
+Build the SDK web package before opening [Studio replay](playtest-recording.md).
+
+For a Rust game, `kiln serve --project GAME --port PORT --web web` builds or reuses the current
 publication and launches its matching compiled service. It remains attached to
 that child. `engine dev` additionally watches source changes, retains the running
 last-good child during compilation, and replaces it after a successful build.

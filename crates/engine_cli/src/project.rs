@@ -48,6 +48,17 @@ impl Project {
         &self.root
     }
 
+    /// Byte identity of the manifest, including absence in a loose scene
+    /// project. Pair with other source reads under the observation guard.
+    pub(crate) fn manifest_revision(&self) -> Result<Option<String>, CliError> {
+        if !crate::toolchain::has_manifest(self.root()) {
+            return Ok(None);
+        }
+        let path = confined_path(self.root(), "engine.toml", false)?;
+        crate::store::bounded_file_digest(&path, crate::toolchain::MAX_SOURCE_BYTES)
+            .map(|(digest, _)| Some(digest))
+    }
+
     pub fn scene_path(&self, relative: &str) -> Result<PathBuf, CliError> {
         require_scene_extension(relative)?;
         confined_path(&self.root, relative, false)

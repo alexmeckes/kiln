@@ -35,7 +35,9 @@ with tempfile.TemporaryDirectory(prefix="engine-debug-acceptance-") as directory
         assert response["ok"], response
         return response["result"]
 
-    start = call({"operation": "start", "request_id": uid(), "path": "main.scene.json"})
+    # Allow a cold start for the freshly pinned executable. Only the deliberate
+    # hang below should be judged against a subsecond worker deadline.
+    start = call({"operation": "start", "request_id": uid(), "path": "main.scene.json", "timeout_ms": 10_000})
     session_id = start["identity"]["session_id"]
     current = start
 
@@ -50,7 +52,8 @@ with tempfile.TemporaryDirectory(prefix="engine-debug-acceptance-") as directory
     assert call({"operation": "replay", "session_id": session_id})["passed"]
     checks.append({"name": "Replay compares tick-zero startup state even without input history", "passed": True})
     for action, expected_kind in [("hang", "debug_timeout"), ("panic", "debug_worker_fault"), ("fail", "runtime_fault"), ("large_failure", "runtime_fault")]:
-        request = {"operation": "step", "control": control(), "ticks": 1, "actions": [{"actions": {action: 1}}], "timeout_ms": 250,
+        request = {"operation": "step", "control": control(), "ticks": 1, "actions": [{"actions": {action: 1}}],
+                   "timeout_ms": 250 if action == "hang" else 5000,
                    "system_watch": {"selectors": [{"kind": "resource", "resource": "fixture.counter@1", "pointer": "/value"}]}}
         began = time.monotonic()
         current = call(request)

@@ -179,13 +179,7 @@ impl Plugin for PerceptionPlugin {
         if !builder.model_registry().contains(PERCEPTION) {
             return Err("PerceptionPlugin requires FeaturesPlugin first".into());
         }
-        let catalog = builder.catalog();
-        let has = |name: &str| {
-            catalog["systems"]
-                .as_array()
-                .is_some_and(|s| s.iter().any(|s| s["name"] == name))
-        };
-        if !has("features.behavior") {
+        if !builder.has_tick_system("features.behavior") {
             return Err("PerceptionPlugin requires running features".into());
         }
         let mut update = SystemDescriptor::new("features.perception")
@@ -209,7 +203,7 @@ impl Plugin for PerceptionPlugin {
                 "physics2d.reconcile",
             ),
         ] {
-            if has(step) {
+            if builder.has_tick_system(step) {
                 update = update.after(step);
                 initialize = initialize.after(init);
                 reconcile = reconcile.after(recon);

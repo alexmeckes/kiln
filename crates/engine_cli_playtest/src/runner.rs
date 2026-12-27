@@ -3,10 +3,10 @@
 
 use super::cli::{BotPolicyKind, PlaytestRequest, validate_request};
 use super::config::{
-    LossPointerKind, ResolvedConfig, build_episode_simulation, project_plane, resolve_config,
-    to_grid_cell,
+    EpisodeSource, LossPointerKind, ResolvedConfig, project_plane, resolve_config, to_grid_cell,
 };
 use super::policies::BotEpisodeState;
+use super::replay::{Recorder, Tape};
 use super::telemetry::{
     ComparePlaytestReport, EpisodeOutcomeKind, PolicyPlaytestReport, aggregate_policy_report,
     compute_skill_spread,
@@ -48,9 +48,18 @@ pub fn run_scene_playtest_with_factory(
     factory: Option<ApplicationFactory>,
 ) -> Result<Value, CliError> {
     validate_request(&request)?;
-    let resolved = resolve_config(scene_path, scene, &request, factory)?;
+    let factory = factory.or_else(engine_runtime::installed_application);
+    let source = EpisodeSource::new(scene, factory).map_err(|error| {
+        CliError::new(
+            "playtest_init_failed",
+            error,
+            json!({ "scene": scene_path }),
+        )
+    })?;
+    let resolved = resolve_config(scene_path, scene, &request, &source)?;
 
-    if request.policy == BotPolicyKind::Compare {
+    let recorder = Recorder::new(&request);
+    let mut report = if request.policy == BotPolicyKind::Compare {
         let compare_list = if request.compare_policies.is_empty() {
             vec![
                 BotPolicyKind::Noop,
@@ -74,10 +83,21 @@ pub fn run_scene_playtest_with_factory(
             }
             list
         };
-        let policies = execute_compare_policies(scene, &resolved, &compare_list, factory)?;
+        if let Some(policy) = request.replay_policy
+            && !compare_list.contains(&policy)
+        {
+            return Err(CliError::new(
+                "invalid_playtest_request",
+                "replay_policy must be in compare_policies",
+                json!({"replay_policy":policy,"compare_policies":compare_list}),
+            ));
+        }
+        let policies =
+            execute_compare_policies(&source, &resolved, &compare_list, recorder.as_ref())?;
         let skill_spread = compute_skill_spread(&policies);
         let workers_used = effective_worker_count(resolved.serial, resolved.runs);
         let compare_report = ComparePlaytestReport {
+            passed: policies.values().all(|report| report.passed),
             scene: resolved.scene_path.clone(),
             policy: BotPolicyKind::Compare,
             runs_per_policy: resolved.runs,
@@ -92,11 +112,16 @@ pub fn run_scene_playtest_with_factory(
             policies,
             skill_spread,
         };
-        return serde_json::to_value(&compare_report).map_err(crate::serialization_error);
+        serde_json::to_value(&compare_report)
+    } else {
+        let report = execute_policy(&source, &resolved, request.policy, recorder.as_ref())?;
+        serde_json::to_value(&report)
     }
-
-    let report = execute_policy(scene, &resolved, request.policy, factory)?;
-    serde_json::to_value(&report).map_err(crate::serialization_error)
+    .map_err(crate::serialization_error)?;
+    if let Some(recorder) = recorder {
+        report["replay"] = recorder.finish(&resolved, scene, factory)?;
+    }
+    Ok(report)
 }
 
 // ---------------------------------------------------------------------------
@@ -112,10 +137,10 @@ fn effective_worker_count(serial: bool, runs: usize) -> usize {
 }
 
 fn execute_policy(
-    scene: &Scene,
+    source: &EpisodeSource<'_>,
     config: &ResolvedConfig,
     policy: BotPolicyKind,
-    factory: Option<ApplicationFactory>,
+    recorder: Option<&Recorder>,
 ) -> Result<PolicyPlaytestReport, CliError> {
     let runs = config.runs;
     let slots: Mutex<Vec<Option<Result<EpisodeResult, String>>>> =
@@ -131,13 +156,8 @@ fn execute_policy(
                 Some((cached_seed, sim, initial)) if *cached_seed == seed => sim
                     .engine_mut()
                     .fast_restore(initial)
-                    .and_then(|()| run_episode_on_simulation(sim, config, policy, seed)),
-                _ => match build_episode_simulation(
-                    scene,
-                    seed,
-                    factory,
-                    config.disable_presentation,
-                ) {
+                    .and_then(|()| run_episode_on_simulation(sim, config, policy, idx, recorder)),
+                _ => match source.episode(seed, config.disable_presentation) {
                     Ok(mut sim) => {
                         let maybe_initial =
                             if idx + 1 < config.seeds.len() && config.seeds[idx + 1] == seed {
@@ -145,7 +165,8 @@ fn execute_policy(
                             } else {
                                 None
                             };
-                        let outcome = run_episode_on_simulation(&mut sim, config, policy, seed);
+                        let outcome =
+                            run_episode_on_simulation(&mut sim, config, policy, idx, recorder);
                         cached = maybe_initial.map(|snap| (seed, sim, snap));
                         outcome
                     }
@@ -191,10 +212,10 @@ fn execute_policy(
 /// [`Engine::fast_snapshot`] / [`Engine::fast_restore`] (~8–160 µs in-place reset)
 /// while producing 100% bit-identical telemetry and `state_hash()`.
 fn execute_compare_policies(
-    scene: &Scene,
+    source: &EpisodeSource<'_>,
     config: &ResolvedConfig,
     compare_list: &[BotPolicyKind],
-    factory: Option<ApplicationFactory>,
+    recorder: Option<&Recorder>,
 ) -> Result<BTreeMap<String, PolicyPlaytestReport>, CliError> {
     type EpisodeSlot = Option<Result<EpisodeResult, String>>;
     let runs = config.runs;
@@ -210,7 +231,8 @@ fn execute_compare_policies(
             Vec::with_capacity(range.len() * policy_count);
         for idx in range {
             let seed = config.seeds[idx];
-            let built = build_episode_simulation(scene, seed, factory, config.disable_presentation)
+            let built = source
+                .episode(seed, config.disable_presentation)
                 .and_then(|sim| {
                     let initial = sim.engine().fast_snapshot()?;
                     Ok((sim, initial))
@@ -219,10 +241,10 @@ fn execute_compare_policies(
                 Ok((mut sim, initial)) => {
                     for (p_idx, &policy) in compare_list.iter().enumerate() {
                         let res = if p_idx == 0 {
-                            run_episode_on_simulation(&mut sim, config, policy, seed)
+                            run_episode_on_simulation(&mut sim, config, policy, idx, recorder)
                         } else {
                             sim.engine_mut().fast_restore(&initial).and_then(|()| {
-                                run_episode_on_simulation(&mut sim, config, policy, seed)
+                                run_episode_on_simulation(&mut sim, config, policy, idx, recorder)
                             })
                         };
                         local.push((p_idx, idx, res));
@@ -264,12 +286,32 @@ fn execute_compare_policies(
     Ok(policies)
 }
 
+// A game can return an arbitrary diagnostic for every seed. Do not retain
+// the original allocation in the batch or repeat it in every outlier.
+pub(super) fn bounded_fault(message: String) -> String {
+    const LIMIT: usize = 2048;
+    const SUFFIX: &str = "… [truncated]";
+    if message.len() <= LIMIT {
+        return message;
+    }
+    let end = message.floor_char_boundary(LIMIT - SUFFIX.len());
+    format!("{}{SUFFIX}", &message[..end])
+}
+
 fn run_episode_on_simulation(
     sim: &mut Simulation,
     config: &ResolvedConfig,
     policy: BotPolicyKind,
-    seed: u64,
+    index: usize,
+    recorder: Option<&Recorder>,
 ) -> Result<EpisodeResult, String> {
+    let seed = config.seeds[index];
+    let mut recording = recorder
+        .filter(|r| r.records(policy, index))
+        .map(|r| (r, Tape::default()));
+    if let Some((_, tape)) = &mut recording {
+        tape.observe(sim.engine())?;
+    }
     let mut rng = DeterministicRng::from_seed(seed, policy.salt());
     let mut bot_state = BotEpisodeState::new(policy, config.hold_ticks);
 
@@ -320,6 +362,9 @@ fn run_episode_on_simulation(
             config,
             &mut rng,
         );
+        if let Some((_, tape)) = &mut recording {
+            tape.push(input)?;
+        }
         for (name, val) in &input.actions {
             if val.abs() > 1e-4 {
                 if let Some(count) = action_ticks.get_mut(name.as_str()) {
@@ -331,12 +376,18 @@ fn run_episode_on_simulation(
             }
         }
         if let Err(err) = sim.engine_mut().step_reusing_input(input) {
-            ticks_completed = tick + 1;
+            if let Some((_, tape)) = &mut recording {
+                tape.failed_step();
+            }
+            ticks_completed = tick;
             outcome = EpisodeOutcomeKind::Fault;
             fault_msg = Some(err);
             break;
         }
         ticks_completed = tick + 1;
+        if let Some((_, tape)) = &mut recording {
+            tape.observe(sim.engine())?;
+        }
 
         player_spatial = observe_spatial(
             sim.engine(),
@@ -405,19 +456,27 @@ fn run_episode_on_simulation(
         outcome = EpisodeOutcomeKind::Fault;
         fault_msg = Some(err);
     }
+    if let (Some((_, tape)), Some(error)) = (&mut recording, &fault_msg) {
+        // Compare the complete diagnostic, even if only its prefix fits the report.
+        tape.fault_digest = Some(engine_cli_core::digest(error.as_bytes()));
+    }
 
-    Ok(EpisodeResult {
+    let episode = EpisodeResult {
         seed,
         outcome,
         ticks: ticks_completed,
         final_score,
-        fault: fault_msg,
+        fault: fault_msg.map(bounded_fault),
         longest_stall_ticks: longest_stall,
         visited_cells: visited_cells.into_iter().collect(),
         target_min_dist,
         action_ticks,
         total_active_action_ticks,
-    })
+    };
+    if let Some((recorder, tape)) = recording {
+        recorder.consider(index, &episode, tape);
+    }
+    Ok(episode)
 }
 
 const SCRIPT_GLOBAL_PREFIX: &str = "/resources/engine.script_state@1/globals/";

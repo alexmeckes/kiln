@@ -12,7 +12,7 @@
 //!    structured causal chain (exact writer system/script/deferred_command/input,
 //!    triggers, upstream state changes, multi-hop chain, and a concise summary).
 
-use crate::{CliError, debug::types::*};
+use crate::{CliError, debug::types::*, scenario::PlaytestScenario};
 use clap::Args;
 use engine_core::{
     CausalBoundaryRecord, CausalDeferredCommand, CausalScriptExecution, CausalScriptMutation,
@@ -24,7 +24,6 @@ use engine_runtime::Simulation;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_LOOKBACK: usize = 120;
@@ -54,7 +53,7 @@ pub struct WhyArgs {
     /// Project-relative scenario JSON path (provides scene, seed, actions, and default tick).
     #[arg(long)]
     pub scenario: Option<String>,
-    /// Target tick `T` to explain (required for `--scene`; defaults to scenario `ticks` when `--scenario` is given).
+    /// Target input boundary. Defaults to the end of the scenario. Reports also show the actual simulation tick.
     #[arg(long)]
     pub tick: Option<u64>,
     /// RFC 6901 snapshot JSON pointer (e.g. `/scene/entities/<uuid>/components/engine.transform3d@1/translation/0` or `/resources/engine.script_state@1/globals/hp`).
@@ -101,6 +100,8 @@ pub struct WhyRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplainWorkerRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playtest: Option<PlaytestScenario>,
     pub tick: u64,
     pub pointer: String,
     #[serde(default = "default_lookback")]
@@ -154,16 +155,12 @@ pub fn explain_worker(
     }
     let scene = Simulation::parse_scene(&request.scene.to_string())
         .map_err(|d| crate::debug::error("runtime_error", format!("{d:?}")))?;
-    let seed = request.seed;
-    let scene_for_build = scene.clone();
-    let scene_for_restore = scene;
-    explain_with_closures(
-        move || Simulation::new(scene_for_build.clone(), seed).map(Simulation::into_engine),
-        move |cp| {
-            Simulation::from_checkpoint(scene_for_restore.clone(), cp).map(Simulation::into_engine)
-        },
+    explain_recorded_scene(
+        &scene,
+        request.seed,
         &request.actions,
         request.device_inputs.as_deref(),
+        explain.playtest.as_ref(),
         ExplainQuery {
             target_tick: explain.tick,
             pointer: &explain.pointer,
@@ -192,13 +189,44 @@ pub fn explain_scene_in_process(
     device_inputs: Option<&[engine_features::InputSample]>,
     query: ExplainQuery<'_>,
 ) -> Result<Value, CliError> {
-    let scene_a = scene.clone();
-    let scene_b = scene.clone();
+    explain_recorded_scene(scene, seed, actions, device_inputs, None, query)
+}
+
+/// Recorded controls and hashes use input boundaries. A checkpoint can start at
+/// a nonzero tick and a paused input need not advance the simulation at all.
+pub fn explain_recorded_scene(
+    scene: &Scene,
+    seed: u64,
+    actions: &[InputState],
+    device_inputs: Option<&[engine_features::InputSample]>,
+    playtest: Option<&PlaytestScenario>,
+    query: ExplainQuery<'_>,
+) -> Result<Value, CliError> {
+    if let Some(tape) = playtest
+        && (device_inputs.is_some()
+            || query.target_tick > actions.len() as u64
+            || tape.checkpoint.as_ref().is_some_and(|cp| cp.seed != seed))
+    {
+        return Err(CliError::new(
+            "invalid_playtest",
+            "The requested seed or input boundary does not match the recording",
+            json!({}),
+        ));
+    }
+    let checkpoint = playtest.and_then(|tape| tape.checkpoint.as_ref());
     explain_with_closures(
-        move || Simulation::new(scene_a.clone(), seed).map(Simulation::into_engine),
-        move |cp| Simulation::from_checkpoint(scene_b.clone(), cp).map(Simulation::into_engine),
-        actions,
-        device_inputs,
+        || {
+            match checkpoint {
+                Some(cp) => Simulation::from_checkpoint(scene.clone(), cp.clone()),
+                None => Simulation::new(scene.clone(), seed),
+            }
+            .map(Simulation::into_engine)
+        },
+        ReplayInputs {
+            actions,
+            device_inputs,
+            playtest,
+        },
         query,
     )
 }
@@ -206,7 +234,7 @@ pub fn explain_scene_in_process(
 /// Direct engine-level causal explainer for unit/integration tests and custom `EngineBuilder`s.
 pub fn explain_with_engine_factory(
     build_initial: impl Fn() -> Result<Engine, String>,
-    restore_checkpoint: impl Fn(Checkpoint) -> Result<Engine, String>,
+    _restore_checkpoint: impl Fn(Checkpoint) -> Result<Engine, String>,
     actions: &[InputState],
     target_tick: u64,
     pointer: &str,
@@ -216,9 +244,11 @@ pub fn explain_with_engine_factory(
     validate_explain_params(pointer, lookback, depth)?;
     explain_with_closures(
         build_initial,
-        restore_checkpoint,
-        actions,
-        None,
+        ReplayInputs {
+            actions,
+            device_inputs: None,
+            playtest: None,
+        },
         ExplainQuery {
             target_tick,
             pointer,
@@ -230,9 +260,7 @@ pub fn explain_with_engine_factory(
 
 fn explain_with_closures(
     build_initial: impl Fn() -> Result<Engine, String>,
-    _restore_checkpoint: impl Fn(Checkpoint) -> Result<Engine, String>,
-    actions: &[InputState],
-    device_inputs: Option<&[engine_features::InputSample]>,
+    inputs: ReplayInputs<'_>,
     query: ExplainQuery<'_>,
 ) -> Result<Value, CliError> {
     let ExplainQuery {
@@ -242,24 +270,27 @@ fn explain_with_closures(
         depth,
     } = query;
     let mut engine = build_initial().map_err(crate::runtime_error)?;
+    inputs.boundary(&mut engine, 0)?;
+    let initial_tick = engine.tick();
+    let from_checkpoint = inputs.playtest.is_some_and(|t| t.checkpoint.is_some());
 
     if target_tick == 0 {
         let initial = engine
             .read_snapshot_pointer(pointer)
             .map_err(crate::runtime_error)?;
         let summary = format!(
-            "Pointer {pointer} holds its initial authored value ({}) at tick 0.",
+            "Pointer {pointer} holds its initial value ({}) at tick {initial_tick}.",
             format_compact_value(initial.as_ref())
         );
         return Ok(json!({
             "status": "initial_state",
             "target_pointer": pointer,
-            "requested_tick": 0,
+            "requested_tick": initial_tick, "requested_boundary": 0, "initial_tick": initial_tick,
             "changed_at_tick": null,
             "before": initial,
             "after": initial,
             "writer": {
-                "kind": "initial_scene",
+                "kind": if from_checkpoint { "initial_checkpoint" } else { "initial_scene" },
                 "system": null,
                 "step_index": null
             },
@@ -292,8 +323,7 @@ fn explain_with_closures(
         sparse_snapshots.push((0, engine.fast_snapshot().map_err(crate::runtime_error)?));
     }
     for tick_idx in 0..window_start as usize {
-        let input = input_for_tick(engine.world(), device_inputs, actions, tick_idx)?;
-        engine.step(input).map_err(crate::runtime_error)?;
+        inputs.step(&mut engine, tick_idx as u64)?;
         let current_tick = tick_idx as u64 + 1;
         if pre_window_anchor == Some(current_tick) && current_tick < window_start {
             sparse_snapshots.push((
@@ -307,6 +337,7 @@ fn explain_with_closures(
     //    and retaining ~10 sparse typed `FastSnapshot`s (~8-160 us each vs 13-19 ms JSON
     //    checkpoints) for O(1) in-place rewind to any transition tick.
     let mut sampled_values: Vec<Option<Value>> = Vec::with_capacity(window_len + 1);
+    let window_start_tick = engine.tick();
     let initial_window_val = engine
         .read_snapshot_pointer(pointer)
         .map_err(crate::runtime_error)?;
@@ -317,8 +348,7 @@ fn explain_with_closures(
     ));
 
     for tick_idx in window_start..target_tick {
-        let input = input_for_tick(engine.world(), device_inputs, actions, tick_idx as usize)?;
-        engine.step(input).map_err(crate::runtime_error)?;
+        inputs.step(&mut engine, tick_idx)?;
         let current_tick = tick_idx + 1;
         let val = engine
             .read_snapshot_pointer(pointer)
@@ -332,6 +362,7 @@ fn explain_with_closures(
         }
     }
 
+    let requested_tick = engine.tick();
     let target_value = sampled_values.last().cloned().flatten();
 
     // 3. Retroactively locate the exact most recent transition tick `t_changed <= target_tick`.
@@ -353,21 +384,21 @@ fn explain_with_closures(
         };
         let summary = if window_start == 0 {
             format!(
-                "Pointer {pointer} never changed between tick 0 and tick {target_tick} (value: {}).",
+                "Pointer {pointer} never changed between tick {initial_tick} and tick {requested_tick} (value: {}).",
                 format_compact_value(target_value.as_ref())
             )
         } else {
             format!(
-                "Pointer {pointer} did not change between tick {window_start} and tick {target_tick} (value: {}); increase --lookback to search earlier ticks.",
+                "Pointer {pointer} did not change between tick {window_start_tick} and tick {requested_tick} (value {}). Increase --lookback to search earlier inputs.",
                 format_compact_value(target_value.as_ref())
             )
         };
         return Ok(json!({
             "status": status,
             "target_pointer": pointer,
-            "requested_tick": target_tick,
+            "requested_tick": requested_tick, "requested_boundary":target_tick, "initial_tick":initial_tick,
             "changed_at_tick": null,
-            "lookback_window": [window_start, target_tick],
+            "lookback_window": [window_start_tick, requested_tick], "changed_at_boundary":null,
             "before": target_value,
             "after": target_value,
             "writer": null,
@@ -389,18 +420,40 @@ fn explain_with_closures(
         &mut engine,
         &build_initial,
         &sparse_snapshots,
-        actions,
-        device_inputs,
+        inputs,
         pre_change_tick,
     )?;
-    let input_at_change = input_for_tick(
-        engine.world(),
-        device_inputs,
-        actions,
-        pre_change_tick as usize,
-    )?;
+    let input_at_change = inputs.at(&engine, pre_change_tick)?;
     let (step_res, trace) = engine.step_causal(input_at_change, pointer);
     step_res.map_err(crate::runtime_error)?;
+    let changed_tick = engine.tick();
+    inputs.boundary(&mut engine, t_changed)?;
+    if inputs.playtest.is_some()
+        && !optional_values_equal(trace.after.as_ref(), target_value.as_ref())
+    {
+        let controlled = engine
+            .read_snapshot_pointer(pointer)
+            .map_err(crate::runtime_error)?;
+        if !optional_values_equal(controlled.as_ref(), target_value.as_ref())
+            || !inputs
+                .playtest
+                .is_some_and(|t| t.pauses.iter().any(|p| u64::from(p.at) == t_changed))
+        {
+            return Err(CliError::new(
+                "playtest_divergence",
+                "Instrumented replay changed the observed value",
+                json!({"input_boundary":t_changed,"tick":changed_tick,"expected":target_value,"actual":controlled}),
+            ));
+        }
+        return Ok(json!({
+            "status":"explained", "target_pointer":pointer,
+            "requested_tick":requested_tick, "requested_boundary":target_tick, "initial_tick":initial_tick,
+            "changed_at_tick":changed_tick, "changed_at_boundary":t_changed,
+            "before":trace.after,"after":controlled,
+            "writer":{"kind":"pause_control"},"causal_chain":[],
+            "summary":format!("A pause control changed {pointer} at input boundary {t_changed} (tick {changed_tick}).")
+        }));
+    }
 
     // 5. Optionally trace one prior tick if the direct writer was a deferred command and depth >= 2.
     let mut deferred_enqueuer: Option<(u64, String, usize, Value)> = None;
@@ -415,31 +468,31 @@ fn explain_with_closures(
             &mut engine,
             &build_initial,
             &sparse_snapshots,
-            ReplayInputs {
-                actions,
-                device_inputs,
-            },
+            inputs,
             pre_change_tick,
             cmd.command_id,
         )?;
     }
 
-    Ok(build_explanation_report(
-        target_tick,
-        t_changed,
-        window_start,
+    let mut report = build_explanation_report(
+        requested_tick,
+        changed_tick,
+        window_start_tick,
         depth,
         &trace,
         deferred_enqueuer,
-    ))
+    );
+    report["requested_boundary"] = json!(target_tick);
+    report["changed_at_boundary"] = json!(t_changed);
+    report["initial_tick"] = json!(initial_tick);
+    Ok(report)
 }
 
 fn rewind_engine_to_tick(
     engine: &mut Engine,
     build_initial: &impl Fn() -> Result<Engine, String>,
     snapshots: &[(u64, FastSnapshot)],
-    actions: &[InputState],
-    device_inputs: Option<&[engine_features::InputSample]>,
+    inputs: ReplayInputs<'_>,
     target_tick: u64,
 ) -> Result<(), CliError> {
     let best = snapshots.iter().rev().find(|(t, _)| *t <= target_tick);
@@ -450,19 +503,51 @@ fn rewind_engine_to_tick(
         }
         None => {
             *engine = build_initial().map_err(crate::runtime_error)?;
+            inputs.boundary(engine, 0)?;
             0
         }
     };
     for tick_idx in start_tick..target_tick {
-        let input = input_for_tick(engine.world(), device_inputs, actions, tick_idx as usize)?;
-        engine.step(input).map_err(crate::runtime_error)?;
+        inputs.step(engine, tick_idx)?;
     }
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 struct ReplayInputs<'a> {
+    playtest: Option<&'a PlaytestScenario>,
     actions: &'a [InputState],
     device_inputs: Option<&'a [engine_features::InputSample]>,
+}
+
+impl ReplayInputs<'_> {
+    fn at(&self, engine: &Engine, index: u64) -> Result<InputState, CliError> {
+        input_for_tick(
+            engine.world(),
+            self.device_inputs,
+            self.actions,
+            index as usize,
+        )
+    }
+
+    fn boundary(&self, engine: &mut Engine, index: u64) -> Result<(), CliError> {
+        if let Some(recording) = self.playtest
+            && let Some(fault) = recording.apply_boundary(engine, index as u32)?
+        {
+            return Err(CliError::new(
+                "playtest_divergence",
+                "The recorded state first differs at this input boundary",
+                fault,
+            ));
+        }
+        Ok(())
+    }
+
+    fn step(&self, engine: &mut Engine, index: u64) -> Result<(), CliError> {
+        let input = self.at(engine, index)?;
+        engine.step(input).map_err(crate::runtime_error)?;
+        self.boundary(engine, index + 1)
+    }
 }
 
 fn find_deferred_enqueuer(
@@ -473,22 +558,11 @@ fn find_deferred_enqueuer(
     search_up_to_tick: u64,
     command_id: u64,
 ) -> Result<Option<(u64, String, usize, Value)>, CliError> {
-    let ReplayInputs {
-        actions,
-        device_inputs,
-    } = inputs;
     // Walk back up to 8 ticks to find the tick & system that enqueued `command_id`.
     let earliest = search_up_to_tick.saturating_sub(8).max(1);
     for tick in (earliest..=search_up_to_tick).rev() {
-        rewind_engine_to_tick(
-            engine,
-            build_initial,
-            snapshots,
-            actions,
-            device_inputs,
-            tick - 1,
-        )?;
-        let input = input_for_tick(engine.world(), device_inputs, actions, (tick - 1) as usize)?;
+        rewind_engine_to_tick(engine, build_initial, snapshots, inputs, tick - 1)?;
+        let input = inputs.at(engine, tick - 1)?;
         let (res, trace) = engine.step_causal(input, "/resources/engine.deferred_commands@1");
         if res.is_err() {
             continue;
@@ -500,12 +574,13 @@ fn find_deferred_enqueuer(
                 .find(|c| c.command_id == command_id)
             {
                 return Ok(Some((
-                    tick,
+                    trace.tick_after,
                     b.name.clone(),
                     b.step_index,
                     json!({
                         "hop": 1,
-                        "tick": tick,
+                        "tick": trace.tick_after,
+                        "input_boundary": tick,
                         "kind": "deferred_enqueue",
                         "system": b.name,
                         "step_index": b.step_index,
@@ -989,9 +1064,11 @@ pub fn resolve_scene_path(project_root: &Path, explicit: Option<&str>) -> Result
     }
     let manifest_path = project_root.join("engine.toml");
     if manifest_path.is_file() {
-        let raw =
-            fs::read_to_string(&manifest_path).map_err(|err| CliError::io(&manifest_path, err))?;
-        if let Ok(parsed) = toml::from_str::<toml::Value>(&raw)
+        let path = engine_cli_core::confined_path(project_root, "engine.toml", false)?;
+        let raw = engine_cli_core::read_bounded(&path, engine_cli_core::MAX_DOCUMENT_BYTES)?;
+        let text = std::str::from_utf8(&raw)
+            .map_err(|err| CliError::new("invalid_manifest", err.to_string(), json!({})))?;
+        if let Ok(parsed) = toml::from_str::<toml::Value>(text)
             && let Some(entry) = parsed.get("entry_scene").and_then(toml::Value::as_str)
             && !entry.trim().is_empty()
         {

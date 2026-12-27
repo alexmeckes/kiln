@@ -107,6 +107,8 @@ pub struct ReplaySpec {
     pub max_ticks: u32,
     pub hold_ticks: u32,
     pub actions: Vec<String>,
+    #[serde(flatten, default)]
+    pub options: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -139,6 +141,9 @@ pub struct OutlierSeeds {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PolicyPlaytestReport {
+    /// Losses and timeouts are gameplay outcomes. Only execution faults fail a batch.
+    #[serde(default)]
+    pub passed: bool,
     pub scene: String,
     pub policy: BotPolicyKind,
     pub runs: usize,
@@ -185,6 +190,8 @@ pub struct SkillSpread {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ComparePlaytestReport {
+    #[serde(default)]
+    pub passed: bool,
     pub scene: String,
     pub policy: BotPolicyKind,
     pub runs_per_policy: usize,
@@ -326,7 +333,6 @@ pub(super) fn aggregate_policy_report(
             }
             EpisodeOutcomeKind::Fault => {
                 faults += 1;
-                death_ticks.push(f64::from(ep.ticks));
                 if first_fault.is_none() {
                     first_fault = Some(ep);
                 }
@@ -543,10 +549,12 @@ pub(super) fn aggregate_policy_report(
             max_ticks: config.max_ticks,
             hold_ticks: config.hold_ticks,
             actions: action_names.clone(),
+            options: config.replay_options.clone(),
         },
     };
 
     PolicyPlaytestReport {
+        passed: faults == 0,
         scene: config.scene_path.clone(),
         policy,
         runs,

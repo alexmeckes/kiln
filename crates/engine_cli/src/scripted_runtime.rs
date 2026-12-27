@@ -9,9 +9,9 @@ use crate::{
     CliError,
     project::Project,
     scenario::{PreparedScenario, ScenarioRequest},
-    store::read_bounded,
+    store::{bounded_file_digest, digest, read_bounded},
     toolchain::{
-        TestOptions,
+        MAX_SOURCE_BYTES, ManifestRuntime, TestOptions,
         feedback::{FeedbackCapture, FeedbackCase, compact_passing_cases},
     },
 };
@@ -195,53 +195,81 @@ pub fn run_feedback(
     Ok(response)
 }
 
-/// Run all scenarios declared under `tests = [...]` in a `runtime = "scripted"` project's
-/// `engine.toml` directly in-process with zero Rust compilation.
+// Keep the scripted per-document limit. No copies of the raw tapes survive
+// preparation. The manifest revision also covers test removal or reordering.
+struct TestSources(Vec<(String, String)>);
+
+impl TestSources {
+    fn observe(project: &Project) -> Result<(Self, Vec<FeedbackCase>), CliError> {
+        let _guard = project.observation_guard()?;
+        let revision = project.manifest_revision()?;
+        let (root, manifest) = crate::toolchain::manifest(project.root())?;
+        let Some(revision) = revision.filter(|_| manifest.runtime == ManifestRuntime::Scripted)
+        else {
+            return Err(Self::changed("engine.toml"));
+        };
+        let mut sources = vec![("engine.toml".to_owned(), revision)];
+        let mut cases = Vec::with_capacity(manifest.tests.len());
+        for id in manifest.tests {
+            let abs = crate::project::confined_path(&root, &id, false)?;
+            let bytes = read_bounded(&abs, MAX_SOURCE_BYTES)?;
+            let scenario: ScenarioRequest = serde_json::from_slice(&bytes).map_err(|err| {
+                CliError::new(
+                    "invalid_scenario",
+                    format!("Failed to parse scenario '{id}': {err}"),
+                    json!({"path":id}),
+                )
+            })?;
+            sources.push((id.clone(), digest(&bytes)));
+            cases.push(FeedbackCase { id, scenario });
+        }
+        Ok((Self(sources), cases))
+    }
+
+    fn changed(path: &str) -> CliError {
+        CliError::new(
+            "test_inputs_changed",
+            "The scripted test declaration changed. Rerun against the current project.",
+            json!({"path":path}),
+        )
+    }
+
+    fn verify(&self, project: &Project) -> Result<(), CliError> {
+        let _guard = project.observation_guard()?;
+        for (name, expected) in &self.0 {
+            let path = crate::project::confined_path(project.root(), name, false)?;
+            if bounded_file_digest(&path, MAX_SOURCE_BYTES)?.0 != *expected {
+                return Err(Self::changed(name));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Run the scenarios declared by a scripted project without compiling Rust.
 pub fn run_test_suite(root: &Path, options: TestOptions) -> Result<Value, CliError> {
     let started = Instant::now();
-    let (root, manifest) = crate::toolchain::manifest(root)?;
-    let project = Project::open(&root)?;
-    let mut cases = Vec::with_capacity(manifest.tests.len());
-    for test_rel in &manifest.tests {
-        let abs = crate::project::confined_path(&root, test_rel, false)?;
-        let bytes = read_bounded(&abs, 16 * 1024 * 1024)?;
-        let scenario: ScenarioRequest = serde_json::from_slice(&bytes).map_err(|err| {
-            CliError::new(
-                "invalid_scenario",
-                format!("Failed to parse scenario '{test_rel}': {err}"),
-                json!({ "path": test_rel }),
-            )
-        })?;
-        cases.push(FeedbackCase {
-            id: test_rel.clone(),
-            scenario,
-        });
-    }
-
-    if cases.is_empty() {
-        return Ok(json!({
+    let project = Project::open(root)?;
+    let (sources, cases) = TestSources::observe(&project)?;
+    let mut report = if cases.is_empty() {
+        json!({
             "passed": true,
-            "scope": "scripted_tests",
             "runtime": "scripted",
             "zero_compile": true,
-            "rust_tests": "skipped_scripted",
             "cases": [],
             "case_count": 0,
-            "test_timings_seconds": {
-                "rust": 0.0,
-                "scenarios": started.elapsed().as_secs_f64(),
-            },
-        }));
-    }
-
-    let mut report = run_feedback(
-        &project,
-        cases,
-        true,
-        options.compact,
-        Vec::new(),
-        ValidationPolicy::Full,
-    )?;
+        })
+    } else {
+        run_feedback(
+            &project,
+            cases,
+            true,
+            options.compact,
+            Vec::new(),
+            ValidationPolicy::Full,
+        )?
+    };
+    sources.verify(&project)?;
     report["scope"] = json!("scripted_tests");
     report["rust_tests"] = json!("skipped_scripted");
     report["test_timings_seconds"] = json!({
@@ -327,6 +355,51 @@ mod tests {
             .join("../..")
             .canonicalize()
             .unwrap()
+    }
+
+    #[test]
+    fn scripted_suites_reject_rust_scopes_and_changed_declarations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let project = Project::open(root).unwrap();
+        let config = r#"format_version = 1
+name = "Test"
+runtime = "scripted"
+entry_scene = "scene.json"
+tests = ["one.scenario.json", "two.scenario.json"]
+"#;
+        fs::write(root.join("engine.toml"), config).unwrap();
+        fs::write(root.join("scene.json"), "{}").unwrap();
+        let mut case = json!({"path":"scene.json","ticks":1,
+            "assertions":[{"op":"eq","path":"/tick","value":1}]});
+        for path in ["one.scenario.json", "two.scenario.json"] {
+            fs::write(root.join(path), case.to_string()).unwrap();
+        }
+        let target = crate::toolchain::test_rust_target(root, "absent").unwrap_err();
+        assert_eq!(target.code, "scripted_rust_tests_unsupported");
+        assert_eq!(target.details["rust_target"], "absent");
+        assert_eq!(
+            crate::toolchain::test_rust_project(root).unwrap_err().code,
+            target.code
+        );
+
+        let (sources, cases) = TestSources::observe(&project).unwrap();
+        assert_eq!(cases[1].id, "two.scenario.json");
+        sources.verify(&project).unwrap();
+        case["assertions"][0]["value"] = json!(2);
+        fs::write(root.join("two.scenario.json"), case.to_string()).unwrap();
+        let error = sources.verify(&project).unwrap_err();
+        assert_eq!(error.code, "test_inputs_changed");
+        assert_eq!(error.details["path"], "two.scenario.json");
+        let (sources, _) = TestSources::observe(&project).unwrap();
+        let reordered = config.replace(
+            r#""one.scenario.json", "two.scenario.json""#,
+            r#""two.scenario.json", "one.scenario.json""#,
+        );
+        fs::write(root.join("engine.toml"), reordered).unwrap();
+        let error = sources.verify(&project).unwrap_err();
+        assert_eq!(error.code, "test_inputs_changed");
+        assert_eq!(error.details["path"], "engine.toml");
     }
 
     fn assert_no_rust_files(dir: &Path) {

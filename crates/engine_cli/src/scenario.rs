@@ -118,6 +118,18 @@ mod preparation_tests {
         assert_eq!(second_result["passed"], true);
         assert_eq!(second_result["continuation"]["passed"], true);
         assert_eq!(result, batch[2].execute_selected().unwrap());
+        // An independently admitted reference must agree on the whole report,
+        // including checkpoint continuation, hashes and assertion rows.
+        for (case, expected) in batch.iter().zip([result, second_result]) {
+            let fresh = PreparedScenario::observe(&project, case.request.clone()).unwrap();
+            assert_eq!(fresh.execute_selected().unwrap(), expected);
+        }
+        let mut invalid_seed = first.clone();
+        invalid_seed.seed = u64::from(u32::MAX) + 1;
+        let mixed =
+            PreparedScenario::observe_batch(&project, [invalid_seed, first.clone()]).unwrap();
+        assert!(mixed[0].execute_selected().is_err());
+        assert_eq!(mixed[1].execute_selected().unwrap()["passed"], true);
         PreparedScenario::verify_batch_sources(&project, &batch).unwrap();
         let mut invalid = first.clone();
         invalid.checkpoint_at = Some(9);

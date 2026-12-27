@@ -12,14 +12,15 @@ pub use engine_cli_core::{CliError, serialization_error};
 mod cli;
 mod config;
 mod policies;
+mod replay;
 mod runner;
 mod telemetry;
 #[cfg(test)]
 mod tests;
 
 pub use cli::{
-    ActionWeightSpec, BotPolicyKind, PlaytestArgs, PlaytestRequest, SpatialPlane, TargetPointSpec,
-    mcp_properties, parse_mcp_request, validate_request,
+    ActionWeightSpec, BotPolicyKind, PlaytestArgs, PlaytestRequest, ReplaySelector, SpatialPlane,
+    TargetPointSpec, mcp_properties, parse_mcp_request, validate_request,
 };
 pub use config::resolve_scene_path;
 pub use runner::{PlaytestStateTracker, run_scene_playtest_with_factory};
@@ -29,6 +30,7 @@ pub use telemetry::{
     PolicyPlaytestReport, ReplaySpec, SkillSpread, SpatialReport, StrategyReport, UnreachableArea,
 };
 
+pub const MAX_REPLAY_TICKS: u32 = 3600;
 pub const MAX_PLAYTEST_RUNS: usize = 10_000;
 pub const MAX_PLAYTEST_TICKS: u32 = 100_000;
 pub const DEFAULT_PLAYTEST_RUNS: usize = 50;

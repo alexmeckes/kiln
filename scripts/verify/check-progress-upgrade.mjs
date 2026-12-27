@@ -4,10 +4,14 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { hydrateRigClips } from '../dev/rig-clips.mjs';
 
 const config = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const bindings = await import(pathToFileURL(resolve(config.web, 'pkg/engine_web.js')));
 bindings.initSync({ module: readFileSync(resolve(config.web, 'pkg/engine_web_bg.wasm')) });
+// Match native and player startup, including the copy used for the missing
+// checkpoint probe. The authored world references external rig clips by ID.
+hydrateRigClips(config.source, resolve(config.output, 'project/assets'));
 const source = JSON.stringify(config.source);
 const owner = new bindings.WasmSimulation(source, config.scenario.seed);
 const report = { passed: true, checks: [] };

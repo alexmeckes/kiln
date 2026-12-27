@@ -2,12 +2,20 @@
 mod fixture;
 use engine_core::InputState;
 use engine_physics::*;
-#[test]
-fn physical_following_all_planners_obstacles_pause_cancel_and_saved_continuation() {
-    for kind in fixture::CASES {
-        fixture::run_case(kind).unwrap();
-    }
-}
+
+navigation_cases!(
+    physical_following_all_planners_obstacles_pause_cancel_and_saved_continuation,
+    fixture::CASES,
+    run_case,
+    synchronous,
+    budgeted,
+    shared,
+    moving_blocker,
+    pause,
+    cancel,
+    jump,
+    drop,
+);
 #[test]
 fn forged_path_is_rejected_on_cold_restore_without_mutating_live_state() {
     let mut e = fixture::start("synchronous").unwrap();

@@ -5,7 +5,13 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { argumentsMap, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
+import {
+  argumentsMap,
+  launchBrowser,
+  staticServer,
+  openPreview,
+  withTimeout,
+} from './performance-browser.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const options = argumentsMap();
@@ -156,13 +162,9 @@ try {
     );
     try {
       const software = options.has('software') ? '1' : '0';
-      await page.goto(`${server.url}/__joints.html?backend=${selected}&software=${software}`, {
-        waitUntil: 'networkidle',
-      });
-      await withTimeout(
-        page.evaluate(() => window.ready),
-        120000,
-        'Joint preview startup',
+      await openPreview(
+        page,
+        `${server.url}/__joints.html?backend=${selected}&software=${software}`,
       );
       const tickTimeoutMs = options.has('software') ? 360000 : 120000;
       for (const tick of ticks) {

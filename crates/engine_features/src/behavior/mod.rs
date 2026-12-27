@@ -277,10 +277,7 @@ pub struct BehaviorSignals {
 pub struct BehaviorPlugin;
 impl Plugin for BehaviorPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
-        if builder.model_registry().catalog()["components"]
-            .get(BEHAVIOR)
-            .is_none()
-        {
+        if !builder.model_registry().contains(BEHAVIOR) {
             register(builder)?;
         }
         let mut system = SystemDescriptor::new("features.behavior")
@@ -292,7 +289,6 @@ impl Plugin for BehaviorPlugin {
             .writes(BEHAVIOR_TREE_STATE)
             .writes(BEHAVIOR_STATE)
             .writes(BEHAVIOR_SIGNALS);
-        let catalog = builder.catalog();
         for name in [
             "features.sequence",
             "features.rig",
@@ -308,18 +304,12 @@ impl Plugin for BehaviorPlugin {
             "features.trails",
             "features.ui",
         ] {
-            if catalog["systems"]
-                .as_array()
-                .is_some_and(|systems| systems.iter().any(|s| s["name"] == name))
-            {
+            if builder.has_tick_system(name) {
                 system = system.before(name);
             }
         }
         for name in ["features.ui_widgets", "features.ui_locale"] {
-            if catalog["systems"]
-                .as_array()
-                .is_some_and(|systems| systems.iter().any(|s| s["name"] == name))
-            {
+            if builder.has_tick_system(name) {
                 system = system.after(name);
             }
         }

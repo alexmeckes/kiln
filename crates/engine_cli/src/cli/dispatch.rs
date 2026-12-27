@@ -613,7 +613,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             web,
             parent_watch: _,
         } => {
-            if toolchain::has_manifest(&project) && !engine_runtime::has_application() {
+            if toolchain::has_manifest(&project)
+                && !crate::scripted_runtime::is_scripted_project(&project)
+                && !engine_runtime::has_application()
+            {
                 return toolchain::serve_project(&project, port);
             }
             service::ProjectService::bind(&project, &web, port)?.run()

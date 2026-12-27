@@ -3,10 +3,22 @@ mod fixture;
 use engine_core::InputState;
 use engine_physics::*;
 
-#[test]
-fn shared_destinations_cancellation_lifetimes_and_saved_continuation() {
-    fixture::run().unwrap();
-}
+navigation_cases!(
+    shared_destinations_cancellation_lifetimes_and_saved_continuation,
+    fixture::CASES,
+    run_case,
+    burst,
+    geometry,
+    retarget,
+    cancel,
+    cancel_all,
+    destroy,
+    reuse,
+    pause,
+    inactive,
+    inactive_follower,
+    unrelated,
+);
 #[test]
 fn one_field_serves_different_starts_and_is_reused_after_completion() {
     let mut e = fixture::start(true, 8, 5, 4, 8).unwrap();

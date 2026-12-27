@@ -7,6 +7,10 @@
 //! by such an actor is outside the lock's guarantees. Atomic replacement preserves
 //! permission bits, but does not copy ownership, ACLs, or extended attributes.
 
+mod project_lock;
+#[doc(hidden)]
+pub use project_lock::ProjectFileLock;
+
 use crate::CliError;
 use engine_model::Scene;
 use serde::{Deserialize, Serialize};

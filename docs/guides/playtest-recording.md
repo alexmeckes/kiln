@@ -1,5 +1,114 @@
 # Playtest recordings and regression cases
 
+## From a bot loss to a regression
+
+From the SDK root, run the following commands with a current `target/debug/kiln`.
+The first writes a new file in the example project. Choose a different name
+for a repeat run. Kiln never replaces a scenario or edits `engine.toml` here.
+
+```sh
+target/debug/kiln playtest --project examples/scripted-arcade \
+  --policy random --runs 24 --max-ticks 600 --replay fastest-death \
+  --replay-out tests/repro.scenario.json
+target/debug/kiln scenario --project examples/scripted-arcade \
+  --request examples/scripted-arcade/tests/repro.scenario.json
+target/debug/kiln why --project examples/scripted-arcade \
+  --scenario tests/repro.scenario.json --pointer /resources/engine.script_state@1/globals/hp
+```
+
+The request file for `scenario` is relative to the current directory.
+`--replay-out` and `why --scenario` use project-relative paths. A Rust project
+needs a current native application. Run `kiln build --project PATH --profile dev --native-only`
+or use an existing paired build. Scripted projects run directly. The report
+records the scene revision, manifest and asset digests, runtime, application
+identities and selected build. A concurrent source edit invalidates the result.
+
+To open the whole report in Studio, omit `--replay-out` and save the JSON
+printed by `playtest`. This keeps the bot, episode label and suggested watch
+pointer with the inputs. The exported scenario also opens on its own.
+
+- Omit `--replay` for ordinary telemetry. Each outlier includes a one-run
+  recipe with its seed, weights and overrides. The recipe reruns a bot.
+  For a durable reproduction, record the exact resolved inputs.
+- Select `first`, `fastest-win`, `fastest-death`, `highest-score`,
+  `longest-stall` or `first-fault`. For `--policy compare`, also specify one
+  participating policy such as `--replay-policy goal-seek`. Ties use the first
+  episode in the requested seed order. No match returns `playtest_replay_unavailable`.
+- Each recorded episode is limited to 3,600 inputs and 512 KiB of encoded actions.
+  Recording adds state hashing to the selected policy. The winning episode must
+  reproduce every boundary in a fresh simulation and pass save continuation
+  before export. `result.replay` carries the episode index, input digest, final
+  hash, verification result and either the inline scenario or the new file's
+  path, size and SHA-256. Keep the report for its source and build details.
+- Check `result.passed` for the entire batch and `result.replay.verified` for the
+  selected episode. A gameplay loss is valid evidence. A runtime fault fails
+  the batch and exits nonzero. Use `--replay first-fault` without an output
+  path to inspect `completed_actions`, `completed_hashes` and the failed input
+  when available. Kiln retries the action or final validation in a fresh game
+  after matching the completed states. Check `replay.failure.reproduced` and
+  `replay.failure.divergence` for the first difference. Kiln compares the
+  complete error digest and limits the text in each diagnostic to 2 KiB.
+  Open that report in Studio to inspect the completed inputs.
+  The attempted step stays separate and the download action stays disabled.
+- MCP `kiln_playtest` and its legacy alias `engine_playtest` accept e.g.
+  `{"policy":"compare","runs":4,"max_ticks":240,"replay":"fastest_win","replay_policy":"goal_seek"}`.
+  They return an inline recording only on explicit request and never write files.
+
+## Inspect a recording in Studio
+
+Start Studio from the SDK root with up-to-date web bindings. Scripted games
+use the SDK bindings directly. Rust games use their selected project build.
+
+```sh
+target/debug/kiln serve --project examples/scripted-arcade --web web --port 0
+```
+
+Open the printed URL and select the saved scene (`scenes/main.scene.json`
+in this example). Under **Scenario runner → Open replay**, choose a verified
+playtest report containing an inline scenario, a fault report, an exact `.scenario.json`, or
+`playtest.json`. **Latest recording** loads the newest retained browser report.
+Studio replays the resolved inputs in a separate Wasm simulation. It checks the
+initial state, applies pause events in order and stops at the first mismatched
+hash. A file with a failed input can still show its completed prefix.
+
+When you scrub back, Studio can resume from a checkpoint it made while
+verifying the recording. It checks the restored hash and each subsequent
+input. If a checkpoint fails to restore or its replay differs, Studio retries
+from the original start before reporting a difference. The index holds up to
+48 checkpoints within a 4 MiB budget. It stays in memory and expires after
+one minute of inactivity. It never writes to a player's save slot.
+
+1. Scrub to an input boundary. Boundary 0 is the starting state. A checkpoint
+   can start at a later tick and consecutive paused inputs can share a tick.
+   **Preview frame** installs a frozen, verified frame after you stop live play.
+   The authored scene stays unchanged.
+2. A report opens on the selected win, loss or high score pointer when available.
+   Edit **Watch** to inspect any other JSON pointer. **Explain writer** uses the
+   local project service to check the same prefix and trace the last change.
+   If the change happened earlier, use **Go to input** to inspect it. In the
+   CLI, `why --tick N` selects input boundary N. Compare `requested_tick` and
+   `changed_at_tick` with the corresponding boundary fields. For a platform
+   mock, CLI `why` resolves the platform responses through the scenario driver.
+   World sessions return `why_session_unsupported`. Replay them with `scenario`.
+3. Return to the end of a matching recording. Expand **Review regression**,
+   choose a comparison and supply the intended final JSON value. **Download
+   scenario** preserves the seed, inputs, checkpoint if present and pauses.
+   The new assertion replaces the reproduction hashes. Run the downloaded
+   case and review its result before adding the file to the manifest's `tests`.
+
+For example, watch `/resources/engine.script_state@1/globals/hp` in Prism Dash.
+If the intended behavior is to survive the encounter, select **At least** and enter
+`1`. Confirm the case fails on the original loss and passes after the fix.
+To preserve a particular loss as expected behavior, choose **Equals** and enter `0`.
+Keep the exact recording alongside the reviewed case for diagnosis.
+
+The Studio inspector accepts single scenes with 32-bit seeds and fully expanded
+logical frames. Use the CLI for physical input tapes, platform mocks or larger
+seeds. A hash match establishes state agreement for the inspected prefix.
+Run `kiln scenario` to evaluate assertions and save continuation.
+
+## Record a player session
+
 Use **Playtest recording** in Studio or the exported browser player. **Start
 recording** begins from the current single-scene checkpoint. **Restart & record**
 starts from the admitted fresh game, before its first input frame; use this when
@@ -139,27 +248,21 @@ success does not replace full target/device acceptance.
 
 ## Repeatable proof
 
-With a current CLI, matching bundled `web/pkg`, pinned npm dependencies and Chromium:
+With a current CLI, matching bundled `web/pkg`, pinned npm dependencies and Chromium,
+run the host checks, the Studio browser workflow and the native scenario cases.
 
 ```sh
-node scripts/check-playtest-host.mjs
-node scripts/check-playtest-workflow.mjs test-results/playtest-new
+node scripts/host/check-studio-replay.mjs
+node scripts/browser/check-studio-replay.mjs
 cargo test -p engine_cli --test it --locked -- playtest_scenarios::
 ```
 
-The workflow adds an input map and intentionally reduces speed on a disposable
-copy of the existing Arena fixture through guarded operations. It records real
-browser keyboard input on WebGPU/WebGL, captures Studio input, replays in native,
-checks retention/expiry, exports an explicit failing fresh-start regression,
-repairs speed through a guarded edit, and compares native/Wasm and serialized save
-continuation. The obsolete exact checkpoint must reject the repaired scene.
-Reports, before/after snapshots, exports and images stay in the requested fresh
-output directory; no independent game, Cargo cache or SDK copy is created.
-
-Recorded acceptance links the original reports and
-source/artifact hashes. The measured repair-to-verification time is a local warm
-fixture observation, not a general speedup claim. Native WebView acceptance covers
-packaging/render/save/relaunch; recorder downloads are tested in Chromium.
+The browser check uses a private copy of Prism Dash. It exercises a real
+Wasm recording, local retention, reviewed download, offline promotion, native
+writer lookup, a deliberate hash mismatch and frozen preview. After a paired
+build of Sky Citadel, `node scripts/verify/check-playtest-replay.mjs` checks
+the custom gameplay resource, compares serial and parallel selection, verifies
+the Wasm boundaries and restores a native save in Wasm.
 
 ## Workshop missed-delivery trial
 

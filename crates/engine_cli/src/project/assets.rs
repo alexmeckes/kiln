@@ -327,6 +327,38 @@ impl Project {
         Ok(kinds.into_keys().collect())
     }
 
+    /// Retain the content IDs actually read during validation, including indirect
+    /// references (material textures, audio dependencies, and rig clips). The
+    /// registry may run application code, so guard only content reads.
+    pub(crate) fn observe_assets(&self, scene: &Scene) -> Result<BTreeSet<String>, CliError> {
+        let observed = std::cell::RefCell::new(BTreeSet::new());
+        self.validate_assets_with(scene, |id| {
+            let _guard = self.observation_guard()?;
+            let (bytes, _, _) = self.read_verified_asset_locked(id)?;
+            observed.borrow_mut().insert(id.to_owned());
+            Ok(bytes)
+        })?;
+        Ok(observed.into_inner())
+    }
+
+    /// Hydrate simulation inputs under the caller's read-only project guard.
+    /// Causal replay also uses this before dispatch to a custom game whose
+    /// component registry is only available inside the worker.
+    pub(crate) fn observe_rigs_locked(
+        &self,
+        scene: &mut Scene,
+        assets: &mut BTreeSet<String>,
+    ) -> Result<(), CliError> {
+        engine_features::rig::hydrate_scene_rig_clips(scene, |id| {
+            assets.insert(id.to_owned());
+            self.read_verified_asset_locked(id)
+                .map(|v| v.0)
+                .map_err(|e| e.message)
+        })
+        .map_err(|message| CliError::new("rig_clips", message, json!({})))?;
+        Ok(())
+    }
+
     pub(crate) fn validate_assets_with(
         &self,
         scene: &Scene,

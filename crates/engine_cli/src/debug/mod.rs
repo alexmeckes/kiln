@@ -51,7 +51,7 @@ pub mod worker {
 use crate::{
     CliError,
     project::Project,
-    store::{atomic_write_json_bounded, atomic_write_new, digest, read_bounded},
+    store::{atomic_write_json_bounded, atomic_write_new, digest, file_digest, read_bounded},
 };
 use serde_json::{Value, json};
 use std::{
@@ -539,6 +539,7 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
             work.ticks = 0;
             work.actions = session.actions.clone();
             work.explain = Some(crate::why::ExplainWorkerRequest {
+                playtest: None,
                 tick: target_tick,
                 pointer: pointer.clone(),
                 lookback: *lookback,
@@ -611,32 +612,44 @@ fn start(
             };
             (scene, digest(&bytes), None, Value::Null)
         };
-    let (executable, build_id, web_root) = if crate::toolchain::has_manifest(project.root()) {
+    let (executable, build_id, web_root, executable_hash) = if crate::toolchain::has_manifest(
+        project.root(),
+    ) {
         let build = crate::toolchain::observe_current_build(project.root()).map_err(|cause| {
             if cause.code == "build_not_fresh" {
                 error("debug_build_required", "Build the current game first; experiments pin one coherent published application")
             } else { cause }
         })?;
+        let executable = PathBuf::from(build["native"].as_str().unwrap());
+        let hash = file_digest(&executable)?;
         (
-            PathBuf::from(build["native"].as_str().unwrap()),
+            executable,
             build["build_id"].as_str().unwrap().to_string(),
             Some(PathBuf::from(build["web"].as_str().unwrap())),
+            hash,
         )
     } else {
         let executable =
             std::env::current_exe().map_err(|e| error("debug_executable", e.to_string()))?;
-        let hash = digest(&fs::read(&executable).map_err(|e| CliError::io(&executable, e))?);
+        let hash = file_digest(&executable)?;
         let directory = project.root().join(".engine/debug/bin");
         fs::create_dir_all(&directory).map_err(|e| CliError::io(&directory, e))?;
         let pinned = directory.join(&hash);
         if !pinned.exists() {
-            fs::copy(&executable, &pinned).map_err(|e| CliError::io(&pinned, e))?;
+            // A failed copy must never leave a partial worker under the final hash.
+            let temporary = tempfile::NamedTempFile::new_in(&directory)
+                .map_err(|e| CliError::io(&directory, e))?
+                .into_temp_path();
+            fs::copy(&executable, &temporary).map_err(|e| CliError::io(&pinned, e))?;
+            temporary
+                .persist_noclobber(&pinned)
+                .map_err(|e| CliError::io(&pinned, e.error))?;
         }
         // Bundled legacy projects have no coherent published browser build. A native
         // experiment works, but capture requires an independent application's build.
-        (pinned, hash, None)
+        // invoke verifies the pin against the original executable before launch.
+        (pinned, hash.clone(), None, hash)
     };
-    let executable_hash = digest(&fs::read(&executable).map_err(|e| CliError::io(&executable, e))?);
     let request = WorkerRequest {
         pin_world: (mode == DebugMode::Session).then(|| WorldSource {
             project: project.root().to_owned(),

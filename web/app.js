@@ -1,5 +1,6 @@
 import { RendererRecovery } from './renderer-recovery.js';
-import { mountPlaytest } from './playtest-panel.js';
+import { mountPlaytest, retainPlaytest } from './playtest-panel.js';
+import { mountReplay } from './app/replay.js';
 import init, {
   initialize,
   WasmSimulation,
@@ -43,6 +44,7 @@ import { UiBoundsOverlay, buildUiNudgeOperation } from './ui-overlay.js';
 import { mountDebugger, verifyDebugFrame } from './debug-panel.js';
 import {
   RuntimeGeneration,
+  hydrateRigClips,
   WorldAssetPreloader,
   loadRenderAssets,
   PresentationClock,
@@ -516,6 +518,12 @@ const { setTool } = viewport;
 const exportAndSaves = createExportAndSaves(deps);
 Object.assign(deps, exportAndSaves);
 const { loadGameJson, refreshPrefabs, pollBuild } = exportAndSaves;
+mountReplay({
+  ...deps,
+  Simulation: WasmSimulation,
+  hydrate: (scene) => hydrateRigClips(scene, runtimeAssetUrl),
+  latest: async () => (await retainPlaytest(null, 'latest'))[0]?.bundle,
+});
 
 const loop = createLoop(deps);
 Object.assign(deps, loop);

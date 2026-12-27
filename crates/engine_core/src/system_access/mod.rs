@@ -236,7 +236,10 @@ enum SlabOp {
 /// Type-erased per-component or per-resource write slab retained across ticks inside
 /// [`ParallelOutput`] so steady-state parallel waves incur zero per-write heap boxes and
 /// zero per-tick slab `Vec` allocations.
-trait TypedWriteSlab: Any + Send {
+// Components and resources already implement Sync. Preserve it across type
+// erasure so workers can borrow an immutable, unstarted scene. Writing a slab
+// still requires exclusive access, and each running engine owns its scratch.
+trait TypedWriteSlab: Any + Send + Sync {
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn is_empty(&self) -> bool;
     #[cfg(test)]

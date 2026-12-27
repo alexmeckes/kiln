@@ -456,10 +456,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
 pub struct PhysicsNavigationPlugin;
 impl Plugin for PhysicsNavigationPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
-        if !builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|s| s.iter().any(|s| s["name"] == "physics.step"))
-        {
+        if !builder.has_tick_system("physics.step") {
             return Err("Install PhysicsPlugin before PhysicsNavigationPlugin".into());
         }
         builder.register_resource(
@@ -476,14 +473,7 @@ impl Plugin for PhysicsNavigationPlugin {
             runtime::initialize,
         )?;
         let mut follow = SystemDescriptor::new("navigation.follow").before("physics.step");
-        if builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|systems| {
-                systems
-                    .iter()
-                    .any(|system| system["name"] == "features.behavior")
-            })
-        {
+        if builder.has_tick_system("features.behavior") {
             follow = follow.after("features.behavior");
         }
         builder.add_system(

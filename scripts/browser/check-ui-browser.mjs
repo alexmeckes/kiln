@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { argumentsMap, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
+import { argumentsMap, launchBrowser, staticServer, openPreview } from './performance-browser.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const options = argumentsMap();
@@ -154,12 +154,7 @@ try {
       return state;
     };
     try {
-      await page.goto(`${server.url}/__ui.html?backend=${backend}`, { waitUntil: 'networkidle' });
-      await withTimeout(
-        page.evaluate(() => window.ready),
-        120000,
-        'Responsive UI startup',
-      );
+      await openPreview(page, `${server.url}/__ui.html?backend=${backend}`);
       const initial = await page.evaluate(() => window.lab.observation());
       assert.equal(initial.renderer.backend, backend === 'webgpu' ? 'BrowserWebGpu' : 'Gl');
       run.actual_backend = initial.renderer.backend;

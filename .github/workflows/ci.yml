@@ -28,8 +28,10 @@ env:
   SCCACHE_GHA_ENABLED: 'true'
   RUSTC_WRAPPER: 'sccache'
 
+# Only supersede old PR revisions. A queued push, manual run and nightly
+# run each have their own group, so they cannot displace one another.
 concurrency:
-  group: engine-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -38,6 +40,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      started: ${{ steps.filter.outputs.started }}
       full_ci: ${{ steps.filter.outputs.full_ci }}
       games_matrix: ${{ steps.filter.outputs.games_matrix }}
       run_heavy_browser: ${{ steps.filter.outputs.run_heavy_browser }}
@@ -52,6 +55,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_FULL_CI_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
           python3 - <<'PY'
           import json, os, re, subprocess
 
@@ -100,12 +104,14 @@ jobs:
               emit(True, True, ALL_GAMES, True)
               raise SystemExit(0)
 
+          # Keep both sides of moves, including code moved into docs. A NUL
+          # separator keeps quoted paths, whitespace and embedded newlines intact.
           changed = [
-              line.strip()
-              for line in subprocess.check_output(
-                  ['git', 'diff', '--name-only', 'HEAD^1', 'HEAD'], text=True
-              ).splitlines()
-              if line.strip()
+              os.fsdecode(path)
+              for path in subprocess.check_output(
+                  ['git', 'diff', '--no-renames', '--name-only', '-z', 'HEAD^1', 'HEAD']
+              ).split(b'\0')
+              if path
           ]
           if not changed:
               print('No diff detected; defaulting to full CI.')
@@ -120,13 +126,23 @@ jobs:
 
           print('Non-documentation changes detected:')
           for p in non_doc[:20]:
-              print(f'  {p}')
+              print(f'  {p!r}')
 
           games = ['action-game']
           for game in ALL_GAMES[1:]:
               prefix = f'examples/{game}/'
               if any(p.startswith(prefix) for p in changed):
                   games.append(game)
+
+          # Exercise application selection beyond the bundled arena on replay changes.
+          replay_paths = (
+              'crates/engine_cli_playtest/', 'crates/engine_cli/src/playtest.rs',
+              'crates/engine_cli/src/why.rs', 'crates/engine_cli_sim/src/why.rs',
+              'crates/engine_cli/src/toolchain/bridge.rs', 'crates/engine_cli_sim/src/scenario/',
+              'web/app/replay.js', 'scripts/verify/check-playtest-replay.mjs',
+          )
+          if 'sky-citadel' not in games and any(p.startswith(replay_paths) for p in changed):
+              games.append('sky-citadel')
 
           run_heavy = any(p.startswith(HEAVY_PREFIXES) for p in changed)
           emit(True, False, games, run_heavy)
@@ -254,12 +270,12 @@ jobs:
             --locked
           )
           if command -v cargo-nextest >/dev/null 2>&1; then
-            cargo nextest run --profile ci "${ARGS[@]}"
-            cargo test --doc "${ARGS[@]}"
+            cargo nextest run --profile ci --tests "${ARGS[@]}"
           else
             echo "cargo-nextest unavailable; falling back to cargo test"
-            cargo test "${ARGS[@]}"
+            cargo test --tests "${ARGS[@]}"
           fi
+          cargo test --doc "${ARGS[@]}"
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
@@ -291,12 +307,12 @@ jobs:
             --locked
           )
           if command -v cargo-nextest >/dev/null 2>&1; then
-            cargo nextest run --profile ci "${ARGS[@]}"
-            cargo test --doc "${ARGS[@]}"
+            cargo nextest run --profile ci --tests "${ARGS[@]}"
           else
             echo "cargo-nextest unavailable; falling back to cargo test"
-            cargo test "${ARGS[@]}"
+            cargo test --tests "${ARGS[@]}"
           fi
+          cargo test --doc "${ARGS[@]}"
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
@@ -309,18 +325,26 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
+        id: setup
         with:
           with-nextest: 'true'
-      - name: Heavy workspace tests (engine_platform_host and engine_physics)
+      - name: Physics tests
         run: |
-          ARGS=(-p engine_platform_host -p engine_physics --locked)
+          ARGS=(-p engine_physics --locked)
           if command -v cargo-nextest >/dev/null 2>&1; then
-            cargo nextest run --profile ci "${ARGS[@]}"
-            cargo test --doc "${ARGS[@]}"
+            cargo nextest run --profile ci --tests "${ARGS[@]}"
           else
             echo "cargo-nextest unavailable; falling back to cargo test"
-            cargo test "${ARGS[@]}"
+            cargo test --tests "${ARGS[@]}"
           fi
+          cargo test --doc "${ARGS[@]}"
+      # The platform invariants share 1,000 device schedules in a OnceLock.
+      # Running each test in a separate process repeats all 600,000 ticks.
+      - name: Platform host tests with shared device schedules
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          cargo test --tests -p engine_platform_host --locked
+          cargo test --doc -p engine_platform_host --locked
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
@@ -457,7 +481,7 @@ jobs:
           if [ "$FULL_BROWSER" = "true" ]; then
             node scripts/browser/run-suite.mjs --tier full --backend webgl --software --jobs 2 --output-dir test-results
           else
-            node scripts/browser/run-suite.mjs --tier full --filter verify-player,ui-browser --backend webgl --software --jobs 2 --output-dir test-results
+            node scripts/browser/run-suite.mjs --tier full --filter ship-recovery,studio-replay,verify-player,ui-browser --backend webgl --software --jobs 2 --output-dir test-results
           fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
@@ -557,6 +581,9 @@ jobs:
               if args[0] == 'test':
                   assert result['result']['passed'], result
           PY
+      - name: Verify bot replay and native save continuation in Wasm
+        if: matrix.game == 'sky-citadel'
+        run: node scripts/verify/check-playtest-replay.mjs
       - name: Non-browser native and Wasm game conformance suites (parallel)
         if: matrix.game == 'workshop-game' || matrix.game == 'tactics-game' || matrix.game == 'action-game' || matrix.game == 'engine-lab'
         env:
@@ -669,6 +696,7 @@ jobs:
           ln -f target/debug/engine target/debug/kiln
           test -x target/debug/engine && test -x target/debug/kiln
       - name: Build and export action-game for browser suites
+        id: campaign
         run: |
           python3 - <<'PY'
           import json, pathlib, re, subprocess
@@ -688,42 +716,35 @@ jobs:
               result = json.loads(output)
               assert result['ok'], result
           PY
-      - name: Action-game browser suites (parallel)
-        run: |
-          python3 - <<'PY'
-          import concurrent.futures, subprocess, sys, time
-
-          suites = [
-              ('Campaign browser lifecycle and save admission', ['node', 'scripts/browser/check-world-browser.mjs', '--project', 'examples/action-game', '--export', 'test-results/player', '--output', 'test-results/world-browser', '--backend', 'webgl', '--software']),
-              ('Signal Run physical animation controls', ['node', 'scripts/browser/check-animation-controller-browser.mjs', '--output', 'test-results/animation-controller-browser', '--backend', 'webgl', '--software']),
-              ('Navigation controls and overlay', ['node', 'scripts/browser/check-navigation-browser.mjs', '--output', 'test-results/navigation-browser', '--backend', 'webgl', '--software']),
-              ('Standalone audio and saved device lifecycle', ['node', 'scripts/browser/check-audio-export.mjs', '--package', 'test-results/player', '--game', 'signal', '--output', 'test-results/audio-export', '--backend', 'webgl', '--software']),
-              ('Campaign debugger screenshot and rejection evidence', ['node', 'scripts/browser/performance-capture-check.mjs', '--project', 'examples/action-game', '--mode', 'session', '--scene', 'scenes/hub.scene.json', '--action', 'mission_district', '--ticks', '8', '--timeout-ms', '10000', '--output', 'test-results/campaign-capture', '--backend', 'webgl', '--software']),
-          ]
-
-          def run_one(name, cmd):
-              started = time.monotonic()
-              proc = subprocess.run(cmd, capture_output=True, text=True)
-              return name, proc.returncode, time.monotonic() - started, proc.stdout, proc.stderr
-
-          failures = []
-          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-              futures = [pool.submit(run_one, name, cmd) for name, cmd in suites]
-              for future in concurrent.futures.as_completed(futures):
-                  name, rc, elapsed, out, err = future.result()
-                  status = 'PASS' if rc == 0 else f'FAIL (exit {rc})'
-                  print(f'=== [{status}] {name} ({elapsed:.1f}s) ===', flush=True)
-                  if out:
-                      print(out.rstrip(), flush=True)
-                  if err:
-                      print(err.rstrip(), file=sys.stderr, flush=True)
-                  if rc != 0:
-                      failures.append((name, rc))
-
-          if failures:
-              print('Failed action-game browser suites:', failures, file=sys.stderr, flush=True)
-              sys.exit(1)
-          PY
+      # Each suite launches a real campaign and its own software renderer.
+      # Keep the runner exclusive, and still collect the other suites' evidence
+      # if a sibling fails. A failed export cannot supply any of the fixtures.
+      - name: Campaign browser lifecycle and save admission
+        if: ${{ !cancelled() && steps.campaign.outcome == 'success' }}
+        run: >-
+          node scripts/browser/check-world-browser.mjs --project examples/action-game
+          --export test-results/player --output test-results/world-browser --backend webgl --software
+      - name: Signal Run physical animation controls
+        if: ${{ !cancelled() && steps.campaign.outcome == 'success' }}
+        run: >-
+          node scripts/browser/check-animation-controller-browser.mjs
+          --output test-results/animation-controller-browser --backend webgl --software
+      - name: Navigation controls and overlay
+        if: ${{ !cancelled() && steps.campaign.outcome == 'success' }}
+        run: >-
+          node scripts/browser/check-navigation-browser.mjs
+          --output test-results/navigation-browser --backend webgl --software
+      - name: Standalone audio and saved device lifecycle
+        if: ${{ !cancelled() && steps.campaign.outcome == 'success' }}
+        run: >-
+          node scripts/browser/check-audio-export.mjs --package test-results/player
+          --game signal --output test-results/audio-export --backend webgl --software
+      - name: Campaign debugger screenshot and rejection evidence
+        if: ${{ !cancelled() && steps.campaign.outcome == 'success' }}
+        run: >-
+          node scripts/browser/performance-capture-check.mjs --project examples/action-game
+          --mode session --scene scenes/hub.scene.json --action mission_district --ticks 8
+          --timeout-ms 10000 --output test-results/campaign-capture --backend webgl --software
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
@@ -786,3 +807,46 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/engine-lab/.engine 2>/dev/null || true
+
+  verification-summary:
+    needs: [changes, sdk-lint, sdk-tests-core, sdk-tests-cli, sdk-tests-heavy, build-cli, sdk-conformance, sdk-browser, project-workflow, games, action-game-browser, engine-lab-browser]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    steps:
+      - name: Summarize the tested revision and suite results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            printf '## Verification of `%s`\n\n' "$GITHUB_SHA"
+            echo '| Suite | Result |'
+            echo '| --- | --- |'
+            jq -r 'to_entries[] | "| \(.key) | \(.value.result) |"' <<< "$RESULTS"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Keep the suite table even when optional timing data is unavailable.
+          api="repos/$GITHUB_REPOSITORY/actions"
+          started=$(jq -r '.changes.outputs.started // empty' <<< "$RESULTS")
+          if [[ "$GITHUB_RUN_ATTEMPT" == 1 && -n "$started" ]] &&
+             created=$(gh api "$api/runs/$GITHUB_RUN_ID" | jq -er '.created_at | fromdateiso8601'); then
+            printf 'Time to first check was %d seconds.\n\n' "$((started-created))" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          history="$api/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1"
+          if previous=$(gh api "$history" | jq -er '.workflow_runs[0] | select(.) |
+            "[Last successful main push](\(.html_url)) completed \(((now - (.updated_at | fromdateiso8601)) / 60) | floor) minutes ago."'); then
+            echo "$previous" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No previous successful main push was available.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          # A non-PR run always requests every suite. Never mark this
+          # aggregate green if a required result is missing or skipped.
+          if ! jq -e 'all(.[]; .result == "success")' <<< "$RESULTS" >/dev/null; then
+            echo "::error::Full verification did not pass. See the suite results in the summary."
+            exit 1
+          fi

@@ -881,3 +881,63 @@ fn tick_dirty_is_empty_after_a_boundary() {
     assert!(check.resources.contains(&COUNTER.to_owned()));
     assert!(!check.resources.contains(&AUDIT.to_owned()));
 }
+
+#[test]
+fn prepared_scene_starts_independent_seeded_worlds_with_the_same_validation() {
+    fn build_plan() -> EngineBuilder {
+        let mut b = builder_with(true);
+        b.add_startup_system(SystemDescriptor::new("test.seed"), |world, ctx| {
+            assert_eq!(ctx.tick, 0);
+            assert_eq!(world.tick(), 0);
+            let seed = world.seed();
+            assert_eq!(world.resource::<Counter>().unwrap().n, 0);
+            assert_eq!(world.get::<Num>(A).unwrap().x, 1.);
+            world.resource_mut::<Counter>().unwrap().n = (seed % 100) as u32;
+            world.get_mut::<Num>(A).unwrap().x = (seed % 17) as f32;
+            match seed {
+                13 => world.get_mut::<Mark>(C).unwrap().0 = 13,
+                14 => world.get_mut::<Link>(A).unwrap().target = MISSING.to_owned(),
+                15 => return Err("seed-specific startup failure".to_owned()),
+                _ => (),
+            }
+            Ok(())
+        })
+        .unwrap();
+        b
+    }
+    set_plan(Plan {
+        move_every_step: true,
+        batch_at: Some(1),
+        ..Plan::default()
+    });
+    let template = build_plan().prepare_scene(scene()).unwrap();
+    for seed in [1, 13, 14, 15, 0, u64::from(u32::MAX), 1 << 32, 1] {
+        let fresh = build_plan().build(scene(), seed);
+        let prepared = template.build(seed);
+        if matches!(seed, 13..=15) || seed > u64::from(u32::MAX) {
+            assert_eq!(fresh.err().unwrap(), prepared.err().unwrap());
+            continue;
+        }
+        let (mut fresh, mut prepared) = (fresh.unwrap(), prepared.unwrap());
+        assert_eq!(fresh.catalog(), *prepared.catalog_ref());
+        for tick in 0..=3 {
+            assert_eq!(prepared.tick(), tick);
+            assert_eq!(fresh.snapshot().unwrap(), prepared.snapshot().unwrap());
+            assert_eq!(fresh.checkpoint().unwrap(), prepared.checkpoint().unwrap());
+            assert_eq!(fresh.validation_receipt(), prepared.validation_receipt());
+            fresh.step(InputState::default()).unwrap();
+            prepared.step(InputState::default()).unwrap();
+        }
+    }
+    let mut invalid = scene();
+    invalid
+        .entities
+        .get_mut(A)
+        .unwrap()
+        .components
+        .insert(LINK.into(), json!({"target": MISSING}));
+    assert_eq!(
+        build_plan().build(invalid.clone(), 1).err().unwrap(),
+        build_plan().prepare_scene(invalid).err().unwrap()
+    );
+}

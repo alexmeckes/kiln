@@ -14,9 +14,30 @@ fn call(root: &std::path::Path, request: Value) -> Value {
     serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
 }
-fn fixture() -> TempDir {
+fn uncached_fixture() -> TempDir {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("main.scene.json"),json!({"schema_version":1,"id":"10000000-0000-4000-8000-000000000001","label":"Debug fixture","entities":{}}).to_string()).unwrap();
+    root
+}
+
+fn fixture() -> TempDir {
+    let root = uncached_fixture();
+    // Simultaneous first launches of large, newly copied binaries can stall
+    // before main on macOS. Exercise the verified cache-hit path in these
+    // tests. The durable session test below still creates a real cold pin.
+    #[cfg(target_os = "macos")]
+    {
+        static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let original = std::path::Path::new(env!("CARGO_BIN_EXE_engine"));
+        let hash = HASH.get_or_init(|| engine_cli::store::file_digest(original).unwrap());
+        let directory = root.path().join(".engine/debug/bin");
+        fs::create_dir_all(&directory).unwrap();
+        // Read-only fixture. Never overwrite a link to Cargo's executable.
+        if let Err(error) = fs::hard_link(original, directory.join(hash)) {
+            // A separate TMPDIR volume must use the regular copy path.
+            assert_eq!(error.kind(), std::io::ErrorKind::CrossesDevices);
+        }
+    }
     root
 }
 fn uuid() -> String {
@@ -33,9 +54,32 @@ fn start(root: &std::path::Path) -> Value {
 fn control(start: &Value, tick: u64, generation: u64) -> Value {
     json!({"session_id":start["identity"]["session_id"],"token":start["control_token"],"expected_tick":tick,"generation":generation,"request_id":uuid()})
 }
+
+#[test]
+fn start_rejects_a_damaged_cached_worker_before_launch() {
+    let root = uncached_fixture();
+    let directory = root.path().join(".engine/debug/bin");
+    fs::create_dir_all(&directory).unwrap();
+    let original = std::path::Path::new(env!("CARGO_BIN_EXE_engine"));
+    let pinned = directory.join(engine_cli::store::file_digest(original).unwrap());
+    engine_cli::store::atomic_write_new(&pinned, b"partial copy").unwrap();
+    let reply = call(
+        root.path(),
+        json!({"operation":"start","timeout_ms":10000,"request_id":uuid(),"path":"main.scene.json"}),
+    );
+    assert_eq!(reply["error"]["code"], "debug_build_changed", "{reply}");
+    assert_eq!(fs::read(pinned).unwrap(), b"partial copy");
+    assert_eq!(
+        fs::read_dir(root.path().join(".engine/debug/sessions"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
 #[test]
 fn durable_steps_retry_once_restore_invalidates_guards_and_replay_matches() {
-    let root = fixture();
+    let root = uncached_fixture();
     let initial = start(root.path());
     let id = initial["identity"]["session_id"].clone();
     let step =
@@ -237,7 +281,7 @@ fn generic_campaign_start_pins_all_sources_and_queries_complete_session() {
 
 #[test]
 fn stale_application_admission_never_builds_or_refreshes_publication_metadata() {
-    let directory = fixture();
+    let directory = uncached_fixture();
     let root = directory.path();
     for path in ["game", "sdk/crates", "sdk/web", ".engine"] {
         fs::create_dir_all(root.join(path)).unwrap();

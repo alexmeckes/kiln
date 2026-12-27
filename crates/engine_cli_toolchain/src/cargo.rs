@@ -1394,9 +1394,12 @@ mod tests {
 
     #[test]
     fn real_build_scripts_observe_the_same_job_limit_as_freshness() {
-        let default_jobs = crate::settings::default_host_jobs();
-        let config_jobs = if default_jobs == 7 { 5 } else { 7 };
-        for (manifest_jobs, expected_jobs) in [(None, default_jobs), (Some(3), 3)] {
+        // A caller can cap both builds without changing their project identity.
+        let override_jobs = std::env::var_os(crate::settings::JOBS_OVERRIDE);
+        for manifest_jobs in [None, Some(3)] {
+            let expected_jobs =
+                crate::settings::execution_jobs(manifest_jobs, override_jobs.as_deref()).unwrap();
+            let config_jobs = if expected_jobs == 7 { 5 } else { 7 };
             let project = fixture(&format!(
                 "#[test] fn jobs() {{ assert_eq!(env!(\"OBSERVED_JOBS\"), \"9\"); assert_eq!(env!(\"OBSERVED_NUM_JOBS\"), \"{expected_jobs}\"); }}",
             ));

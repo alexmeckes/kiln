@@ -4,7 +4,7 @@ use engine_core::{InputState, ValidationPolicy};
 use engine_runtime::Simulation;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub mod device;
 mod numeric;
@@ -181,6 +181,45 @@ pub struct PlaytestPause {
     pub paused: bool,
 }
 
+impl PlaytestScenario {
+    /// Controls precede the state hash at every input boundary, including
+    /// boundary zero and the boundary after the final input.
+    pub(crate) fn apply_boundary(
+        &self,
+        engine: &mut engine_core::Engine,
+        boundary: u32,
+    ) -> Result<Option<Value>, CliError> {
+        for pause in self.pauses.iter().filter(|p| p.at == boundary) {
+            engine
+                .set_player_paused(pause.paused)
+                .map_err(crate::runtime_error)?;
+        }
+        self.check_hash(engine, boundary)
+    }
+
+    fn check_hash(
+        &self,
+        engine: &engine_core::Engine,
+        boundary: u32,
+    ) -> Result<Option<Value>, CliError> {
+        if let Some(hashes) = &self.hashes {
+            let expected = hashes.get(boundary as usize).ok_or_else(|| {
+                CliError::new(
+                    "invalid_playtest",
+                    "Missing hash at the requested boundary",
+                    json!({"input_boundary":boundary}),
+                )
+            })?;
+            let actual = engine.state_hash().map_err(crate::runtime_error)?;
+            if &actual != expected {
+                return Ok(Some(json!({"code":"playtest_divergence",
+                    "input_boundary":boundary,"tick":engine.tick(),"expected":expected,"actual":actual})));
+            }
+        }
+        Ok(None)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum ScenarioMode {
@@ -229,6 +268,11 @@ pub enum Operator {
     Contains,
 }
 
+// Initialized on first ordinary scene start, outside the project observation
+// lock. Only duplicate sources in one batch share decoded data. A startup
+// failure belongs to that seed and must never be cached here.
+type BatchScene = Arc<OnceLock<Result<engine_core::PreparedScene, String>>>;
+
 /// Pin authored inputs once so repeated measurements cannot silently observe a
 /// different document or world between runs. Runtime construction remains fresh.
 #[derive(Clone)]
@@ -236,6 +280,7 @@ pub struct PreparedScenario {
     assets: AssetBytesLoader,
     pub request: ScenarioRequest,
     source: Arc<ScenarioSource>,
+    batch_scene: Option<BatchScene>,
     metadata: Value,
     /// Validation policy of every scene engine this scenario starts (`Full` unless a
     /// native feedback request opted in). Never part of the request or its identity.
@@ -265,6 +310,14 @@ pub struct ScenarioRun {
 }
 
 pub fn validate_request(request: &ScenarioRequest) -> Result<(), CliError> {
+    validate_replay_inputs(request)?;
+    validate_assertions(&request.assertions)?;
+    ui::validate(request)
+}
+
+/// A causal query can inspect a tape without requiring a passing assertion.
+/// Keep its input, checkpoint, pause, platform and hash bounds identical.
+pub fn validate_replay_inputs(request: &ScenarioRequest) -> Result<(), CliError> {
     if request.ticks > 100_000 || request.actions.len() > request.ticks as usize {
         return Err(CliError::new(
             "tick_limit",
@@ -319,8 +372,6 @@ pub fn validate_request(request: &ScenarioRequest) -> Result<(), CliError> {
     if let Some(response) = &request.response {
         response.validate()?;
     }
-    validate_assertions(&request.assertions)?;
-    ui::validate(request)?;
     for action in &request.actions {
         validate_scenario_input_state(action)
             .map_err(|error| CliError::new("invalid_actions", error, json!({})))?;
@@ -382,6 +433,7 @@ impl PreparedScenario {
             assets: project.asset_loader(),
             request,
             source: Arc::new(ScenarioSource::Scene(loaded.model)),
+            batch_scene: None,
             metadata,
             validation: ValidationPolicy::Full,
         })
@@ -411,6 +463,7 @@ impl PreparedScenario {
             assets: project.asset_loader(),
             request,
             source: Arc::new(source),
+            batch_scene: None,
             metadata,
             validation: ValidationPolicy::Full,
         })
@@ -422,20 +475,30 @@ impl PreparedScenario {
 
     pub fn start(&self) -> Result<ScenarioRun, CliError> {
         let runtime = match self.source.as_ref() {
-            ScenarioSource::Scene(scene) => ScenarioRuntime::Scene(Box::new(
-                match self
+            ScenarioSource::Scene(scene) => {
+                let seed = self.request.seed;
+                let checkpoint = self
                     .request
                     .playtest
                     .as_ref()
-                    .and_then(|t| t.checkpoint.as_ref())
-                {
-                    Some(checkpoint) => {
-                        Simulation::from_checkpoint(scene.clone(), checkpoint.clone())
+                    .and_then(|t| t.checkpoint.as_ref());
+                let sim = match (checkpoint, &self.batch_scene) {
+                    (Some(save), _) => Simulation::from_checkpoint(scene.clone(), save.clone()),
+                    (None, Some(entry))
+                        if engine_runtime::installed_application().is_none()
+                            && seed <= u64::from(u32::MAX) =>
+                    {
+                        entry
+                            .get_or_init(|| Simulation::prepare_scene(scene.clone()))
+                            .as_ref()
+                            .map_err(Clone::clone)
+                            .and_then(|prepared| prepared.build(seed))
+                            .map(Simulation::from_engine)
                     }
-                    None => Simulation::new(scene.clone(), self.request.seed),
-                }
-                .map_err(crate::runtime_error)?,
-            )),
+                    (None, _) => Simulation::new(scene.clone(), seed),
+                };
+                ScenarioRuntime::Scene(Box::new(sim.map_err(crate::runtime_error)?))
+            }
             ScenarioSource::Session(bundle) => ScenarioRuntime::Session(Box::new(
                 engine_runtime::session::WorldSession::new(bundle.clone(), self.request.seed)
                     .map_err(|error| CliError::new(&error.code, error.message, error.details))?,
@@ -629,26 +692,12 @@ impl PreparedScenario {
         let mut ui_bytes = 4096usize;
         for boundary in 0..=self.request.ticks {
             if let Some(tape) = &self.request.playtest {
-                for pause in tape.pauses.iter().filter(|p| p.at == boundary) {
-                    run.runtime.set_playtest_pause(pause.paused)?;
-                    if let Some(restored) = &mut continuation {
-                        restored.runtime.set_playtest_pause(pause.paused)?;
-                    }
-                }
-                if let Some(expected) = tape.hashes.as_ref().map(|h| &h[boundary as usize]) {
-                    let ScenarioRuntime::Scene(simulation) = &run.runtime else {
-                        unreachable!()
-                    };
-                    let actual = simulation
-                        .engine()
-                        .state_hash()
-                        .map_err(crate::runtime_error)?;
-                    if &actual != expected {
-                        run.fault = Some(
-                            json!({"code":"playtest_divergence", "input_boundary":boundary, "tick":simulation.engine().tick(), "expected":expected, "actual":actual}),
-                        );
-                        break;
-                    }
+                let ScenarioRuntime::Scene(simulation) = &mut run.runtime else {
+                    unreachable!()
+                };
+                if let Some(fault) = tape.apply_boundary(simulation.engine_mut(), boundary)? {
+                    run.fault = Some(fault);
+                    break;
                 }
             }
             if self.request.checkpoint_at == Some(boundary) {
@@ -663,6 +712,22 @@ impl PreparedScenario {
                     ui_start_boundary: boundary,
                     pages_admitted: true,
                 });
+            }
+            if let (Some(tape), Some(restored)) = (&self.request.playtest, &mut continuation) {
+                let ScenarioRuntime::Scene(simulation) = &mut restored.runtime else {
+                    unreachable!()
+                };
+                // The save already includes controls from its own boundary.
+                // Compare immediately, before a later input can mask a bad restore.
+                let fault = if self.request.checkpoint_at == Some(boundary) {
+                    tape.check_hash(simulation.engine(), boundary)?
+                } else {
+                    tape.apply_boundary(simulation.engine_mut(), boundary)?
+                };
+                if fault.is_some() {
+                    restored.fault = fault;
+                    break;
+                }
             }
             if !self.request.ui_observations.is_empty() {
                 run.observe_ui(&self.request, boundary, &mut ui_bytes)?;
@@ -755,20 +820,6 @@ impl ScenarioRuntime {
             index,
         )
     }
-    fn set_playtest_pause(&mut self, paused: bool) -> Result<(), CliError> {
-        let Self::Scene(simulation) = self else {
-            return Err(CliError::new(
-                "invalid_playtest",
-                "Playtests require a single scene",
-                json!({}),
-            ));
-        };
-        simulation
-            .engine_mut()
-            .set_player_paused(paused)
-            .map_err(crate::runtime_error)
-    }
-
     pub fn saved_continuation(&self, materialize_save: bool) -> Result<(Value, Self), CliError> {
         // Exercise the serialized public save envelope, not an in-memory clone.
         match self {

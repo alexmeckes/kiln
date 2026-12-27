@@ -53,7 +53,10 @@ async function ready(page, pageErrors = []) {
     page.on('pageerror', onPageError);
   });
   const bootPromise = (async () => {
-    await page.waitForFunction(() => Boolean(window.enginePlayer));
+    await page.waitForFunction(() => Boolean(window.enginePlayer), null, {
+      polling: 50,
+      timeout: 120_000,
+    });
     await withTimeout(
       page.evaluate(() => window.enginePlayer.ready),
       120000,
@@ -69,12 +72,25 @@ async function ready(page, pageErrors = []) {
   }
 }
 async function ticks(page, amount) {
-  const before = await page.evaluate(() => window.enginePlayer.progress().tick);
-  await page.waitForFunction(
-    ({ before, amount }) => window.enginePlayer.progress().tick >= before + amount,
-    { before, amount },
-    { timeout: 20000 },
-  );
+  // An active software renderer can take over 20 s to advance 90 ticks.
+  // Preserve the stall limit and bound the entire wait separately.
+  let last = await page.evaluate(() => window.enginePlayer.progress().tick);
+  const target = last + amount;
+  const deadline = performance.now() + 120_000;
+  while (last < target) {
+    const remaining = Math.ceil(deadline - performance.now());
+    assert(remaining > 0, `Audio lifecycle stopped at tick ${last} waiting for ${target}`);
+    const next = await page.waitForFunction(
+      (previous) => {
+        const tick = window.enginePlayer.progress().tick;
+        return tick > previous && tick;
+      },
+      last,
+      { polling: 100, timeout: Math.min(20_000, remaining) },
+    );
+    last = await next.jsonValue();
+    await next.dispose();
+  }
 }
 async function pause(page) {
   if ((await page.locator('#pause').textContent()) === 'Pause')

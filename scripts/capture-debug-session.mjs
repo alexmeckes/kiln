@@ -14,7 +14,7 @@ import {
   boundedInteger,
   staticServer,
   launchBrowser,
-  withTimeout,
+  withPageStartup,
 } from './browser/performance-browser.mjs';
 
 const options = argumentsMap();
@@ -111,9 +111,12 @@ try {
   });
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
   const page = await context.newPage();
-  await page.goto(`${server.url}/__capture.html`, { waitUntil: 'domcontentloaded' });
-  const verified = await withTimeout(
-    page.evaluate(() => window.captureReady),
+  const verified = await withPageStartup(
+    page,
+    async () => {
+      await page.goto(`${server.url}/__capture.html`, { waitUntil: 'domcontentloaded' });
+      return page.evaluate(() => window.captureReady);
+    },
     120000,
     'Pinned checkpoint capture',
   );

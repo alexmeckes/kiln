@@ -18,12 +18,8 @@ struct CameraBackend {
 pub struct PhysicsCameraPlugin;
 impl Plugin for PhysicsCameraPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
-        let systems = builder.catalog()["systems"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
         for required in ["physics.step", "features.follow_camera"] {
-            if !systems.iter().any(|system| system["name"] == required) {
+            if !builder.has_tick_system(required) {
                 return Err(format!(
                     "Install PhysicsPlugin and FeaturesPlugin before PhysicsCameraPlugin (missing {required})"
                 ));
@@ -55,10 +51,7 @@ impl Plugin for PhysicsCameraPlugin {
             .reads(FOLLOW_CAMERA)
             .reads(FOLLOW_CAMERA_STATE)
             .writes(CAMERA_OBSTRUCTION_STATE);
-        if systems
-            .iter()
-            .any(|system| system["name"] == "features.camera_composition")
-        {
+        if builder.has_tick_system("features.camera_composition") {
             obstruction = obstruction.before("features.camera_composition");
         }
         builder.add_parallel_write_system_when(

@@ -1036,8 +1036,19 @@ fn execute_parallel_self_only_batch(
             has_activation,
         };
         let snapshot_ref = &snapshot;
-        let workers = engine_model::parallel::worker_count().max(1);
-        let min_chunk = (batch.len() / workers).max(2);
+        // A fan-out for a handful of simple movers costs more than the work,
+        // especially inside a parallel playtest. One chunk keeps the same
+        // snapshot, evaluation, conflict checks and ordered output commit.
+        let min_chunk = if batch.len() <= 24
+            && batch
+                .iter()
+                .all(|item| item.program.bytecode.short_local_program)
+        {
+            batch.len()
+        } else {
+            let workers = engine_model::parallel::worker_count().max(1);
+            (batch.len() / workers).max(2)
+        };
 
         engine_model::parallel::try_for_each_chunk_mut(
             &mut outputs[..batch.len()],
@@ -2294,10 +2305,13 @@ mod p2_parity_tests {
         let mut seq_builder = EngineBuilder::new();
         ScriptTypesPlugin.build(&mut seq_builder).unwrap();
         seq_builder
+            .enable_action_edges()
+            .unwrap()
             .add_system(
                 SystemDescriptor::new("features.script_vm")
                     .reads(SCRIPT)
                     .reads(engine_core::activation::ACTIVATION)
+                    .reads(engine_core::PREVIOUS_ACTIONS)
                     .writes(SCRIPT_STATE)
                     .writes(engine_model::TRANSFORM),
                 step_scripts_sequential_for_test,
@@ -2551,10 +2565,13 @@ mod p2_parity_tests {
         let mut seq_builder = EngineBuilder::new();
         ScriptTypesPlugin.build(&mut seq_builder).unwrap();
         seq_builder
+            .enable_action_edges()
+            .unwrap()
             .add_system(
                 SystemDescriptor::new("features.script_vm")
                     .reads(SCRIPT)
                     .reads(engine_core::activation::ACTIVATION)
+                    .reads(engine_core::PREVIOUS_ACTIONS)
                     .writes(SCRIPT_STATE)
                     .writes(engine_model::TRANSFORM),
                 step_scripts_sequential_for_test,

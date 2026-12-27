@@ -349,10 +349,7 @@ pub struct PhysicsRagdollPlugin;
 impl Plugin for PhysicsRagdollPlugin {
     fn build(&self, b: &mut EngineBuilder) -> Result<(), String> {
         for name in ["features.rig", "physics.step"] {
-            if !b.catalog()["systems"]
-                .as_array()
-                .is_some_and(|s| s.iter().any(|s| s["name"] == name))
-            {
+            if !b.has_tick_system(name) {
                 return Err(
                     "Install FeaturesPlugin and PhysicsPlugin before PhysicsRagdollPlugin".into(),
                 );

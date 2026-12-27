@@ -921,6 +921,7 @@ a {
 }
 .scenario-controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: center;
   padding: 10px 12px;
@@ -943,6 +944,85 @@ a {
 .scenario-controls > span {
   font-size: 9px;
   color: #7487a1;
+}
+.bottom-panel:has(#tests-panel.active #replay-controls:not([hidden])) {
+  height: 278px;
+  flex-shrink: 0;
+}
+.bottom-panel:has(#tests-panel.active #replay-review[open]) {
+  height: 340px;
+}
+#replay-panel {
+  border-top: 1px solid var(--border);
+  flex: none;
+  padding: 8px 12px;
+  font-size: 10px;
+  color: #a9b9cc;
+  overflow-wrap: anywhere;
+}
+.replay-row,
+.replay-row label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+}
+#replay-panel button,
+#replay-panel input,
+#replay-panel select {
+  padding: 3px 7px;
+}
+#replay-panel input,
+#replay-value,
+#replay-status,
+#replay-tick {
+  font: 10px/1.5 var(--mono);
+}
+#replay-scrub,
+#replay-title,
+.replay-watch,
+#replay-pointer,
+#replay-expected {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+#replay-scrub {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+#replay-at {
+  width: 58px;
+}
+#replay-panel summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.replay-trace:has(#replay-writer:empty) {
+  display: none;
+}
+#replay-writer {
+  color: #c4d4ee;
+}
+#replay-review p {
+  margin: 6px 0;
+}
+#replay-title {
+  color: #d1dded;
+  text-transform: capitalize;
+}
+#replay-controls > :not(:empty),
+#replay-status:not(:empty) {
+  margin-top: 6px;
+}
+#replay-value {
+  max-width: 40%;
+  color: var(--green);
+}
+#replay-status {
+  color: var(--green);
+}
+#replay-status.error {
+  color: var(--red);
 }
 #test-report {
   padding: 0 12px;

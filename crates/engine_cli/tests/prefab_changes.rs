@@ -152,8 +152,10 @@ impl Fixture {
     }
 
     fn prepare_request(&self, request_id: &str) -> Value {
+        // A cold CLI worker starts for each side of each scene. Give the
+        // rollout assertions the same budget as the other publication tests.
         let cases: Vec<_> = SCENES.iter().enumerate().map(|(index, scene)| json!({
-            "name":format!("scene-{index}"),"scenario":{"path":scene,"ticks":1,"assertions":[{
+            "name":format!("scene-{index}"),"timeout_ms":30000,"scenario":{"path":scene,"ticks":1,"assertions":[{
                 "path":format!("/scene/entities/{}/components/{TRANSFORM}/translation/1",self.children[index]),
                 "op":"eq","value":2
             }]}
@@ -261,7 +263,7 @@ fn rollout_preserves_overrides_and_publishes_only_the_exact_tested_scene_group()
     .unwrap();
     let evaluated = result(fixture.change(&json!({"operation":"evaluate",
         "candidate_id":candidate["candidate_id"],"request_id":"evaluate-rollout"})));
-    assert_eq!(evaluated["passed"], true);
+    assert_eq!(evaluated["passed"], true, "{evaluated}");
     for case in evaluated["cases"].as_array().unwrap() {
         assert_eq!(
             case["baseline"]["passed"], false,
@@ -363,6 +365,7 @@ fn original_observation_and_publication_guards_reject_source_or_instance_changes
         let candidate = result(fixture.change(&request));
         let evaluated = result(fixture.change(&json!({"operation":"evaluate",
             "candidate_id":candidate["candidate_id"],"request_id":"evaluate-stale"})));
+        assert_eq!(evaluated["passed"], true, "{evaluated}");
         if change == "source" {
             let mut changed = template(true);
             changed["label"] = json!("New source revision");
@@ -581,7 +584,7 @@ fn composed_consumers_publish_exact_evaluated_writes_and_guard_live_dependency_c
     put_composed_source(&fixture, ROOM, room, "repin-room-child");
     let before = fixture.source_bytes();
     let cases: Vec<_> = SCENES.iter().enumerate().map(|(index,path)| json!({
-        "name":format!("nested-{index}"),"scenario":{"path":path,"ticks":1,"assertions":[
+        "name":format!("nested-{index}"),"timeout_ms":30000,"scenario":{"path":path,"ticks":1,"assertions":[
             {"path":format!("/scene/entities/{}/components/{TRANSFORM}/translation/1",fixture.children[index]),"op":"eq","value":3},
             {"path":format!("/scene/entities/{}/components/{TRANSFORM}/translation/1",nested_children[index]),"op":"eq","value":3}
         ]}

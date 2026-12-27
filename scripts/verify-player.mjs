@@ -73,6 +73,10 @@ try {
       const observations = reason === 'net::ERR_ABORTED' ? row.aborted_requests : row.errors;
       observations.push(`${request.url()}: ${reason}`);
     });
+    // Observe the player's own counters without depending on a second animation
+    // callback being scheduled in a shared or background browser context.
+    const poll = { timeout, polling: 50 };
+    let stage = 'navigation';
     try {
       // Studio polling and asset requests need not become network-idle. The
       // player's promise resolves only after assets and the first submitted frame.
@@ -80,7 +84,9 @@ try {
         waitUntil: 'domcontentloaded',
         timeout,
       });
-      await page.waitForFunction(() => !!window.enginePlayer, null, { timeout });
+      stage = 'player';
+      await page.waitForFunction(() => !!window.enginePlayer, null, poll);
+      stage = 'readiness';
       row.ready = await withTimeout(
         page.evaluate(() => window.enginePlayer.ready),
         timeout,
@@ -89,36 +95,40 @@ try {
       assert.equal(row.ready.build_id, report.build_id, 'Browser loaded a different build');
       if (backend === 'webgl') assert.equal(row.ready.backend, 'Gl');
       if (backend === 'webgpu') assert.equal(row.ready.backend, 'BrowserWebGpu');
+      stage = 'progress';
       const initial = await page.evaluate(() => enginePlayer.progress());
       await page.waitForFunction(
         (before) =>
           enginePlayer.progress().frames >= before.frames + 3 &&
           enginePlayer.progress().tick > before.tick,
         initial,
-        { timeout },
+        poll,
       );
       assert.equal(
         await page.locator('#error').isVisible(),
         false,
         'Player reported a runtime fault',
       );
+      stage = 'ready_screenshot';
       await page.screenshot({ path: resolve(output, `${backend}-ready.png`) });
       // Consume Rust's live layout report at each viewport after the host has
       // rendered the resize. A passing authored layout alone misses startup UI.
       row.ui = [];
       for (const [width, height] of policy.viewports) {
+        stage = `layout_${width}x${height}`;
         await page.setViewportSize({ width, height });
         const before = await page.evaluate(() => enginePlayer.progress().frames);
         await page.waitForFunction(
           (frames) => enginePlayer.progress().frames >= frames + 2,
           before,
-          { timeout },
+          poll,
         );
         const layout = await page.evaluate(() => enginePlayer.uiState());
         const check = checkLayout(layout, policy);
         row.ui.push({ viewport: [width, height], layout, ...check });
         await page.screenshot({ path: resolve(output, `${backend}-ui-${width}x${height}.png`) });
       }
+      stage = 'layout';
       assert(
         row.ui.every((check) => check.passed),
         'Live UI diagnostics failed; inspect backend.ui in report.json',
@@ -128,9 +138,10 @@ try {
       await page.waitForFunction(
         (frames) => enginePlayer.progress().frames >= frames + 2,
         resized,
-        { timeout },
+        poll,
       );
       if (hook) {
+        stage = 'game_check';
         row.game = await withTimeout(
           hook.check({ page, backend, output }),
           timeout,
@@ -138,6 +149,7 @@ try {
         );
         assert.notEqual(row.game?.passed, false, 'Game browser hook reported failure');
       }
+      stage = 'final_state';
       row.player = await page.evaluate(() => enginePlayer.report());
       assert.equal(row.player.build_id, report.build_id, 'Game check ended on a different build');
       assert.equal(
@@ -154,9 +166,11 @@ try {
       );
       assert.deepEqual(row.errors, [], 'Browser exceptions or network failures');
       await writeFile(resolve(output, `${backend}-snapshot.json`), JSON.stringify(snapshot));
+      stage = 'final_screenshot';
       await page.screenshot({ path: resolve(output, `${backend}-final.png`) });
       row.passed = true;
     } catch (error) {
+      row.failed_stage = stage;
       row.error = String(error);
       await page
         .screenshot({ path: resolve(output, `${backend}-failure.png`), timeout: 5000 })

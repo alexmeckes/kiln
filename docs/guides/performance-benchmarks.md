@@ -136,3 +136,34 @@ Both `periodic:300` and `full` validation runs produce identical final digests a
 | `fast_snapshot_us` | `<= 2,000.0 µs` |
 | `fast_restore_us` | `<= 2,000.0 µs` |
 | `deterministic_verified` | `true` (mandatory) |
+
+## Playtest and replay latency
+
+Build the release CLI and browser bindings from the same checkout. Run the
+benchmark on an idle machine with a fixed worker count. It uses the example
+scenes directly and runs without a renderer.
+
+```sh
+cargo build --locked --release -p engine_cli --bin kiln
+./scripts/build-web.sh
+node scripts/dev/benchmark-playtest.mjs --samples 5
+```
+
+Add `--baseline /path/to/previous/kiln` to alternate CLI builds. The benchmark
+rejects a change to **any byte** of a playtest report, including the selected
+seed, action history and verification result. Use `--section cli` to time only
+the native commands. Each timing includes process startup and JSON parsing.
+
+Use `--section replay` to compare the Studio cursor with fresh replays on the
+same Wasm build under Node. Add `--baseline-web /path/to/previous/web` to use
+another revision's one-shot replay code and its matching `pkg/` bindings.
+Each recording opens at the end, then visits twelve boundaries in both
+directions. The benchmark compares every requested snapshot, checkpoint and
+frame identity. It reports the first open, individual seeks, total time for
+twelve seeks, and the entire review separately. Timings exclude UI rendering.
+
+For scripted batches, Kiln prepares registrations and decodes the scene once
+per observed source. It still runs startup and validation in an independent
+world for each new seed. Custom application factories, session startup and
+checkpoint admission keep their own construction paths. A new command
+observes sources again. See [recording and reviewing a playtest](playtest-recording.md).

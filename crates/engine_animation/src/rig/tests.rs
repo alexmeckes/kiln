@@ -1459,10 +1459,10 @@ fn rig_supports_over_32_clips_and_over_128_joints_in_json_and_krig2() {
 
 #[test]
 fn dense_rig_table_retains_over_10000_joints_across_ticks_with_zero_rebuilds() {
-    use super::dense::{
-        RigEvalTarget, SoaPoseBuffer, cached_dense_rig_table_stats, evaluate_rig_poses_soa,
-        return_dense_rig_table, take_dense_rig_table_read,
-    };
+    use super::dense::{DenseRigTablePool, RigEvalTarget, SoaPoseBuffer, evaluate_rig_poses_soa};
+    // Other tests run dozens of worlds concurrently and may legitimately
+    // evict an idle entry from the shared pool between these assertions.
+    static POOL: DenseRigTablePool = DenseRigTablePool::new();
     use crate::world_read::AnimWorldRead;
     use engine_core::EntityHandle;
     use std::any::Any;
@@ -1712,7 +1712,7 @@ fn dense_rig_table_retains_over_10000_joints_across_ticks_with_zero_rebuilds() {
 
     // Tick 1 builds DenseRigTable once for all 10,240 joints (> old 8,192 cap!).
     {
-        let table = take_dense_rig_table_read(&crowd).unwrap();
+        let table = POOL.take(&crowd).unwrap();
         assert_eq!(table.cached_joint_count(), CROWD_TOTAL_JOINTS);
         assert_eq!(table.rebuild_count(), 1);
         let dense0 = table.rig_view_for_handle(rig0_handle);
@@ -1731,26 +1731,26 @@ fn dense_rig_table_retains_over_10000_joints_across_ticks_with_zero_rebuilds() {
         )
         .unwrap();
         assert_eq!(pose_buf.to_transform(0).translation, [0.125, 0.25, -0.0625]);
-        return_dense_rig_table(table);
+        POOL.put(table);
     }
 
     // Steady-state ticks 2..=15 must retain all 10,240 joints with ZERO rebuilds!
     for tick in 2..=15u32 {
-        let table = take_dense_rig_table_read(&crowd).unwrap();
+        let table = POOL.take(&crowd).unwrap();
         assert_eq!(table.cached_joint_count(), CROWD_TOTAL_JOINTS);
         assert_eq!(
             table.rebuild_count(),
             1,
             "10,240-joint DenseRigTable must not rebuild on steady-state tick {tick}"
         );
-        return_dense_rig_table(table);
+        POOL.put(table);
     }
 
     // Mutate one Rig clip in-place (bumps asset_ref_epoch): rebinds ONLY that rig with ZERO table rebuilds!
     crowd.rigs[0].clips.get_mut("walk").unwrap().tracks[0].keys[1].value = vec![8.0, 4.0, -2.0];
     crowd.asset_ref_epoch += 1;
     {
-        let table = take_dense_rig_table_read(&crowd).unwrap();
+        let table = POOL.take(&crowd).unwrap();
         assert_eq!(table.rebuild_count(), 1);
         let dense0 = table.rig_view_for_handle(rig0_handle);
         evaluate_rig_poses_soa(
@@ -1767,14 +1767,14 @@ fn dense_rig_table_retains_over_10000_joints_across_ticks_with_zero_rebuilds() {
         )
         .unwrap();
         assert_eq!(pose_buf.to_transform(0).translation, [4.0, 2.0, -1.0]);
-        return_dense_rig_table(table);
+        POOL.put(table);
     }
 
     // Mutate one Joint rest pose in-place (bumps persistent_epoch): invalidates & rebuilds cleanly once!
     crowd.joints[0].rest.scale = [2.5, 2.5, 2.5];
     crowd.persistent_epoch += 1;
     {
-        let table = take_dense_rig_table_read(&crowd).unwrap();
+        let table = POOL.take(&crowd).unwrap();
         assert_eq!(table.rebuild_count(), 2);
         let dense0 = table.rig_view_for_handle(rig0_handle);
         evaluate_rig_poses_soa(
@@ -1791,12 +1791,9 @@ fn dense_rig_table_retains_over_10000_joints_across_ticks_with_zero_rebuilds() {
         )
         .unwrap();
         assert_eq!(pose_buf.to_transform(0).scale, [2.5, 2.5, 2.5]);
-        return_dense_rig_table(table);
+        POOL.put(table);
     }
-    assert_eq!(
-        cached_dense_rig_table_stats(crowd_wid),
-        Some((2, CROWD_TOTAL_JOINTS))
-    );
+    assert_eq!(POOL.stats(crowd_wid), Some((2, CROWD_TOTAL_JOINTS)));
 
     // Part B: live EngineWorld + rig::update_parallel with 32 rigs x 64 joints = 2,048 joints
     // confirms zero DenseRigTable rebuilds across Engine::step() ticks and live invalidation.
@@ -1911,7 +1908,7 @@ fn dense_rig_table_retains_over_10000_joints_across_ticks_with_zero_rebuilds() {
                 .writes(crate::FOOT_PLANT_STATE)
                 .writes(crate::JOINT_CONSTRAINT_STATE)
                 .writes("engine.transform3d@1"),
-            super::runtime::update_parallel,
+            |world, _, out| super::runtime::update_parallel_in_pool(world, out, true, &POOL),
         )
         .unwrap();
 
@@ -1931,13 +1928,13 @@ fn dense_rig_table_retains_over_10000_joints_across_ticks_with_zero_rebuilds() {
     // Tick 1 inserts RigState (1 topology change); tick 2 warms the steady-state cache.
     engine.step(Default::default()).unwrap();
     engine.step(Default::default()).unwrap();
-    let (rebuilds_warmed, cached_live) = cached_dense_rig_table_stats(live_wid).unwrap();
+    let (rebuilds_warmed, cached_live) = POOL.stats(live_wid).unwrap();
     assert_eq!(cached_live, LIVE_RIGS * LIVE_JOINTS_PER_RIG);
     for _ in 0..10 {
         engine.step(Default::default()).unwrap();
     }
     assert_eq!(
-        cached_dense_rig_table_stats(live_wid).unwrap().0,
+        POOL.stats(live_wid).unwrap().0,
         rebuilds_warmed,
         "steady-state live Engine::step() ticks must perform zero DenseRigTable rebuilds"
     );

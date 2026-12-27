@@ -271,7 +271,8 @@ pub struct RuntimeComponentRegistration(std::sync::Arc<()>);
 #[derive(Clone)]
 pub(crate) struct ComponentSpec {
     pub(crate) identity: std::sync::Arc<()>,
-    pub(crate) descriptor: Value,
+    // Immutable schema shared by the builder snapshots used for plugin rollback.
+    pub(crate) descriptor: std::sync::Arc<Value>,
     pub(crate) requires: Vec<String>,
     pub(crate) validate: ComponentValidator,
     pub(crate) typed: Option<TypedComponentValidation>,
@@ -331,7 +332,7 @@ impl ComponentRegistry {
             name.into(),
             ComponentSpec {
                 identity: std::sync::Arc::new(()),
-                descriptor,
+                descriptor: std::sync::Arc::new(descriptor),
                 requires,
                 validate: std::sync::Arc::new(validate),
                 typed: None,
@@ -1170,7 +1171,7 @@ impl ComponentRegistry {
             .components
             .iter()
             .map(|(name, spec)| {
-                let mut descriptor = spec.descriptor.clone();
+                let mut descriptor = spec.descriptor.as_ref().clone();
                 if let Some(object) = descriptor.as_object_mut() {
                     object.insert(
                         "asset_references".into(),

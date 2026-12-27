@@ -8,7 +8,12 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
-import { launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
+import {
+  launchBrowser,
+  staticServer,
+  withPageStartup,
+  withTimeout,
+} from './performance-browser.mjs';
 import {
   installStreamObserver,
   assessStreamFailures,
@@ -319,6 +324,14 @@ const worldRevisions = {};
 let bundle, manifest, campaign, build, hub, district, isolatedAsset, expectedAssets;
 async function boot(page, surface, backend) {
   await streamObservers.get(page)?.capture();
+  await withPageStartup(
+    page,
+    () => loadWorld(page, surface, backend),
+    args.software ? 180000 : 120000,
+    `${surface} ${backend} world startup`,
+  );
+}
+async function loadWorld(page, surface, backend) {
   const url = `${surface === 'studio' ? service.url : server.url}/?backend=${backend}&measure=1`;
   // Software rendering has stalled a reload past 30 seconds on a hosted runner.
   await page.goto(url, {
@@ -722,7 +735,9 @@ async function runMatrix(surface, backend) {
     run.passed = true;
   } catch (error) {
     run.error = String(error.stack || error);
-    await screenshot(page, surface, run, 'failure').catch(() => {});
+    await withTimeout(screenshot(page, surface, run, 'failure'), 30000, 'failure capture').catch(
+      () => {},
+    );
   } finally {
     run.consumed_bodies = await streams
       .capture()

@@ -809,12 +809,35 @@ export class SaveSlots {
         result = request.result;
       };
       transaction.oncomplete = () => resolve(result);
-      transaction.onerror = () => reject(transaction.error);
+      // Request errors bubble before rollback, while transaction.error may
+      // still be null. Reject on abort so callers get the actual cause.
       transaction.onabort = () =>
         reject(transaction.error || new Error('Save transaction aborted'));
     });
   }
-  async write(slot, json) {
+  // Read the guarded keys and issue all writes in one strict transaction. IndexedDB
+  // delivers the reads in request order. Never await inside change (not even a digest).
+  async update(keys, change) {
+    const db = await this.db();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction('saves', 'readwrite');
+      const store = transaction.objectStore('saves');
+      let failure, result;
+      const reads = keys.map((id) => store.get(id));
+      reads.at(-1).onsuccess = () => {
+        try {
+          result = change(store, ...reads.map((read) => read.result));
+        } catch (error) {
+          failure = error;
+          transaction.abort();
+        }
+      };
+      transaction.oncomplete = () => resolve(result);
+      transaction.onabort = () =>
+        reject(failure || transaction.error || new Error('Save transaction aborted'));
+    });
+  }
+  async write(slot, json, pass = null) {
     if (new TextEncoder().encode(json).length > 8 * 1024 * 1024)
       throw new Error('Save exceeds 8 MiB');
     const save = JSON.parse(json);
@@ -831,7 +854,8 @@ export class SaveSlots {
       updated_at: new Date().toISOString(),
       json,
     };
-    await this.operation('readwrite', (store) => store.put(item));
+    if (pass) await pass.put(item);
+    else await this.operation('readwrite', (store) => store.put(item));
     return { ...item, json: undefined };
   }
   async read(slot) {

@@ -716,6 +716,8 @@ pub(crate) struct BytecodeProgram {
     pub(crate) functions: Vec<BytecodeChunk>,
     pub(crate) top: BytecodeChunk,
     pub(crate) has_top_statements: bool,
+    /// Scheduling hint only. Evaluation and fuel accounting are unchanged.
+    pub(crate) short_local_program: bool,
     pub(crate) on_tick_fn: Option<u16>,
     pub(crate) purity: ScriptPurity,
 }

@@ -1,30 +1,21 @@
 use super::journal;
-use crate::{
-    CliError,
-    store::{create_durable_directory, history_file_exists},
-};
+use crate::{CliError, store::ProjectFileLock};
 use serde_json::json;
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    fs::{File, OpenOptions},
     path::PathBuf,
     rc::{Rc, Weak},
 };
 
 thread_local! {
-    static HELD: RefCell<BTreeMap<PathBuf, Weak<LockOwner>>> = const { RefCell::new(BTreeMap::new()) };
-}
-struct LockOwner {
-    _file: File,
+    static HELD: RefCell<BTreeMap<PathBuf, Weak<ProjectFileLock>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// Same-thread nested operations share ownership. The guard is deliberately not
 /// Send: another thread must acquire its own OS lock, rather than inherit a bypass.
 pub struct ProjectGuard {
-    _owner: Rc<LockOwner>,
+    _owner: Rc<ProjectFileLock>,
 }
 
 impl ProjectGuard {
@@ -33,19 +24,7 @@ impl ProjectGuard {
         if let Some(owner) = HELD.with(|held| held.borrow().get(&root).and_then(Weak::upgrade)) {
             return Ok(Self { _owner: owner });
         }
-        let engine = root.join(".engine");
-        create_durable_directory(&engine)?;
-        let path = engine.join("project.lock");
-        history_file_exists(&path)?;
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let file = options
-            .open(&path)
-            .map_err(|error| CliError::io(&path, error))?;
-        fs2::FileExt::lock_exclusive(&file).map_err(|error| CliError::io(&path, error))?;
-        let owner = Rc::new(LockOwner { _file: file });
+        let owner = Rc::new(ProjectFileLock::acquire(&root)?);
         HELD.with(|held| {
             let mut held = held.borrow_mut();
             held.retain(|_, value| value.strong_count() > 0);

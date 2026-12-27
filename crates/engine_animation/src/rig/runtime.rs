@@ -1,8 +1,8 @@
 //! Rig playback controls, crossfades, and serial/parallel fixed-tick evaluation.
 use super::dense::{
-    DenseRigView, RigEvalTarget, SoaPoseBuffer, apply_clip_tracks_into_slice, blend_pose,
-    evaluate_rig_poses_soa, joints, joints_read, return_dense_rig_table, take_dense_rig_table,
-    take_dense_rig_table_read, validate_rig_with_dense,
+    DENSE_RIG_TABLE_POOL, DenseRigTablePool, DenseRigView, RigEvalTarget, SoaPoseBuffer,
+    apply_clip_tracks_into_slice, blend_pose, evaluate_rig_poses_soa, joints, joints_read,
+    return_dense_rig_table, take_dense_rig_table, validate_rig_with_dense,
 };
 use super::validation::{validate_pose, validate_rig, validate_rig_state};
 use super::{Rig, RigBlend, RigJoints, RigState};
@@ -988,6 +988,15 @@ pub(crate) fn update_parallel_with_mode(
     out: &mut engine_core::ParallelWriteBuffer<'_>,
     parallel: bool,
 ) -> Result<(), String> {
+    update_parallel_in_pool(world, out, parallel, &DENSE_RIG_TABLE_POOL)
+}
+
+pub(super) fn update_parallel_in_pool(
+    world: &engine_core::ReadWorld<'_>,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+    parallel: bool,
+    pool: &DenseRigTablePool,
+) -> Result<(), String> {
     if !world.has_component_type::<Rig>() {
         return Ok(());
     }
@@ -1044,7 +1053,7 @@ pub(crate) fn update_parallel_with_mode(
         action: RigJobAction<'w>,
     }
 
-    let dense_table = take_dense_rig_table_read(world)?;
+    let dense_table = pool.take(world)?;
     let has_skeleton_pose_type = world.has_component_type::<crate::SkeletonPose>();
     let result = (|| -> Result<(), String> {
         let tick = world.tick();
@@ -1468,7 +1477,7 @@ pub(crate) fn update_parallel_with_mode(
         }
         Ok(())
     })();
-    return_dense_rig_table(dense_table);
+    pool.put(dense_table);
     result
 }
 

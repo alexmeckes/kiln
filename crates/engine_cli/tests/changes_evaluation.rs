@@ -50,7 +50,13 @@ fn success(executable: &Path, root: &Path, operation: &str, request: &Value) -> 
     reply["result"].clone()
 }
 
-fn prepare(executable: &Path, root: &Path, name: &str, case: Value) -> Value {
+fn prepare(executable: &Path, root: &Path, name: &str, mut case: Value) -> Value {
+    // Both the baseline and the candidate launch real workers. Allow a cold
+    // start for assertion tests, preserving explicit deadlines for fault tests.
+    case.as_object_mut()
+        .unwrap()
+        .entry("timeout_ms")
+        .or_insert(json!(30_000));
     let observed = success(executable, root, "query", &json!({"operation":"entities"}));
     let guards = success(
         executable,
@@ -189,6 +195,25 @@ fn returned_error_panic_timeout_and_large_faults_stay_unpublished() {
         "cargo build -p engine_cli --example debug_faults --locked"
     );
     let directory = fixture();
+    // First prove that both sides can start from the pinned executable.
+    // Cold OS validation of a new binary can outlast a fault deadline.
+    let control = prepare(
+        &executable,
+        directory.path(),
+        "control",
+        json!({"name":"control","scenario":{"path":"main.scene.json","ticks":1,
+            "assertions":[{"path":"/tick","op":"eq","value":1}]}}),
+    );
+    let evaluated = success(
+        &executable,
+        directory.path(),
+        "change",
+        &json!({"operation":"evaluate","candidate_id":control["candidate_id"],
+            "request_id":"evaluate-control"}),
+    );
+    for side in ["baseline", "candidate"] {
+        assert_eq!(evaluated["cases"][0][side]["passed"], true, "{evaluated}");
+    }
     for (action, kind) in [
         ("fail", "runtime_fault"),
         ("panic", "debug_worker_fault"),
@@ -209,6 +234,10 @@ fn returned_error_panic_timeout_and_large_faults_stay_unpublished() {
             kind,
         );
         assert_eq!(result["cases"][0]["baseline"]["passed"], false);
+        assert_eq!(
+            result["cases"][0]["baseline"]["failure"]["kind"], kind,
+            "{result}"
+        );
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "Worker fault was not bounded"

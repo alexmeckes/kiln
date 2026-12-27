@@ -370,10 +370,7 @@ pub struct ScriptTypesPlugin;
 
 impl Plugin for ScriptTypesPlugin {
     fn build(&self, b: &mut EngineBuilder) -> Result<(), String> {
-        if !b.catalog()["components"]
-            .as_object()
-            .is_some_and(|c| c.contains_key(ACTIVATION))
-        {
+        if !b.model_registry().contains(ACTIVATION) {
             b.add_plugin(ActivationPlugin)?;
         }
         b.register_component::<ScriptComponent>(
@@ -401,10 +398,14 @@ pub struct ScriptPlugin;
 impl Plugin for ScriptPlugin {
     fn build(&self, b: &mut EngineBuilder) -> Result<(), String> {
         b.add_plugin(ScriptTypesPlugin)?;
+        // input_pressed() depends on the last gameplay tick even when the
+        // current script state has no other trace of the held button.
+        b.enable_action_edges()?;
         b.add_system(
             SystemDescriptor::new("features.script_vm")
                 .reads(SCRIPT)
                 .reads(ACTIVATION)
+                .reads(engine_core::PREVIOUS_ACTIONS)
                 .writes(SCRIPT_STATE)
                 .writes(engine_model::TRANSFORM),
             step_scripts,

@@ -543,11 +543,27 @@ impl Simulation {
 
     /// Compose independent plugins without modifying this facade or engine internals.
     pub fn from_builder(builder: EngineBuilder, scene: Scene, seed: u64) -> Result<Self, String> {
+        Self::check_scene_features(&builder, &scene)?;
+        Ok(Self {
+            engine: builder.build(scene, seed)?,
+        })
+    }
+
+    /// Freeze this scene's registration and decoded initial data for a batch
+    /// of independent starts. Applications requiring fresh factory calls should
+    /// keep using [`Self::new`].
+    pub fn prepare_scene(scene: Scene) -> Result<engine_core::PreparedScene, String> {
+        let builder = Self::builder_for_scene(&scene)?;
+        Self::check_scene_features(&builder, &scene)?;
+        builder.prepare_scene(scene)
+    }
+
+    fn check_scene_features(_builder: &EngineBuilder, _scene: &Scene) -> Result<(), String> {
         #[cfg(not(feature = "physics3d"))]
-        for (id, entity) in &scene.entities {
+        for (id, entity) in &_scene.entities {
             for component in entity.components.keys() {
                 if PHYSICS3D_COMPONENTS.contains(&component.as_str())
-                    && !builder.model_registry().contains(component)
+                    && !_builder.model_registry().contains(component)
                 {
                     return Err(format!(
                         "feature_disabled: /entities/{id}/components/{component} requires the physics3d Cargo feature"
@@ -556,10 +572,10 @@ impl Simulation {
             }
         }
         #[cfg(not(feature = "physics2d"))]
-        for (id, entity) in &scene.entities {
+        for (id, entity) in &_scene.entities {
             for component in entity.components.keys() {
                 if PHYSICS2D_COMPONENTS.contains(&component.as_str())
-                    && !builder.model_registry().contains(component)
+                    && !_builder.model_registry().contains(component)
                 {
                     return Err(format!(
                         "feature_disabled: /entities/{id}/components/{component} requires the physics2d Cargo feature"
@@ -567,10 +583,9 @@ impl Simulation {
                 }
             }
         }
-        Ok(Self {
-            engine: builder.build(scene, seed)?,
-        })
+        Ok(())
     }
+
     pub fn chunk_page_candidate(
         &self,
         plan: &engine_features::ChunkPagePlan,

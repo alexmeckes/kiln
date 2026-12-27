@@ -2945,6 +2945,20 @@ fn wave42_lazy_labels_mid_tick_despawn_and_empty_tick_fast_path() {
 }
 
 #[test]
+fn script_plugin_shares_action_history_with_an_explicit_game_opt_in() {
+    let mut builder = EngineBuilder::new();
+    builder.enable_action_edges().unwrap();
+    builder.add_plugin(ScriptPlugin).unwrap();
+    builder.enable_action_edges().unwrap();
+
+    let mut conflicting = EngineBuilder::new();
+    conflicting
+        .register_resource(engine_core::PREVIOUS_ACTIONS, 1u32, |_| Ok(()))
+        .unwrap();
+    assert!(conflicting.add_plugin(ScriptPlugin).is_err());
+}
+
+#[test]
 fn scripted_gameplay_primitives_inputs_rng_spawn_visibility_and_checkpoint_parity() {
     use engine_core::Presentation;
 
@@ -3073,10 +3087,19 @@ fn scripted_gameplay_primitives_inputs_rng_spawn_visibility_and_checkpoint_parit
     let mut mirror = make_engine(99);
     let mut other_seed = make_engine(100);
 
-    for frame in &inputs[..3] {
+    for (index, frame) in inputs[..3].iter().enumerate() {
         primary.step(frame.clone()).unwrap();
         mirror.step(frame.clone()).unwrap();
         other_seed.step(frame.clone()).unwrap();
+        if index == 0 {
+            // Save during the press, then load in a fresh engine. An empty
+            // action history would invent a second press on the next frame.
+            let bytes = serde_json::to_vec(&mirror.checkpoint().unwrap()).unwrap();
+            mirror = make_engine(99)
+                .restored_candidate(serde_json::from_slice(&bytes).unwrap())
+                .unwrap();
+        }
+        assert_eq!(primary.state_hash().unwrap(), mirror.state_hash().unwrap());
     }
 
     // Mid-run checkpoint/restore must match uninterrupted primary bit-for-bit across RNG + spawns.
