@@ -6,7 +6,13 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { argumentsMap, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
+import {
+  argumentsMap,
+  launchBrowser,
+  openPreview,
+  staticServer,
+  withTimeout,
+} from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
 import { readSnapshot, snapshotWriter } from '../dev/verification-snapshots.mjs';
 
@@ -409,18 +415,10 @@ try {
           run.http_failures.push({ url: response.url(), status: response.status() });
       });
       try {
-        await page.goto(
+        const initial = await openPreview(
+          page,
           `${server.url}/__navigation.html?backend=${backend}&software=${options.has('software') ? '1' : '0'}`,
-          {
-            waitUntil: 'networkidle',
-            timeout: 60000,
-          },
-        );
-        await page.waitForFunction(() => Boolean(window.ready), null, { timeout: 60000 });
-        const initial = await withTimeout(
-          page.evaluate(() => window.ready),
-          120000,
-          'navigation startup',
+          { navigationTimeout: 60000, actionTimeout: 30000 },
         );
         run.identity = assertLoadedApplicationIdentity(initial.catalog.application_identity, build);
         assert.equal(initial.renderer.backend, backend === 'webgpu' ? 'BrowserWebGpu' : 'Gl');

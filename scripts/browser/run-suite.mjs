@@ -38,6 +38,28 @@ export const browserSuites = [
     supportsHeaded: false,
   },
   {
+    id: 'ship-recovery',
+    label: 'Ship save recovery across IndexedDB connections',
+    script: 'scripts/browser/check-ship-recovery.mjs',
+    tier: 'fast',
+    usesBrowser: true,
+    needsOutput: false,
+    supportsBackend: false,
+    supportsSoftware: false,
+    supportsHeaded: false,
+  },
+  {
+    id: 'studio-replay',
+    label: 'Studio replay and regression review',
+    script: 'scripts/browser/check-studio-replay.mjs',
+    tier: 'full',
+    usesBrowser: true,
+    needsOutput: false,
+    supportsBackend: false,
+    supportsSoftware: false,
+    supportsHeaded: false,
+  },
+  {
     id: 'verify-player',
     label: 'Player verification readiness and failure paths',
     script: 'scripts/browser/check-verify-player.mjs',
@@ -62,6 +84,9 @@ export const browserSuites = [
   {
     id: 'particles-browser',
     label: 'Particle rendering, saturation and active saves',
+    // Measures 8,192 active particles for 60 frames. On the shared software
+    // renderer this can starve a neighboring Studio startup or screenshot.
+    exclusiveSoftware: true,
     script: 'scripts/browser/check-particles-browser.mjs',
     tier: 'full',
     usesBrowser: true,
@@ -106,6 +131,9 @@ export const browserSuites = [
   {
     id: 'audio-browser',
     label: 'Browser audio graph and output',
+    // Run each offline audio render against its original 15-second guard
+    // without other checks competing for the software browser.
+    exclusiveSoftware: true,
     script: 'scripts/browser/check-audio-browser.mjs',
     tier: 'full',
     usesBrowser: true,
@@ -436,16 +464,14 @@ async function main() {
     );
 
     const results = [];
-    let nextIndex = 0;
+    const shared = selected.filter((entry) => !options.software || !entry.exclusiveSoftware);
+    const exclusive = selected.filter((entry) => options.software && entry.exclusiveSoftware);
     let completed = 0;
     let stopScheduling = false;
 
-    async function worker() {
-      while (true) {
-        if (stopScheduling) return;
-        const current = nextIndex++;
-        if (current >= selected.length) return;
-        const entry = selected[current];
+    async function worker(queue) {
+      while (queue.length && !stopScheduling) {
+        const entry = queue.shift();
         const cmdArgs = buildSuiteCommand(entry, options, outputRoot);
         const result = await runSuiteProcess(entry, cmdArgs, extraEnv, activeChildren);
         results.push(result);
@@ -468,7 +494,8 @@ async function main() {
       }
     }
 
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    await Promise.all(Array.from({ length: concurrency }, () => worker(shared)));
+    await worker(exclusive);
 
     const totalElapsedMs = performance.now() - suiteStarted;
     const sumElapsedMs = results.reduce((acc, item) => acc + item.elapsedMs, 0);

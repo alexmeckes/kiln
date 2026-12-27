@@ -6,7 +6,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkpointDigest } from '../dev/character-evaluation-helpers.mjs';
-import { argumentsMap, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
+import { argumentsMap, launchBrowser, staticServer, openPreview } from './performance-browser.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const options = argumentsMap();
@@ -241,14 +241,7 @@ try {
       [232, 232, 232],
     ];
     try {
-      await page.goto(`${server.url}/__sprites.html?backend=${backend}`, {
-        waitUntil: 'networkidle',
-      });
-      const ready = await withTimeout(
-        page.evaluate(() => window.ready),
-        120000,
-        'Sprite renderer startup',
-      );
+      const ready = await openPreview(page, `${server.url}/__sprites.html?backend=${backend}`);
       run.adapter = ready.renderer.adapter;
       const source = sourceScene(ready.texture);
       const emptySource = structuredClone(source);

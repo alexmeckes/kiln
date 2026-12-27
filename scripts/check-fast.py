@@ -40,7 +40,7 @@ STAGE_DESCRIPTIONS: dict[str, str] = {
     "policy": "Run unsafe, determinism-math, architecture, and docs policy checks in parallel",
     "lockfiles": "Verify standalone `examples/*/Cargo.lock` files are in sync (`--locked`)",
     "clippy": "Run Clippy with `-D warnings` (workspace + `engine_web` wasm32, or `--changed` crates)",
-    "rust-tests": "Run Rust tests via `cargo nextest` when installed, else `cargo test --locked`",
+    "rust-tests": "Run Rust tests and doctests, using nextest when available except for shared platform fixtures",
     "host-tests": "Run parallel Node host harnesses (`npm run test:host`)",
 }
 
@@ -196,23 +196,22 @@ def map_changed_files_to_crates(
     )
 
 
-def _git_lines(root: Path, args: Sequence[str]) -> Optional[list[str]]:
+def _git_paths(root: Path, args: Sequence[str]) -> Optional[list[str]]:
     proc = subprocess.run(
         ["git", *args],
         cwd=root,
         capture_output=True,
-        text=True,
         check=False,
     )
     if proc.returncode != 0:
         return None
-    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    return [os.fsdecode(path) for path in proc.stdout.split(b"\0") if path]
 
 
 def detect_changed_files(
     root: Path,
     base: str = "origin/main",
-    git_runner: Callable[[Path, Sequence[str]], Optional[list[str]]] = _git_lines,
+    git_runner: Callable[[Path, Sequence[str]], Optional[list[str]]] = _git_paths,
 ) -> tuple[list[str], str, bool]:
     """Return `(changed_files, resolved_base, ok)` from git diff against base + working tree.
 
@@ -226,8 +225,10 @@ def detect_changed_files(
 
     resolved_base: Optional[str] = None
     committed: list[str] = []
+    # Match CI. A rename out of a crate must still test the original crate.
+    paths = ["diff", "--name-only", "--no-renames", "-z"]
     for ref in candidates:
-        diff = git_runner(root, ["diff", "--name-only", f"{ref}...HEAD"])
+        diff = git_runner(root, [*paths, f"{ref}...HEAD"])
         if diff is not None:
             resolved_base = ref
             committed = diff
@@ -236,9 +237,11 @@ def detect_changed_files(
     if resolved_base is None:
         return [], base, False
 
-    staged = git_runner(root, ["diff", "--name-only", "--cached"]) or []
-    unstaged = git_runner(root, ["diff", "--name-only"]) or []
-    untracked = git_runner(root, ["ls-files", "--others", "--exclude-standard"]) or []
+    staged = git_runner(root, [*paths, "--cached"])
+    unstaged = git_runner(root, paths)
+    untracked = git_runner(root, ["ls-files", "--others", "--exclude-standard", "-z"])
+    if staged is None or unstaged is None or untracked is None:
+        return [], resolved_base, False
     merged = sorted({*committed, *staged, *unstaged, *untracked})
     return merged, resolved_base, True
 
@@ -425,42 +428,54 @@ def build_stage_plan(
         )
 
     if stage == "rust-tests":
-        runner_prefix: tuple[str, ...] = (
-            ("cargo", "nextest", "run") if use_nextest else ("cargo", "test")
-        )
-        runner_name = "cargo-nextest" if use_nextest else "cargo-test"
-        if change_scope is not None:
-            if not change_scope.rust_touched:
-                return StagePlan(
-                    stage=stage,
-                    commands=(),
-                    skip_reason="no Rust crate changes",
-                )
-            if not change_scope.workspace_wide:
-                pkg_args = []
-                for crate in change_scope.crates:
-                    pkg_args.extend(["-p", crate])
-                return StagePlan(
-                    stage=stage,
-                    commands=(
-                        CommandSpec(
-                            f"{runner_name}-changed",
-                            (*runner_prefix, *pkg_args, "--locked"),
-                        ),
-                    ),
-                    note=f"{runner_name}, changed: {', '.join(change_scope.crates)}",
-                )
+        if change_scope is not None and not change_scope.rust_touched:
+            return StagePlan(stage=stage, commands=(), skip_reason="no Rust crate changes")
 
-        return StagePlan(
-            stage=stage,
-            commands=(
-                CommandSpec(
-                    f"{runner_name}-workspace",
-                    (*runner_prefix, "--workspace", "--locked"),
-                ),
-            ),
-            note=f"{runner_name}, workspace",
+        packages = change_scope.crates if change_scope and not change_scope.workspace_wide else ()
+        scope = "changed" if packages else "workspace"
+        def package_args(names: Iterable[str]) -> tuple[str, ...]:
+            return tuple(arg for name in names for arg in ("-p", name))
+
+        selection = package_args(packages) or ("--workspace",)
+        args = (*selection, "--locked")
+        # Five platform assertions share 1,000 device schedules through a
+        # OnceLock. A process per test would run the same schedules five times.
+        host = "engine_platform_host"
+        shared = use_nextest and (
+            host in packages if packages else (root / "crates" / host / "Cargo.toml").is_file()
         )
+        primary = selection
+        if shared:
+            if packages:
+                primary = package_args(name for name in packages if name != host)
+            else:
+                primary = ("--workspace", "--exclude", host)
+        # Both runners otherwise link unrelated example binaries. --tests
+        # includes library, binary and integration tests.
+        if use_nextest and primary:
+            runner, command = "cargo-nextest", ("cargo", "nextest", "run")
+        else:
+            runner, command = "cargo-test", ("cargo", "test")
+        commands = []
+        if primary:
+            commands.append(CommandSpec(f"{runner}-{scope}", (*command, "--tests", *primary, "--locked")))
+        if shared:
+            commands.append(CommandSpec("cargo-test-platform", ("cargo", "test", "--tests", "-p", host, "--locked")))
+            if primary:
+                runner += " + cargo-test"
+
+        # Neither nextest nor --tests runs doctests. Cargo rejects --doc
+        # when every changed package is binary-only (e.g. engine_ios).
+        if not packages or any(
+            name in packages and (
+                (root / "crates" / directory / "src/lib.rs").is_file()
+                or "[lib]" in (root / "crates" / directory / "Cargo.toml").read_text(encoding="utf-8")
+            )
+            for directory, name in discover_workspace_crates(root).items()
+        ):
+            commands.append(CommandSpec(f"cargo-doc-{scope}", ("cargo", "test", "--doc", *args)))
+        detail = f"changed: {', '.join(packages)}" if packages else "workspace"
+        return StagePlan(stage=stage, commands=tuple(commands), note=f"{runner}, {detail}")
 
     if stage == "host-tests":
         return StagePlan(
@@ -755,7 +770,7 @@ def main(
     *,
     root: Path = ROOT,
     command_runner: Callable[[CommandSpec, Path, dict[str, str], bool], CommandOutcome] = _default_command_runner,
-    git_runner: Callable[[Path, Sequence[str]], Optional[list[str]]] = _git_lines,
+    git_runner: Callable[[Path, Sequence[str]], Optional[list[str]]] = _git_paths,
     which_fn: Callable[[str], Optional[str]] = shutil.which,
     stream=None,
 ) -> int:
@@ -793,7 +808,7 @@ def main(
         )
         if not ok:
             print(
-                f"note: could not diff against `{args.base}`; running workspace-wide Rust checks.",
+                f"note: could not determine all changes relative to `{args.base}`. Running workspace-wide Rust checks.",
                 file=out,
             )
         else:

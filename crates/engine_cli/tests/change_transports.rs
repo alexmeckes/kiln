@@ -212,12 +212,14 @@ fn prepare_request(project: &Project, request_id: &str) -> Value {
         .unwrap();
     let mut candidate = project.inspect("scenes/main.scene.json").unwrap()["scene"].clone();
     candidate["label"] = json!("Reviewed candidate");
+    // Both sides launch a real CLI worker. This fixture tests publication
+    // guards and transport parity, so allow for cold starts on busy runners.
     json!({
         "operation":"prepare", "request_id":request_id,
         "observation":observed["observation"],
         "validation_catalog":guards["validation_catalog"], "read_set":guards["read_set"],
         "writes":{"scenes/main.scene.json":candidate}, "world_roots":guards["world_roots"],
-        "cases":[{"name":"one tick", "scenario":{"path":"scenes/main.scene.json","ticks":1,
+        "cases":[{"name":"one tick", "timeout_ms":30000, "scenario":{"path":"scenes/main.scene.json","ticks":1,
             "assertions":[{"path":"/tick","op":"eq","value":1}]}}]
     })
 }

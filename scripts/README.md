@@ -965,14 +965,15 @@ See [combined effects](../docs/reference/effects-preview.md) for metric limits.
 
 ## Browser playtest repair loop
 
-`node scripts/archive/check-playtest-host.mjs` checks recorder bounds and state isolation
-against the current bundled Wasm. `node scripts/archive/check-playtest-workflow.mjs
-NEW_DIRECTORY` requires the current CLI/Wasm, pinned npm tools and Chromium. It
-uses public guarded operations on an existing Arena copy, exported WebGPU/WebGL
-players and Studio, then proves failure-before/repair-after, exact native replay,
-Wasm/save continuation and bounded IndexedDB retention. It leaves packages,
-recordings, screenshots and reports, with no independent build cache or new game.
-`node scripts/archive/playtest-regression.mjs --project ROOT --recording FILE --assertions
+`node scripts/host/check-studio-replay.mjs` checks import, pauses and scrubbing.
+`node scripts/browser/check-studio-replay.mjs` uses the debug CLI, bundled Wasm,
+pinned npm tools and Chromium to exercise the full Studio review on a temporary
+Prism Dash scene. Run `node scripts/verify/check-playtest-replay.mjs` after a
+paired Sky Citadel build for a custom native and Wasm replay including a native
+save restored in Wasm. `node scripts/browser/check-ship-recovery.mjs [chromium|firefox|webkit]`
+uses isolated IndexedDB connections to check recovery and interrupted saves.
+
+`node scripts/playtest-regression.mjs --project ROOT --recording FILE --assertions
 FILE --start fresh --output NEW_CASE` replays the recording with its original
 retained build and writes a scenario for the recorded scene. For a standalone
 bindings directory, use `--pkg ORIGINAL_PKG`. The [playtest contract](../docs/guides/playtest-recording.md)

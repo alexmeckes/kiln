@@ -11,7 +11,7 @@ import {
   distribution,
   launchBrowser,
   staticServer,
-  withTimeout,
+  openPreview,
 } from './performance-browser.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -276,6 +276,8 @@ try {
       run.request_failures.push({ url: request.url(), error: request.failure() }),
     );
     async function capture(name, result) {
+      // Shared software rendering can delay the compositor past Playwright's
+      // default. Keep the renderer's startup budget and the same pixel checks.
       const bytes = await page.screenshot();
       const image = resolve(output, `${backend}-${name}.png`);
       const state = resolve(output, `${backend}-${name}.json`);
@@ -337,14 +339,7 @@ try {
       assert.ok(condition, `${backend}: ${name}: ${JSON.stringify(details)}`);
     }
     try {
-      await page.goto(`${server.url}/__particles.html?backend=${backend}`, {
-        waitUntil: 'networkidle',
-      });
-      const ready = await withTimeout(
-        page.evaluate(() => window.ready),
-        120000,
-        'Particle renderer startup',
-      );
+      const ready = await openPreview(page, `${server.url}/__particles.html?backend=${backend}`);
       run.adapter = ready.renderer.adapter;
       const dimWhite = await render(
         'particle-white-low-exposure',

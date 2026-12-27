@@ -352,6 +352,10 @@ mod tests {
     use crate::store::digest;
     use std::{fs, os::unix::fs::PermissionsExt};
 
+    // These fixtures assert wire behavior. Allow for scheduling and shell
+    // startup on loaded runners. Deadline enforcement has its own tests.
+    const PROTOCOL_TIMEOUT_MS: u64 = 5_000;
+
     #[test]
     fn shared_worker_protocol_preserves_failed_assertions_and_command_selection() {
         let temp = tempfile::tempdir().unwrap();
@@ -364,8 +368,8 @@ mod tests {
             &digest(bytes),
             "feedback-worker",
             &json!({}),
-            1000,
-            1000,
+            PROTOCOL_TIMEOUT_MS,
+            PROTOCOL_TIMEOUT_MS,
             Some(&mut |_| Ok(WorkerControl::Continue)),
         )
         .unwrap();
@@ -396,8 +400,8 @@ mod tests {
                 &digest(bytes.as_bytes()),
                 "feedback-worker",
                 &json!({}),
-                1000,
-                1000,
+                PROTOCOL_TIMEOUT_MS,
+                PROTOCOL_TIMEOUT_MS,
                 None,
             )
             .unwrap_err();

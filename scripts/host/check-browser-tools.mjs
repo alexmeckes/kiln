@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,9 +30,28 @@ try {
   const previous = process.env.ENGINE_BROWSER_TOOLS;
   try {
     process.env.ENGINE_BROWSER_TOOLS = wrong;
-    const { distribution, launchBrowser } = await import('../browser/performance-browser.mjs');
+    const { distribution, launchBrowser, withPageStartup } =
+      await import('../browser/performance-browser.mjs');
     assert.equal(distribution([3, 1, 2]).median, 2);
     await assert.rejects(launchBrowser(), /Expected Playwright .*found 0.0.1/);
+    const page = new EventEmitter();
+    const pending = () => new Promise(() => {});
+    const trap = new WebAssembly.RuntimeError('memory access out of bounds');
+    const crashed = withPageStartup(
+      page,
+      () => {
+        page.emit('pageerror', trap);
+        return pending();
+      },
+      1000,
+      'boot',
+    );
+    await assert.rejects(crashed, (error) => error === trap);
+    assert.equal(page.listenerCount('pageerror'), 0);
+    await assert.rejects(withPageStartup(page, pending, 10, 'boot'), /boot exceeded 10ms/);
+    assert.equal(page.listenerCount('pageerror'), 0);
+    assert.equal(await withPageStartup(page, async () => 42, 1000, 'boot'), 42);
+    assert.equal(page.listenerCount('pageerror'), 0);
   } finally {
     if (previous === undefined) delete process.env.ENGINE_BROWSER_TOOLS;
     else process.env.ENGINE_BROWSER_TOOLS = previous;

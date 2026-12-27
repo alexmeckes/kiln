@@ -7,7 +7,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { argumentsMap, launchBrowser, withTimeout } from './performance-browser.mjs';
+import { argumentsMap, launchBrowser, openPreview } from './performance-browser.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const options = argumentsMap();
@@ -189,18 +189,14 @@ try {
       viewport: { width: 1600, height: 1100 },
       deviceScaleFactor: 1,
     });
+    // Studio keeps polling. Its ready promise is the startup barrier. Use the
+    // same bounded wait for Playwright's frame-dependent actionability checks.
     currentPage = page;
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    await page.goto(`${base}/?scene=scenes%2Fmain.scene.json&backend=${backend}`, {
-      waitUntil: 'networkidle',
+    await openPreview(page, `${base}/?scene=scenes%2Fmain.scene.json&backend=${backend}`, {
+      studio: true,
     });
-    await page.waitForFunction(() => Boolean(window.engineStudio), null, { timeout: 120000 });
-    await withTimeout(
-      page.evaluate(() => window.engineStudio.ready),
-      120000,
-      'Studio audio startup',
-    );
     const capabilities = await page.evaluate(() => window.engineStudio.capabilities());
     await page.locator('#play-button').click();
     await page.waitForFunction(

@@ -4,12 +4,21 @@ mod fixture;
 fn fifo_passage_drains_both_directions_with_exact_saves() {
     fixture::run("fifo").unwrap();
 }
-#[test]
-fn lifecycle_and_blocked_exit_continuations() {
-    for kind in &fixture::CASES[1..] {
-        fixture::run(kind).unwrap();
-    }
-}
+
+navigation_cases!(
+    lifecycle_and_blocked_exit_continuations,
+    &fixture::CASES[1..],
+    run,
+    axis_z,
+    cancel_waiter,
+    cancel_inside,
+    destroy_inside,
+    actor_reuse,
+    scope_cancel,
+    blocked_exit,
+    pause,
+    pool_reuse,
+);
 
 use engine_core::{Checkpoint, InputState};
 use engine_physics::*;

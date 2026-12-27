@@ -20,6 +20,11 @@ opt-level = 0
 debug = false
 incremental = false
 
+# Match the SDK dev profile for the recursive validator. At opt-level 0
+# its frames can exhaust the Wasm stack before Studio becomes ready.
+[profile.dev.package.naga]
+opt-level = 1
+
 [profile.dev.package.rapier3d]
 opt-level = 1
 

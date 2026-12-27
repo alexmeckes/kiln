@@ -4,6 +4,28 @@
 //! its own crate. Files that must stay separate binaries are the other [[test]]s in Cargo.toml.
 #![allow(clippy::duplicate_mod)]
 
+// Each continuation starts from a fresh game. Give it an independent
+// nextest deadline and report, while keeping the fixture list authoritative.
+macro_rules! navigation_cases {
+    ($group:ident, $cases:expr, $run:ident, $($case:ident),+ $(,)?) => {
+        mod $group {
+            use super::fixture;
+
+            #[test]
+            fn covers_all_cases() {
+                assert_eq!($cases, &[$(stringify!($case)),+]);
+            }
+
+            $(
+                #[test]
+                fn $case() {
+                    fixture::$run(stringify!($case)).unwrap();
+                }
+            )+
+        }
+    };
+}
+
 #[path = "behavior_interaction.rs"]
 pub mod behavior_interaction;
 #[path = "behavior_navigation.rs"]

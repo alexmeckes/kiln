@@ -37,8 +37,10 @@ on:
 permissions:
   contents: read
 
+# Only supersede old PR revisions. A queued push, manual run and nightly
+# run each have their own group, so they cannot displace one another.
 concurrency:
-  group: mobile-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

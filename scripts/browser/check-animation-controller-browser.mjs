@@ -10,8 +10,8 @@ import {
   argumentsMap,
   distribution,
   launchBrowser,
+  openPreview,
   staticServer,
-  withTimeout,
 } from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
 import {
@@ -547,14 +547,10 @@ try {
     const streams = await installStreamObserver(page, expectedPaths);
     const network = await observeNetwork(page);
     try {
-      await page.goto(`${server.url}/__controller.html?backend=${selected}`, {
-        waitUntil: 'networkidle',
-        timeout: 60000,
-      });
-      const initial = await withTimeout(
-        page.evaluate(() => window.ready),
-        120000,
-        'Signal Run initialization',
+      const initial = await openPreview(
+        page,
+        `${server.url}/__controller.html?backend=${selected}`,
+        { navigationTimeout: 60000, actionTimeout: 30000 },
       );
       run.identity = assertLoadedApplicationIdentity(initial.catalog.application_identity, build);
       assert.equal(initial.renderer.backend, selected === 'webgpu' ? 'BrowserWebGpu' : 'Gl');

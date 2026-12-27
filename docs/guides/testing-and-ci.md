@@ -41,7 +41,7 @@ a summary table of per-stage status and elapsed time:
 | 2 | `policy` | Runs `scripts/check-unsafe-policy.py`, `scripts/check-determinism-math.py`, `scripts/check-architecture.py`, and `scripts/check-docs.py` in parallel |
 | 3 | `lockfiles` | Runs `python3 scripts/sync-example-lockfiles.py --check` when present, otherwise runs `cargo metadata --format-version 1 --locked` across every `examples/*/Cargo.toml` with a `Cargo.lock` |
 | 4 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings` plus `cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings` (or `-p <crates>` when `--changed` detects only modified crates) |
-| 5 | `rust-tests` | Automatically uses `cargo nextest run --locked` when `cargo-nextest` is installed (on `PATH` or `.tools/bin/cargo-nextest`), falling back cleanly to `cargo test --locked` (scoped to modified crates under `--changed`) |
+| 5 | `rust-tests` | Uses `cargo nextest run --tests --locked` when `cargo-nextest` is installed (on `PATH` or in `.tools/bin`), otherwise `cargo test --tests --locked`. Platform host tests always use Cargo to share fixtures. Both paths run library, binary and integration tests without linking unrelated examples, then `cargo test --doc --locked` for library doctests. `--changed` scopes these steps to modified crates |
 | 6 | `host-tests` | `npm run test:host` (parallel Node host/editor harnesses via `scripts/check-host.mjs`) |
 
 ### Common local helpers
@@ -66,6 +66,14 @@ a summary table of per-stage status and elapsed time:
   python3 scripts/check-architecture.py && python3 scripts/check-architecture.py --self-test
   ```
 
+### Scripted game tests
+
+`kiln test --project examples/scripted-arcade` runs the scenarios listed in
+`engine.toml`. A change to the manifest, scenario bytes or scene during the
+run invalidates the result. Run the tests again against the saved project.
+Scripted games reject `--rust-only` and `--rust-target` with
+`scripted_rust_tests_unsupported` because there is no Rust test target to run.
+
 ## Two-Tier CI architecture
 
 Kiln's primary workflow ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml))
@@ -81,6 +89,36 @@ test, browser, and game jobs:
 
 Add the **`full-ci`** label to any pull request whenever you want the complete
 6-game and full browser matrix to run before merging.
+
+The classifier checks both paths of a rename. Moving code into `docs/` still
+runs code checks. Changes to the playtest runner, project bridge, scenario
+runner, Studio replay module or replay conformance script also select Sky Citadel
+to verify the game's native and Wasm runtimes. Both CI browser tiers exercise
+recovery across IndexedDB connections and [Studio replay and regression review](playtest-recording.md).
+
+The action-game browser job builds the campaign once and runs its five suites
+one at a time. Each starts a full game on the same runner. After a successful
+export, the remaining suites still collect evidence if an earlier check fails.
+
+Signal Run's development profile compiles `naga` at the SDK's optimization
+level of 1. At level 0, recursive validation can exhaust the Wasm stack
+during startup. The campaign checks listen for page exceptions before
+navigation and bound the wait for readiness. If a check fails before the first
+frame, inspect the page exception and confirm which build the test loaded.
+
+### Queued runs and evidence
+
+Each workflow groups runs by event and ref. New revisions supersede work for
+the same PR. Active pushes to `main` finish while newer pushes share the pending
+slot. A manual run and a scheduled run each have a separate queue. Check the
+tested SHA before attributing a result to a newer commit.
+
+On pushes, manual runs and the nightly schedule, the Engine verification summary
+lists each job result and the tested SHA. It also reports the wait for the first
+check on the initial attempt and the age of the last successful push to `main`
+when the Actions API provides them. The job table remains available if timing
+or history lookup fails. The summary check fails if any required suite fails
+or skips the full run.
 
 ### Path-filtered Desktop and Mobile workflows
 
@@ -116,10 +154,15 @@ versions, SHA-pinned third-party actions, and caches stay in one place:
 
 ### `cargo-nextest` configuration
 
-CI test jobs (`sdk-tests-core`, `sdk-tests-cli`, `sdk-tests-heavy`) run
-`cargo nextest run --profile ci` using `.config/nextest.toml` (falling back to
-`cargo test` if `cargo-nextest` is unavailable, and running doc tests with
-`cargo test --doc` where needed). The `[profile.ci]` profile enables:
+The platform host tests share 1,000 seeded device schedules in one process.
+CI and the fast check run `engine_platform_host` with `cargo test --tests` so
+five independent assertions can inspect the same reports. Each navigation
+fixture runs its independent continuation cases as separate tests.
+
+For the remaining crates, `sdk-tests-core`, `sdk-tests-cli` and `sdk-tests-heavy` run
+`cargo nextest run --profile ci --tests` using `.config/nextest.toml` and fall
+back to `cargo test --tests` if `cargo-nextest` is unavailable. Each job also
+runs `cargo test --doc` for the same packages. The `[profile.ci]` settings include
 
 - `retries = 1` for transient runner hiccups
 - `fail-fast = false` so a single failure reports all broken tests in the shard
@@ -144,11 +187,17 @@ provides a shared Playwright runner:
   sessions and close only their context on teardown.
 - **`scripts/browser/run-suite.mjs`**: Orchestrates tiered browser runs:
   ```sh
-  # Fast smoke checks used in the PR Fast Gate
+  # Local smoke checks
   node scripts/browser/run-suite.mjs --tier fast
 
-  # Full SDK browser verification suite used on main / nightly / full-ci
-  node scripts/browser/run-suite.mjs --tier full
+  # Standard PR browser checks after building the CLI and web bindings
+  node scripts/browser/run-suite.mjs --tier full \
+    --filter ship-recovery,studio-replay,verify-player,ui-browser \
+    --backend webgl --software --jobs 2 --output-dir test-results
+
+  # Full SDK browser verification on main, nightly and full-ci runs
+  node scripts/browser/run-suite.mjs --tier full \
+    --backend webgl --software --jobs 2 --output-dir test-results
 
   # Filter or tune concurrency / backend
   node scripts/browser/run-suite.mjs --tier full --jobs 4 --backend webgl --filter audio
@@ -157,6 +206,10 @@ provides a shared Playwright runner:
   under `scripts/verify/` in parallel (`--tier fast|full`, `--jobs N`,
   `--filter <substr>`, `--list`) with buffered failure output and per-script
   timings.
+
+With `--software`, the runner finishes the parallel checks before it runs
+the particle stress test and the offline audio suite one at a time. This
+keeps competing draws out of the audio test's 15-second render window.
 
 ### Consolidated conformance runners
 

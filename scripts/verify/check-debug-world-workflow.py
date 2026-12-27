@@ -55,12 +55,16 @@ with tempfile.TemporaryDirectory(prefix="engine-world-debug-") as directory:
     pin_entered = root / "pin-validator.entered"
     env["ENGINE_DEBUG_PIN_FAULT"] = "hang"
     env["ENGINE_DEBUG_PIN_ENTERED"] = str(pin_entered)
-    # The worker deadline includes cold executable/bootstrap time, not only the
-    # callback. Two seconds lets this fixture reach its marker on a cold host.
+    # The first invocation launches a freshly copied debug executable. Budget
+    # for cold startup and prove the validator actually ran before the timeout.
+    pin_timeout_ms = 8_000
     began = time.monotonic()
-    pin_failure = call({**request, "timeout_ms": 2000}, ok=False)
+    pin_failure = call({**request, "timeout_ms": pin_timeout_ms}, ok=False)
+    elapsed = time.monotonic() - began
     assert pin_failure["code"] == "debug_timeout", pin_failure
-    assert time.monotonic() - began < 7, "World validation bypassed the worker deadline"
+    assert pin_failure["details"]["timeout_ms"] == pin_timeout_ms, pin_failure
+    # The coordinator still has at most five extra seconds for pinning and teardown.
+    assert pin_timeout_ms / 1000 <= elapsed < pin_timeout_ms / 1000 + 5, elapsed
     assert pin_entered.exists() and not startup_log.exists(), {"pin_entered":pin_entered.exists(), "startup":startup_log.read_text() if startup_log.exists() else None, "error":pin_failure}
     assert not (root / ".engine/debug/sessions" / (request["request_id"] + ".json")).exists()
     del env["ENGINE_DEBUG_PIN_FAULT"]
@@ -121,7 +125,7 @@ with tempfile.TemporaryDirectory(prefix="engine-world-debug-") as directory:
     for fault, kind in [("fail", "runtime_fault"), ("panic", "debug_worker_fault"), ("hang", "debug_timeout")]:
         env["ENGINE_DEBUG_DESTINATION_FAULT"] = fault
         step = {"operation": "step", "control": control(), "ticks": 1,
-                "actions": [{"actions": {"travel": 1}}], "timeout_ms": 250}
+                "actions": [{"actions": {"travel": 1}}], "timeout_ms": 250 if fault == "hang" else 5000}
         current = call(step)
         assert not current["passed"] and current["last_failure"]["kind"] == kind, current
         assert current["identity"]["tick"] == 3 and current["identity"]["active_scene"] == LEVEL

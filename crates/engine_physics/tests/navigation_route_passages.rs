@@ -4,12 +4,20 @@ mod fixture;
 fn automatic_two_door_trip_preserves_logical_goal_and_identity() {
     fixture::run("normal").unwrap();
 }
-#[test]
-fn lifecycle_planners_and_saved_continuation() {
-    for kind in &fixture::CASES[1..] {
-        fixture::run(kind).unwrap_or_else(|e| panic!("{kind}: {e}"));
-    }
-}
+
+navigation_cases!(
+    lifecycle_planners_and_saved_continuation,
+    &fixture::CASES[1..],
+    run,
+    queue,
+    budgeted,
+    shared,
+    smoothing,
+    redirect,
+    cancel,
+    blocked,
+    pause,
+);
 
 use engine_core::{Checkpoint, InputState};
 use engine_physics::*;

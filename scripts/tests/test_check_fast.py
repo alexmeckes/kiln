@@ -2,6 +2,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,7 +21,8 @@ def _make_fake_repo(tmp: Path, *, with_sync_script: bool = False) -> Path:
     (tmp / "Cargo.toml").write_text("[workspace]\nmembers = []\n", encoding="utf-8")
     for crate in ("engine_core", "engine_render", "engine_web"):
         crate_dir = tmp / "crates" / crate
-        crate_dir.mkdir(parents=True)
+        (crate_dir / "src").mkdir(parents=True)
+        (crate_dir / "src/lib.rs").touch()
         (crate_dir / "Cargo.toml").write_text(
             f'[package]\nname = "{crate}"\nversion = "0.1.0"\n',
             encoding="utf-8",
@@ -135,15 +137,15 @@ class TestChangedCrateMapping(unittest.TestCase):
 
         def fake_git(root, args):
             calls.append(tuple(args))
-            if args == ["diff", "--name-only", "origin/main...HEAD"]:
+            if args == ["diff", "--name-only", "--no-renames", "-z", "origin/main...HEAD"]:
                 return None
-            if args == ["diff", "--name-only", "main...HEAD"]:
+            if args == ["diff", "--name-only", "--no-renames", "-z", "main...HEAD"]:
                 return ["crates/engine_core/src/lib.rs"]
-            if args == ["diff", "--name-only", "--cached"]:
+            if args == ["diff", "--name-only", "--no-renames", "-z", "--cached"]:
                 return ["docs/README.md"]
-            if args == ["diff", "--name-only"]:
+            if args == ["diff", "--name-only", "--no-renames", "-z"]:
                 return []
-            if args == ["ls-files", "--others", "--exclude-standard"]:
+            if args == ["ls-files", "--others", "--exclude-standard", "-z"]:
                 return ["scripts/check-fast.py"]
             return []
 
@@ -158,7 +160,37 @@ class TestChangedCrateMapping(unittest.TestCase):
             files,
             ["crates/engine_core/src/lib.rs", "docs/README.md", "scripts/check-fast.py"],
         )
-        self.assertIn(("diff", "--name-only", "origin/main...HEAD"), calls)
+        self.assertIn(("diff", "--name-only", "--no-renames", "-z", "origin/main...HEAD"), calls)
+
+    def test_git_keeps_both_paths_of_a_move_and_unquoted_filenames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_fake_repo(Path(tmp))
+
+            def git(*args):
+                subprocess.run(
+                    ["git", "-c", "user.email=test@example.invalid", "-c", "user.name=Test",
+                     "-c", "commit.gpgsign=false", *args],
+                    cwd=root, check=True, stdout=subprocess.DEVNULL,
+                )
+
+            git("init", "-q")
+            git("add", "-A")
+            git("commit", "-qm", "initial")
+            git("mv", "crates/engine_core/src/lib.rs", "README.md")
+            (root / "crates/engine_render/src/résumé.rs").touch()
+            files, _, ok = check_fast.detect_changed_files(root, base="HEAD")
+            self.assertTrue(ok)
+            self.assertEqual(
+                files,
+                ["README.md", "crates/engine_core/src/lib.rs", "crates/engine_render/src/résumé.rs"],
+            )
+
+    def test_incomplete_git_results_require_workspace_coverage(self):
+        def incomplete(root, args):
+            return None if args[0] == "ls-files" else ["docs/guide.md"]
+
+        _, _, ok = check_fast.detect_changed_files(Path("/tmp"), git_runner=incomplete)
+        self.assertFalse(ok)
 
 
 class TestStagePlanning(unittest.TestCase):
@@ -199,6 +231,37 @@ class TestStagePlanning(unittest.TestCase):
                 [("python3", "scripts/sync-example-lockfiles.py", "--check")],
             )
 
+    def test_platform_invariants_share_one_process_even_when_nextest_is_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_fake_repo(Path(tmp))
+            host = "engine_platform_host"
+            crate = root / "crates" / host
+            (crate / "src").mkdir(parents=True)
+            (crate / "src/lib.rs").touch()
+            (crate / "Cargo.toml").write_text(f'[package]\nname = "{host}"\n')
+
+            def commands(*packages, nextest=True):
+                scope = check_fast.ChangeScope("main", (), not packages, packages)
+                plan = check_fast.build_stage_plan("rust-tests", root, change_scope=scope, use_nextest=nextest)
+                return [" ".join(c.argv) for c in plan.commands]
+
+            platform = f"cargo test --tests -p {host} --locked"
+            self.assertEqual(commands(), [
+                f"cargo nextest run --tests --workspace --exclude {host} --locked",
+                platform,
+                "cargo test --doc --workspace --locked",
+            ])
+            self.assertEqual(commands(host), [platform, f"cargo test --doc -p {host} --locked"])
+            self.assertEqual(commands("engine_core", host), [
+                "cargo nextest run --tests -p engine_core --locked",
+                platform,
+                f"cargo test --doc -p engine_core -p {host} --locked",
+            ])
+            self.assertEqual(commands(nextest=False), [
+                "cargo test --tests --workspace --locked",
+                "cargo test --doc --workspace --locked",
+            ])
+
     def test_clippy_and_rust_tests_nextest_and_changed_scoping(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = _make_fake_repo(Path(tmp))
@@ -227,12 +290,26 @@ class TestStagePlanning(unittest.TestCase):
             tests_nextest = check_fast.build_stage_plan("rust-tests", root, change_scope=scope_core, use_nextest=True)
             self.assertEqual(
                 tests_nextest.commands[0].argv,
-                ("cargo", "nextest", "run", "-p", "engine_core", "--locked"),
+                ("cargo", "nextest", "run", "--tests", "-p", "engine_core", "--locked"),
+            )
+            self.assertEqual(
+                tests_nextest.commands[1].argv,
+                ("cargo", "test", "--doc", "-p", "engine_core", "--locked"),
             )
             tests_cargo = check_fast.build_stage_plan("rust-tests", root, change_scope=None, use_nextest=False)
             self.assertEqual(
-                tests_cargo.commands[0].argv,
-                ("cargo", "test", "--workspace", "--locked"),
+                [cmd.argv for cmd in tests_cargo.commands],
+                [("cargo", "test", "--tests", "--workspace", "--locked"),
+                 ("cargo", "test", "--doc", "--workspace", "--locked")],
+            )
+
+            # Only a binary target changed. No --doc invocation is valid here.
+            (root / "crates/engine_core/src/lib.rs").unlink()
+            (root / "crates/engine_core/src/main.rs").touch()
+            binary = check_fast.build_stage_plan("rust-tests", root, change_scope=scope_core)
+            self.assertEqual(
+                [cmd.argv for cmd in binary.commands],
+                [("cargo", "test", "--tests", "-p", "engine_core", "--locked")],
             )
 
             # Docs-only change skips both clippy and rust-tests cleanly.
@@ -371,7 +448,11 @@ class TestCliAndErrorPropagation(unittest.TestCase):
                 stream=buf,
             )
             self.assertEqual(code, 0)
-            self.assertEqual(ran_argvs, [("cargo", "test", "--workspace", "--locked")])
+            self.assertEqual(
+                ran_argvs,
+                [("cargo", "test", "--tests", "--workspace", "--locked"),
+                 ("cargo", "test", "--doc", "--workspace", "--locked")],
+            )
             self.assertIn("workspace-wide", buf.getvalue())
 
 
