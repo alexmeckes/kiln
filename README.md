@@ -12,12 +12,18 @@
 
 Most game engines force a choice between opaque GUI editors and frame-rate-dependent runtimes—slowing humans down and making AI agents guess formats or fight flaky playtests.
 
-**Kiln centers everything on one verifiable loop: `discover → inspect → see → guarded-edit → verify → playtest → why → ship`.**
+**Kiln centers everything on one verifiable closed loop: `discover → inspect → see → guarded-edit → verify → playtest → replay → why → regression test → ship`.**
 
-1. **Deterministic, pure-Rust simulation** — Gameplay runs in fixed 60 Hz CPU ticks with **bit-for-bit identical** results across multi-core native desktop and single-threaded browser Wasm (`libm` math + `engine_parallel` deterministic waves). Headless tests run at 100× real-time with no GPU, and every bug replays tick-for-tick via `state_hash()`.
-2. **Zero-compile iteration OR full Rust power** — Start with a 4-file `runtime = "scripted"` project (`kiln new --scripted`, zero `Cargo.toml`) for sub-second feedback, or graduate to an independent Rust game crate with custom ECS components, systems, and native/Wasm parity.
+1. **Bit-exact deterministic simulation (`1T == NT == Wasm`)** — Gameplay runs in fixed 60 Hz CPU ticks with **bit-for-bit identical** results across multi-core native desktop and single-threaded browser Wasm (`libm` math + `engine_parallel` deterministic waves, `0` Trusted barriers in `FeaturesPlugin`). Flagship games step in **`0.004–0.087 ms`** (`11k–265k ticks/sec`, headless, no GPU), enabling **512 bot playthroughs in <200 ms**, exact failing input tapes, **28.7× faster checkpoint seeking in Studio**, causal `why` writer tracing, and one-click exported regression tests.
+2. **Zero-compile iteration OR full Rust power** — Start with a 4-file `runtime = "scripted"` project (`kiln new --scripted`, zero `Cargo.toml`) powered by a typed unboxed register Script VM for sub-second feedback, or graduate to an independent Rust game crate with custom ECS components, systems, and native/Wasm parity.
 3. **One shared service for Agents & Humans** — CLI (`kiln`), MCP (`kiln mcp`, default 18-tool Core surface `<12 KiB`, `--all-tools` for 70+ tools), HTTP (`kiln serve`), and browser **Kiln Studio** share one Rust `Project` service and live schema registry. Single-pass validation reports all missing/unknown/invalid fields together with a copy-paste `working_example`.
-4. **Fast, safe, standalone exports** — `#![forbid(unsafe_code)]` across all simulation, asset, model, physics, render, and runtime crates (`unsafe` quarantined to the single audited `engine_parallel` pool and OS/FFI boundaries). Exported games run standalone on Windows DX12, macOS Metal, Linux Vulkan, WebGPU/WebGL2, Android, and iOS with **zero Studio, CLI, or AI runtime dependencies** (`0.079 ms` per 1,000-entity tick; see [Benchmarks](docs/reference/benchmarks.md)).
+4. **Modern GPU-driven renderer & standalone exports** — `#![forbid(unsafe_code)]` across all simulation, asset, model, physics, render, and runtime crates (`unsafe` quarantined to 4 audited crates: `engine_parallel` and OS/FFI host boundaries). Shared `wgpu` rendering scales from GPU-driven desktop (persistent `ObjectTable` 4B `object_id` culling, 64-tri `MegaBuffer` meshlets, `10k` meshes in 2 draws / `2.6 ms` @ 1080p, 2.5D Forward+, 1-pass LDS compute uber-post + 3D LUT, static shadow copy, GPU compute IBL, opt-in volumetric fog/water/SSR/grass, GPU auto-particles, packed `SkeletonPose` + Far-LOD VAT) down to full WebGL2 parity — shipping standalone on **Windows DX12, macOS Metal, Linux Vulkan, WebGPU/WebGL2, Android, and iOS** with **zero Studio, CLI, or AI runtime dependencies** (see [Benchmarks](docs/reference/benchmarks.md)).
+
+### What the Closed Determinism Loop Unlocks
+
+- **Autonomous agent iteration:** An agent edits physics, AI scripts, or level layout, runs hundreds of seeded bot episodes in <1 s, captures the exact failing input tape, asks `kiln why` which system mutated the broken state at tick `T`, fixes it, and locks in a permanent regression test.
+- **Zero "cannot reproduce" bugs:** Any player glitch in Chrome, Windows, macOS, or mobile reproduces bit-for-bit from a few KB of inputs + seed, scrubs across 600 ticks in ~80 ms in Studio, and converts directly into a CI test.
+- **Cross-platform co-op, ghosts & safe updates:** Native desktop, browser Wasm, and mobile stay bit-identical for rollback/co-op play, tiny shareable replays, and verified save migrations (with atomic multi-tab IndexedDB recovery on web).
 
 ---
 
@@ -117,7 +123,7 @@ target/debug/kiln play --project . --scene examples/physics.scene.json
 target/debug/kiln play --project ../my-game --target web --profile dev --no-open --port 0
 ```
 
-Controls: **Escape** pause/resume · **F3** diagnostics/co-op/hot-reload HUD · **F4** cycle per-player co-op camera (`3P`/`1P`/`Scene`) · **F5** save · **F6** live scene hot-reload (`--hot-reload`) · **F9** load paused. See [native player](docs/guides/native-player.md), [desktop hot-reload](docs/guides/desktop-exports.md#live-scene-hot-reload-development), and [multiplayer](docs/architecture/multiplayer.md).
+Controls: **Escape** pause/resume · **F3** diagnostics HUD (live per-pass GPU timings, sparkline, co-op & hot-reload status) · **F4** live in-window entity inspector & 3-axis GPU gizmo (in co-op: `F4` cycles per-player `3P`/`1P`/`Scene` camera, `Shift+F4` opens the inspector) · **F5** save · **F6** live scene hot-reload (`--hot-reload`) · **F9** load paused. See [native player](docs/guides/native-player.md), [desktop hot-reload](docs/guides/desktop-exports.md#live-scene-hot-reload-development), and [multiplayer](docs/architecture/multiplayer.md).
 
 To open browser **Kiln Studio** on the same project (`Ctrl+K` quick-search, gizmos, sky/post-FX presets, live script dry-runs, animation scrubbing):
 
@@ -183,13 +189,13 @@ target/debug/kiln feedback --project "$PROJECT" --request "$PROJECT/tests/launch
 
 | Area | Highlights | Docs |
 | --- | --- | --- |
-| **Entities & scheduling** | Stable lifetimes, pools, hierarchy, atomic batches, typed queries, time domains, reservations, conflict-free parallel ECS waves (`StagePlan`), causal provenance (`step_causal`). | [Architecture](ARCHITECTURE.md) · [Lifecycle](docs/architecture/entity-lifecycle.md) · [System Access](docs/architecture/system-access.md) |
-| **Scripting & AI** | Fuel-bounded deterministic `engine.script@1` VM (`runtime = "scripted"` zero-compile mode, input/RNG/spawn/blackboard builtins), hot-reloadable `RulesPlugin`, state machines, behavior trees & perception. | [Scripting](docs/reference/scripting.md) · [Behaviors](docs/reference/behaviors.md) · [Perception](docs/reference/perception.md) |
-| **Physics, spatial & nav** | Optional 2D/3D Rapier solvers, cached flat AABB BVH broadphase, `SpatialHash2d`/`3d`, characters, joints, 2D/3D routing & parallel crowd steering. | [2D Physics](docs/reference/physics2d.md) · [3D Physics](docs/reference/physics3d-geometry.md) · [Navigation](docs/reference/navigation.md) |
-| **3D & 2D rendering** | Shared `wgpu` renderer: PBR (clearcoat/sheen/rim/specular AA), toon/unlit, AgX + LUT presets, bloom/CAS/dither, sky dome + clouds + stars, 2-cascade + local shadow atlas, SSAO, 65k `SpriteBatches2d`, 2D lighting, skeletal anim/IK & custom WGSL shaders. | [Capabilities](docs/architecture/render-capabilities.md) · [Sprites](docs/reference/sprites.md) · [Characters](docs/guides/characters.md) |
-| **UI, effects & audio** | Responsive authored UI, styled widgets, font shaping, controllers, CPU/GPU particles, trails, decals, streaming audio & deterministic DSP (Freeverb, 6-wall rooms, Hermite pitch). | [UI](docs/reference/ui.md) · [Effects](docs/reference/effects-expansion.md) · [Audio](docs/reference/audio.md) |
-| **Multiplayer & saves** | Bit-exact checkpoints, durable progress migrations, cloud saves, pure-Rust TCP/UDP/WebSocket (`ENGF` v1) co-op, NAT relays, `RollbackSession` & zero-SDK-dep Steamworks. | [Multiplayer](docs/architecture/multiplayer.md) · [Progress](docs/architecture/progress-saves.md) · [Steamworks](docs/guides/steamworks.md) |
-| **Targets & verification** | Browser (WebGPU/WebGL2), native desktop (DX12/Metal/Vulkan), desktop WebView, Android APK/AAB, iOS native; `doctor`, `verify`, `verify-package` & `export`. | [Verification](docs/guides/game-verification.md) · [Desktop](docs/guides/desktop-exports.md) · [Web](docs/guides/web-shipping.md) · [Mobile](docs/guides/mobile-exports.md) |
+| **Entities & scheduling** | Stable lifetimes, pools, hierarchy, atomic batches, typed queries, `ComponentWriteAccessor<T>`, hot/cold SoA presentation, per-component Merkle `fast_state_hash`, `0` Trusted barriers in `FeaturesPlugin`, conflict-free parallel ECS waves (`StagePlan`), causal provenance (`step_causal`). | [Architecture](ARCHITECTURE.md) · [Lifecycle](docs/architecture/entity-lifecycle.md) · [System Access](docs/architecture/system-access.md) |
+| **Scripting & AI** | Fuel-bounded deterministic `engine.script@1` typed register VM (`runtime = "scripted"` zero-compile mode, parallel sense+move AI crowds, input/RNG/spawn/blackboard builtins), hot-reloadable `RulesPlugin`, state machines, behavior trees & perception. | [Scripting](docs/reference/scripting.md) · [Behaviors](docs/reference/behaviors.md) · [Perception](docs/reference/perception.md) |
+| **Physics, spatial & nav** | Optional 2D/3D parallel Rapier solvers, O(1)/O(k) dirty-handle reconcile, cached flat AABB BVH broadphase, `SpatialHash2d`/`3d`, characters, joints, admissible 2D/3D A\*, O(1) `FlowField2d`/`3d` horde steering & parallel ORCA crowds. | [2D Physics](docs/reference/physics2d.md) · [3D Physics](docs/reference/physics3d-geometry.md) · [Navigation](docs/reference/navigation.md) |
+| **3D & 2D rendering** | Shared `wgpu` renderer: GPU-driven persistent `ObjectTable` 4B `object_id` culling + 64-tri `MegaBuffer` meshlets, hybrid `RetainedScene`, 2.5D depth-bounded Forward+, 1-pass LDS compute SSAO/Contact/Blur + SPD Hi-Z + hardware 3D LUT + fused Tone/FXAA, static shadow depth copy, GPU compute IBL, opt-in volumetric fog/god-rays, procedural Gerstner water, Hi-Z SSR & GPU instanced grass, packed `SkeletonPose` + Far-LOD VAT crowds, 65k `SpriteBatches2d`, 2D lighting & WebGL2 fallback parity. | [Capabilities](docs/architecture/render-capabilities.md) · [Sprites](docs/reference/sprites.md) · [Characters](docs/guides/characters.md) |
+| **UI, effects, audio & feel** | Responsive authored UI, GPU-rendered HUD/inspector, styled widgets, font shaping, auto-offloaded GPU particles (48B compact instances), trails, decals, streaming audio & deterministic DSP (Freeverb, 6-wall rooms, zero-asset 13-preset procedural SFX/foley synth), deterministic hitstop & gamepad haptics. | [UI](docs/reference/ui.md) · [Effects](docs/reference/effects-expansion.md) · [Audio](docs/reference/audio.md) · [Game Feel & Foley](docs/reference/game-feel-foley.md) |
+| **Multiplayer & saves** | Bit-exact checkpoints, durable progress migrations, atomic multi-tab IndexedDB save recovery (clock-rollback & stale-tab safe), cloud saves, pure-Rust TCP/UDP/WebSocket (`ENGF` v1) co-op, NAT relays, `RollbackSession` & zero-SDK-dep Steamworks. | [Multiplayer](docs/architecture/multiplayer.md) · [Progress](docs/architecture/progress-saves.md) · [Steamworks](docs/guides/steamworks.md) |
+| **Targets & verification** | Browser (WebGPU/WebGL2), native desktop (DX12/Metal/Vulkan), desktop WebView, Android APK/AAB, iOS native; `doctor`, `verify`, `verify-package`, `export`, bot-to-Studio replay & exported regression tests. | [Verification](docs/guides/game-verification.md) · [Playtest Recording](docs/guides/playtest-recording.md) · [Desktop](docs/guides/desktop-exports.md) · [Web](docs/guides/web-shipping.md) · [Mobile](docs/guides/mobile-exports.md) |
 
 > **Scope note:** Web and native desktop (Windows DX12 & macOS Metal) have the strongest recorded end-to-end verification. Check [ARCHITECTURE.md](ARCHITECTURE.md) and [`docs/README.md`](docs/README.md) before committing to an API or export target.
 
@@ -214,16 +220,11 @@ target/debug/kiln cache prune --project . --shared --max-gb 6 --dry-run --compac
 
 ### Contributing to Kiln
 
-- Start with **[ARCHITECTURE.md](ARCHITECTURE.md)** (24-crate layer map & invariants), **[CONSTITUTION.md](CONSTITUTION.md)** (mission & non-negotiables), **[AGENTS.md](AGENTS.md)** (contributor rules), and **[docs/README.md](docs/README.md)** (full documentation index).
+- Start with **[ARCHITECTURE.md](ARCHITECTURE.md)** (39-crate layer map & invariants), **[CONSTITUTION.md](CONSTITUTION.md)** (mission & non-negotiables), **[AGENTS.md](AGENTS.md)** (contributor rules), **[docs/guides/testing-and-ci.md](docs/guides/testing-and-ci.md)** (fast local checks & Two-Tier CI), and **[docs/README.md](docs/README.md)** (full documentation index).
 - Minimal Rust plugin example: [`MotionPlugin`](crates/engine_core/examples/support/motion.rs) (`cargo run -p engine_core --example motion_plugin --locked`).
-- Standard verification gates ([scripts guide](scripts/README.md)):
+- Fast local pre-PR gate (mirrors CI's fast tier with parallel policy/lockfile/host checks and `cargo-nextest` auto-detection):
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
-cargo test --workspace --lib --bins --tests --locked -j2
-python3 scripts/check-architecture.py && python3 scripts/check-arena-isolation.py
-python3 scripts/check-determinism-math.py && python3 scripts/check-unsafe-policy.py
-python3 scripts/check-docs.py && python3 scripts/check-doc-examples.py --kiln target/debug/kiln
-npm run format:check && npm run test:host
+python3 scripts/check-fast.py --changed
+python3 scripts/sync-example-lockfiles.py --check
 ```
