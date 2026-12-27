@@ -410,10 +410,13 @@ function corrupt(database, name, json = garbage) {
   checks.push('restore: a stale exact slot is superseded (one copy per build), not quarantined');
 }
 {
-  // Progress newer than the exact slot (the exact write failed): progress restores.
+  // Legacy saves had only ship-meta. They must still recover newer progress.
   const database = new FakeDatabase();
   await playedSession(database);
   const meta = JSON.parse(slot(database, 'ship-meta').json);
+  delete slot(database, 'resume').ship_generation;
+  delete slot(database, `progress:${GAME}:0`).ship_generation;
+  database.records.delete(PREFIX + 'ship-order');
   meta.save_generation.resume = 0;
   database.records.get(PREFIX + 'ship-meta').json = JSON.stringify(meta);
   const second = openPage(database);
@@ -421,6 +424,143 @@ function corrupt(database, name, json = garbage) {
   assert.equal(outcome.source, 'progress');
   assert.equal(names(database).filter((name) => name.startsWith('quarantine:')).length, 0);
   checks.push('restore: exact older than the newest progress yields to progress');
+}
+// Two pages can inspect the same slots. Interpose a commit from B after A's
+// readonly inspection, immediately before its first write transaction begins.
+function beforeNextWrite(database, change) {
+  const transaction = database.transaction.bind(database);
+  database.transaction = (name, mode, options) => {
+    if (mode === 'readwrite') {
+      database.transaction = transaction;
+      change();
+    }
+    return transaction(name, mode, options);
+  };
+}
+
+{
+  const database = new FakeDatabase();
+  const author = await playedSession(database);
+  author.frame(1, 210);
+  const replacement = author.sim.save_game('resume');
+  corrupt(database, 'resume');
+  const second = openPage(database);
+  beforeNextWrite(database, () => corrupt(database, 'resume', replacement));
+  const outcome = await second.persistence.restore();
+  assert.equal(outcome.storage, 'unavailable');
+  assert.match(outcome.error, /changed during recovery/);
+  assert.equal(second.persistence.status().enabled, false);
+  assert.equal(slot(database, 'resume').json, replacement);
+  assert.equal(slot(database, 'quarantine:0'), undefined);
+  assert.equal((await second.persistence.retry()).tick, 240);
+  checks.push('recovery: another tab replaced the inspected source and Retry resumes it');
+}
+{
+  const database = new FakeDatabase();
+  await playedSession(database);
+  corrupt(database, 'resume');
+  const second = openPage(database);
+  beforeNextWrite(database, () => corrupt(database, 'quarantine:0', 'earlier record'));
+  const outcome = await second.persistence.restore();
+  assert.equal(outcome.source, 'progress');
+  assert.deepEqual(outcome.quarantined, ['quarantine:1']);
+  assert.equal(slot(database, 'quarantine:0').json, 'earlier record');
+  assert.equal(slot(database, 'quarantine:1').json, garbage);
+  assert.equal(slot(database, 'resume'), undefined);
+  checks.push('recovery: a newly occupied destination is preserved byte for byte');
+}
+{
+  const database = new FakeDatabase();
+  const world = await playedSession(database);
+  world.frame(1, 90);
+  world.sim.save_game = () => {
+    throw new Error('Exact capture unavailable');
+  };
+  // Simulate process death right after the progress transaction, before ship-meta.
+  const survivor = new FakeDatabase();
+  world.persistence.on('progressCommitted', () => {
+    survivor.records = structuredClone(database.records);
+  });
+  const result = await world.flush('hidden');
+  assert.equal(result.exact.ok, false);
+  assert.equal(result.progress.ok, true);
+  for (const source of [database, survivor]) {
+    const progress = slot(source, result.progress.slot);
+    assert.equal(JSON.parse(progress.json).data.tick, 120);
+    assert.equal(slot(source, 'resume').tick, 30);
+    assert.ok(progress.ship_generation > slot(source, 'resume').ship_generation);
+    // A clock rollback cannot reverse the order of committed saves.
+    progress.updated_at = '2000-01-01T00:00:00.000Z';
+    const next = openPage(source);
+    const restored = await next.persistence.restore();
+    assert.equal(restored.source, 'progress');
+    assert.equal(next.sim.seeded, 120);
+    assert.equal(next.persistence.status().ring_next, 2);
+    const again = await next.flush('hidden');
+    assert.ok(again.exact.generation > result.progress.generation);
+    assert.equal(again.exact.generation, again.progress.generation);
+  }
+  checks.push(
+    'restore: newer progress beats an older exact even with lost metadata or clock rollback',
+  );
+}
+{
+  const database = new FakeDatabase();
+  const older = await playedSession(database);
+  const current = openPage(database);
+  await current.persistence.restore();
+  current.frame(1, 12);
+  const winner = await current.flush('hidden');
+  const saved = snapshotOf(database);
+  older.frame(1, 3);
+  const stale = await older.flush('hidden');
+  for (const kind of ['exact', 'progress']) {
+    assert.equal(winner[kind].ok, true);
+    assert.equal(stale[kind].ok, false);
+    assert.match(stale[kind].error, /Another page saved/);
+  }
+  assert.equal(snapshotOf(database), saved);
+  const next = openPage(database);
+  assert.equal((await next.persistence.restore()).tick, 42);
+  checks.push('autosave: concurrent pages cannot reuse a pass number or overwrite a newer pass');
+}
+{
+  const database = new FakeDatabase();
+  const world = await playedSession(database);
+  world.frame(EXACT_INTERVAL_MS, 30);
+  await world.persistence.queue;
+  world.frame(1, 30);
+  world.sim.save_game = () => {
+    throw new Error('Exact capture failed');
+  };
+  const result = await world.flush('hidden');
+  corrupt(database, result.progress.slot);
+  const next = openPage(database);
+  const outcome = await next.persistence.restore();
+  assert.equal(outcome.source, 'resume');
+  assert.equal(outcome.tick, 60);
+  assert.equal(slot(database, 'quarantine:0').json, garbage);
+  checks.push('restore: after bad progress at 90, exact at 60 wins over progress at 30');
+}
+{
+  const database = new FakeDatabase();
+  const older = await playedSession(database, { flushes: 2 });
+  const page = openPage(database);
+  await page.persistence.restore();
+  // A collision with the last destination must roll back the entire archive.
+  const target = `archive:${page.clock + 1}:progress:${GAME}:1`;
+  corrupt(database, target, 'preserved');
+  const before = snapshotOf(database);
+  await assert.rejects(page.persistence.startNew(), /archive already exists/);
+  assert.equal(snapshotOf(database), before);
+  assert.equal(page.persistence.status().enabled, false);
+  assert.equal((await page.persistence.startNew()).archived.length, 3);
+  const archived = snapshotOf(database);
+  const stale = await older.flush('pagehide');
+  assert.equal(stale.exact.ok, false);
+  assert.equal(stale.progress.ok, false);
+  assert.equal(snapshotOf(database), archived);
+  checks.push('recovery: Start new rolls back a partial archive and fences older tabs');
 }
 {
   // An unreadable exact slot is quarantined byte for byte and progress restores.
@@ -487,15 +627,13 @@ function corrupt(database, name, json = garbage) {
 {
   // The page dies after a progress write committed but before its ship-meta transaction:
   // ship-meta still describes the pass before. The ring is ordered by each record's own
-  // saved time, so the committed newest entry restores (another build, through the ring)
+  // pass stamp, so the committed newest entry restores (another build, through the ring)
   // and the next write rotates onto the oldest entry, not onto the newest.
   const database = new FakeDatabase();
   const world = await playedSession(database, { flushes: 3, catalog: 'build-A' });
   const ticksOf = (store) =>
     [0, 1, 2].map((index) => JSON.parse(slot(store, `progress:${GAME}:${index}`).json).data.tick);
   assert.deepEqual(ticksOf(database), [30, 60, 90]);
-  // updated_at has millisecond resolution; the fourth write must be strictly later.
-  await new Promise((resolve) => setTimeout(resolve, 5));
   const committed = [];
   world.persistence.on('progressCommitted', (detail) => committed.push(detail));
   const metaHold = deferred();
@@ -523,6 +661,7 @@ function corrupt(database, name, json = garbage) {
     return survivor;
   };
   const died = survivorOf();
+  for (const record of died.records.values()) record.updated_at = '2025-01-01T00:00:00.000Z';
   assert.deepEqual(ticksOf(died), [120, 60, 90]);
   const lagging = JSON.parse(slot(died, 'ship-meta').json);
   assert.equal(lagging.ring_next, 0, 'ship-meta still describes the pass before');
@@ -651,7 +790,7 @@ function corrupt(database, name, json = garbage) {
   assert.match(exported.name, /^saves-\d{8}T\d{6}\.json$/);
 
   const originals = [...database.records.values()]
-    .filter((item) => item.slot !== 'ship-meta')
+    .filter((item) => item.slot !== 'ship-meta' && item.slot !== 'ship-order')
     .map((item) => item.json);
   const outcome = await second.persistence.startNew();
   assert.equal(outcome.source, 'fresh');
@@ -1136,6 +1275,23 @@ function corrupt(database, name, json = garbage) {
   assert.equal(slot(database, 'quarantine:0').json, 'unexamined');
   assert.ok(JSON.parse(slot(database, `progress:${GAME}:0`).json).data);
   checks.push('autosave: rotation sets an unreadable ring slot aside before reusing it');
+}
+{
+  // Count UTF-8 bytes, not UTF-16 code units. A valid envelope that exceeds
+  // the revision limit must be preserved without stopping ring rotation.
+  const database = new FakeDatabase();
+  const world = await playedSession(database, { flushes: 3 });
+  const name = `progress:${GAME}:0`;
+  const oversized = JSON.stringify({
+    ...JSON.parse(slot(database, name).json),
+    label: '界'.repeat(350_000),
+  });
+  corrupt(database, name, oversized);
+  world.frame(1, 3);
+  assert.equal((await world.flush('hidden')).progress.slot, name);
+  assert.equal(slot(database, 'quarantine:0').json, oversized);
+  assert.equal((await world.flush('hidden')).progress.slot, `progress:${GAME}:1`);
+  checks.push('autosave: oversized progress is preserved and the ring advances');
 }
 
 // ------------------------------------------------------------------ 4. determinism

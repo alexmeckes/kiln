@@ -8,11 +8,12 @@
 //
 //   resume                      the exact checkpoint, simulation.save_game('resume')
 //   progress:<game_id>:0..2     a ring of durable progress envelopes (ProgressSlots), newest
-//                               by the record's updated_at, then generation, then ring order
+//                               by the pass stamped beside the bytes (legacy: updated_at)
 //   quarantine:0..1             records that failed, kept byte for byte and never deleted
 //   foreign:<game_id>:<n>       a ring that belonged to another game
 //   superseded:<build>          the exact slot of an older build, one copy per build
 //   archive:<time>:<slot>       records set aside by Start new
+//   ship-order                  last committed pass, advanced with the first successful write
 //   ship-meta                   save_generation per slot, ring_next, build_id, recovery_resolved
 //
 // Restore order (docs/mobile-hosts.md "Saves across updates"): the exact slot when it was
@@ -45,7 +46,7 @@
 //
 // saves, progress, appId and buildId are functions because the project key and the game id
 // exist only after the manifest and the first simulation.
-import { progressRevision } from '../progress-storage.js';
+import { MAX_PROGRESS_BYTES, progressRevision } from '../progress-storage.js';
 
 export const EXACT_INTERVAL_MS = 10_000;
 export const PROGRESS_INTERVAL_MS = 60_000;
@@ -54,6 +55,7 @@ export const QUARANTINE_SLOTS = 2;
 
 const EXACT = 'resume';
 const META = 'ship-meta';
+const ORDER = 'ship-order';
 const SAVE_FORMATS = ['engine-save', 'engine-session-save'];
 const PROGRESS_FORMAT = 'engine-progress-save';
 const PROGRESS_LABEL = 'Autosave';
@@ -114,6 +116,22 @@ function sameIdentity(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+// A stored game is a flat record of primitive fields, including the complete JSON text.
+// Fail closed on unrecognized structured values instead of deleting data we cannot compare.
+function sameRecord(current, observed) {
+  return (
+    current &&
+    Object.keys(current).length === Object.keys(observed).length &&
+    Object.keys(observed).every(
+      (key) => Object.hasOwn(current, key) && Object.is(current[key], observed[key]),
+    )
+  );
+}
+
+function generation(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
 /** Raw records under the project prefix, in the shape SaveSlots stores them. */
 class Records {
   constructor(saves) {
@@ -131,18 +149,78 @@ class Records {
     const items = await this.saves.operation('readonly', (store) => store.getAll());
     return items.filter((item) => typeof item?.id === 'string' && item.id.startsWith(prefix));
   }
-  put(name, fields) {
-    const item = { id: this.id(name), slot: name, ...fields };
-    return this.saves.operation('readwrite', (store) => store.put(item));
+  async observeOrder() {
+    this.order = generation((await this.get(ORDER))?.generation);
+    return this.order;
   }
-  /** One transaction: the copy exists when the original is gone, never the other way round. */
-  move(fromName, toName, fields) {
-    const item = { id: this.id(toName), slot: toName, ...fields };
-    const from = this.id(fromName);
-    return this.saves.operation('readwrite', (store) => {
-      store.put(item);
-      return store.delete(from);
+
+  // All writes check the same app-wide sequence. A stale tab must reload and
+  // inspect the winner's saves before it may rotate a ring or replace a checkpoint.
+  update(keys, change) {
+    return this.saves.update([this.id(ORDER), ...keys], (store, order, ...records) => {
+      if (generation(order?.generation) !== this.order) {
+        throw new Error('Another page saved this game. Reload to resume its progress.');
+      }
+      return change(store, ...records);
     });
+  }
+
+  // Both save kinds share a pass. The first successful write advances the
+  // sequence in its own transaction, even if the other save or ship-meta fails.
+  pass(number) {
+    return {
+      put: async (item, check) => {
+        const keys = check ? [item.id] : [];
+        await this.update(keys, (store, current) => {
+          check?.(current);
+          this.advance(store, number);
+          store.put({ ...item, ship_generation: number });
+        });
+        this.order = number;
+      },
+    };
+  }
+
+  advance(store, number) {
+    if (!generation(number) || number < this.order) throw new Error('Invalid save order');
+    if (number !== this.order) {
+      store.put({ id: this.id(ORDER), slot: ORDER, generation: number });
+    }
+  }
+
+  putMeta(fields) {
+    return this.update([], (store) => {
+      store.put({ id: this.id(META), slot: META, ...fields });
+    });
+  }
+
+  // Compare every inspected source and choose unoccupied destinations inside
+  // the transaction that makes the copies. A group moves in full or not at all.
+  async park(entries, { copy = false, optional = false, advance = null } = {}) {
+    const keys = entries.flatMap(({ name, targets }) => [name, ...targets]);
+    const parked = await this.update(
+      keys.map((key) => this.id(key)),
+      (store, ...records) => {
+        const destinations = [];
+        for (const { name, item, targets, fields } of entries) {
+          const current = records.shift();
+          const occupied = records.splice(0, targets.length);
+          if (!sameRecord(current, item)) throw new Error('Save changed during recovery');
+          const target = targets.find((_, index) => occupied[index] === undefined);
+          if (!target) {
+            if (optional) continue;
+            throw new Error('Save archive already exists');
+          }
+          store.put({ id: this.id(target), slot: target, ...fields });
+          if (!copy) store.delete(this.id(name));
+          destinations.push(target);
+        }
+        if (advance !== null) this.advance(store, advance);
+        return destinations;
+      },
+    );
+    if (advance !== null) this.order = advance;
+    return parked;
   }
 }
 
@@ -280,6 +358,7 @@ export class ShipPersistence {
   async restoreInside() {
     this.enabled = false;
     this.sessionGeneration++;
+    await this.queue;
     // Revisions are SHA-256 digests: without crypto.subtle no record can be checked or written.
     let fault = globalThis.crypto?.subtle
       ? null
@@ -327,15 +406,17 @@ export class ShipPersistence {
     const verdict = exact ? await this.classifyExact(owner, exact) : {};
     if (verdict.failure) await this.reject(failures, EXACT, exact, verdict.failure, verdict.detail);
     const usableExact = verdict.compatible ? exact : null;
-    // Exact continuation only while it is not older than any progress entry. A pass writes
-    // the exact slot before progress, so a ship-meta that lags both still ranks them right.
-    const newestRing = Math.max(0, ...ring.map((entry) => this.generationOf(entry.name)));
-    const exactFirst = usableExact && this.generationOf(EXACT) >= newestRing;
+    // The committed records survive a crash before ship-meta. An exact save wins
+    // a tie only within its own pass. Keep the legacy ranking for unstamped games.
+    this.observeGeneration(EXACT, exact);
+    for (const { name, item } of ring) this.observeGeneration(name, item);
+    const exactGeneration = this.generationOf(EXACT);
+    const newestRing = Math.max(0, ...ring.map(({ name }) => this.generationOf(name)));
+    const exactFirst = usableExact && exactGeneration >= newestRing;
 
     let restored = null;
     if (exactFirst) restored = await this.tryExact(exact, failures);
-    restored ??= await this.tryRing(ring, failures);
-    if (!restored && usableExact && !exactFirst) restored = await this.tryExact(exact, failures);
+    restored ??= await this.tryRing(ring, failures, exactFirst ? null : usableExact);
     // Installed from here on: a later storage fault keeps this game.
     attempt.restored = restored;
 
@@ -355,31 +436,37 @@ export class ShipPersistence {
   }
 
   async loadMeta(records) {
+    const order = await records.observeOrder();
     const stored = await records.get(META);
     const meta = parseObject(stored?.json);
     const usable =
       meta?.format === 'engine-ship-meta' &&
       Boolean(meta.save_generation) &&
-      typeof meta.save_generation === 'object';
+      typeof meta.save_generation === 'object' &&
+      !Array.isArray(meta.save_generation);
     // Meta is bookkeeping: an unreadable copy is rebuilt, never a reason to stop restoring.
     this.meta = usable ? { ...newMeta(null), ...meta } : newMeta(null);
     this.meta.build_id = this.openBuildId();
-    const generations = Object.values(this.meta.save_generation).map(Number);
-    this.generation = Math.max(0, ...generations.filter(Number.isFinite));
+    this.generation = Object.values(this.meta.save_generation).reduce(
+      (max, value) => Math.max(max, generation(value)),
+      order,
+    );
+  }
+
+  observeGeneration(name, item) {
+    const stamped = generation(item?.ship_generation);
+    if (stamped) {
+      this.generation = Math.max(this.generation, stamped);
+      this.meta.save_generation[name] = stamped;
+    }
   }
 
   generationOf(name) {
-    return Number(this.meta.save_generation[name]) || 0;
+    return generation(this.meta.save_generation[name]);
   }
 
-  /**
-   * Ring entries that exist, newest first: by the record's own saved time, then save
-   * generation, then ring order. The time is ProgressSlots' updated_at, written in the same
-   * transaction as the bytes (the envelope carries no saved time, EI-179). ship-meta is a
-   * later transaction, so after a page dies between the two its generations and ring_next
-   * describe the pass before; ordering by them would restore an older entry and rotate onto
-   * the newest committed one. They only break ties within one millisecond.
-   */
+  // Stamped passes survive equal timestamps, clock changes and lost ship-meta.
+  // Older exports used the saved time, then metadata and ring position.
   async readRing() {
     const entries = [];
     for (let index = 0; index < RING_SIZE; index++) {
@@ -389,6 +476,8 @@ export class ShipPersistence {
     }
     const distance = (entry) => (this.meta.ring_next - 1 - entry.index + RING_SIZE) % RING_SIZE;
     return entries.sort((a, b) => {
+      const byPass = generation(b.item.ship_generation) - generation(a.item.ship_generation);
+      if (byPass) return byPass;
       const byTime = b.savedAt - a.savedAt;
       if (byTime) return byTime;
       const byGeneration = this.generationOf(b.name) - this.generationOf(a.name);
@@ -424,17 +513,24 @@ export class ShipPersistence {
   }
 
   /** Newest first. A foreign ring is set aside as a whole and the game starts fresh. */
-  async tryRing(ring, failures) {
+  async tryRing(ring, failures, exact) {
     const foreign = ring.map((entry) => foreignGameId(entry.item, this.gameId)).find(Boolean);
     if (foreign) {
       await this.moveForeign(ring, foreign);
-      return null;
+    } else {
+      for (const entry of ring) {
+        // A newer progress record may have failed validation. Check the exact
+        // save again before falling back to progress from an even earlier pass.
+        if (exact && this.generationOf(EXACT) >= this.generationOf(entry.name)) {
+          const restored = await this.tryExact(exact, failures);
+          if (restored) return restored;
+          exact = null;
+        }
+        const restored = await this.tryProgress(entry, failures);
+        if (restored) return restored;
+      }
     }
-    for (const entry of ring) {
-      const restored = await this.tryProgress(entry, failures);
-      if (restored) return restored;
-    }
-    return null;
+    return exact ? this.tryExact(exact, failures) : null;
   }
 
   async tryProgress({ name, item }, failures) {
@@ -483,31 +579,26 @@ export class ShipPersistence {
 
   /** Move a record to a free quarantine slot, byte for byte; null when both are taken. */
   async quarantine(name, item, reason, detail) {
-    for (let slot = 0; slot < QUARANTINE_SLOTS; slot++) {
-      const target = quarantineName(slot);
-      if (await this.records.get(target)) continue;
-      const fields = parkedFields('quarantine', name, item, reason, detail, this.now());
-      await this.records.move(name, target, fields);
-      this.notifySlotRetired(name);
-      return target;
-    }
-    return null;
+    const targets = Array.from({ length: QUARANTINE_SLOTS }, (_, i) => quarantineName(i));
+    const fields = parkedFields('quarantine', name, item, reason, detail, this.now());
+    const [target = null] = await this.records.park([{ name, item, targets, fields }], {
+      optional: true,
+    });
+    if (target) this.notifySlotRetired(name);
+    return target;
   }
 
   async moveForeign(ring, foreignId) {
-    for (const entry of ring) {
-      const target = `foreign:${foreignId}:${entry.index}-${this.now()}`;
-      const fields = parkedFields(
-        'foreign',
-        entry.name,
-        entry.item,
-        'foreign_game',
-        foreignId,
-        this.now(),
-      );
-      await this.records.move(entry.name, target, fields);
-      this.notifySlotRetired(entry.name);
-    }
+    const at = this.now();
+    await this.records.park(
+      ring.map(({ name, item, index }) => ({
+        name,
+        item,
+        targets: [`foreign:${foreignId}:${index}-${at}`],
+        fields: parkedFields('foreign', name, item, 'foreign_game', foreignId, at),
+      })),
+    );
+    for (const entry of ring) this.notifySlotRetired(entry.name);
   }
 
   ringSlotIndex(name) {
@@ -530,9 +621,11 @@ export class ShipPersistence {
   async keepSuperseded(item, identity) {
     const build = (await progressRevision(JSON.stringify(identity))).slice(0, 16);
     const target = `superseded:${build}`;
-    if (await this.records.get(target)) return;
     const fields = parkedFields('superseded', EXACT, item, REASON_EXACT_MISMATCH, '', this.now());
-    await this.records.put(target, fields);
+    await this.records.park([{ name: EXACT, item, targets: [target], fields }], {
+      copy: true,
+      optional: true,
+    });
   }
 
   recoveryOutcome(failures) {
@@ -586,6 +679,7 @@ export class ShipPersistence {
       await this.operate(async () => {
         this.enabled = false;
         this.sessionGeneration++;
+        await this.queue;
         const archived = await this.archiveLive();
         this.meta.recovery_resolved = { at: this.now(), archived };
         this.install(await this.prepare(null, null));
@@ -605,20 +699,20 @@ export class ShipPersistence {
     for (let index = 0; index < RING_SIZE && this.gameId; index++) {
       names.push(ringName(this.gameId, index));
     }
-    const archived = [];
+    const entries = [];
+    const at = this.now();
     for (const name of names) {
       const item = await this.records.get(name);
       if (!item) continue;
-      const target = `archive:${this.now()}:${name}`;
-      await this.records.move(
+      entries.push({
         name,
-        target,
-        parkedFields('archive', name, item, 'start_new', '', this.now()),
-      );
-      this.notifySlotRetired(name);
-      archived.push(target);
+        item,
+        targets: [`archive:${at}:${name}`],
+        fields: parkedFields('archive', name, item, 'start_new', '', at),
+      });
     }
-    return archived;
+    // Existing tabs must not repopulate the newly emptied ring.
+    return this.records.park(entries, { advance: ++this.generation });
   }
 
   /** Every record under this app as one JSON document, for the Export button. */
@@ -749,7 +843,7 @@ export class ShipPersistence {
     const started = this.now();
     try {
       if (exact.error) throw exact.error;
-      await this.saves.write(EXACT, exact.json);
+      await this.saves.write(EXACT, exact.json, this.records.pass(generation));
       this.meta.save_generation[EXACT] = generation;
       return this.finish(started, { slot: EXACT, generation, tick });
     } catch (error) {
@@ -764,7 +858,12 @@ export class ShipPersistence {
     try {
       if (progress.error) throw progress.error;
       const expected = await this.vacateUnreadable(name);
-      await this.slotsForGame().write(String(index), progress.json, expected);
+      await this.slotsForGame().write(
+        String(index),
+        progress.json,
+        expected,
+        this.records.pass(generation),
+      );
       this.meta.save_generation[name] = generation;
       this.ringNext = (index + 1) % RING_SIZE;
       const written = this.finish(started, { slot: name, generation, tick });
@@ -792,9 +891,18 @@ export class ShipPersistence {
   async vacateUnreadable(name) {
     const existing = await this.records.get(name);
     if (!existing) return null;
-    const save = parseObject(existing.json);
+    // A syntactically valid but oversized envelope cannot be revision-checked.
+    // Park it like other unreadable data so it cannot block every future rotation.
+    const text = existing.json;
+    const save =
+      typeof text === 'string' &&
+      text.length <= MAX_PROGRESS_BYTES &&
+      byteLength(text) <= MAX_PROGRESS_BYTES
+        ? parseObject(text)
+        : null;
     if (save?.format === PROGRESS_FORMAT && save.game_id === this.gameId) {
-      return progressRevision(existing.json);
+      const revision = await progressRevision(existing.json);
+      if (revision === existing.revision) return revision;
     }
     const detail = 'The ring slot was not a readable progress save';
     if (!(await this.quarantine(name, existing, 'overwrite_unreadable', detail))) {
@@ -807,7 +915,7 @@ export class ShipPersistence {
         detail,
         this.now(),
       );
-      await this.records.move(name, target, fields);
+      await this.records.park([{ name, item: existing, targets: [target], fields }]);
       this.notifySlotRetired(name);
     }
     return null;
@@ -822,7 +930,7 @@ export class ShipPersistence {
     this.meta.ring_next = this.ringNext;
     this.meta.build_id = this.openBuildId();
     const fields = { kind: 'ship-meta', updated_at: this.now(), json: JSON.stringify(this.meta) };
-    await this.records.put(META, fields);
+    await this.records.putMeta(fields);
   }
 
   finish(started, written) {

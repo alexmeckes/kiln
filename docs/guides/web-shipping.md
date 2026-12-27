@@ -126,14 +126,25 @@ the Capacitor WebView wrapper supplies a real one.
 | Name | Holds |
 | --- | --- |
 | `resume` | the exact checkpoint, `simulation.save_game('resume')` |
-| `progress:<game_id>:0..2` | a ring of durable progress envelopes through `ProgressSlots` with revision guards; the newest has the latest `updated_at` (written with the bytes, since the envelope has no saved time), then the highest save generation, then ring order. The next write goes to the slot after the newest |
+| `progress:<game_id>:0..2` | a ring of durable progress envelopes through `ProgressSlots` with revision guards. The next write goes to the slot after the newest committed pass |
 | `quarantine:0..1` | `{reason, detail, from_slot, quarantined_at, bytes, json}`: a record that failed, its text unaltered; never deleted or overwritten |
 | `foreign:<game_id>:<n>` | a progress ring that belonged to another game |
 | `superseded:<build>` | the exact slot of an older build, one copy per build |
 | `archive:<time>:<slot>` | records Start new set aside |
+| `ship-order` | Per-app counter advanced in the same transaction as the first successful write of each pass and when Start new archives the live slots |
 | `ship-meta` | `{save_generation per slot, ring_next, build_id, recovery_resolved}`, written in its own transaction after a pass's records: a copy that lags them (the page ended in between) never decides which ring entry is newest |
 
-A game without a `ProgressContract` has the exact slot only.
+A game without a `ProgressContract` has the exact slot only. Each new exact or progress
+record carries a `ship_generation` field alongside its bytes. This leaves the engine save
+format and revision digest unchanged. A pass shares one number across both records, even
+if one write fails or the page closes before `ship-meta` commits. For earlier records the
+player still reads `ship-meta` and orders the ring by `updated_at`, generation and position.
+
+Every writer checks the last observed `ship-order` inside its write transaction. If another
+tab has advanced it, a stale tab reports a save failure. Reload that tab to resume the
+other tab's progress. Recovery also rechecks the inspected bytes and destination in the
+same transaction. A replaced source stops recovery with autosave off. A newly occupied
+quarantine slot stays intact and the next free slot is used if available.
 
 **Restore** (`restore()` resolves `{source: 'resume' | 'progress' | 'fresh' | 'recovery', slot?, tick?, storage?, error?}`):
 
@@ -141,7 +152,9 @@ A game without a `ProgressContract` has the exact slot only.
    and the session restore compare: engine version, catalog hash, scene or world revision)
    equals the build's and its save generation is at least every progress entry's.
 2. Otherwise each ring entry, newest first: `prepare_progress`, then `progress_candidate`
-   with the preparation hash. A ring entry whose envelope has another `game_id` moves the
+   with the preparation hash. After a rejection, a compatible exact save still takes
+   priority over any remaining progress of the same or an earlier pass. A ring entry
+   whose envelope has another `game_id` moves the
    whole ring to `foreign:*` and starts fresh, without the recovery screen.
 3. Otherwise a fresh game.
 
@@ -164,8 +177,8 @@ read. Once storage has faulted nothing more is quarantined, superseded or writte
 record that could not be examined is never replaced; the next boot tries again.
 
 **Recovery screen** (`#recovery`, `ship.js`): Retry runs `restore()` again; Export
-downloads every record under the app as one `engine-ship-export` JSON file through an
-`<a download>` the shell clicks; Start new moves the live slots to `archive:*`, records
+downloads every record under the app as one `engine-ship-export` JSON file. Start new
+moves the live slots to `archive:*` in one transaction, records
 `ship-meta.recovery_resolved`, starts a fresh game and turns autosave on. Nothing is
 deleted or overwritten silently.
 

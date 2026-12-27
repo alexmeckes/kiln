@@ -549,8 +549,8 @@ async function corruptQuarantined(row, session, server) {
   const bad = '{"corrupt": not json';
   let target = 'resume';
   if (contract) {
-    const ring = ringNames(named).sort((a, b) =>
-      named.byName.get(a).updated_at.localeCompare(named.byName.get(b).updated_at),
+    const ring = ringNames(named).sort(
+      (a, b) => named.byName.get(a).ship_generation - named.byName.get(b).ship_generation,
     );
     record(row, 'the ring holds two entries', ring.length >= 2, ring);
     target = ring.at(-1);
@@ -653,7 +653,9 @@ async function thirdFailureRecovery(row, session, server) {
     page.waitForEvent('download'),
     page.locator('#recovery-export').click(),
   ]);
-  const exported = JSON.parse(await readFile(await download.path(), 'utf8'));
+  const exportPath = resolve(output, `recovery-${session.kind}.json`);
+  await download.saveAs(exportPath);
+  const exported = JSON.parse(await readFile(exportPath, 'utf8'));
   const stored = inPrefix(await store.read(page), prefix);
   record(
     row,
