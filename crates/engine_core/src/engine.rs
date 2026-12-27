@@ -347,6 +347,10 @@ impl Engine {
     pub fn scene_revision(&self) -> &str {
         &self.source_revision
     }
+    /// Borrow the immutable application catalog without cloning its schemas.
+    pub fn catalog_ref(&self) -> &Value {
+        &self.catalog
+    }
     pub fn catalog(&self) -> Value {
         self.catalog.as_ref().clone()
     }
@@ -586,10 +590,21 @@ impl Engine {
         candidate_world.presentation_reset_epoch = self.world.presentation_reset_epoch;
         candidate_world.mark_presentation_discontinuity();
         let validation = self.validation.inherit(&candidate_world);
-        let last_change_tick_check = candidate_world.ecs.read_change_tick().get();
+        Ok(self.with_world(candidate_world, presentation, validation))
+    }
+
+    // Share immutable definitions only. Every candidate or fresh start owns its
+    // ECS, presentation, change tracking, validation stamps and tick scratch.
+    pub(crate) fn with_world(
+        &self,
+        world: EngineWorld,
+        presentation: on_demand_presentation::OnDemandPresentation,
+        validation: validation_policy::ValidationSchedule,
+    ) -> Self {
+        let last_change_tick_check = world.ecs.read_change_tick().get();
         let restore_validator_stamps = vec![None; self.restore_validators.len()];
-        Ok(Self {
-            world: candidate_world,
+        Self {
+            world,
             registry: self.registry.clone(),
             systems: self.systems.clone(),
             tick_schedule: self.tick_schedule.clone(),
@@ -616,7 +631,7 @@ impl Engine {
             wave_scratch: ParallelWaveScratch::default(),
             domain_before_scratch: Vec::new(),
             step_flags: self.step_flags,
-        })
+        }
     }
 
     /// Atomically replace named registered resources without exposing mutable
@@ -1934,37 +1949,7 @@ impl Engine {
         // Every replacement engine (restore, saves, edits, pause toggles) keeps the
         // host's policy and watermarks; only the schedule state restarts here.
         let validation = self.validation.inherit(&candidate);
-        let last_change_tick_check = candidate.ecs.read_change_tick().get();
-        let restore_validator_stamps = vec![None; self.restore_validators.len()];
-        Ok(Self {
-            world: candidate,
-            registry: self.registry.clone(),
-            systems: self.systems.clone(),
-            tick_schedule: self.tick_schedule.clone(),
-            reconcile: self.reconcile.clone(),
-            restore_validators: self.restore_validators.clone(),
-            restore_validator_gates: self.restore_validator_gates.clone(),
-            restore_validator_stamps,
-            restore_validator_names: self.restore_validator_names.clone(),
-            last_change_tick_check,
-            catalog: self.catalog.clone(),
-            fingerprint: self.fingerprint.clone(),
-            source_revision: self.source_revision.clone(),
-            source_id: self.source_id.clone(),
-            source_label: self.source_label.clone(),
-            presentation,
-            fault: None,
-            validation,
-            component_check: ComponentCheck::default(),
-            last_step: LastStepRecord::default(),
-            last_tick_dirty: profiling::TickDirtyStats::default(),
-            tick_timing_ring: profiling::TickTimingRing::new(),
-            parallel_systems: self.parallel_systems,
-            last_wave_stats: system_access::ParallelWaveStats::default(),
-            wave_scratch: ParallelWaveScratch::default(),
-            domain_before_scratch: Vec::new(),
-            step_flags: self.step_flags,
-        })
+        Ok(self.with_world(candidate, presentation, validation))
     }
     /// The authoritative digest from `snapshot()`, without projecting render entities.
     /// Reads the same wire-checked scene and resources, including fallible codecs.

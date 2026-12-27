@@ -19,16 +19,12 @@ pub struct PhysicsCameraCompositionPlugin;
 struct CameraCompositionObstructionContract;
 impl Plugin for PhysicsCameraCompositionPlugin {
     fn build(&self, b: &mut EngineBuilder) -> Result<(), String> {
-        let systems = b.catalog()["systems"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
         for name in [
             "features.camera_composition",
             "physics.step",
             "physics.camera_obstruction",
         ] {
-            if !systems.iter().any(|s| s["name"] == name) {
+            if !b.has_tick_system(name) {
                 return Err(format!(
                     "Install FeaturesPlugin, CameraCompositionPlugin, PhysicsPlugin and PhysicsCameraPlugin before PhysicsCameraCompositionPlugin (missing {name})"
                 ));

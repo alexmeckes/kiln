@@ -115,7 +115,7 @@ mod world_mutations;
 mod world_presentation;
 mod world_validation;
 
-pub use builder::{CompiledApplicationIdentities, EngineBuilder};
+pub use builder::{CompiledApplicationIdentities, EngineBuilder, PreparedScene};
 pub(crate) use builder::{catalog, ordered};
 pub use causal_trace::{
     CausalBoundaryRecord, CausalComponentRef, CausalDeferredCommand, CausalInputFrame,

@@ -118,48 +118,66 @@ pub fn resolve_scene_path(project_root: &Path, explicit: Option<&str>) -> Result
     ))
 }
 
-pub(super) fn build_simulation(
-    scene: &Scene,
-    seed: u64,
-    factory: Option<ApplicationFactory>,
-) -> Result<Simulation, String> {
-    let mut sim = match factory {
-        Some(f) => Simulation::from_builder(f()?, scene.clone(), seed)?,
-        None => Simulation::new(scene.clone(), seed)?,
-    };
-    sim.engine_mut().set_parallel_systems(false);
-    Ok(sim)
+// A batch may share a decoded built-in scene. A custom factory can supply
+// per-instance state, so invoke it for every start, including the probe.
+pub(super) enum EpisodeSource<'a> {
+    Prepared(Box<engine_core::PreparedScene>),
+    Fresh(&'a Scene, Option<ApplicationFactory>),
 }
 
+impl<'a> EpisodeSource<'a> {
+    pub(super) fn new(
+        scene: &'a Scene,
+        factory: Option<ApplicationFactory>,
+    ) -> Result<Self, String> {
+        match factory {
+            Some(_) => Ok(Self::Fresh(scene, factory)),
+            None => Simulation::prepare_scene(scene.clone()).map(|s| Self::Prepared(Box::new(s))),
+        }
+    }
+
+    fn start(&self, seed: u64, disable_presentation: bool) -> Result<Simulation, String> {
+        let mut sim = match self {
+            Self::Prepared(template) => Simulation::from_engine(template.build(seed)?),
+            Self::Fresh(scene, None) => Simulation::new((*scene).clone(), seed)?,
+            Self::Fresh(scene, Some(factory)) => {
+                let mut builder = factory()?;
+                if disable_presentation {
+                    builder.set_presentation_mode(PresentationMode::Disabled);
+                }
+                Simulation::from_builder(builder, (*scene).clone(), seed)?
+            }
+        };
+        if disable_presentation && !matches!(self, Self::Fresh(_, Some(_))) {
+            sim.engine_mut()
+                .set_presentation_mode(PresentationMode::Disabled);
+        }
+        sim.engine_mut().set_parallel_systems(false);
+        Ok(sim)
+    }
+
+    pub(super) fn episode(
+        &self,
+        seed: u64,
+        disable_presentation: bool,
+    ) -> Result<Simulation, String> {
+        let mut sim = self.start(seed, disable_presentation)?;
+        sim.engine_mut()
+            .set_validation_policy(ValidationPolicy::Periodic {
+                every: RELEASE_VALIDATION_EVERY,
+            })?;
+        Ok(sim)
+    }
+}
+
+// An independent attempt to reproduce a fault must not reuse a batch template.
 pub(super) fn build_episode_simulation(
     scene: &Scene,
     seed: u64,
     factory: Option<ApplicationFactory>,
     disable_presentation: bool,
 ) -> Result<Simulation, String> {
-    let mut sim = match factory {
-        Some(f) => {
-            let mut builder = f()?;
-            if disable_presentation {
-                builder.set_presentation_mode(PresentationMode::Disabled);
-            }
-            Simulation::from_builder(builder, scene.clone(), seed)?
-        }
-        None => {
-            let mut sim = Simulation::new(scene.clone(), seed)?;
-            if disable_presentation {
-                sim.engine_mut()
-                    .set_presentation_mode(PresentationMode::Disabled);
-            }
-            sim
-        }
-    };
-    sim.engine_mut().set_parallel_systems(false);
-    sim.engine_mut()
-        .set_validation_policy(ValidationPolicy::Periodic {
-            every: RELEASE_VALIDATION_EVERY,
-        })?;
-    Ok(sim)
+    EpisodeSource::Fresh(scene, factory).episode(seed, disable_presentation)
 }
 
 fn classify_loss_pointer(pointer: Option<&str>) -> LossPointerKind {
@@ -209,7 +227,7 @@ pub(super) fn resolve_config(
     scene_path: &str,
     scene: &Scene,
     request: &PlaytestRequest,
-    factory: Option<ApplicationFactory>,
+    source: &EpisodeSource<'_>,
 ) -> Result<ResolvedConfig, CliError> {
     let seeds: Vec<u64> = match &request.seeds {
         Some(explicit) => explicit.clone(),
@@ -218,14 +236,14 @@ pub(super) fn resolve_config(
             .collect(),
     };
     let probe_seed = seeds.first().copied().unwrap_or(1);
-    let mut probe = build_simulation(scene, probe_seed, factory).map_err(|error| {
+    let mut probe = source.start(probe_seed, false).map_err(|error| {
         CliError::new(
             "playtest_init_failed",
             error,
             json!({ "scene": scene_path }),
         )
     })?;
-    let catalog = probe.engine().catalog();
+    let catalog = probe.engine().catalog_ref();
 
     // 1. Discover action space from catalog + scene input maps.
     // Only actions present in `catalog["actions"]` are admitted by `Engine::step`.
@@ -357,7 +375,7 @@ pub(super) fn resolve_config(
     let reference_cell_count = compute_reference_cell_count(scene, plane, request.cell_size);
 
     // 4. Auto-detect outcome/score pointers when omitted (including scripted globals).
-    let (auto_win, auto_loss, auto_score) = detect_default_pointers(&mut probe, scene, &catalog);
+    let (auto_win, auto_loss, auto_score) = detect_default_pointers(&mut probe, scene);
     let win_pointer = request.win_pointer.clone().or(auto_win);
     let loss_pointer = request.loss_pointer.clone().or(auto_loss);
     let score_pointer = request.score_pointer.clone().or(auto_score);
@@ -902,13 +920,17 @@ fn collect_script_global_keys(scene: &Scene) -> BTreeSet<String> {
 fn detect_default_pointers(
     probe: &mut Simulation,
     scene: &Scene,
-    catalog: &Value,
 ) -> (Option<String>, Option<String>, Option<String>) {
     // Advance one empty tick on the throwaway probe so tick-0 script initializers
     // (e.g. `if tick() == 0 { game_set("score", 0); ... }`) populate `engine.script_state@1/globals`.
     let _ = probe.engine_mut().step(engine_core::InputState::default());
 
-    let Some(catalog_resources) = catalog.get("resources").and_then(Value::as_object) else {
+    let Some(catalog_resources) = probe
+        .engine()
+        .catalog_ref()
+        .get("resources")
+        .and_then(Value::as_object)
+    else {
         return (None, None, None);
     };
     let mut win_ptr = None;

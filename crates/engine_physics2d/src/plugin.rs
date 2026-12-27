@@ -110,13 +110,7 @@ impl Plugin for Physics2dPlugin {
             Physics2dSettings::default(),
             types::validate_settings,
         )?;
-        let chunks = builder.catalog()["startup"]
-            .as_array()
-            .is_some_and(|systems| {
-                systems
-                    .iter()
-                    .any(|system| system["name"] == "features.chunks.initialize")
-            });
+        let chunks = builder.has_startup_system("features.chunks.initialize");
         let initialize_descriptor = SystemDescriptor::new("physics2d.initialize")
             .reads(BODY_MASS_PROPERTIES)
             .reads(PHYSICS_MATERIAL)

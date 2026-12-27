@@ -1144,6 +1144,13 @@ impl EngineBuilder {
         }
         Ok(self)
     }
+    /// Whether a startup system has been registered by an earlier plugin.
+    pub fn has_startup_system(&self, name: &str) -> bool {
+        self.startup
+            .iter()
+            .any(|system| system.descriptor.name == name)
+    }
+
     /// Whether a tick system has been registered so far, including checked systems.
     /// Plugins can use this to order themselves relative to an optional plugin.
     pub fn has_tick_system(&self, name: &str) -> bool {
@@ -1440,6 +1447,13 @@ impl EngineBuilder {
             &self.reconcile,
         )
     }
+    /// Validate and decode one immutable scene before any seed-specific startup.
+    /// Use this for batches whose registrations and component values are fixed.
+    pub fn prepare_scene(self, scene: Scene) -> Result<PreparedScene, String> {
+        let (template, startup) = self.prepare_engine(scene, 0)?;
+        Ok(PreparedScene { template, startup })
+    }
+
     pub fn build(self, scene: Scene, seed: u64) -> Result<Engine, String> {
         self.build_with_resources(scene, seed, BTreeMap::new())
     }
@@ -1454,41 +1468,8 @@ impl EngineBuilder {
         seed: u64,
         initial: BTreeMap<String, Value>,
     ) -> Result<Engine, String> {
-        let (mut engine, startup) = self.prepare_engine(scene, seed)?;
-        for (name, value) in initial {
-            let binding = engine
-                .registry
-                .resources
-                .get(&name)
-                .ok_or_else(|| format!("Unknown initial resource {name}"))?;
-            validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
-            let resource =
-                (binding.decode)(&value).map_err(|error| format!("Resource {name}: {error}"))?;
-            (binding.validate)(resource.as_ref())
-                .map_err(|error| format!("Resource {name}: {error}"))?;
-            engine.world.replace_resource_by_name(&name, resource);
-        }
-        let context = TickContext {
-            tick: 0,
-            dt: 1. / TICK_HZ as f32,
-            input: InputState::default(),
-        };
-        for system in startup {
-            system
-                .invoke(&mut engine.world, &context)
-                .map_err(|e| format!("Startup {}: {e}", system.descriptor.name))?;
-        }
-        engine.world.validate()?;
-        for validate in &engine.restore_validators {
-            validate(&engine.world)?;
-        }
-        engine.presentation = engine
-            .presentation
-            .rebuilt(&engine.world, FullPresentationReason::Build)?;
-        engine
-            .validation
-            .reset(&engine.world, ForcedValidation::Startup);
-        Ok(engine)
+        let (engine, startup) = self.prepare_engine(scene, seed)?;
+        start_engine(engine, &startup, initial)
     }
 
     /// Admit complete entity state and an initial clock before startup while
@@ -1517,42 +1498,7 @@ impl EngineBuilder {
         };
         engine.world = EngineWorld::from_scene(composed, seed, engine.registry.clone())?;
         engine.world.tick = initial_tick;
-        // Decode the complete input set before invoking trusted startup code.
-        // A bad later entry must not expose a partially injected world to it.
-        for (name, value) in initial {
-            let binding = engine
-                .registry
-                .resources
-                .get(&name)
-                .ok_or_else(|| format!("Unknown initial resource {name}"))?;
-            validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
-            let resource =
-                (binding.decode)(&value).map_err(|error| format!("Resource {name}: {error}"))?;
-            (binding.validate)(resource.as_ref())
-                .map_err(|error| format!("Resource {name}: {error}"))?;
-            engine.world.replace_resource_by_name(&name, resource);
-        }
-        let context = TickContext {
-            tick: initial_tick,
-            dt: 1. / TICK_HZ as f32,
-            input: InputState::default(),
-        };
-        for system in startup {
-            system
-                .invoke(&mut engine.world, &context)
-                .map_err(|e| format!("Startup {}: {e}", system.descriptor.name))?;
-        }
-        engine.world.validate()?;
-        for validate in &engine.restore_validators {
-            validate(&engine.world)?;
-        }
-        engine.presentation = engine
-            .presentation
-            .rebuilt(&engine.world, FullPresentationReason::Build)?;
-        engine
-            .validation
-            .reset(&engine.world, ForcedValidation::Startup);
-        Ok(engine)
+        start_engine(engine, &startup, initial)
     }
 
     /// Admit a checkpoint against its original authored scene and full ordered
@@ -1576,9 +1522,7 @@ impl EngineBuilder {
         scene: Scene,
         seed: u64,
     ) -> Result<(Engine, Vec<RegisteredSystem>), String> {
-        if seed > u32::MAX as u64 {
-            return Err("Seeds must fit u32 for browser interoperability".into());
-        }
+        check_seed(seed)?;
         let systems = ordered(self.systems)?;
         let startup = ordered(self.startup)?;
         let reconcile = ordered(self.reconcile)?;
@@ -1797,6 +1741,85 @@ impl EngineBuilder {
         Ok((engine, startup))
     }
 }
+
+fn check_seed(seed: u64) -> Result<(), String> {
+    if seed > u32::MAX as u64 {
+        return Err("Seeds must fit u32 for browser interoperability".into());
+    }
+    Ok(())
+}
+
+/// A validated, decoded scene with an immutable schedule and no startup effects.
+/// Each call to [`Self::build`] copies typed components and resources, installs
+/// the requested seed and runs the normal startup and validation pipeline.
+/// Keep this scoped to a single observed source and application registration.
+pub struct PreparedScene {
+    template: Engine,
+    startup: Vec<RegisteredSystem>,
+}
+
+impl PreparedScene {
+    pub fn build(&self, seed: u64) -> Result<Engine, String> {
+        check_seed(seed)?;
+        let mut world = self.template.world.clone_live();
+        world.seed = seed;
+        // A new game starts at its original presentation epochs. clone_live
+        // normally signals discontinuity for an edit of a running engine.
+        world.presentation_epoch = self.template.world.presentation_epoch;
+        world.presentation_reset_epoch = self.template.world.presentation_reset_epoch;
+        let engine = self.template.with_world(
+            world,
+            on_demand_presentation::OnDemandPresentation::with_mode(
+                self.template.presentation_mode(),
+            ),
+            self.template.validation.clone(),
+        );
+        start_engine(engine, &self.startup, BTreeMap::new())
+    }
+}
+
+fn start_engine(
+    mut engine: Engine,
+    startup: &[RegisteredSystem],
+    initial: BTreeMap<String, Value>,
+) -> Result<Engine, String> {
+    // Decode all initial resources before exposing the world to startup.
+    for (name, value) in initial {
+        let binding = engine
+            .registry
+            .resources
+            .get(&name)
+            .ok_or_else(|| format!("Unknown initial resource {name}"))?;
+        validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
+        let resource =
+            (binding.decode)(&value).map_err(|error| format!("Resource {name}: {error}"))?;
+        (binding.validate)(resource.as_ref())
+            .map_err(|error| format!("Resource {name}: {error}"))?;
+        engine.world.replace_resource_by_name(&name, resource);
+    }
+    let context = TickContext {
+        tick: engine.world.tick,
+        dt: 1. / TICK_HZ as f32,
+        input: InputState::default(),
+    };
+    for system in startup {
+        system
+            .invoke(&mut engine.world, &context)
+            .map_err(|e| format!("Startup {}: {e}", system.descriptor.name))?;
+    }
+    engine.world.validate()?;
+    for validate in &engine.restore_validators {
+        validate(&engine.world)?;
+    }
+    engine.presentation = engine
+        .presentation
+        .rebuilt(&engine.world, FullPresentationReason::Build)?;
+    engine
+        .validation
+        .reset(&engine.world, ForcedValidation::Startup);
+    Ok(engine)
+}
+
 pub(crate) fn catalog(
     registry: &Registry,
     systems: &[RegisteredSystem],

@@ -237,6 +237,41 @@ try {
   assert.throws(() => promote(rejected), /Replay divergence at boundary 5/);
   await assert.rejects(readFile(rejected), { code: 'ENOENT' });
 
+  // Scrub past several checkpoints in both directions. Releasing the idle
+  // cursor must leave the recording open and the live editor untouched.
+  const longer = run(
+    'playtest',
+    '--scene',
+    'scene.json',
+    '--policy',
+    'noop',
+    '--runs',
+    '1',
+    '--max-ticks',
+    '95',
+    '--replay',
+    'first',
+  );
+  assert.equal(longer.replay.verified, true);
+  assert.match(await open(longer), /Hashes match through input 95/);
+  await page.fill('#replay-pointer', '/state_hash');
+  for (const at of [74, 31, 32, 94, 1, 95]) {
+    if (at === 1) await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await page.locator('#replay-scrub').evaluate((slider, input) => {
+      slider.value = String(input);
+      slider.dispatchEvent(new Event('input'));
+      slider.dispatchEvent(new Event('change'));
+    }, at);
+    await page.waitForFunction(() => !document.querySelector('#replay-preview').disabled);
+    assert.equal(await page.inputValue('#replay-at'), String(at));
+    assert.equal(
+      await page.textContent('#replay-value'),
+      JSON.stringify(longer.replay.scenario.playtest.hashes[at]),
+    );
+    assert.equal(await page.isEnabled('#replay-save'), at === 95);
+    assert.equal(await live(), original);
+  }
+
   // Inject a recorded step failure after three real inputs. Wasm may inspect
   // the prefix, but the failed input must never become the fourth frame.
   const fault = {
@@ -285,6 +320,21 @@ try {
   await page.press('#replay-at', 'Enter');
   await page.locator('#replay-at').blur();
   await page.waitForFunction(() => !document.querySelector('#replay-preview').disabled);
+  // Jump onto the damaged input and back before either promise settles.
+  // The failed step must not leak into the most recent valid request.
+  await page.locator('#replay-scrub').evaluate((slider) => {
+    for (const at of [4, 3]) {
+      slider.value = String(at);
+      slider.dispatchEvent(new Event('input'));
+      slider.dispatchEvent(new Event('change'));
+    }
+  });
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('#replay-preview').disabled ||
+      document.querySelector('#replay-status').classList.contains('error'),
+  );
+  assert.match(await page.textContent('#replay-status'), /Hashes match through input 3/);
   assert.equal(await page.textContent('#replay-value'), '3');
   assert(await page.isDisabled('#replay-save'));
   await page.click('#replay-preview');

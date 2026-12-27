@@ -99,10 +99,7 @@ pub struct CameraCompositionPlugin;
 struct CameraCompositionContract;
 impl Plugin for CameraCompositionPlugin {
     fn build(&self, b: &mut EngineBuilder) -> Result<(), String> {
-        if !b.catalog()["systems"]
-            .as_array()
-            .is_some_and(|s| s.iter().any(|s| s["name"] == "features.follow_camera"))
-        {
+        if !b.has_tick_system("features.follow_camera") {
             return Err("Install FeaturesPlugin before CameraCompositionPlugin".into());
         }
         b.register_resource(
@@ -130,10 +127,7 @@ impl Plugin for CameraCompositionPlugin {
             .reads(crate::CAMERA_OBSTRUCTION_STATE)
             .reads("engine.transform3d@1")
             .writes(CAMERA_COMPOSITION);
-        if b.catalog()["systems"]
-            .as_array()
-            .is_some_and(|s| s.iter().any(|s| s["name"] == "physics.camera_obstruction"))
-        {
+        if b.has_tick_system("physics.camera_obstruction") {
             d = d.after("physics.camera_obstruction");
         }
         b.add_parallel_write_system_when(d, is_active, update_parallel)?;

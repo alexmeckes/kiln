@@ -127,51 +127,213 @@ export function readReplay(data, { path, revision, buildId }) {
   };
 }
 
-export async function replayTo(Simulation, scene, scenario, target, current = () => true) {
-  if (!Number.isInteger(target) || target < 0 || target > scenario.ticks)
-    throw new Error('Select an input boundary in the recording.');
-  const { checkpoint, pauses = [], hashes } = scenario.playtest;
-  const source = JSON.stringify(scene);
-  const run = checkpoint
-    ? Simulation.from_checkpoint(source, JSON.stringify(checkpoint))
-    : new Simulation(source, scenario.seed);
-  try {
-    let pause = 0;
-    for (let at = 0; at <= target; at++) {
-      if (at && at % 30 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-      if (!current()) throw new DOMException('Replay superseded', 'AbortError');
-      if (at) {
-        try {
-          run.action_step(1, JSON.stringify(scenario.actions[at - 1]));
-        } catch (error) {
-          throw new Error(
-            'Input ' + at + ' failed after ' + (at - 1) + ' completed inputs. ' + error,
-          );
+// Keep at most one private simulation per open recording. Checkpoints are
+// created locally, only after verifying the whole prefix, including controls at
+// that boundary. They are never supplied by the recording or written to a slot.
+const MAX_SEEK_CHECKPOINTS = 48;
+const MAX_SEEK_BYTES = 4 * 1024 * 1024;
+// Give the editor time to paint and cancel. Nested timers are clamped in
+// browsers without scheduler.yield, even when the next task is ready.
+function yieldToUI() {
+  if (globalThis.scheduler?.yield) return globalThis.scheduler.yield();
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      port2.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
+}
+
+export function createReplayCursor(Simulation, scene, scenario, indexed = true) {
+  // Only this cursor can change the running world. Pin the controls and hashes
+  // too, so a caller editing a reviewed case cannot invalidate a verified prefix.
+  const { seed, ticks, actions, playtest } = indexed ? structuredClone(scenario) : scenario;
+  const { checkpoint, pauses = [], hashes } = playtest;
+  const anchors = [];
+  let verifiedThrough = -1;
+  const spacing = Math.max(30, Math.ceil(ticks / (MAX_SEEK_CHECKPOINTS - 1)));
+  let stride = spacing;
+  let remaining = MAX_SEEK_BYTES;
+  let run, position, pause, restored;
+  let generation = 0;
+
+  function dispose() {
+    generation++;
+    run?.free();
+    run = null;
+    anchors.length = 0;
+    remaining = MAX_SEEK_BYTES;
+    stride = spacing;
+    verifiedThrough = -1;
+  }
+
+  function start() {
+    run?.free();
+    run = null;
+    restored = false;
+    const source = JSON.stringify(scene);
+    run = checkpoint
+      ? Simulation.from_checkpoint(source, JSON.stringify(checkpoint))
+      : new Simulation(source, seed);
+    position = -1;
+    pause = 0;
+  }
+
+  function remember(at, json) {
+    if (
+      !indexed ||
+      !remaining ||
+      !run.restore_checkpoint ||
+      anchors.length >= MAX_SEEK_CHECKPOINTS ||
+      (at !== ticks && at % stride) ||
+      anchors.at(-1)?.at >= at
+    )
+      return;
+    try {
+      json ??= run.checkpoint_json();
+    } catch {
+      // An intermediate boundary need not be saveable to play the recording.
+      // Always require the actual checkpoint of a requested frame below.
+      remaining = 0;
+      return;
+    }
+    // Charge two bytes per UTF-16 code unit and spread large saves across the
+    // whole recording. Oversize worlds can still advance the live cursor.
+    const size = json.length * 2;
+    if (size > remaining) {
+      remaining = 0;
+      return;
+    }
+    const capacity = Math.floor(MAX_SEEK_BYTES / size);
+    if (capacity > 1) stride = Math.max(stride, Math.ceil(ticks / (capacity - 1)));
+    remaining -= size;
+    anchors.push({ at, pause, json });
+  }
+
+  function positionFor(target) {
+    if (!run || position === null) return start();
+    // Restoring a save resets the runtime's validation schedule. A first pass
+    // through new inputs must always follow the original schedule from zero.
+    if (target > verifiedThrough) {
+      if (restored) start();
+      return;
+    }
+    const anchor = anchors.findLast((entry) => entry.at <= target);
+    if (position <= target && (!anchor || position >= anchor.at)) return;
+    if (!anchor) return start();
+    restored = true;
+    run.restore_checkpoint(anchor.json);
+    if (playtestStateHash(run) !== hashes[anchor.at])
+      throw new Error('Restored checkpoint differs from the recording.');
+    position = anchor.at;
+    pause = anchor.pause;
+  }
+
+  async function seek(target, current = () => true) {
+    if (!Number.isInteger(target) || target < 0 || target > ticks)
+      throw new Error('Select an input boundary in the recording.');
+    const version = ++generation;
+    const check = () => {
+      if (version !== generation || !current())
+        throw new DOMException('Replay superseded', 'AbortError');
+    };
+    async function advance() {
+      check();
+      let deadline = performance.now() + 12;
+      for (let steps = 0; position < target; steps++) {
+        if (steps && (steps >= 30 || performance.now() >= deadline)) {
+          await yieldToUI();
+          check();
+          steps = 0;
+          deadline = performance.now() + 12;
+        }
+        const at = position + 1;
+        // A failed step or hash check may leave a changed world. A second
+        // seek can run before this promise settles and disposes of it.
+        position = null;
+        if (at) {
+          try {
+            run.action_step(1, JSON.stringify(actions[at - 1]));
+          } catch (error) {
+            throw new Error(
+              'Input ' + at + ' failed after ' + (at - 1) + ' completed inputs. ' + error,
+            );
+          }
+        }
+        while (pauses[pause]?.at === at) run.set_player_paused(pauses[pause++].paused);
+        const actual = playtestStateHash(run);
+        if (actual !== hashes[at]) {
+          return { at, tick: JSON.parse(run.state_json()).tick, expected: hashes[at], actual };
+        }
+        position = at;
+        if (at > verifiedThrough) {
+          verifiedThrough = at;
+          if (at !== target) remember(at);
         }
       }
-      while (pauses[pause]?.at === at) run.set_player_paused(pauses[pause++].paused);
-      const actual = playtestStateHash(run);
-      if (actual !== hashes[at]) {
-        return { at, tick: JSON.parse(run.state_json()).tick, expected: hashes[at], actual };
-      }
-    }
-    const snapshot = JSON.parse(run.state_json());
-    return {
-      at: target,
-      frame: {
-        scene,
-        snapshot,
-        checkpoint: JSON.parse(run.checkpoint_json()),
-        identity: {
-          session_id: 'Playtest',
-          generation: target,
-          tick: snapshot.tick,
-          state_hash: hashes[target],
+      const snapshot = JSON.parse(run.state_json());
+      if (snapshot.state_hash !== hashes[target])
+        throw new Error('The requested frame differs from the verified state.');
+      // The preview needs this save anyway. Keep the verified end of the
+      // recording handy for returning to a failure after inspecting its cause.
+      const json = run.checkpoint_json();
+      if (!restored) remember(target, json);
+      return {
+        at: target,
+        frame: {
+          scene,
+          snapshot,
+          checkpoint: JSON.parse(json),
+          identity: {
+            session_id: 'Playtest',
+            generation: target,
+            tick: snapshot.tick,
+            state_hash: hashes[target],
+          },
         },
-      },
-    };
+      };
+    }
+    try {
+      let result;
+      try {
+        positionFor(target);
+        result = await advance();
+        check();
+      } catch (error) {
+        check();
+        if (!restored) throw error;
+      }
+      if (restored && !result?.frame) {
+        // Only a clean replay may report a difference. Retry once without
+        // hints if restore rejected the save or its continuation diverged.
+        anchors.length = 0;
+        remaining = 0;
+        start();
+        result = await advance();
+        check();
+      }
+      if (!result.frame) dispose();
+      return result;
+    } catch (error) {
+      // A superseding seek owns the cursor as soon as this one yields.
+      if (version === generation) dispose();
+      throw error;
+    }
+  }
+
+  return { seek, dispose };
+}
+
+// One-shot verification always starts from the original scene or supplied save.
+export async function replayTo(Simulation, scene, scenario, target, current) {
+  const cursor = createReplayCursor(Simulation, scene, scenario, false);
+  try {
+    return await cursor.seek(target, current);
   } finally {
-    run.free();
+    cursor.dispose();
   }
 }
 
@@ -238,7 +400,18 @@ export function mountReplay({
   let generation = 0,
     currentRun,
     frame,
-    explanation = 0;
+    explanation = 0,
+    idle;
+  function releaseCursor() {
+    clearTimeout(idle);
+    currentRun?.cursor?.dispose();
+    if (currentRun) currentRun.cursor = null;
+  }
+  function releaseAfterIdle() {
+    clearTimeout(idle);
+    idle = setTimeout(releaseCursor, 60_000);
+  }
+  window.addEventListener('pagehide', releaseCursor);
   function status(message, error = false) {
     field('status').textContent = String(message).slice(0, 800);
     field('status').classList.toggle('error', error);
@@ -254,8 +427,10 @@ export function mountReplay({
       state.scene !== currentRun.authored ||
       state.pending ||
       state.dirty
-    )
+    ) {
+      releaseCursor();
       throw new Error('The scene changed. Reopen the recording against a saved scene.');
+    }
   }
   function displayValue() {
     explanation++;
@@ -289,9 +464,11 @@ export function mountReplay({
     field('tick').textContent = '';
     try {
       checkSource();
+      clearTimeout(idle);
       const { scenario, scene, failure } = currentRun;
-      status('Checking ' + at + ' inputs…');
-      const result = await replayTo(Simulation, scene, scenario, at, () => version === generation);
+      currentRun.cursor ??= createReplayCursor(Simulation, scene, scenario);
+      status('Checking input ' + at + '…');
+      const result = await currentRun.cursor.seek(at, () => version === generation);
       if (version !== generation) return;
       checkSource();
       move(result.at);
@@ -327,11 +504,14 @@ export function mountReplay({
       );
     } catch (error) {
       if (version === generation) failed(error);
+    } finally {
+      if (version === generation) releaseAfterIdle();
     }
   }
 
   async function open(load) {
     const version = ++generation;
+    releaseCursor();
     currentRun = frame = null;
     field('controls').hidden = true;
     field('title').textContent = '';
@@ -377,6 +557,7 @@ export function mountReplay({
   };
   field('scrub').oninput = () => {
     generation++;
+    releaseAfterIdle();
     frame = null;
     displayValue();
     field('at').value = field('scrub').value;

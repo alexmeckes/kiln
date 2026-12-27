@@ -231,10 +231,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
 pub struct PhysicsNavigation2dPlugin;
 impl Plugin for PhysicsNavigation2dPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
-        if !builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|systems| systems.iter().any(|s| s["name"] == "physics2d.step"))
-        {
+        if !builder.has_tick_system("physics2d.step") {
             return Err("Install Physics2dPlugin before PhysicsNavigation2dPlugin".into());
         }
         dynamic::install(builder)?;
@@ -258,10 +255,7 @@ impl Plugin for PhysicsNavigation2dPlugin {
             ownership::initialize,
         )?;
         let mut follow = SystemDescriptor::new("navigation2d.follow").before("physics2d.step");
-        if builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|systems| systems.iter().any(|s| s["name"] == "features.behavior"))
-        {
+        if builder.has_tick_system("features.behavior") {
             follow = follow.after("features.behavior");
         }
         builder.add_system(

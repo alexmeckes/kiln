@@ -21,11 +21,15 @@ impl PreparedScenario {
             validate_request(&request)?;
             let key = (request.mode, request.path.clone());
             let scenario = if let Some(index) = sources.get(&key) {
-                let original = &prepared[*index];
+                let original = &mut prepared[*index];
+                if request.mode == ScenarioMode::Scene {
+                    original.batch_scene.get_or_insert_default();
+                }
                 Self {
                     assets: original.assets.clone(),
                     request,
                     source: original.source.clone(),
+                    batch_scene: original.batch_scene.clone(),
                     metadata: original.metadata.clone(),
                     validation: engine_core::ValidationPolicy::Full,
                 }

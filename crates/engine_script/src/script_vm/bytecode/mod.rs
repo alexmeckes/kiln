@@ -271,6 +271,19 @@ pub(crate) fn compile_bytecode(ir: &CompiledProgram) -> BytecodeProgram {
     };
     top_bc.reg = compile_reg_chunk(&top_bc);
 
+    // A short instruction stream can still do substantial work in a loop,
+    // a user function or a world query. Exclude those cases conservatively.
+    let short_local_program = purity.self_only
+        && functions.is_empty()
+        && top_bc.ops.len() <= 64
+        && !purity.uses_spatial_index
+        && !purity.uses_label_index
+        && !top_bc.ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::ForStep { .. } | Op::Jump(_) | Op::IncSlotJump { .. } | Op::DecSlotJump { .. }
+            )
+        });
     BytecodeProgram {
         strings: ir.strings.clone(),
         ints: emitter.ints,
@@ -278,7 +291,25 @@ pub(crate) fn compile_bytecode(ir: &CompiledProgram) -> BytecodeProgram {
         functions,
         top: top_bc,
         has_top_statements: !ir.statements.is_empty(),
+        short_local_program,
         on_tick_fn: ir.on_tick_fn,
         purity,
     }
+}
+
+#[test]
+fn small_batch_hint_keeps_loops_functions_and_world_queries_parallel() {
+    let short = |source| {
+        crate::script_vm::parse_program(source)
+            .unwrap()
+            .bytecode
+            .short_local_program
+    };
+    assert!(short("translate(sin(tick() * dt()), 0.0, 0.0);"));
+    assert!(!short("for i in 0..100 { translate(1.0, 0.0, 0.0); }"));
+    assert!(!short("let i = 0; while i < 100 { i = i + 1; }"));
+    assert!(!short("fn f(x) { return sin(x); } let y = f(dt());"));
+    assert!(!short("let n = count_entities_in_radius(get_pos(), 5.0);"));
+    assert!(!short(r#"let id = find_entity_by_label("Player");"#));
+    assert!(!short(&"translate(1.0, 0.0, 0.0);".repeat(80)));
 }

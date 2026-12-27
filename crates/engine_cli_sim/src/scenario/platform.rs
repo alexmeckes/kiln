@@ -473,6 +473,7 @@ mod mock_runtime {
             assets: prepared.assets.clone(),
             request: readmitted,
             source: prepared.source.clone(),
+            batch_scene: None,
             metadata: prepared.metadata.clone(),
             validation: engine_core::ValidationPolicy::Full,
         }

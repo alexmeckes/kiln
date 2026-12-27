@@ -1036,8 +1036,19 @@ fn execute_parallel_self_only_batch(
             has_activation,
         };
         let snapshot_ref = &snapshot;
-        let workers = engine_model::parallel::worker_count().max(1);
-        let min_chunk = (batch.len() / workers).max(2);
+        // A fan-out for a handful of simple movers costs more than the work,
+        // especially inside a parallel playtest. One chunk keeps the same
+        // snapshot, evaluation, conflict checks and ordered output commit.
+        let min_chunk = if batch.len() <= 24
+            && batch
+                .iter()
+                .all(|item| item.program.bytecode.short_local_program)
+        {
+            batch.len()
+        } else {
+            let workers = engine_model::parallel::worker_count().max(1);
+            (batch.len() / workers).max(2)
+        };
 
         engine_model::parallel::try_for_each_chunk_mut(
             &mut outputs[..batch.len()],

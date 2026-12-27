@@ -77,13 +77,7 @@ impl Plugin for AnimationPlugin {
             SystemDescriptor::new("animation.initialize"),
             engine_animation::__animation_internal::animation_initialize,
         )?;
-        let physics = builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|systems| {
-                systems
-                    .iter()
-                    .any(|system| system["name"] == "physics.step")
-            });
+        let physics = builder.has_tick_system("physics.step");
         install_system(builder, physics)?;
         builder.add_reconcile_system(
             SystemDescriptor::new("animation.reconcile"),

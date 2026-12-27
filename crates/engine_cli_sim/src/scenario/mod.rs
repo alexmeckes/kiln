@@ -4,7 +4,7 @@ use engine_core::{InputState, ValidationPolicy};
 use engine_runtime::Simulation;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub mod device;
 mod numeric;
@@ -268,6 +268,11 @@ pub enum Operator {
     Contains,
 }
 
+// Initialized on first ordinary scene start, outside the project observation
+// lock. Only duplicate sources in one batch share decoded data. A startup
+// failure belongs to that seed and must never be cached here.
+type BatchScene = Arc<OnceLock<Result<engine_core::PreparedScene, String>>>;
+
 /// Pin authored inputs once so repeated measurements cannot silently observe a
 /// different document or world between runs. Runtime construction remains fresh.
 #[derive(Clone)]
@@ -275,6 +280,7 @@ pub struct PreparedScenario {
     assets: AssetBytesLoader,
     pub request: ScenarioRequest,
     source: Arc<ScenarioSource>,
+    batch_scene: Option<BatchScene>,
     metadata: Value,
     /// Validation policy of every scene engine this scenario starts (`Full` unless a
     /// native feedback request opted in). Never part of the request or its identity.
@@ -427,6 +433,7 @@ impl PreparedScenario {
             assets: project.asset_loader(),
             request,
             source: Arc::new(ScenarioSource::Scene(loaded.model)),
+            batch_scene: None,
             metadata,
             validation: ValidationPolicy::Full,
         })
@@ -456,6 +463,7 @@ impl PreparedScenario {
             assets: project.asset_loader(),
             request,
             source: Arc::new(source),
+            batch_scene: None,
             metadata,
             validation: ValidationPolicy::Full,
         })
@@ -467,20 +475,30 @@ impl PreparedScenario {
 
     pub fn start(&self) -> Result<ScenarioRun, CliError> {
         let runtime = match self.source.as_ref() {
-            ScenarioSource::Scene(scene) => ScenarioRuntime::Scene(Box::new(
-                match self
+            ScenarioSource::Scene(scene) => {
+                let seed = self.request.seed;
+                let checkpoint = self
                     .request
                     .playtest
                     .as_ref()
-                    .and_then(|t| t.checkpoint.as_ref())
-                {
-                    Some(checkpoint) => {
-                        Simulation::from_checkpoint(scene.clone(), checkpoint.clone())
+                    .and_then(|t| t.checkpoint.as_ref());
+                let sim = match (checkpoint, &self.batch_scene) {
+                    (Some(save), _) => Simulation::from_checkpoint(scene.clone(), save.clone()),
+                    (None, Some(entry))
+                        if engine_runtime::installed_application().is_none()
+                            && seed <= u64::from(u32::MAX) =>
+                    {
+                        entry
+                            .get_or_init(|| Simulation::prepare_scene(scene.clone()))
+                            .as_ref()
+                            .map_err(Clone::clone)
+                            .and_then(|prepared| prepared.build(seed))
+                            .map(Simulation::from_engine)
                     }
-                    None => Simulation::new(scene.clone(), self.request.seed),
-                }
-                .map_err(crate::runtime_error)?,
-            )),
+                    (None, _) => Simulation::new(scene.clone(), seed),
+                };
+                ScenarioRuntime::Scene(Box::new(sim.map_err(crate::runtime_error)?))
+            }
             ScenarioSource::Session(bundle) => ScenarioRuntime::Session(Box::new(
                 engine_runtime::session::WorldSession::new(bundle.clone(), self.request.seed)
                     .map_err(|error| CliError::new(&error.code, error.message, error.details))?,

@@ -1074,3 +1074,74 @@ fn bench_1000_entity_multi_seed_playtest_before_vs_after() {
         after_final_hashes[0]
     );
 }
+
+#[test]
+fn prepared_scripted_episodes_match_independent_starts_on_every_worker() {
+    use engine_runtime::Simulation;
+    let scene = Simulation::parse_scene(include_str!(
+        "../../../examples/scripted-arcade/scenes/main.scene.json"
+    ))
+    .unwrap();
+    let source = super::config::EpisodeSource::new(&scene, None).unwrap();
+    let seeds = [0, 6, 17, 6, u32::MAX as u64, 101];
+    let compare = |index: usize| {
+        let seed = seeds[index];
+        let mut a = Simulation::new(scene.clone(), seed).unwrap();
+        let mut b = source.episode(seed, false).unwrap();
+        a.engine_mut().set_parallel_systems(false);
+        a.engine_mut()
+            .set_validation_policy(b.engine().validation_policy())
+            .unwrap();
+        for tick in 0..=32 {
+            if tick == 0 || tick == 16 || tick == 32 {
+                assert_eq!(a.try_checkpoint().unwrap(), b.try_checkpoint().unwrap());
+                assert_eq!(a.engine().presentation_ref(), b.engine().presentation_ref());
+            }
+            assert_eq!(
+                a.engine().state_hash().unwrap(),
+                b.engine().state_hash().unwrap()
+            );
+            let input = engine_core::InputState {
+                actions: BTreeMap::from([
+                    ("move_right".into(), 1.),
+                    ("dash".into(), if tick < 20 { 1. } else { 0. }),
+                ]),
+                messages: vec![],
+            };
+            a.engine_mut().step(input.clone()).unwrap();
+            b.engine_mut().step(input).unwrap();
+        }
+    };
+    engine_model::parallel::ParallelPool::global().for_each_chunk(seeds.len(), 1, |chunk| {
+        for index in chunk {
+            compare(index);
+        }
+    });
+    compare(1);
+}
+
+#[test]
+fn custom_application_registration_is_fresh_for_probe_and_each_seed() {
+    thread_local! { static CALLS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)}; }
+    fn factory() -> Result<EngineBuilder, String> {
+        CALLS.set(CALLS.get() + 1);
+        mini_arena_factory()
+    }
+    CALLS.set(0);
+    let request = PlaytestRequest {
+        policy: BotPolicyKind::Random,
+        runs: 4,
+        max_ticks: 12,
+        serial: true,
+        ..PlaytestRequest::default()
+    };
+    let report = run_scene_playtest_with_factory(
+        "arena.scene.json",
+        &mini_arena_scene(),
+        request,
+        Some(factory),
+    )
+    .unwrap();
+    assert_eq!(report["passed"], true);
+    assert_eq!(CALLS.get(), 5);
+}

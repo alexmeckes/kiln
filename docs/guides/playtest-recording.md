@@ -71,6 +71,13 @@ Studio replays the resolved inputs in a separate Wasm simulation. It checks the
 initial state, applies pause events in order and stops at the first mismatched
 hash. A file with a failed input can still show its completed prefix.
 
+When you scrub back, Studio can resume from a checkpoint it made while
+verifying the recording. It checks the restored hash and each subsequent
+input. If a checkpoint fails to restore or its replay differs, Studio retries
+from the original start before reporting a difference. The index holds up to
+48 checkpoints within a 4 MiB budget. It stays in memory and expires after
+one minute of inactivity. It never writes to a player's save slot.
+
 1. Scrub to an input boundary. Boundary 0 is the starting state. A checkpoint
    can start at a later tick and consecutive paused inputs can share a tick.
    **Preview frame** installs a frozen, verified frame after you stop live play.

@@ -370,10 +370,7 @@ pub struct ScriptTypesPlugin;
 
 impl Plugin for ScriptTypesPlugin {
     fn build(&self, b: &mut EngineBuilder) -> Result<(), String> {
-        if !b.catalog()["components"]
-            .as_object()
-            .is_some_and(|c| c.contains_key(ACTIVATION))
-        {
+        if !b.model_registry().contains(ACTIVATION) {
             b.add_plugin(ActivationPlugin)?;
         }
         b.register_component::<ScriptComponent>(

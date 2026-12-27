@@ -3,8 +3,7 @@
 
 use super::cli::{BotPolicyKind, PlaytestRequest, validate_request};
 use super::config::{
-    LossPointerKind, ResolvedConfig, build_episode_simulation, project_plane, resolve_config,
-    to_grid_cell,
+    EpisodeSource, LossPointerKind, ResolvedConfig, project_plane, resolve_config, to_grid_cell,
 };
 use super::policies::BotEpisodeState;
 use super::replay::{Recorder, Tape};
@@ -49,7 +48,15 @@ pub fn run_scene_playtest_with_factory(
     factory: Option<ApplicationFactory>,
 ) -> Result<Value, CliError> {
     validate_request(&request)?;
-    let resolved = resolve_config(scene_path, scene, &request, factory)?;
+    let factory = factory.or_else(engine_runtime::installed_application);
+    let source = EpisodeSource::new(scene, factory).map_err(|error| {
+        CliError::new(
+            "playtest_init_failed",
+            error,
+            json!({ "scene": scene_path }),
+        )
+    })?;
+    let resolved = resolve_config(scene_path, scene, &request, &source)?;
 
     let recorder = Recorder::new(&request);
     let mut report = if request.policy == BotPolicyKind::Compare {
@@ -86,7 +93,7 @@ pub fn run_scene_playtest_with_factory(
             ));
         }
         let policies =
-            execute_compare_policies(scene, &resolved, &compare_list, factory, recorder.as_ref())?;
+            execute_compare_policies(&source, &resolved, &compare_list, recorder.as_ref())?;
         let skill_spread = compute_skill_spread(&policies);
         let workers_used = effective_worker_count(resolved.serial, resolved.runs);
         let compare_report = ComparePlaytestReport {
@@ -107,7 +114,7 @@ pub fn run_scene_playtest_with_factory(
         };
         serde_json::to_value(&compare_report)
     } else {
-        let report = execute_policy(scene, &resolved, request.policy, factory, recorder.as_ref())?;
+        let report = execute_policy(&source, &resolved, request.policy, recorder.as_ref())?;
         serde_json::to_value(&report)
     }
     .map_err(crate::serialization_error)?;
@@ -130,10 +137,9 @@ fn effective_worker_count(serial: bool, runs: usize) -> usize {
 }
 
 fn execute_policy(
-    scene: &Scene,
+    source: &EpisodeSource<'_>,
     config: &ResolvedConfig,
     policy: BotPolicyKind,
-    factory: Option<ApplicationFactory>,
     recorder: Option<&Recorder>,
 ) -> Result<PolicyPlaytestReport, CliError> {
     let runs = config.runs;
@@ -151,12 +157,7 @@ fn execute_policy(
                     .engine_mut()
                     .fast_restore(initial)
                     .and_then(|()| run_episode_on_simulation(sim, config, policy, idx, recorder)),
-                _ => match build_episode_simulation(
-                    scene,
-                    seed,
-                    factory,
-                    config.disable_presentation,
-                ) {
+                _ => match source.episode(seed, config.disable_presentation) {
                     Ok(mut sim) => {
                         let maybe_initial =
                             if idx + 1 < config.seeds.len() && config.seeds[idx + 1] == seed {
@@ -211,10 +212,9 @@ fn execute_policy(
 /// [`Engine::fast_snapshot`] / [`Engine::fast_restore`] (~8–160 µs in-place reset)
 /// while producing 100% bit-identical telemetry and `state_hash()`.
 fn execute_compare_policies(
-    scene: &Scene,
+    source: &EpisodeSource<'_>,
     config: &ResolvedConfig,
     compare_list: &[BotPolicyKind],
-    factory: Option<ApplicationFactory>,
     recorder: Option<&Recorder>,
 ) -> Result<BTreeMap<String, PolicyPlaytestReport>, CliError> {
     type EpisodeSlot = Option<Result<EpisodeResult, String>>;
@@ -231,7 +231,8 @@ fn execute_compare_policies(
             Vec::with_capacity(range.len() * policy_count);
         for idx in range {
             let seed = config.seeds[idx];
-            let built = build_episode_simulation(scene, seed, factory, config.disable_presentation)
+            let built = source
+                .episode(seed, config.disable_presentation)
                 .and_then(|sim| {
                     let initial = sim.engine().fast_snapshot()?;
                     Ok((sim, initial))
