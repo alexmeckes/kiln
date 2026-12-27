@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 pub(crate) const MAX_DENSE_RIG_JOINTS_CAP: usize = 512 * MAX_JOINTS;
 const MAX_CACHED_TABLES: usize = 16;
 
-static DENSE_RIG_TABLE_POOL: Mutex<Vec<DenseRigTable>> = Mutex::new(Vec::new());
+pub(super) static DENSE_RIG_TABLE_POOL: DenseRigTablePool = DenseRigTablePool::new();
 static EMPTY_RESULT_OK: Result<(), String> = Ok(());
 
 /// Contiguous Structure-of-Arrays (SoA) pose buffer storing joint translations,
@@ -1059,53 +1059,97 @@ pub(crate) fn take_dense_rig_table(world: &EngineWorld) -> DenseRigTable {
 pub(crate) fn take_dense_rig_table_read<W: crate::world_read::AnimWorldRead>(
     world: &W,
 ) -> Result<DenseRigTable, String> {
-    let world_id = world.world_instance_id();
-    let mut table = {
-        let mut pool = DENSE_RIG_TABLE_POOL
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+    DENSE_RIG_TABLE_POOL.take(world)
+}
+
+pub(crate) fn return_dense_rig_table(table: DenseRigTable) {
+    DENSE_RIG_TABLE_POOL.put(table);
+}
+
+/// Keep the most recently used worlds at the back. The lock covers only
+/// checkout/return, never world reads, evaluation or rebuilding a table.
+pub(super) struct DenseRigTablePool(Mutex<Vec<DenseRigTable>>);
+
+impl DenseRigTablePool {
+    pub(super) const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn checkout(&self, world_id: u64) -> DenseRigTable {
+        let mut pool = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = pool
             .iter()
             .position(|t| t.stamp.valid && t.stamp.world_instance_id == world_id)
         {
-            pool.swap_remove(pos)
+            // swap_remove would make the newest table the next eviction
+            // candidate whenever the oldest world is checked out.
+            pool.remove(pos)
         } else if pool.len() >= MAX_CACHED_TABLES {
             pool.remove(0)
         } else {
             DenseRigTable::default()
         }
-    };
-    table.sync_from_world(world)?;
-    Ok(table)
-}
+    }
 
-pub(crate) fn return_dense_rig_table(mut table: DenseRigTable) {
-    table.cap();
-    if let Ok(mut pool) = DENSE_RIG_TABLE_POOL.lock() {
-        if table.stamp.valid {
-            // Avoid duplicate slots for the same world instance.
-            if let Some(pos) = pool.iter().position(|t| {
+    pub(super) fn take<W: crate::world_read::AnimWorldRead>(
+        &self,
+        world: &W,
+    ) -> Result<DenseRigTable, String> {
+        let mut table = self.checkout(world.world_instance_id());
+        table.sync_from_world(world)?;
+        Ok(table)
+    }
+
+    pub(super) fn put(&self, mut table: DenseRigTable) {
+        table.cap();
+        let mut pool = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if table.stamp.valid
+            && let Some(pos) = pool.iter().position(|t| {
                 t.stamp.valid && t.stamp.world_instance_id == table.stamp.world_instance_id
-            }) {
-                pool[pos] = table;
-                return;
-            }
+            })
+        {
+            pool.remove(pos);
         }
         if pool.len() >= MAX_CACHED_TABLES {
             pool.remove(0);
         }
         pool.push(table);
     }
+
+    #[cfg(test)]
+    pub(super) fn stats(&self, world_id: u64) -> Option<(u64, usize)> {
+        let pool = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        pool.iter()
+            .find(|t| t.stamp.valid && t.stamp.world_instance_id == world_id)
+            .map(|t| (t.rebuild_count(), t.cached_joint_count()))
+    }
 }
 
-#[cfg(test)]
-pub(crate) fn cached_dense_rig_table_stats(world_instance_id: u64) -> Option<(u64, usize)> {
-    let pool = DENSE_RIG_TABLE_POOL
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    pool.iter()
-        .find(|t| t.stamp.valid && t.stamp.world_instance_id == world_instance_id)
-        .map(|t| (t.rebuild_count(), t.cached_joint_count()))
+#[test]
+fn dense_pool_keeps_recent_worlds_across_hits_and_concurrent_returns() {
+    let pool = DenseRigTablePool::new();
+    let newest = MAX_CACHED_TABLES as u64;
+    let store = |id| {
+        let mut table = DenseRigTable::default();
+        table.stamp.world_instance_id = id;
+        table.stamp.valid = true;
+        pool.put(table);
+    };
+    for id in 1..=newest {
+        store(id);
+    }
+    pool.put(pool.checkout(1));
+    // Taking the oldest world must not displace the table last used.
+    assert_eq!(pool.checkout(newest + 1).stamp.world_instance_id, 2);
+    store(newest + 1);
+    assert!(pool.stats(newest).is_some());
+    assert!(pool.stats(1).is_some());
+    // Another thread can return a second table for a world already in the pool.
+    store(3);
+    store(newest + 2);
+    assert!(pool.stats(3).is_some());
+    assert!(pool.stats(4).is_none());
+    assert_eq!(pool.0.lock().unwrap().len(), MAX_CACHED_TABLES);
 }
 
 pub(crate) fn blend_pose(from: &Transform, to: &Transform, amount: f32) -> Transform {
