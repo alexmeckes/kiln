@@ -107,17 +107,20 @@ hk_wait_emulator() {
   echo "emulator not booted yet" >&2; return 1
 }
 # hk_build CMD...: run one compile under a build-pool slot of $HL (HK_WAIT_MAX=200 for a foreground call;
-# exit 75 means busy, retry), or directly when HL is unset. Exported in bash so a wrapped `sh -c` chain can call it.
+# exit 75 means busy, retry), or directly when there is no $HL. Exported in bash so a wrapped `sh -c` chain can call it.
 hk_build() {
-  if [ -z "${HL:-}" ]; then
-    echo "hk_build: no heavy lock script (HL unset), running without a lock" >&2
-    "$@"
-  elif [ -n "${HK_WAIT_MAX:-}" ]; then
+  if [ -n "${HK_WAIT_MAX:-}" ]; then
     python3 "$HL" run --pool build --wait-max "$HK_WAIT_MAX" --label "${HK_LABEL:-hk_build}" -- "$@"
   else
     python3 "$HL" run --pool build --label "${HK_LABEL:-hk_build}" -- "$@"
   fi
 }
+if [ -z "${HL:-}" ]; then
+  hk_build() {
+    echo "hk_build: no heavy lock script (HL unset), running without a lock" >&2
+    "$@"
+  }
+fi
 [ -n "${BASH_VERSION:-}" ] && export -f hk_build
 
 _hk_status=
