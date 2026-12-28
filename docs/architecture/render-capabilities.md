@@ -672,7 +672,8 @@ fallback contracts:
 
 - **32-core lock-free nested work-stealing pool**
   (`crates/engine_parallel/src/lib.rs`): `ParallelPool` scales native worker
-  concurrency up to 32 threads with lock-free nested work-stealing
+  concurrency up to 32 threads (4 by default on Android and iOS) with lock-free
+  nested work-stealing
   (`for_each_chunk`, `for_each_chunk_mut`, `try_map_chunks`, `try_map_indexed`),
   falling back cleanly to deterministic single-threaded execution on Wasm.
 - **Deterministic Rapier 0.36 parallel solver**

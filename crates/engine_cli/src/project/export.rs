@@ -1,5 +1,8 @@
 use super::{AssetValidationCache, Project, confined_path, is_asset_id, package::Destination};
-use crate::asset_cook::{BundleCookOutput, CookProfile, cook_export_directory};
+use crate::asset_cook::{
+    BundleCookOutput, CookProfile, ExportTextureCookOptions, cook_export_directory_with_options,
+    cook_export_textures_only,
+};
 use crate::export::{ExportOptions, WebShell};
 use crate::store::{SceneStore, atomic_write, catalog_revision, digest, json_digest, read_bounded};
 use crate::{CliError, wire_value};
@@ -30,17 +33,66 @@ impl Project {
         options: ExportOptions,
         cook_profile: CookProfile,
     ) -> Result<Value, CliError> {
+        let compress_textures = matches!(cook_profile, CookProfile::Web | CookProfile::Mobile);
+        self.export_with_cook_options(
+            relative,
+            web,
+            output,
+            options,
+            cook_profile,
+            ExportTextureCookOptions {
+                compress_textures,
+                ..ExportTextureCookOptions::default()
+            },
+        )
+    }
+
+    /// Export a scene/world and cook the exported bundle non-destructively with
+    /// explicit texture compression overrides.
+    pub fn export_with_cook_options(
+        &self,
+        relative: &str,
+        web: &Path,
+        output: &Path,
+        options: ExportOptions,
+        cook_profile: CookProfile,
+        texture_options: ExportTextureCookOptions,
+    ) -> Result<Value, CliError> {
         let mut exported = self.export_with_options(relative, web, output, options)?;
         let bundle_dir = resolve_cooked_bundle_dir(output, &exported["manifest"]);
-        let compress_textures = matches!(cook_profile, CookProfile::Web | CookProfile::Mobile);
-        let cook_out = cook_export_directory(&bundle_dir, cook_profile, compress_textures)?;
-        let updated_manifest = sync_cooked_export_manifest(&bundle_dir, &cook_out)?;
+        let cook_out =
+            cook_export_directory_with_options(&bundle_dir, cook_profile, texture_options)?;
+        let updated_manifest = sync_cooked_export_manifest(&bundle_dir, &cook_out, true)?;
         let canonical_output = fs::canonicalize(output).unwrap_or_else(|_| output.to_path_buf());
         let canonical_bundle = fs::canonicalize(&bundle_dir).unwrap_or_else(|_| bundle_dir.clone());
         if canonical_bundle == canonical_output {
             exported["manifest"] = updated_manifest;
         }
         exported["cook_report"] = cook_out.report;
+        Ok(exported)
+    }
+
+    /// Export a scene/world and compress PNG/JPEG + embedded `.glb` textures inside
+    /// the exported bundle (`dist/`) without mutating source files in `assets/`.
+    pub fn export_with_compressed_textures(
+        &self,
+        relative: &str,
+        web: &Path,
+        output: &Path,
+        options: ExportOptions,
+        texture_options: ExportTextureCookOptions,
+    ) -> Result<Value, CliError> {
+        let mut exported = self.export_with_options(relative, web, output, options)?;
+        let bundle_dir = resolve_cooked_bundle_dir(output, &exported["manifest"]);
+        let cook_out = cook_export_textures_only(&bundle_dir, texture_options)?;
+        let updated_manifest = sync_cooked_export_manifest(&bundle_dir, &cook_out, false)?;
+        let canonical_output = fs::canonicalize(output).unwrap_or_else(|_| output.to_path_buf());
+        let canonical_bundle = fs::canonicalize(&bundle_dir).unwrap_or_else(|_| bundle_dir.clone());
+        if canonical_bundle == canonical_output {
+            exported["manifest"] = updated_manifest;
+        }
+        exported["texture_compression"] = cook_out.report["texture_compression"].clone();
+        exported["glb_texture_compression"] = cook_out.report["glb_texture_compression"].clone();
         Ok(exported)
     }
 
@@ -727,6 +779,7 @@ fn resolve_cooked_bundle_dir(output: &Path, manifest: &Value) -> PathBuf {
 fn sync_cooked_export_manifest(
     bundle_dir: &Path,
     cook_out: &BundleCookOutput,
+    full_cook_report: bool,
 ) -> Result<Value, CliError> {
     let manifest_path = bundle_dir.join("export-manifest.json");
     let mut manifest: Value =
@@ -923,7 +976,12 @@ fn sync_cooked_export_manifest(
         summary.insert("wasm_share_percent".into(), json!(wasm_share_percent));
     }
 
-    manifest["cook_report"] = cook_out.report.clone();
+    if full_cook_report {
+        manifest["cook_report"] = cook_out.report.clone();
+    } else {
+        manifest["texture_compression"] = cook_out.report["texture_compression"].clone();
+        manifest["glb_texture_compression"] = cook_out.report["glb_texture_compression"].clone();
+    }
 
     atomic_write(
         &manifest_path,

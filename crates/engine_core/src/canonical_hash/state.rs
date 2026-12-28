@@ -350,6 +350,7 @@ impl ComponentWriter {
             let has_sheen_roughness = m.sheen_roughness != 0.;
             let has_translucency = m.translucency != 0.;
             let has_transmission = m.transmission != 0.;
+            let has_use_vertex_color = !m.use_vertex_color;
             let has_uv_scroll = m.uv_scroll != [0.; 2];
             let field_count = 3
                 + usize::from(has_alpha_cutoff)
@@ -373,6 +374,7 @@ impl ComponentWriter {
                 + usize::from(has_sheen_roughness)
                 + usize::from(has_translucency)
                 + usize::from(has_transmission)
+                + usize::from(has_use_vertex_color)
                 + usize::from(has_uv_scroll);
             encoder.write_key(name);
             encoder.write_object_header(field_count);
@@ -451,6 +453,9 @@ impl ComponentWriter {
             }
             if has_transmission {
                 encoder.write_f32_field("transmission", m.transmission);
+            }
+            if has_use_vertex_color {
+                encoder.write_bool_field("use_vertex_color", false);
             }
             if has_uv_scroll {
                 encoder.write_f32_array_field("uv_scroll", &m.uv_scroll);

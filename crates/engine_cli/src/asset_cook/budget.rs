@@ -2,8 +2,10 @@
 //! with actionable violations, warnings, and remediation tips.
 
 use super::{
-    CookProfile, DiscoveredAsset, MAX_SCENE_BYTES, MIB, PlatformBudget, lod::MeshLodStageOutcome,
-    rig::RigStageOutcome, texture::TextureStageOutcome,
+    CookProfile, DiscoveredAsset, MAX_SCENE_BYTES, MIB, PlatformBudget,
+    lod::MeshLodStageOutcome,
+    rig::RigStageOutcome,
+    texture::{GlbTextureStageOutcome, TextureStageOutcome},
 };
 use crate::{
     project::{MAX_ASSET_BYTES, confined_path},
@@ -40,6 +42,7 @@ pub(crate) struct BudgetAuditInput<'a> {
     pub rig_stage: &'a RigStageOutcome,
     pub mesh_stage: &'a MeshLodStageOutcome,
     pub texture_stage: &'a TextureStageOutcome,
+    pub glb_texture_stage: &'a GlbTextureStageOutcome,
     pub total_bytes_after: u64,
 }
 
@@ -55,6 +58,7 @@ pub(crate) fn run_budget_audit_stage(
         rig_stage,
         mesh_stage,
         texture_stage,
+        glb_texture_stage,
         total_bytes_after,
     } = input;
     let mut ctx = BudgetAuditCollector {
@@ -212,15 +216,22 @@ pub(crate) fn run_budget_audit_stage(
                 remediation,
             });
         }
-        for (idx, w, h, mime) in &glb.embedded_images {
-            let label = format!("{}#image[{idx}]", glb.path);
-            let fmt = if mime.contains("jpeg") { "jpeg" } else { "png" };
-            ctx.check_texture(&label, *w, *h, fmt, false);
+        if !glb_texture_stage.replaced_paths.contains(&glb.path) {
+            for (idx, w, h, mime) in &glb.embedded_images {
+                let label = format!("{}#image[{idx}]", glb.path);
+                let fmt = if mime.contains("jpeg") { "jpeg" } else { "png" };
+                ctx.check_texture(&label, *w, *h, fmt, false);
+            }
+            for (idx, w, h) in &glb.embedded_compressed_images {
+                let label = format!("{}#ktx2[{idx}]", glb.path);
+                ctx.check_texture(&label, *w, *h, "ktx2", true);
+            }
         }
-        for (idx, w, h) in &glb.embedded_compressed_images {
-            let label = format!("{}#ktx2[{idx}]", glb.path);
-            ctx.check_texture(&label, *w, *h, "ktx2", true);
-        }
+    }
+
+    for (glb_path, idx, w, h) in &glb_texture_stage.repacked_ktx2_dims {
+        let label = format!("{glb_path}#ktx2[{idx}]");
+        ctx.check_texture(&label, *w, *h, "ktx2", true);
     }
 
     // 4. Rig joint budgets from `.rig` clip banks and scene `engine.joint@1` hierarchies.
@@ -301,7 +312,7 @@ impl BudgetAuditCollector<'_> {
             && max_dim > warn_dim
         {
             let remediation = format!(
-                "Convert uncompressed texture {label} ({width}x{height} {fmt}) to GPU block-compressed KTX2 (BC1/BC7) via `kiln assets cook --compress-textures` for {}",
+                "Convert uncompressed texture {label} ({width}x{height} {fmt}) to GPU block-compressed KTX2 (BC7/BC1/BC4/BC5/ETC2) via `kiln assets cook --compress-textures` for {}",
                 self.profile.as_str()
             );
             self.push_warning(BudgetIssue {

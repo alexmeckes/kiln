@@ -20,7 +20,13 @@ fn make_default_args(project: &Path, profile: CookProfile, dry_run: bool) -> Ass
         profile,
         dry_run,
         compress_textures: false,
+        texture_format: TextureFormatArg::Auto,
         texture_min_dim: 512,
+        max_texture_dim: None,
+        resize_to_block: false,
+        no_resize_to_block: false,
+        compress_glb_textures: false,
+        no_compress_glb_textures: false,
         max_bundle_mb: None,
         rig_translation_tol: 0.0005,
         rig_rotation_tol_deg: 0.05,
@@ -979,7 +985,7 @@ fn pure_rust_bc1_ktx2_encoder_produces_valid_full_mip_ktx2_with_high_psnr_and_ra
 }
 
 #[test]
-fn compress_textures_stage_encodes_opaque_pngs_skips_alpha_and_respects_dry_run() {
+fn compress_textures_stage_encodes_alpha_normal_non_block_aligned_and_respects_strict_flags() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     fs::create_dir_all(root.join("assets")).unwrap();
@@ -990,17 +996,18 @@ fn compress_textures_stage_encodes_opaque_pngs_skips_alpha_and_respects_dry_run(
     let opaque_id = digest(&opaque_png);
     fs::write(root.join(format!("assets/{opaque_id}.png")), &opaque_png).unwrap();
 
-    // 2. Alpha-bearing 520x520 PNG (must be skipped cleanly).
+    // 2. Alpha-bearing 520x520 PNG (now compresses cleanly with pure-Rust BC7!).
     let alpha_png = encode_png_rgba(520, 520, &build_gradient_rgba(520, 520, 128)).unwrap();
     let alpha_id = digest(&alpha_png);
     fs::write(root.join(format!("assets/{alpha_id}.png")), &alpha_png).unwrap();
 
-    // 3. Non-multiple-of-4 514x514 opaque PNG (must be skipped cleanly).
-    let odd_png = encode_png_rgba(514, 514, &build_gradient_rgba(514, 514, 255)).unwrap();
+    // 3. Non-multiple-of-4 513x257 opaque PNG (auto-aligned with default --resize-to-block,
+    //    or skipped with `not_block_aligned` when --no-resize-to-block is set).
+    let odd_png = encode_png_rgba(513, 257, &build_gradient_rgba(513, 257, 255)).unwrap();
     let odd_id = digest(&odd_png);
     fs::write(root.join(format!("assets/{odd_id}.png")), &odd_png).unwrap();
 
-    // 4. Small 64x64 opaque PNG (<= 512px threshold, must be skipped cleanly).
+    // 4. Small 64x64 opaque PNG (<= 512px threshold, skipped cleanly).
     let small_png = encode_png_rgba(64, 64, &build_gradient_rgba(64, 64, 255)).unwrap();
     let small_id = digest(&small_png);
     fs::write(root.join(format!("assets/{small_id}.png")), &small_png).unwrap();
@@ -1030,8 +1037,39 @@ fn compress_textures_stage_encodes_opaque_pngs_skips_alpha_and_respects_dry_run(
     )
     .unwrap();
 
-    // First: dry-run performs zero disk writes while reporting exact compression stats.
+    // First: strict BC1 + --no-resize-to-block dry-run skips alpha & non-block-aligned cleanly.
     let before = snapshot_tree(root);
+    let mut strict_dry = make_default_args(root, CookProfile::Web, true);
+    strict_dry.compress_textures = true;
+    strict_dry.texture_format = TextureFormatArg::Bc1;
+    strict_dry.no_resize_to_block = true;
+    let strict_report = cook_project(&strict_dry).unwrap();
+    assert_eq!(
+        before,
+        snapshot_tree(root),
+        "dry-run --compress-textures must perform zero disk writes"
+    );
+    assert_eq!(strict_report["texture_compression"]["compressed_count"], 1);
+    let strict_skipped = strict_report["texture_compression"]["skipped"]
+        .as_array()
+        .unwrap();
+    assert!(
+        strict_skipped
+            .iter()
+            .any(|s| s["reason"] == "has_alpha_channel")
+    );
+    assert!(
+        strict_skipped
+            .iter()
+            .any(|s| s["reason"] == "not_block_aligned")
+    );
+    assert!(
+        strict_skipped
+            .iter()
+            .any(|s| s["reason"] == "below_size_threshold")
+    );
+
+    // Second: default pure-Rust Auto (BC7 + resize-to-block) dry-run compresses opaque, alpha, AND 513x257!
     let mut dry_args = make_default_args(root, CookProfile::Web, true);
     dry_args.compress_textures = true;
     let dry_report = cook_project(&dry_args).unwrap();
@@ -1042,34 +1080,57 @@ fn compress_textures_stage_encodes_opaque_pngs_skips_alpha_and_respects_dry_run(
     );
     assert_eq!(dry_report["texture_compression"]["enabled"], true);
     assert_eq!(dry_report["texture_compression"]["scanned"], 4);
-    assert_eq!(dry_report["texture_compression"]["compressed_count"], 1);
-    assert_eq!(dry_report["texture_compression"]["skipped_count"], 3);
+    assert_eq!(dry_report["texture_compression"]["compressed_count"], 3);
+    assert_eq!(dry_report["texture_compression"]["skipped_count"], 1);
 
-    // Live run compresses eligible opaque PNG -> `.ktx2`, rewrites scene ref, removes old PNG.
+    // Live run compresses all 3 eligible PNGs -> `.ktx2`, rewrites scene ref, removes old PNGs.
     let mut live_args = make_default_args(root, CookProfile::Web, false);
     live_args.compress_textures = true;
     let live_report = cook_project(&live_args).unwrap();
-    assert_eq!(live_report["texture_compression"]["compressed_count"], 1);
+    assert_eq!(live_report["texture_compression"]["compressed_count"], 3);
     assert_eq!(
         live_report["texture_compression"]["scenes_updated"],
         json!(["scenes/main.scene.json"])
     );
 
-    let entry = &live_report["texture_compression"]["compressed"][0];
-    let new_id = entry["new_id"].as_str().unwrap();
-    assert_ne!(new_id, opaque_id);
-    assert_eq!(entry["width"], 520);
-    assert_eq!(entry["height"], 520);
-    assert_eq!(entry["mip_levels"], 10);
+    let compressed = live_report["texture_compression"]["compressed"]
+        .as_array()
+        .unwrap();
+    let find_entry = |old: &str| compressed.iter().find(|e| e["old_id"] == old).unwrap();
 
-    let ktx2_path = root.join(format!("assets/{new_id}.ktx2"));
-    assert!(ktx2_path.is_file());
-    assert!(!root.join(format!("assets/{opaque_id}.png")).exists());
-    let ktx2_bytes = fs::read(&ktx2_path).unwrap();
-    assert_eq!(digest(&ktx2_bytes), new_id);
-    let parsed = parse_ktx2(&ktx2_bytes).expect("cooked .ktx2 on disk must pass parse_ktx2");
-    assert_eq!((parsed.width, parsed.height), (520, 520));
-    assert_eq!(parsed.levels.len(), 10);
+    // Opaque PNG -> BC7 sRGB
+    let opaque_entry = find_entry(&opaque_id);
+    let new_opaque_id = opaque_entry["new_id"].as_str().unwrap();
+    assert_ne!(new_opaque_id, opaque_id);
+    assert_eq!(opaque_entry["format"], "bc7_rgba_srgb");
+    assert_eq!(opaque_entry["encoder"], "pure_rust_bc7");
+    assert_eq!(opaque_entry["width"], 520);
+    assert_eq!(opaque_entry["height"], 520);
+    assert_eq!(opaque_entry["mip_levels"], 10);
+
+    // Alpha PNG -> BC7 sRGB (no longer skipped!)
+    let alpha_entry = find_entry(&alpha_id);
+    assert_eq!(alpha_entry["format"], "bc7_rgba_srgb");
+    assert_eq!(alpha_entry["has_alpha"], true);
+    let alpha_ktx_id = alpha_entry["new_id"].as_str().unwrap();
+    let alpha_ktx_bytes = fs::read(root.join(format!("assets/{alpha_ktx_id}.ktx2"))).unwrap();
+    let parsed_alpha = parse_ktx2(&alpha_ktx_bytes).unwrap();
+    assert_eq!(
+        parsed_alpha.format,
+        CompressedTextureFormat::Bc7RgbaUnormSrgb
+    );
+    assert!(!root.join(format!("assets/{alpha_id}.png")).exists());
+
+    // Non-multiple-of-4 513x257 PNG -> resized to 512x256 and compressed cleanly!
+    let odd_entry = find_entry(&odd_id);
+    assert_eq!(odd_entry["resized_from"], json!([513, 257]));
+    assert_eq!(odd_entry["width"], 512);
+    assert_eq!(odd_entry["height"], 256);
+    assert_eq!(odd_entry["format"], "bc7_rgba_srgb");
+    let odd_ktx_id = odd_entry["new_id"].as_str().unwrap();
+    let odd_ktx =
+        parse_ktx2(&fs::read(root.join(format!("assets/{odd_ktx_id}.ktx2"))).unwrap()).unwrap();
+    assert_eq!((odd_ktx.width, odd_ktx.height), (512, 256));
 
     // Scene JSON now references the new `.ktx2` content ID.
     let rewritten_scene: Value =
@@ -1078,21 +1139,232 @@ fn compress_textures_stage_encodes_opaque_pngs_skips_alpha_and_respects_dry_run(
     assert_eq!(
         rewritten_scene["entities"]["55555555-5555-4555-8555-555555555555"]["components"]["engine.sprite@1"]
             ["texture"],
-        new_id
+        new_opaque_id
     );
 
-    // Skipped textures were left untouched on disk with clear diagnostic reasons.
+    // Only the small 64x64 texture was skipped and left untouched.
     let skipped = live_report["texture_compression"]["skipped"]
         .as_array()
         .unwrap();
-    assert!(skipped.iter().any(|s| s["reason"] == "has_alpha_channel"));
-    assert!(skipped.iter().any(|s| s["reason"] == "not_block_aligned"));
-    assert!(
-        skipped
-            .iter()
-            .any(|s| s["reason"] == "below_size_threshold")
-    );
-    assert!(root.join(format!("assets/{alpha_id}.png")).is_file());
-    assert!(root.join(format!("assets/{odd_id}.png")).is_file());
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0]["reason"], "below_size_threshold");
     assert!(root.join(format!("assets/{small_id}.png")).is_file());
+}
+
+#[test]
+fn compress_textures_normal_map_and_max_texture_dim_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("assets")).unwrap();
+
+    // Named normal map > 512px -> auto linear BC7 UNORM, downsampled by --max-texture-dim 256.
+    let normal_png = encode_png_rgba(600, 600, &build_gradient_rgba(600, 600, 255)).unwrap();
+    fs::write(root.join("assets/brick_normal.png"), &normal_png).unwrap();
+
+    let mut args = make_default_args(root, CookProfile::Web, true);
+    args.compress_textures = true;
+    args.max_texture_dim = Some(256);
+    let report = cook_project(&args).unwrap();
+    let entry = &report["texture_compression"]["compressed"][0];
+    assert_eq!(entry["format"], "bc7_rgba_unorm");
+    assert_eq!(entry["color_space"], "linear");
+    assert_eq!(entry["is_normal_map"], true);
+    assert_eq!(entry["width"], 256);
+    assert_eq!(entry["height"], 256);
+    assert_eq!(entry["resized_from"], json!([600, 600]));
+
+    // Explicit --texture-format bc5 produces bc5_rg_unorm.
+    args.texture_format = TextureFormatArg::Bc5;
+    let bc5_report = cook_project(&args).unwrap();
+    let bc5_entry = &bc5_report["texture_compression"]["compressed"][0];
+    assert_eq!(bc5_entry["format"], "bc5_rg_unorm");
+    assert_eq!(bc5_entry["encoder"], "pure_rust_bc5");
+}
+
+fn build_textured_glb_with_embedded_png(png_bytes: &[u8]) -> Vec<u8> {
+    let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let normals: [f32; 9] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    let uvs: [f32; 6] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    let indices: [u32; 3] = [0, 1, 2];
+
+    let mut bin = Vec::new();
+    let pos_bytes: Vec<u8> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
+    let pos_off = bin.len();
+    bin.extend_from_slice(&pos_bytes);
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let norm_bytes: Vec<u8> = normals.into_iter().flat_map(f32::to_le_bytes).collect();
+    let norm_off = bin.len();
+    bin.extend_from_slice(&norm_bytes);
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let uv_bytes: Vec<u8> = uvs.into_iter().flat_map(f32::to_le_bytes).collect();
+    let uv_off = bin.len();
+    bin.extend_from_slice(&uv_bytes);
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let idx_bytes: Vec<u8> = indices.into_iter().flat_map(u32::to_le_bytes).collect();
+    let idx_off = bin.len();
+    bin.extend_from_slice(&idx_bytes);
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let img_off = bin.len();
+    bin.extend_from_slice(png_bytes);
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+
+    let doc = json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{
+            "primitives": [{
+                "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
+                "indices": 3,
+                "material": 0,
+                "mode": 4
+            }]
+        }],
+        "materials": [{
+            "pbrMetallicRoughness": {
+                "baseColorTexture": { "index": 0 }
+            }
+        }],
+        "textures": [{ "source": 0 }],
+        "images": [{ "bufferView": 4, "mimeType": "image/png" }],
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": pos_off, "byteLength": pos_bytes.len() },
+            { "buffer": 0, "byteOffset": norm_off, "byteLength": norm_bytes.len() },
+            { "buffer": 0, "byteOffset": uv_off, "byteLength": uv_bytes.len() },
+            { "buffer": 0, "byteOffset": idx_off, "byteLength": idx_bytes.len() },
+            { "buffer": 0, "byteOffset": img_off, "byteLength": png_bytes.len() }
+        ],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0] },
+            { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2" },
+            { "bufferView": 3, "componentType": 5125, "count": 3, "type": "SCALAR" }
+        ]
+    });
+
+    let mut json_bytes = serde_json::to_vec(&doc).unwrap();
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(b' ');
+    }
+    let total_len = (12 + 8 + json_bytes.len() + 8 + bin.len()) as u32;
+    let mut glb = Vec::with_capacity(total_len as usize);
+    glb.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&total_len.to_le_bytes());
+    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    glb.extend_from_slice(&json_bytes);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+    glb.extend_from_slice(&bin);
+    glb
+}
+
+#[test]
+fn compress_textures_repacks_embedded_glb_textures_rewrites_scene_and_parses_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::create_dir_all(root.join("scenes")).unwrap();
+
+    // High-entropy noisy 128x128 RGBA PNG so KTX2 shrinks the GLB significantly.
+    let mut rgba = Vec::with_capacity(128 * 128 * 4);
+    let mut state = 0x1234_5678u32;
+    for y in 0..128u32 {
+        for x in 0..128u32 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            rgba.extend_from_slice(&[
+                ((state >> 24) as u8).wrapping_add(x as u8),
+                ((state >> 16) as u8).wrapping_add(y as u8),
+                (state >> 8) as u8,
+                255,
+            ]);
+        }
+    }
+    let png_bytes = encode_png_rgba(128, 128, &rgba).unwrap();
+    let glb_bytes = build_textured_glb_with_embedded_png(&png_bytes);
+    let old_glb_id = digest(&glb_bytes);
+    fs::write(root.join(format!("assets/{old_glb_id}.glb")), &glb_bytes).unwrap();
+
+    let scene = json!({
+        "schema_version": 1,
+        "id": "44444444-4444-4444-8444-444444444444",
+        "label": "GLB Texture Repack Scene",
+        "entities": {
+            "55555555-5555-4555-8555-555555555555": {
+                "label": "Hero",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+                    "engine.character@1": { "asset": old_glb_id }
+                }
+            }
+        }
+    });
+    fs::write(
+        root.join("scenes/main.scene.json"),
+        serde_json::to_string_pretty(&scene).unwrap() + "\n",
+    )
+    .unwrap();
+
+    // Dry-run does not mutate disk.
+    let before = snapshot_tree(root);
+    let mut args = make_default_args(root, CookProfile::Web, true);
+    args.compress_textures = true;
+    args.texture_min_dim = 64;
+    let dry = cook_project(&args).unwrap();
+    assert_eq!(before, snapshot_tree(root));
+    assert_eq!(dry["glb_texture_compression"]["enabled"], true);
+    assert_eq!(dry["glb_texture_compression"]["glbs_repacked_count"], 1);
+    assert_eq!(dry["glb_texture_compression"]["images_compressed_total"], 1);
+
+    // Live run writes repacked GLB, rewrites scene reference, removes old GLB, and parses via CharacterAsset::parse.
+    args.dry_run = false;
+    let live = cook_project(&args).unwrap();
+    assert_eq!(live["glb_texture_compression"]["glbs_repacked_count"], 1);
+    assert_eq!(
+        live["glb_texture_compression"]["scenes_updated"],
+        json!(["scenes/main.scene.json"])
+    );
+    let repacked_entry = &live["glb_texture_compression"]["repacked"][0];
+    let new_glb_id = repacked_entry["new_id"].as_str().unwrap();
+    assert_ne!(new_glb_id, old_glb_id);
+    assert!(
+        repacked_entry["repacked_glb_bytes"].as_u64().unwrap()
+            < repacked_entry["original_glb_bytes"].as_u64().unwrap(),
+        "expected repacked GLB to shrink: {repacked_entry}"
+    );
+    assert!(!root.join(format!("assets/{old_glb_id}.glb")).exists());
+
+    let new_glb_bytes = fs::read(root.join(format!("assets/{new_glb_id}.glb"))).unwrap();
+    assert_eq!(digest(&new_glb_bytes), new_glb_id);
+    let parsed = CharacterAsset::parse(&new_glb_bytes)
+        .expect("repacked GLB must load cleanly through CharacterAsset::parse");
+    assert!(parsed.images.is_empty());
+    assert_eq!(parsed.compressed_images.len(), 1);
+    assert_eq!(
+        parsed.compressed_images[&0].format,
+        CompressedTextureFormat::Bc7RgbaUnormSrgb
+    );
+
+    let rewritten_scene: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("scenes/main.scene.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        rewritten_scene["entities"]["55555555-5555-4555-8555-555555555555"]["components"]["engine.character@1"]
+            ["asset"],
+        new_glb_id
+    );
 }

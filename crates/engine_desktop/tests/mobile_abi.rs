@@ -6,7 +6,19 @@
 #[path = "../../engine_runtime/examples/support/native_player.rs"]
 mod fixture;
 
-engine_desktop::engine_host_exports!(Some(fixture::application));
+engine_desktop::engine_host_exports!(Some(application));
+
+/// Set only in the child process of `factory_sets_the_worker_limit_before_the_pool_starts`: the
+/// content that the child runs.
+const LIMIT_CONTENT: &str = "ENGINE_TEST_WORKER_LIMIT_CONTENT";
+const LIMIT: std::num::NonZeroUsize = std::num::NonZeroUsize::new(2).unwrap();
+/// The fixture's factory, with a game's worker limit in that child.
+fn application() -> Result<engine_core::EngineBuilder, String> {
+    if std::env::var_os(LIMIT_CONTENT).is_some() {
+        engine_model::parallel::set_worker_limit(LIMIT)?;
+    }
+    fixture::application()
+}
 
 use engine_desktop::native::mobile::ffi::{
     EhCallbacks, EhClockSample, EhConfig, EhEnvironment, EngineHost, debug_force_overlay,
@@ -704,6 +716,49 @@ fn factory_installed_on_engine_thread() {
     }
     assert!(report(host)["initial_checkpoint"].is_object());
     unsafe { engine_host_destroy(host) };
+}
+
+/// A game limits the worker pool in its factory, so no host step before the factory may start the
+/// pool, and later factory calls must accept the limit. The pool is process-wide and the other
+/// tests start it, so a child process that has done nothing else prepares the host.
+#[test]
+fn factory_sets_the_worker_limit_before_the_pool_starts() {
+    let _serial = serial();
+    if std::env::var_os(LIMIT_CONTENT).is_some() {
+        let harness = Harness::with_content(|content| {
+            std::fs::rename(std::env::var_os(LIMIT_CONTENT).unwrap(), content).unwrap();
+        });
+        let (status, host, error) = harness.prepare();
+        assert_eq!(status, EH_OK, "{error}");
+        assert_eq!(unsafe { engine_host_poll(host) }, EH_OK);
+        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+        assert_eq!(
+            engine_model::parallel::worker_count(),
+            LIMIT.get().min(cores)
+        );
+        application().unwrap();
+        unsafe { engine_host_destroy(host) };
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let content = dir.path().canonicalize().unwrap().join("content");
+    write_content(&content);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "factory_sets_the_worker_limit_before_the_pool_starts",
+            "--nocapture",
+        ])
+        .env(LIMIT_CONTENT, &content)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    // The child took the content, so it did run this test.
+    assert!(!content.exists());
 }
 
 #[test]
