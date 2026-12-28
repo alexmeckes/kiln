@@ -4,7 +4,7 @@
 
 > *(Primary CLI binary: `kiln`, with canonical `kiln_*` MCP tools. The legacy `engine` binary and `engine_*` MCP aliases remain supported alongside stable `engine.toml` and `engine.*@1` schema identifiers.)*
 
-**Jump to:** [What Kiln Is](#what-kiln-is) · [5-Minute Quickstart](#5-minute-zero-compile-quickstart) · [Core Agent & Human Loop](#core-agent--human-loop) · [Play & Studio](#play-without-the-editor) · [Collaborative Authoring](#collaborative-authoring-2-humans--2-agents) · [Reference Games](#reference-games) · [Capabilities](#capabilities) · [Architecture](ARCHITECTURE.md) · [Benchmarks](docs/reference/benchmarks.md) · [Docs Index](docs/README.md) · [Constitution](CONSTITUTION.md)
+**Jump to:** [What Kiln Is](#what-kiln-is) · [Quickstart](#zero-compile-quickstart) · [Core Agent & Human Loop](#core-agent--human-loop) · [Play & Studio](#play-without-the-editor) · [Collaborative Authoring](#collaborative-authoring-2-humans--2-agents) · [Reference Games](#reference-games) · [Capabilities](#capabilities) · [Architecture](ARCHITECTURE.md) · [Benchmarks](docs/reference/benchmarks.md) · [Docs Index](docs/README.md) · [Constitution](CONSTITUTION.md)
 
 ---
 
@@ -14,20 +14,20 @@ Most game engines force a choice between opaque GUI editors and frame-rate-depen
 
 **Kiln centers everything on one verifiable closed loop: `discover → inspect → see → guarded-edit → verify → playtest → replay → why → regression test → ship`.**
 
-1. **Bit-exact deterministic simulation (`1T == NT == Wasm`)** — Gameplay runs in fixed 60 Hz CPU ticks with **bit-for-bit identical** results across multi-core native desktop and single-threaded browser Wasm (`libm` math + `engine_parallel` deterministic waves, `0` Trusted barriers in `FeaturesPlugin`). Flagship games step in **`0.004–0.087 ms`** (`11k–265k ticks/sec`, headless, no GPU), enabling **512 bot playthroughs in <200 ms**, exact failing input tapes, **28.7× faster checkpoint seeking in Studio**, causal `why` writer tracing, and one-click exported regression tests.
-2. **Zero-compile iteration OR full Rust power** — Start with a 4-file `runtime = "scripted"` project (`kiln new --scripted`, zero `Cargo.toml`) powered by a typed unboxed register Script VM for sub-second feedback, or graduate to an independent Rust game crate with custom ECS components, systems, and native/Wasm parity.
+1. **Bit-exact deterministic simulation (`1T == NT == Wasm`)** — Gameplay runs in fixed 60 Hz CPU ticks with **bit-for-bit identical** results across multi-core native desktop and single-threaded browser Wasm (`libm` math + `engine_parallel` deterministic waves, `0` Trusted barriers in `FeaturesPlugin`). Headless bot playthroughs (no GPU) give you exact failing input tapes, checkpoint seeking in Studio, causal `why` writer tracing, and one-click exported regression tests. In the [recorded flagship benchmarks](docs/guides/performance-benchmarks.md#live-release-baselines-main-9bd8e317) (`9bd8e317`, Apple M5 Pro, 18 cores), the median (P50) step across seven games is **`0.0087–0.2268 ms`**, at `3,926–111,307 ticks/sec`. For the five compiled Rust games, these results leave out custom game components. No results from a physical phone are recorded.
+2. **Zero-compile iteration OR full Rust power** — Start with a 4-file `runtime = "scripted"` project (`kiln new --scripted`, zero `Cargo.toml`) powered by a typed unboxed register Script VM with no compile step, or graduate to an independent Rust game crate with custom ECS components, systems, and native/Wasm parity.
 3. **One shared service for Agents & Humans** — CLI (`kiln`), MCP (`kiln mcp`, default 18-tool Core surface `<12 KiB`, `--all-tools` for 70+ tools), HTTP (`kiln serve`), and browser **Kiln Studio** share one Rust `Project` service and live schema registry. Single-pass validation reports all missing/unknown/invalid fields together with a copy-paste `working_example`.
-4. **Modern GPU-driven renderer & standalone exports** — `#![forbid(unsafe_code)]` across all simulation, asset, model, physics, render, and runtime crates (`unsafe` quarantined to 4 audited crates: `engine_parallel` and OS/FFI host boundaries). Shared `wgpu` rendering scales from GPU-driven desktop (persistent `ObjectTable` 4B `object_id` culling, 64-tri `MegaBuffer` meshlets, `10k` meshes in 2 draws / `2.6 ms` @ 1080p, 2.5D Forward+, 1-pass LDS compute uber-post + 3D LUT, static shadow copy, GPU compute IBL, opt-in volumetric fog/water/SSR/grass, GPU auto-particles, packed `SkeletonPose` + Far-LOD VAT) down to full WebGL2 parity — shipping standalone on **Windows DX12, macOS Metal, Linux Vulkan, WebGPU/WebGL2, Android, and iOS** with **zero Studio, CLI, or AI runtime dependencies** (see [Benchmarks](docs/reference/benchmarks.md)).
+4. **Modern GPU-driven renderer & standalone exports** — `#![forbid(unsafe_code)]` across all simulation, asset, model, physics, render, and runtime crates (`unsafe` quarantined to 4 audited crates: `engine_parallel` and OS/FFI host boundaries). Shared `wgpu` rendering scales from GPU-driven desktop (persistent `ObjectTable` 4B `object_id` culling, 64-tri `MegaBuffer` meshlets, 2.5D Forward+, 1-pass LDS compute uber-post + 3D LUT, static shadow copy, GPU compute IBL, opt-in volumetric fog/water/SSR/grass, GPU auto-particles, packed `SkeletonPose` + Far-LOD VAT) down to full WebGL2 parity — shipping standalone on **Windows DX12, macOS Metal, Linux Vulkan, WebGPU/WebGL2, Android, and iOS** with **zero Studio, CLI, or AI runtime dependencies** (see [Benchmarks](docs/reference/benchmarks.md)).
 
 ### What the Closed Determinism Loop Unlocks
 
-- **Autonomous agent iteration:** An agent edits physics, AI scripts, or level layout, runs hundreds of seeded bot episodes in <1 s, captures the exact failing input tape, asks `kiln why` which system mutated the broken state at tick `T`, fixes it, and locks in a permanent regression test.
-- **Zero "cannot reproduce" bugs:** Any player glitch in Chrome, Windows, macOS, or mobile reproduces bit-for-bit from a few KB of inputs + seed, scrubs across 600 ticks in ~80 ms in Studio, and converts directly into a CI test.
+- **Autonomous agent iteration:** An agent edits physics, AI scripts, or level layout, runs batches of seeded bot episodes, captures the exact failing input tape, asks `kiln why` which system mutated the broken state at tick `T`, fixes it, and locks in a permanent regression test.
+- **Zero "cannot reproduce" bugs:** Any player glitch in Chrome, Windows, macOS, or mobile reproduces bit-for-bit from its inputs + seed, can be scrubbed in Studio, and converts directly into a CI test.
 - **Cross-platform co-op, ghosts & safe updates:** Native desktop, browser Wasm, and mobile stay bit-identical for rollback/co-op play, tiny shareable replays, and verified save migrations (with atomic multi-tab IndexedDB recovery on web).
 
 ---
 
-## 5-Minute Zero-Compile Quickstart
+## Zero-Compile Quickstart
 
 Build the `kiln` CLI once (requires only [Rust via rustup](https://rustup.rs/) and a platform C/C++ linker):
 
@@ -37,7 +37,7 @@ cd kiln
 cargo build -p engine_cli --locked -j2
 ```
 
-Scaffold a **zero-compile scripted game** (`runtime = "scripted"`, zero `.rs`, zero `Cargo.toml`) and verify it in milliseconds:
+Scaffold a **zero-compile scripted game** (`runtime = "scripted"`, zero `.rs`, zero `Cargo.toml`) and verify it without compiling:
 
 ```sh
 target/debug/kiln new ../my-scripted-game --scripted
