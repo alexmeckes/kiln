@@ -248,6 +248,18 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                 )
                 || matches!(
                     &parsed.command,
+                    Command::Texture {
+                        action: crate::texture_cli::TextureAction::Compress(args),
+                    } if args.compact
+                )
+                || matches!(
+                    &parsed.command,
+                    Command::Texture {
+                        action: crate::texture_cli::TextureAction::Inspect(args),
+                    } if args.compact
+                )
+                || matches!(
+                    &parsed.command,
                     Command::Cache {
                         action: crate::cli::CacheAction::Status { compact: true, .. }
                             | crate::cli::CacheAction::Prune { compact: true, .. }
@@ -407,6 +419,7 @@ pub(crate) fn execute_with_application(
                 action: Some(crate::asset_cook::AssetsAction::Cook(_)),
                 ..
             }
+            | Command::Texture { .. }
             | Command::Cache { .. }
             | Command::Health { .. }
             | Command::SceneTree { .. }
@@ -838,6 +851,61 @@ mod tests {
                 cook_profile: Some(crate::asset_cook::CookProfile::Web),
                 ..
             }
+        ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "export",
+            "--project",
+            ".",
+            "--compress-textures",
+            "--texture-format",
+            "etc2",
+            "--max-texture-dim",
+            "1024",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Export {
+                compress_textures: true,
+                texture_format: Some(crate::asset_cook::TextureFormatArg::Etc2),
+                max_texture_dim: Some(1024),
+                ..
+            }
+        ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "texture",
+            "compress",
+            "hero.png",
+            "--format",
+            "bc7",
+            "--max-dim",
+            "512",
+            "--dry-run",
+            "--compact",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Texture {
+                action: crate::texture_cli::TextureAction::Compress(ref args),
+            } if args.format == crate::asset_cook::TextureFormatArg::Bc7
+                && args.max_dim == Some(512)
+                && args.dry_run
+                && args.compact
+        ));
+
+        let parsed =
+            EntryCli::try_parse_from(["kiln", "texture", "inspect", "hero.ktx2", "--compact"])
+                .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Texture {
+                action: crate::texture_cli::TextureAction::Inspect(ref args),
+            } if args.compact
         ));
 
         let parsed = EntryCli::try_parse_from(["kiln", "assets", "--project", "."]).unwrap();

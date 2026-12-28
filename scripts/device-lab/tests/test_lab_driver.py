@@ -7,10 +7,12 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -90,9 +92,20 @@ class Requests(unittest.TestCase):
             with self.assertRaises(D.DriverError):
                 D.prepare_out(Path(tmp) / 'new')
 
+    @mock.patch.dict(os.environ, {'HEAVY_LOCK': 'heavy_lock.py'})
     def test_the_lock_command_is_a_device_only_run(self):
         command = D.lock_command('emulator-5554', ['adb', 'devices'], 'L', 30)
         self.assertEqual(command[2:], ['run', '--device', 'emulator-5554', '--device-only', '--label', 'L', '--wait-max', '30', '--', 'adb', 'devices'])
+
+
+    def test_without_a_lock_script_the_command_runs_directly_and_says_so_once(self):
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'HEAVY_LOCK': '', 'HL': ''}), \
+                mock.patch.object(D, 'REPO', Path(tmp) / 'a' / 'b' / 'repo'), contextlib.redirect_stderr(err):
+            D.warn_unlocked.cache_clear()
+            for _ in range(2):
+                self.assertEqual(D.lock_command('emulator-5554', ['adb', 'devices']), ['adb', 'devices'])
+        self.assertEqual(err.getvalue().count('without a lock'), 1)
 
 
 class Tapes(unittest.TestCase):
@@ -192,6 +205,7 @@ class DryRuns(unittest.TestCase):
         path.write_text(json.dumps(TAPE))
         return path
 
+    @mock.patch.dict(os.environ, {'HEAVY_LOCK': 'heavy_lock.py'})
     def test_mobile_perf_prints_the_launch_commands_and_touches_no_device(self):
         with tempfile.TemporaryDirectory() as tmp:
             tape = self.write_tape(tmp)

@@ -1,6 +1,6 @@
 # Working on Kiln
 
-Kiln is a deterministic, safe-Rust 2D & 3D game engine for native desktop (Metal/DX12/Vulkan), browser (WebGPU/WebGL2), and Android/iOS. Its core value proposition is one verifiable closed loop: **bit-exact `1T == NT == Wasm` determinism → fast headless bot playtesting (hundreds of episodes/sec) → exact failing input tapes → Studio replay & causal `why` writer tracing → exported regression tests**. Align every design, feature, and optimization with [`CONSTITUTION.md`](CONSTITUTION.md) and [`ARCHITECTURE.md`](ARCHITECTURE.md). *(Primary CLI: `kiln` + `kiln_*` MCP tools; legacy `engine` / `engine_*` aliases remain supported alongside `engine.toml` and `engine.*@1` schemas.)*
+Kiln is a deterministic, safe-Rust 2D & 3D game engine for native desktop (Metal/DX12/Vulkan), browser (WebGPU/WebGL2), and Android/iOS. Its core value proposition is one verifiable closed loop: **bit-exact `1T == NT == Wasm` determinism → headless bot playtesting → exact failing input tapes → Studio replay & causal `why` writer tracing → exported regression tests**. Align every design, feature, and optimization with [`CONSTITUTION.md`](CONSTITUTION.md) and [`ARCHITECTURE.md`](ARCHITECTURE.md). *(Primary CLI: `kiln` + `kiln_*` MCP tools; legacy `engine` / `engine_*` aliases remain supported alongside `engine.toml` and `engine.*@1` schemas.)*
 
 ## Orient first
 

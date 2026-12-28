@@ -125,3 +125,5 @@ Android regression and physical-phone coverage. Simulator Metal success does not
 establish phone performance, thermal behavior, audible audio or every orientation.
 
 The iOS host shares the Android UI raster: see [UI raster](mobile-exports.md#ui-raster-ui_raster).
+So are the default limit of 4 worker threads and its override: see
+[Worker threads](mobile-exports.md#worker-threads).

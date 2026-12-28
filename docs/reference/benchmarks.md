@@ -1,12 +1,14 @@
 # Performance Architecture & Verified Benchmarks
 
-Kiln is engineered in safe, dependency-disciplined Rust (`#![forbid(unsafe_code)]` across all simulation, render, asset, and runtime crates, with `unsafe` quarantined to the single audited `engine_parallel` pool and OS/FFI shims, and zero external threadpool or networking crates) around **data-oriented layouts**, **zero-alloc scratch reuse**, and **deterministic multithreading** that compiles identically to native CPUs and `wasm32`.
+Kiln is engineered in safe, dependency-disciplined Rust (`#![forbid(unsafe_code)]` across all simulation, render, asset, and runtime crates, with production `unsafe` limited to the `engine_parallel` pool and the OS/FFI code in `engine_desktop`, `engine_ios_scene`, `engine_cli` and, through a macro on Android only, `engine_android`, and zero external threadpool or networking crates) around **data-oriented layouts**, **zero-alloc scratch reuse**, and **deterministic multithreading** that compiles identically to native CPUs and `wasm32`.
 
-For full methodology, wave-by-wave engineering logs, and hardware traces, see [`docs/history/performance.md`](benchmarks.md) and `docs/history/composition-scaling.md`.
+For benchmark methodology and flagship-game results recorded with their commit, machine and command, see [Flagship full-stack performance benchmarks](../guides/performance-benchmarks.md).
 
 ---
 
 ## Verified Release Benchmarks (8-core x86_64)
+
+The table below was recorded on an 8-core x86_64 machine. The CPU model, OS and commit were not recorded with it, so it cannot be reproduced exactly.
 
 | Workload | Measured Time / Impact | Notes |
 | --- | --- | --- |

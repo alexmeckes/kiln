@@ -2315,6 +2315,9 @@ fn export_default_output_and_safe_overwrite_guard_work_end_to_end() {
             output: None,
             cook: false,
             cook_profile: None,
+            compress_textures: false,
+            texture_format: None,
+            max_texture_dim: None,
             options: ExportOptions::default(),
         },
     })
@@ -2331,6 +2334,9 @@ fn export_default_output_and_safe_overwrite_guard_work_end_to_end() {
             output: None,
             cook: false,
             cook_profile: None,
+            compress_textures: false,
+            texture_format: None,
+            max_texture_dim: None,
             options: ExportOptions::default(),
         },
     })
@@ -2346,6 +2352,9 @@ fn export_default_output_and_safe_overwrite_guard_work_end_to_end() {
             output: None,
             cook: false,
             cook_profile: None,
+            compress_textures: false,
+            texture_format: None,
+            max_texture_dim: None,
             options: ExportOptions {
                 overwrite: true,
                 ..ExportOptions::default()
@@ -2368,6 +2377,9 @@ fn export_default_output_and_safe_overwrite_guard_work_end_to_end() {
             output: Some(arbitrary.clone()),
             cook: false,
             cook_profile: None,
+            compress_textures: false,
+            texture_format: None,
+            max_texture_dim: None,
             options: ExportOptions {
                 overwrite: true,
                 ..ExportOptions::default()

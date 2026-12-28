@@ -463,3 +463,72 @@ fn mcp_collab_tools_schema_and_live_two_agent_dispatch() {
 
     started.server.shutdown();
 }
+
+#[test]
+fn mcp_texture_compress_and_inspect_tools_work_end_to_end() {
+    let (dir, mut adapter) = ready_adapter(true);
+    let mut rgba = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32u32 {
+        for x in 0..32u32 {
+            rgba.extend_from_slice(&[(x * 8) as u8, (y * 8) as u8, 128, 200]);
+        }
+    }
+    let png = crate::image_diff::encode_png_rgba(32, 32, &rgba).unwrap();
+    std::fs::create_dir_all(dir.path().join("textures")).unwrap();
+    std::fs::write(dir.path().join("textures/leaf.png"), &png).unwrap();
+
+    let inspect_png = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 90,
+            "method": "tools/call",
+            "params": {
+                "name": "kiln_texture_inspect",
+                "arguments": {"file": "textures/leaf.png"}
+            }
+        }))
+        .unwrap();
+    assert_eq!(inspect_png["result"]["isError"], false);
+    let png_info = &inspect_png["result"]["structuredContent"]["result"];
+    assert_eq!(png_info["container"], "png");
+    assert_eq!(png_info["has_alpha"], true);
+    assert_eq!(png_info["recommended_format"], "bc7_rgba_srgb");
+
+    let compressed = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 91,
+            "method": "tools/call",
+            "params": {
+                "name": "kiln_texture_compress",
+                "arguments": {
+                    "input": "textures/leaf.png",
+                    "output": "textures/leaf.ktx2",
+                    "format": "auto"
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(compressed["result"]["isError"], false);
+    let comp_res = &compressed["result"]["structuredContent"]["result"];
+    assert_eq!(comp_res["format"], "bc7_rgba_srgb");
+    assert_eq!(comp_res["written"], true);
+    assert!(dir.path().join("textures/leaf.ktx2").is_file());
+
+    let inspect_ktx = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 92,
+            "method": "tools/call",
+            "params": {
+                "name": "kiln_texture_inspect",
+                "arguments": {"file": "textures/leaf.ktx2"}
+            }
+        }))
+        .unwrap();
+    assert_eq!(inspect_ktx["result"]["isError"], false);
+    let ktx_info = &inspect_ktx["result"]["structuredContent"]["result"];
+    assert_eq!(ktx_info["container"], "ktx2");
+    assert_eq!(ktx_info["compressed"], true);
+    assert_eq!(ktx_info["format"], "bc7_rgba_srgb");
+}

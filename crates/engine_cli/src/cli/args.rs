@@ -1,7 +1,7 @@
 use crate::{
     asset_audit, asset_cook, bitmap_font, collab, context, doctor, export, find, health, play,
-    playtest, scene_diff, scene_tree, scripted_runtime, see, self_teach, set, toolchain,
-    verification, why,
+    playtest, scene_diff, scene_tree, scripted_runtime, see, self_teach, set, texture_cli,
+    toolchain, verification, why,
 };
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -221,6 +221,11 @@ pub enum Command {
         project: PathBuf,
         #[command(subcommand)]
         action: Option<asset_cook::AssetsAction>,
+    },
+    /// Compress PNG/JPEG textures into deterministic full-mip KTX2 or inspect texture formats and VRAM footprints.
+    Texture {
+        #[command(subcommand)]
+        action: texture_cli::TextureAction,
     },
     /// Inspect, prune, or clean Kiln project and shared SDK/OS build caches.
     Cache {
@@ -504,6 +509,15 @@ pub enum Command {
         /// Target platform budget profile for `--cook` (`web`, `mobile`, or `desktop`; defaults from `--target` when omitted).
         #[arg(long, value_enum)]
         cook_profile: Option<asset_cook::CookProfile>,
+        /// Compress exported PNG/JPEG and embedded `.glb` textures into KTX2 inside the exported bundle without mutating source assets.
+        #[arg(long)]
+        compress_textures: bool,
+        /// Texture compression format for `--compress-textures` or `--cook` (`auto`, `bc7`, `bc1`, `bc4`, `bc5`, `etc2`; default `auto`).
+        #[arg(long, value_enum)]
+        texture_format: Option<asset_cook::TextureFormatArg>,
+        /// Optional maximum texture width/height in pixels for `--compress-textures` or `--cook`.
+        #[arg(long)]
+        max_texture_dim: Option<u32>,
         #[command(flatten)]
         options: export::ExportOptions,
     },

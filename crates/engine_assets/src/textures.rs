@@ -56,8 +56,8 @@ fn image_uses(document: &gltf::Document, asset: &CharacterAsset) -> [BTreeSet<us
     ]
 }
 
-/// Admit a block-compressed image exactly as authored: BC7 or BC1, whole 4x4
-/// blocks, and every mip, since compressed levels are never generated here.
+/// Admit a block-compressed image exactly as authored: BC1, BC4, BC5, BC7, or ETC2,
+/// whole 4x4 blocks, and every mip, since compressed levels are never generated here.
 /// The container's color space must be the one its materials read, because the
 /// GPU decodes by format and no second copy is kept.
 fn compressed(
@@ -66,17 +66,25 @@ fn compressed(
     [color, data]: &[BTreeSet<usize>; 2],
 ) -> ParseResult<moldpack::Ktx2Texture> {
     use moldpack::CompressedTextureFormat::{
-        Bc1RgbaUnorm, Bc1RgbaUnormSrgb, Bc7RgbaUnorm, Bc7RgbaUnormSrgb,
+        Bc1RgbaUnorm, Bc1RgbaUnormSrgb, Bc4RUnorm, Bc5RgUnorm, Bc7RgbaUnorm, Bc7RgbaUnormSrgb,
+        Etc2Rgb8Unorm, Etc2Rgb8UnormSrgb,
     };
     let refuse = |code: &str, why: String| Diagnostic::indexed(code, "images", index, &why);
     let ktx = moldpack::parse_ktx2(bytes).map_err(|e| refuse("image_encoding", e))?;
     if !matches!(
         ktx.format,
-        Bc1RgbaUnormSrgb | Bc1RgbaUnorm | Bc7RgbaUnormSrgb | Bc7RgbaUnorm
+        Bc1RgbaUnormSrgb
+            | Bc1RgbaUnorm
+            | Bc4RUnorm
+            | Bc5RgUnorm
+            | Bc7RgbaUnormSrgb
+            | Bc7RgbaUnorm
+            | Etc2Rgb8UnormSrgb
+            | Etc2Rgb8Unorm
     ) {
         return Err(refuse(
             "image_channels",
-            "Embedded KTX2 images must be BC7 or BC1".into(),
+            "Embedded KTX2 images must be BC1, BC4, BC5, BC7, or ETC2".into(),
         ));
     }
     let srgb = ktx.format.is_srgb();

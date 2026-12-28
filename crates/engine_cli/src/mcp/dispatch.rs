@@ -673,6 +673,71 @@ impl McpAdapter {
                     },
                 )
             }
+            "kiln_texture_compress" => {
+                let input_rel = text(&args, "input")?;
+                let input = confined_path(self.project.root(), &input_rel, false)?;
+                let output = take_field(&mut args, "output")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .map(|rel| confined_path(self.project.root(), &rel, true))
+                    .transpose()?;
+                let format: crate::asset_cook::TextureFormatArg = take_field(&mut args, "format")
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or_default();
+                let color_space: crate::texture_cli::TextureColorSpaceArg =
+                    take_field(&mut args, "color_space")
+                        .map(serde_json::from_value)
+                        .transpose()
+                        .map_err(crate::serialization_error)?
+                        .unwrap_or_default();
+                let normal_map = take_field(&mut args, "normal_map")
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(false);
+                let max_dim = take_field(&mut args, "max_dim")
+                    .map(serde_json::from_value::<u32>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let resize_to_block = take_field(&mut args, "resize_to_block")
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(true);
+                let power_of_two = take_field(&mut args, "power_of_two")
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(false);
+                let dry_run = take_field(&mut args, "dry_run")
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(false);
+                crate::texture_cli::compress_texture_file(
+                    &crate::texture_cli::TextureCompressArgs {
+                        input,
+                        output,
+                        format,
+                        color_space,
+                        normal_map,
+                        max_dim,
+                        resize_to_block,
+                        no_resize_to_block: !resize_to_block,
+                        power_of_two,
+                        dry_run,
+                        compact: false,
+                    },
+                )
+            }
+            "kiln_texture_inspect" => {
+                let file_rel = text(&args, "file")?;
+                let file = confined_path(self.project.root(), &file_rel, false)?;
+                crate::texture_cli::inspect_texture_file(&file)
+            }
             _ => Err(CliError::new("unknown_tool", "Unknown tool", json!({}))),
         }
     }
