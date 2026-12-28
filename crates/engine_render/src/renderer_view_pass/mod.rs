@@ -1822,7 +1822,7 @@ impl SceneRenderer {
                         ret.dynamic_instances.as_slice(),
                         tail_range_start,
                     )),
-                    ret.promoted_old_aabbs_this_frame.as_slice(),
+                    ret.promoted_old_aabbs.as_slice(),
                     combined_bounds,
                     Some((
                         self.static_opaque_instance_data_revision,
@@ -1952,7 +1952,7 @@ impl SceneRenderer {
                     dirty_aabb_slots,
                     precomputed_frustums: &staging.containers.skin_shadow_frustums,
                     promoted_old_aabbs,
-                    static_promotion_only: retained_gpu_outcome.static_promotion_written
+                    static_promotion_only: retained_gpu_outcome.static_promotion_changed
                         && !retained_gpu_outcome.static_structural_written,
                 },
                 shadows::ShadowPassScratch {
@@ -2376,12 +2376,21 @@ impl SceneRenderer {
         drop(transparent);
         drop(pending_skins);
         drop(overlay_selection);
+        let aabbs_synced = self
+            .gpu_cull
+            .as_mut()
+            .is_some_and(gpu_cull::GpuCuller::take_aabbs_synced);
         if let Some(mut ret) = retained_lease {
             ret.transparent_entries = retained_transparent;
             ret.overlay_entity_indices = retained_overlay_indices;
             ret.truncate_view_transparent();
+            if aabbs_synced {
+                ret.aabb_full_upload_needed = false;
+            } else if !ret.dirty_aabb_slots.is_empty() {
+                // Nothing was culled on the GPU in this view, so its AABBs are still the old ones.
+                ret.aabb_full_upload_needed = true;
+            }
             ret.dirty_aabb_slots.clear();
-            ret.aabb_full_upload_needed = false;
             self.retained_scene = ret;
         }
         view_result

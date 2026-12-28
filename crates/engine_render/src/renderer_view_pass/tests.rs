@@ -1912,6 +1912,7 @@ fn shadow_tile_key_detects_all_invalidation_axes() {
         projection_bits: [[1; 4]; 4],
         static_signature: ShadowStaticSignature {
             static_caster_revision: 2,
+            other_caster_revision: 5,
             static_opaque_instance_revision: 3,
             instance_buffer_generation: 4,
             geometry_generation: 10,
@@ -1934,10 +1935,13 @@ fn shadow_tile_key_detects_all_invalidation_axes() {
     assert_eq!(base, base);
 
     type KeyMutation = (&'static str, fn(&mut ShadowTileKey));
-    let mutations: [KeyMutation; 17] = [
+    let mutations: [KeyMutation; 18] = [
         ("projection", |k| k.projection_bits[0][0] ^= 1),
         ("static_caster_rev", |k| {
             k.static_signature.static_caster_revision += 1
+        }),
+        ("other_caster_rev", |k| {
+            k.static_signature.other_caster_revision += 1
         }),
         ("static_opaque_instance_rev", |k| {
             k.static_signature.static_opaque_instance_revision += 1
@@ -7148,6 +7152,482 @@ fn mega_buffer_64_tri_meshlet_gpu_normal_cone_and_frustum_culling_matches_whole_
         );
     }
     assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+/// Box in batch `group`: the emissive value keeps the groups in separate batches. A
+/// `"decoration"` starts in the static tier, an `"actor"` in the dynamic tier.
+#[cfg(not(target_arch = "wasm32"))]
+fn grouped_box(role: &str, group: usize, idx: usize, pos: [f32; 3]) -> RenderEntity {
+    serde_json::from_value(serde_json::json!({
+        "id": format!("{role}-{group}-{idx}"),
+        "label": format!("{role} {group}/{idx}"),
+        "kind": "box",
+        "role": role,
+        "active": true,
+        "color": [0.3 + 0.2 * group as f32, 0.7, 0.4],
+        "roughness": 0.6,
+        "metallic": 0.0,
+        "translation": pos,
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [0.8, 0.8, 0.8],
+        "material_features": { "emissive": [0.02 * group as f32, 0.0, 0.0] },
+    }))
+    .unwrap()
+}
+
+/// Draws the same rows through the retained scene and through a renderer without any retained
+/// or shadow cache, and requires the same pixels.
+#[cfg(not(target_arch = "wasm32"))]
+struct RetainedParity {
+    retained: SceneRenderer,
+    reference: SceneRenderer,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RetainedParity {
+    fn new(gpu_culling: bool) -> Option<Self> {
+        let [retained, reference] = [true, false].map(|retained| {
+            let mut r =
+                pollster::block_on(SceneRenderer::create_native_offscreen([128, 128])).ok()?;
+            r.set_grid(false);
+            r.set_gizmos(false);
+            r.set_retained_scene_enabled(retained);
+            r.set_shadow_cache_enabled(retained);
+            r.set_gpu_culling_enabled(gpu_culling);
+            Some(r)
+        });
+        let mut pair = Self {
+            retained: retained?,
+            reference: reference?,
+        };
+        pair.look_at([0.0, 0.0, 0.0]);
+        Some(pair)
+    }
+
+    fn look_at(&mut self, target: [f32; 3]) {
+        let camera = serde_json::json!({
+            "projection": "perspective",
+            "target": target,
+            "yaw": 0.4,
+            "pitch": 0.6,
+            "distance": 12.0,
+            "ortho_height": 10.0,
+            "fov_y": 0.8,
+            "near": 0.1,
+            "far": 80.0
+        })
+        .to_string();
+        self.retained.set_camera(&camera).unwrap();
+        self.reference.set_camera(&camera).unwrap();
+    }
+
+    /// The draw call of the mobile player: whole rows, no epoch and no dirty list.
+    fn draw(&mut self, step: &str, entities: &[RenderEntity]) {
+        let [a, b] = [&mut self.retained, &mut self.reference].map(|r| {
+            pollster::block_on(r.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+            r.draw_entities_with_trails(entities, &[], &[]).unwrap();
+            r.capture_rgba().unwrap()
+        });
+        assert_eq!(max_channel_diff(&a.rgba, &b.rgba).1, 0, "{step}: pixels");
+        assert_eq!(
+            self.retained.retained_scene_stats().full_rebuilds,
+            1,
+            "{step}: must stay on the in-place path"
+        );
+    }
+
+    /// One explicit delta frame that only moves `entity`; nothing is drawn yet.
+    fn move_explicit(&mut self, entity: &RenderEntity) {
+        self.retained.begin_retained_delta(1);
+        let world = entity_matrix(entity).to_cols_array_2d();
+        assert!(
+            self.retained
+                .update_retained_transform(crate::entity_id_key(&entity.id), world)
+        );
+    }
+
+    fn draw_explicit(&mut self, step: &str, entities: &[RenderEntity]) {
+        self.retained.draw_retained_scene(&[], &[]).unwrap();
+        self.reference.draw_entities(entities, &[]).unwrap();
+        let [a, b] = [&mut self.retained, &mut self.reference].map(|r| r.capture_rgba().unwrap());
+        assert_eq!(max_channel_diff(&a.rgba, &b.rgba).1, 0, "{step}: pixels");
+    }
+
+    fn static_rebuilds(&self) -> (u64, u64) {
+        let bvh = &self.retained.scene_bvh;
+        (bvh.static_batch_rebuilds(), bvh.static_instance_rebuilds())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn retained_static_bvh_follows_hide_show_and_first_move_of_still_entities() {
+    for gpu_culling in [true, false] {
+        // Group 0 is hidden and shown, group 1 never changes. The actor gives group 0 a dynamic
+        // batch from the start, so a first move does not change the number of batches.
+        let mut entities = vec![
+            grouped_box("decoration", 0, 0, [-2.0, 0.0, 0.0]),
+            grouped_box("decoration", 0, 1, [-1.0, 0.0, 1.5]),
+            grouped_box("decoration", 0, 2, [0.0, 0.0, 0.0]),
+            grouped_box("decoration", 1, 0, [2.0, 0.0, 0.0]),
+            grouped_box("decoration", 1, 1, [2.0, 0.0, 2.0]),
+            grouped_box("actor", 0, 0, [0.0, 0.0, 3.0]),
+        ];
+        let Some(mut pair) = RetainedParity::new(gpu_culling) else {
+            return;
+        };
+        pair.draw("first frame", &entities);
+
+        for e in &mut entities[..3] {
+            e.active = false;
+        }
+        pair.draw("whole batch hidden", &entities);
+        for e in &mut entities[..3] {
+            e.active = true;
+        }
+        pair.draw("whole batch shown", &entities);
+
+        // The last instance of the batch is the only visible one. Its first move takes it out
+        // of the static batch, which keeps two hidden instances and has no bounds any more.
+        entities[0].active = false;
+        entities[1].active = false;
+        pair.draw("all but the last hidden", &entities);
+        entities[2].translation = [0.0, 0.0, -2.0];
+        pair.draw("last visible instance moved", &entities);
+        entities[0].active = true;
+        entities[1].active = true;
+        pair.draw("rest of the batch shown again", &entities);
+
+        let rebuilds = pair.static_rebuilds();
+        pair.draw("unchanged", &entities);
+        entities[2].translation = [0.0, 0.0, -1.5];
+        pair.draw("only a dynamic entity moved", &entities);
+        assert_eq!(
+            pair.static_rebuilds(),
+            rebuilds,
+            "still data did not change, so the static trees must be kept"
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn retained_static_bvh_drops_the_last_instance_of_a_batch_when_it_starts_to_move() {
+    for gpu_culling in [true, false] {
+        // One batch with its own instance tree that is only partly inside the view.
+        let mut entities: Vec<_> = (0..24)
+            .map(|i| grouped_box("decoration", 0, i, [(i as f32 - 23.0) * 1.2, 0.0, 0.0]))
+            .collect();
+        entities.push(grouped_box("actor", 0, 0, [0.0, 0.0, 3.0]));
+        let Some(mut pair) = RetainedParity::new(gpu_culling) else {
+            return;
+        };
+        pair.draw("first frame", &entities);
+        entities[23].translation = [1.5, 0.0, 2.0];
+        pair.draw("last instance moved", &entities);
+    }
+}
+
+/// Instance set of four boxes in a row at `x`: its table id, table bytes and entity.
+#[cfg(not(target_arch = "wasm32"))]
+fn box_set(mesh: &str, x: f32, shadows: &str) -> (String, Vec<u8>, RenderEntity) {
+    use engine_model::instances::{InstanceRecord, InstanceTable};
+    use sha2::Digest;
+    let records: Vec<_> = (0..4)
+        .map(|i| InstanceRecord {
+            position: [x, 0.0, i as f32 * 1.2 - 2.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 0.8,
+            palette_row: 0,
+            reveal_key: 0,
+        })
+        .collect();
+    let bytes = InstanceTable {
+        min: records[0].position,
+        max: records[3].position,
+        records,
+    }
+    .encode()
+    .unwrap();
+    let table = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let mut entity = grouped_box("prop", 2, 0, [0.0; 3]);
+    entity.id = format!("set at {x}");
+    entity.scale = [1.0; 3];
+    entity.instance_set = Some(
+        serde_json::from_value(serde_json::json!({
+            "table": table, "mesh": mesh, "mesh_node": 0, "visible": [0, 4], "shadows": shadows
+        }))
+        .unwrap(),
+    );
+    (table, bytes, entity)
+}
+
+/// Instance sets are drawn next to the retained scene: their batches follow its batches, come
+/// and go with the camera and with their visible range, and move no retained revision.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn retained_static_bvh_follows_instance_sets_that_come_and_go() {
+    let mesh = format!("{:064x}", 0xE820_u64);
+    let pack = phase5a_test_static_box_pack("set_box", [0.8, 0.5, 0.2, 1.0]);
+    let sets = [-1.5, 0.5, 40.0].map(|x| box_set(&mesh, x, "none"));
+    for gpu_culling in [true, false] {
+        let mut entities = vec![grouped_box("decoration", 0, 0, [2.5, 0.0, 0.0])];
+        entities.extend(sets.iter().map(|(_, _, entity)| entity.clone()));
+        // A burst with nothing alive is a batch without bounds, after the sets.
+        let mut burst = grouped_box("prop", 2, 9, [0.0; 3]);
+        burst.instance_burst = Some(
+            serde_json::from_value(serde_json::json!({
+                "mesh": mesh, "mesh_node": 0, "max_live": 8, "bursts": [],
+                "surface": { "kind": "plane", "center": [0.0, 0.0, 0.0] }
+            }))
+            .unwrap(),
+        );
+        entities.push(burst);
+        let Some(mut pair) = RetainedParity::new(gpu_culling) else {
+            return;
+        };
+        for r in [&mut pair.retained, &mut pair.reference] {
+            r.shadows = false;
+            r.import_moldpack_asset(&mesh, &pack, 0, &[]).unwrap();
+            for (table, bytes, _) in &sets {
+                r.import_instance_table(table, bytes).unwrap();
+            }
+        }
+        for (step, target, visible) in [
+            ("two sets in view", 0.0, [4, 4, 4]),
+            ("one other set in view", 40.0, [4, 4, 4]),
+            ("two sets in view again", 0.0, [4, 4, 4]),
+            ("second set empty", 0.0, [4, 0, 4]),
+            ("first set empty, second shown", 0.0, [0, 4, 4]),
+            ("both sets shown again", 0.0, [2, 3, 4]),
+        ] {
+            pair.look_at([target, 0.0, 0.0]);
+            for (entity, count) in entities[1..4].iter_mut().zip(visible) {
+                entity.instance_set.as_mut().unwrap().visible = [0, count];
+            }
+            pair.draw(step, &entities);
+        }
+        let rebuilds = pair.static_rebuilds();
+        pair.draw("unchanged", &entities);
+        assert_eq!(pair.static_rebuilds(), rebuilds);
+    }
+}
+
+/// A wide ground box with `role`, and a spot light that shines straight down on the origin.
+#[cfg(not(target_arch = "wasm32"))]
+fn lit_ground(role: &str) -> [RenderEntity; 2] {
+    let mut ground = grouped_box(role, 1, 0, [0.0, -1.0, 0.0]);
+    ground.scale = [30.0, 0.2, 30.0];
+    let mut spot = grouped_box("decoration", 1, 1, [0.0, 6.0, 0.0]);
+    spot.kind = "empty".into();
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    spot.rotation = [-half, 0.0, 0.0, half];
+    spot.light = Some(
+        serde_json::from_value(serde_json::json!({
+            "kind": "spot", "color": [1.0, 0.9, 0.75], "intensity": 120.0, "range": 10.0,
+            "inner_cone": 0.3, "outer_cone": 0.5, "cast_shadows": true
+        }))
+        .unwrap(),
+    );
+    [ground, spot]
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cached_shadow_follows_an_instance_set_that_grows_while_a_still_entity_starts_to_move() {
+    let mesh = format!("{:064x}", 0xE821_u64);
+    let pack = phase5a_test_static_box_pack("shadow_box", [0.8, 0.5, 0.2, 1.0]);
+    let (table, bytes, set) = box_set(&mesh, 0.0, "cast");
+    let Some(mut pair) = RetainedParity::new(true) else {
+        return;
+    };
+    // Both renderers use the retained scene here; only the shadow cache differs.
+    pair.reference.set_retained_scene_enabled(true);
+    for r in [&mut pair.retained, &mut pair.reference] {
+        r.import_moldpack_asset(&mesh, &pack, 0, &[]).unwrap();
+        r.import_instance_table(&table, &bytes).unwrap();
+    }
+    let [ground, spot] = lit_ground("decoration");
+    // The two boxes are outside the light, and the first one is not the last of its batch.
+    let mut entities = vec![
+        grouped_box("decoration", 0, 0, [-12.0, 0.0, 0.0]),
+        grouped_box("decoration", 0, 1, [-12.0, 0.0, 2.0]),
+        ground,
+        spot,
+        set,
+    ];
+    entities[4].instance_set.as_mut().unwrap().visible = [0, 1];
+    pair.draw("first frame", &entities);
+    entities[4].instance_set.as_mut().unwrap().visible = [0, 4];
+    entities[0].translation = [-12.0, 0.0, -2.0];
+    pair.draw("set grown and a still entity moved", &entities);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cached_shadow_of_a_moved_still_entity_stays_gone_when_another_starts_to_move() {
+    // The first move puts the last box of the batch in the place of the first one, so box 3 is
+    // then no longer the last instance and box 2 is.
+    for (second, name) in [(2, "last instance"), (1, "not the last instance")] {
+        for gpu_culling in [true, false] {
+            let Some(mut pair) = RetainedParity::new(gpu_culling) else {
+                return;
+            };
+            // Box 0 is the only still caster in the light; the ground is in the dynamic tier.
+            let mut entities: Vec<_> = [[0.0, 0.0], [-12.0, 0.0], [-12.0, 2.0], [-12.0, 4.0]]
+                .into_iter()
+                .enumerate()
+                .map(|(i, [x, z])| grouped_box("decoration", 0, i, [x, 0.0, z]))
+                .collect();
+            entities.push(grouped_box("actor", 0, 0, [-12.0, 0.0, -4.0]));
+            entities.extend(lit_ground("actor"));
+            pair.draw("first frame", &entities);
+            entities[0].translation = [1.0, 0.0, 0.0];
+            pair.draw("box in the light moved", &entities);
+            entities[0].translation = [1.5, 0.0, 0.5];
+            entities[second].translation[0] = -13.0;
+            pair.draw(
+                &format!("{name} outside the light moved, GPU culling {gpu_culling}"),
+                &entities,
+            );
+        }
+    }
+}
+
+/// A frame can be synced and then skipped before it is drawn, as with an outdated or occluded
+/// surface. The first moves of that frame still count for the next frame that is drawn.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cached_shadow_of_a_moved_still_entity_stays_gone_after_a_skipped_frame() {
+    // Place of the two moved boxes in their batches of two.
+    for (place, name) in [(1, "last instances"), (0, "not the last instances")] {
+        for explicit in [false, true] {
+            for gpu_culling in [true, false] {
+                let Some(mut pair) = RetainedParity::new(gpu_culling) else {
+                    return;
+                };
+                // The first moved box is the only still caster in the light.
+                let mut entities: Vec<_> = [(0, 0), (0, 1), (2, 0), (2, 1)]
+                    .map(|(group, i)| {
+                        grouped_box("decoration", group, i, [-12.0, 0.0, 2.0 * i as f32])
+                    })
+                    .into();
+                entities[place].translation = [0.0; 3];
+                entities.push(grouped_box("actor", 0, 0, [-12.0, 0.0, -4.0]));
+                entities.push(grouped_box("actor", 2, 0, [-12.0, 0.0, -6.0]));
+                entities.extend(lit_ground("actor"));
+                let step = format!("{name}, explicit {explicit}, GPU culling {gpu_culling}");
+                if explicit {
+                    pair.retained.begin_retained_delta(1);
+                    for e in &entities {
+                        let key = crate::entity_id_key(&e.id);
+                        let still = e.role == "decoration";
+                        pair.retained.upsert_retained_entity(key, e, still).unwrap();
+                    }
+                    pair.draw_explicit(&format!("first frame, {step}"), &entities);
+                } else {
+                    pair.draw(&format!("first frame, {step}"), &entities);
+                }
+
+                entities[place].translation = [1.0, 0.0, 0.0];
+                if explicit {
+                    pair.move_explicit(&entities[place]);
+                } else {
+                    pair.retained
+                        .sync_retained_scene(0, &entities, None)
+                        .unwrap();
+                }
+
+                entities[2 + place].translation[0] = -13.0;
+                if explicit {
+                    pair.move_explicit(&entities[2 + place]);
+                    pair.draw_explicit(&step, &entities);
+                } else {
+                    pair.draw(&step, &entities);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn retained_entity_shown_while_the_camera_looks_away_is_drawn_when_it_looks_back() {
+    let Some(mut pair) = RetainedParity::new(true) else {
+        return;
+    };
+    pair.retained.shadows = false;
+    pair.reference.shadows = false;
+    let mut entities: Vec<_> = (0..600)
+        .map(|i| {
+            let (x, z) = ((i % 30) as f32 - 15.0, (i / 30) as f32 - 10.0);
+            grouped_box("decoration", 0, i, [x * 1.2 + 100.0, 0.0, z * 1.2])
+        })
+        .collect();
+    let middle: Vec<_> = (0..600).filter(|i| (12..18).contains(&(i % 30))).collect();
+    // Away from the world origin, where a hidden instance keeps its empty bounds.
+    pair.look_at([100.0, 0.0, 0.0]);
+    pair.draw("first frame", &entities);
+    for &i in &middle {
+        entities[i].active = false;
+    }
+    pair.draw("middle hidden in view", &entities);
+    for &i in &middle {
+        entities[i].active = true;
+    }
+    pair.look_at([500.0, 0.0, 0.0]);
+    pair.draw("middle shown out of view", &entities);
+    pair.look_at([100.0, 0.0, 0.0]);
+    pair.draw("middle back in view", &entities);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn hidden_moving_entity_keeps_its_own_instance_when_another_starts_to_move() {
+    let Some(mut pair) = RetainedParity::new(false) else {
+        return;
+    };
+    let mut entities = vec![
+        grouped_box("decoration", 0, 0, [-2.0, 0.0, 0.0]),
+        grouped_box("decoration", 0, 1, [2.0, 0.0, 0.0]),
+        grouped_box("actor", 0, 0, [0.0, 0.0, 2.0]),
+        grouped_box("actor", 0, 1, [0.0, 0.0, -2.0]),
+    ];
+    pair.draw("first frame", &entities);
+    entities[2].active = false;
+    pair.draw("actor hidden", &entities);
+    entities[0].translation = [-2.0, 0.0, 1.0];
+    pair.draw("still entity starts to move", &entities);
+    entities[2].active = true;
+    pair.draw("actor shown again", &entities);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn explicitly_hidden_still_entity_keeps_its_own_instance_when_another_is_added() {
+    let Some(mut pair) = RetainedParity::new(false) else {
+        return;
+    };
+    let mut entities = vec![
+        grouped_box("decoration", 0, 0, [-2.0, 0.0, 0.0]),
+        grouped_box("decoration", 0, 1, [2.0, 0.0, 0.0]),
+    ];
+    let mut draw = |step: &str, entities: &[RenderEntity]| {
+        pair.retained.begin_retained_delta(1);
+        for e in entities {
+            pair.retained
+                .upsert_retained_entity(crate::entity_id_key(&e.id), e, true)
+                .unwrap();
+        }
+        pair.draw_explicit(step, entities);
+    };
+    draw("first frame", &entities);
+    entities[0].active = false;
+    draw("one hidden", &entities);
+    entities.push(grouped_box("decoration", 0, 2, [0.0, 0.0, 2.0]));
+    draw("another added", &entities);
+    entities[0].active = true;
+    draw("shown again", &entities);
 }
 
 #[test]

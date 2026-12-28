@@ -1124,6 +1124,9 @@ pub(super) struct ShadowProgramCasterDesc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ShadowStaticSignature {
     pub(super) static_caster_revision: u64,
+    /// Moves with `static_caster_revision`, except when only the ends of instance-buffer
+    /// batches changed, as they do when an entity is promoted to the dynamic tier.
+    pub(super) other_caster_revision: u64,
     pub(super) static_opaque_instance_revision: u64,
     pub(super) instance_buffer_generation: u64,
     pub(super) geometry_generation: u64,
@@ -1213,6 +1216,7 @@ pub(super) struct ShadowMapCache {
     pub(super) static_local_initialized: bool,
     pub(super) static_local_faces: [Option<CachedStaticShadowTile>; local_shadows::MAX_FACES],
     pub(super) static_caster_revision: u64,
+    pub(super) other_caster_revision: u64,
     pub(super) cached_static_batches: Vec<ShadowCasterBatchDesc>,
     pub(super) cached_static_programs: Vec<ShadowProgramCasterDesc>,
     pub(super) scratch_static_batches: Vec<ShadowCasterBatchDesc>,
@@ -1255,6 +1259,7 @@ impl ShadowMapCache {
             static_local_initialized: false,
             static_local_faces: [None; local_shadows::MAX_FACES],
             static_caster_revision: 0,
+            other_caster_revision: 0,
             cached_static_batches: Vec::new(),
             cached_static_programs: Vec::new(),
             scratch_static_batches: Vec::new(),
