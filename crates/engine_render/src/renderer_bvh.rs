@@ -671,8 +671,8 @@ impl TierBvh {
 pub(super) struct SceneBvh {
     static_tier: TierBvh,
     dynamic_tier: TierBvh,
-    /// Cached `(static_revision, static_batch_count)` for O(1) skip of `static_tier`
-    /// when `RetainedScene` confirms static data is unchanged.
+    /// Token of the last sync, for the O(1) skip of the static instance bounds when
+    /// `RetainedScene` confirms that its static tier is unchanged.
     cached_static_sync: Option<(u64, u64, usize)>,
 
     #[cfg(test)]
@@ -690,17 +690,22 @@ impl SceneBvh {
 
     /// Synchronize with an optional `(static_structural_rev, static_promotion_rev, static_batch_count)`
     /// token from `RetainedScene` to skip even scanning static instance bounds in O(1)!
+    ///
+    /// The token describes only the retained static tier. `batches` also holds batches it knows
+    /// nothing about: instance sets are static too, sit behind the retained dynamic batches, and
+    /// come and go with the camera and their visible range. So the batch keys are compared on
+    /// every sync (`O(batches)`), and the token stands only for the retained instance bounds.
     pub(super) fn sync_partitioned(
         &mut self,
         batches: &[Batch],
         instance_world_bounds: &[(Vec3, Vec3)],
         static_token: Option<(u64, u64, usize)>,
     ) {
-        let skip_static = static_token.is_some()
+        self.static_tier.sync_batches(batches, false);
+        let skip_static_instances = static_token.is_some()
             && self.cached_static_sync == static_token
             && self.static_tier.batch_inst_roots.len() >= batches.len();
-        if !skip_static {
-            self.static_tier.sync_batches(batches, false);
+        if !skip_static_instances {
             self.static_tier
                 .sync_instances(batches, instance_world_bounds, false);
             self.cached_static_sync = static_token;
@@ -1071,6 +1076,12 @@ mod tests {
             1,
             "moving dynamic batches must never rebuild static instance BVH forest"
         );
+        // The token stands for the static instance bounds: they are read only when it moves.
+        instance_bounds[0].0.x -= 1.0;
+        bvh.sync_partitioned(&batches, &instance_bounds, Some((1, 0, 24)));
+        assert_eq!(bvh.static_instance_rebuilds(), 1);
+        bvh.sync_partitioned(&batches, &instance_bounds, Some((1, 1, 24)));
+        assert_eq!(bvh.static_instance_rebuilds(), 2);
 
         // Verify partitioned static + dynamic shadow queries cover all visible batches.
         let proj = Mat4::orthographic_rh(-30.0, 30.0, -30.0, 30.0, 0.1, 80.0)

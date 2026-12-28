@@ -38,8 +38,8 @@ pub(super) struct ShadowSceneData<'a> {
     /// Pre-extracted directional + local shadow frustum planes when already computed
     /// for skin visibility culling (layout: `[dir_0, (dir_1 if cascade_count==2), local_0..]`).
     pub(super) precomputed_frustums: &'a [gpu_bounds::FrustumPlanes],
-    /// Old world AABBs of entities promoted static -> dynamic this frame (used to preserve
-    /// unaffected static shadow tiles without re-rasterization).
+    /// Old world AABBs of entities promoted static -> dynamic since the last drawn frame (used to
+    /// preserve unaffected static shadow tiles without re-rasterization).
     pub(super) promoted_old_aabbs: &'a [(Vec3, Vec3)],
     pub(super) static_promotion_only: bool,
 }
@@ -558,6 +558,26 @@ impl SceneRenderer {
         if self.shadow_cache.scratch_static_batches != self.shadow_cache.cached_static_batches
             || self.shadow_cache.scratch_static_programs != self.shadow_cache.cached_static_programs
         {
+            let cache = &mut self.shadow_cache;
+            let only_instance_ranges = cache.scratch_static_programs
+                == cache.cached_static_programs
+                && cache.scratch_static_batches.len() == cache.cached_static_batches.len()
+                && cache
+                    .scratch_static_batches
+                    .iter()
+                    .zip(&cache.cached_static_batches)
+                    .all(|(new, old)| {
+                        new == old
+                            || (new.static_buffer_id == 0
+                                && *new
+                                    == ShadowCasterBatchDesc {
+                                        end: new.end,
+                                        ..*old
+                                    })
+                    });
+            if !only_instance_ranges {
+                cache.other_caster_revision = cache.other_caster_revision.wrapping_add(1);
+            }
             std::mem::swap(
                 &mut self.shadow_cache.scratch_static_batches,
                 &mut self.shadow_cache.cached_static_batches,
@@ -847,6 +867,7 @@ impl SceneRenderer {
         let current_dynamic_rev = self.dynamic_opaque_instance_data_revision;
         let base_static_sig = ShadowStaticSignature {
             static_caster_revision,
+            other_caster_revision: self.shadow_cache.other_caster_revision,
             static_opaque_instance_revision: self.static_opaque_instance_data_revision,
             instance_buffer_generation: self.instance_buffer_generation,
             geometry_generation: self.geometry_generation,
@@ -870,6 +891,10 @@ impl SceneRenderer {
             ..base_dir_key
         };
 
+        // A promotion outside the tile keeps the tile. `promoted_old_aabbs` holds the promotions
+        // since the last drawn frame, those of skipped frames included. Together they move the
+        // caster revision by one, so the tile must be exactly one behind: an older one can still
+        // show a caster that left it in a drawn frame between.
         let tile_matches = |cached: &mut CachedShadowTile,
                             candidate: &ShadowTileKey,
                             frustum: &gpu_bounds::FrustumPlanes|
@@ -885,6 +910,14 @@ impl SceneRenderer {
                 && cached.key.target_dims == candidate.target_dims
                 && cached.key.cascade_count == candidate.cascade_count
                 && cached.key.gpu_cull_active == candidate.gpu_cull_active
+                && cached
+                    .key
+                    .static_signature
+                    .static_caster_revision
+                    .wrapping_add(1)
+                    == candidate.static_signature.static_caster_revision
+                && cached.key.static_signature.other_caster_revision
+                    == candidate.static_signature.other_caster_revision
                 && cached.key.static_signature.static_opaque_instance_revision
                     == candidate.static_signature.static_opaque_instance_revision
                 && cached.key.static_signature.instance_buffer_generation
@@ -922,6 +955,14 @@ impl SceneRenderer {
                 && cached.key.target_dims == candidate.target_dims
                 && cached.key.cascade_count == candidate.cascade_count
                 && cached.key.gpu_cull_active == candidate.gpu_cull_active
+                && cached
+                    .key
+                    .static_signature
+                    .static_caster_revision
+                    .wrapping_add(1)
+                    == candidate.static_signature.static_caster_revision
+                && cached.key.static_signature.other_caster_revision
+                    == candidate.static_signature.other_caster_revision
                 && cached.key.static_signature.static_opaque_instance_revision
                     == candidate.static_signature.static_opaque_instance_revision
                 && cached.key.static_signature.instance_buffer_generation

@@ -377,6 +377,35 @@ mod gpu {
         inst.model_rows == [[0.0; 4]; 3]
     }
 
+    /// Instance and world AABB of one opaque part at its slot's current transform. A hidden slot
+    /// gets a hidden instance, so its parts keep a valid place in a rebuilt tier and
+    /// `patch_slot_active` can show it again in place.
+    fn placed_part(slot: &RetainedEntitySlot, part: &RetainedPartRef) -> (Instance, (Vec3, Vec3)) {
+        if !slot.active {
+            return (hidden_instance(None), (Vec3::ZERO, Vec3::ZERO));
+        }
+        let model = if part.part_source_world == Mat4::IDENTITY {
+            slot.world_matrix
+        } else {
+            slot.world_matrix * part.part_source_world
+        };
+        let mut inst = Instance::with_model(model, part.color, part.roughness, part.metallic);
+        inst.color[3] = part.opacity;
+        inst.material[3] += part.instance_flags;
+        let bounds = gpu_bounds::transform_aabb(part.local_bounds.0, part.local_bounds.1, model);
+        (inst, bounds)
+    }
+
+    /// Union of the world AABBs of the visible instances, `None` when all are hidden.
+    fn visible_bounds(instances: &[Instance], bounds: &[(Vec3, Vec3)]) -> Option<(Vec3, Vec3)> {
+        instances
+            .iter()
+            .zip(bounds)
+            .filter(|(inst, _)| !is_hidden_instance(inst))
+            .map(|(_, &wb)| wb)
+            .reduce(|(amin, amax), (bmin, bmax)| (amin.min(bmin), amax.max(bmax)))
+    }
+
     /// Pre-interned renderable sub-mesh/primitive slot owned by one [`RetainedEntitySlot`].
     #[derive(Clone)]
     pub(crate) struct RetainedPartRef {
@@ -457,7 +486,7 @@ mod gpu {
     pub(crate) struct RetainedGpuSyncOutcome {
         pub(crate) any_instance_written: bool,
         pub(crate) static_structural_written: bool,
-        pub(crate) static_promotion_written: bool,
+        pub(crate) static_promotion_changed: bool,
         pub(crate) dynamic_written: bool,
     }
 
@@ -519,9 +548,15 @@ mod gpu {
         pub(crate) static_gap_slots: usize,
         pub(crate) static_layout_dirty: bool,
         pub(crate) static_active_toggled: bool,
+        /// A static batch lost an instance to the dynamic tier since the last upload. Tracked
+        /// apart from `static_dirty_slots`: removing the last instance of a batch writes no slot.
+        pub(crate) static_instance_promoted: bool,
         pub(crate) static_scene_bounds: Option<(Vec3, Vec3)>,
-        /// Old world AABBs of entities promoted static -> dynamic during this frame.
-        pub(crate) promoted_old_aabbs_this_frame: Vec<(Vec3, Vec3)>,
+        /// Old world AABBs of the entities promoted static -> dynamic for the next draw, or by the
+        /// last one. A frame can be synced and then skipped, so the list is emptied only once its
+        /// promotions were uploaded (`static_instance_promoted` is false), or when the static tier
+        /// is rebuilt.
+        pub(crate) promoted_old_aabbs: Vec<(Vec3, Vec3)>,
         /// Exact global opaque instance indices whose world AABBs changed since last GPU AABB sync.
         pub(crate) dirty_aabb_slots: Vec<u32>,
         pub(crate) aabb_full_upload_needed: bool,
@@ -603,8 +638,9 @@ mod gpu {
                 static_gap_slots: 0,
                 static_layout_dirty: false,
                 static_active_toggled: false,
+                static_instance_promoted: false,
                 static_scene_bounds: None,
-                promoted_old_aabbs_this_frame: Vec::new(),
+                promoted_old_aabbs: Vec::new(),
                 dirty_aabb_slots: Vec::new(),
                 aabb_full_upload_needed: true,
                 overlay_entity_indices: Vec::new(),
@@ -672,8 +708,9 @@ mod gpu {
             self.static_gap_slots = 0;
             self.static_layout_dirty = false;
             self.static_active_toggled = false;
+            self.static_instance_promoted = false;
             self.static_scene_bounds = None;
-            self.promoted_old_aabbs_this_frame.clear();
+            self.promoted_old_aabbs.clear();
             self.dirty_aabb_slots.clear();
             self.aabb_full_upload_needed = true;
             self.overlay_entity_indices.clear();
@@ -1092,6 +1129,14 @@ mod gpu {
             true
         }
 
+        /// Forget the promotions of the last drawn frame. Those of a skipped frame are still
+        /// waiting for their upload and stay for the shadow tiles of the next draw.
+        fn start_promotion_list(&mut self) {
+            if !self.static_instance_promoted {
+                self.promoted_old_aabbs.clear();
+            }
+        }
+
         /// O(1) static -> dynamic promotion: swap-removes each opaque part from its
         /// static batch slice (recording its old world AABB for surgical shadow tile
         /// preservation) and marks the dynamic tier for compact O(D) relayout.
@@ -1115,7 +1160,8 @@ mod gpu {
                 let batch_idx = self.part_refs[part_idx].batch_idx as usize;
                 let s_idx = self.part_refs[part_idx].instance_idx as usize;
                 let old_aabb = self.static_bounds[s_idx];
-                self.promoted_old_aabbs_this_frame.push(old_aabb);
+                self.promoted_old_aabbs.push(old_aabb);
+                self.static_instance_promoted = true;
 
                 let batch = &mut self.static_batches[batch_idx];
                 let last_idx = (batch.end - 1) as usize;
@@ -1563,38 +1609,24 @@ mod gpu {
             retained.static_bounds.clear();
             retained.static_slot_owner.clear();
             retained.static_dirty_slots.clear();
+            // The full upload redraws every shadow tile, so older promotions no longer matter.
+            retained.promoted_old_aabbs.clear();
             retained.static_gap_slots = 0;
             retained.build_group_map.clear();
             retained.build_group_keys.clear();
             retained.build_group_entries.clear();
             retained.build_group_order.clear();
 
-            let mut static_scene_min = Vec3::splat(f32::INFINITY);
-            let mut static_scene_max = Vec3::splat(f32::NEG_INFINITY);
-
             for (slot_idx, slot) in retained.slots.iter().enumerate() {
-                if slot.removed || !slot.active || !slot.is_static {
+                if slot.removed || !slot.is_static {
                     continue;
                 }
-                let world = slot.world_matrix;
                 for part_idx in slot.parts_start as usize..slot.parts_end as usize {
                     let part = &retained.part_refs[part_idx];
                     if part.blended {
                         continue;
                     }
-                    let model = if part.part_source_world == Mat4::IDENTITY {
-                        world
-                    } else {
-                        world * part.part_source_world
-                    };
-                    let mut inst =
-                        Instance::with_model(model, part.color, part.roughness, part.metallic);
-                    inst.color[3] = part.opacity;
-                    inst.material[3] += part.instance_flags;
-                    let wb =
-                        gpu_bounds::transform_aabb(part.local_bounds.0, part.local_bounds.1, model);
-                    static_scene_min = static_scene_min.min(wb.0);
-                    static_scene_max = static_scene_max.max(wb.1);
+                    let (inst, wb) = placed_part(slot, part);
                     let gk = (part.geometry, part.material);
                     let group_idx = if let Some(&existing) = retained.build_group_map.get(&gk) {
                         existing
@@ -1633,15 +1665,11 @@ mod gpu {
                 }
                 let batch_idx = retained.static_batches.len() as u32;
                 let start = retained.static_instances.len() as u32;
-                let mut bmin = Vec3::splat(f32::INFINITY);
-                let mut bmax = Vec3::splat(f32::NEG_INFINITY);
                 for &(slot_idx, part_idx, inst, wb) in entries {
                     let inst_idx = retained.static_instances.len() as u32;
                     retained.static_instances.push(inst);
                     retained.static_bounds.push(wb);
                     retained.static_slot_owner.push(Some((slot_idx, part_idx)));
-                    bmin = bmin.min(wb.0);
-                    bmax = bmax.max(wb.1);
                     let pref = &mut retained.part_refs[part_idx as usize];
                     pref.is_dynamic = false;
                     pref.batch_idx = batch_idx;
@@ -1657,7 +1685,10 @@ mod gpu {
                     material,
                     start,
                     end,
-                    world_bounds: Some((bmin, bmax)),
+                    world_bounds: visible_bounds(
+                        &retained.static_instances[start as usize..end as usize],
+                        &retained.static_bounds[start as usize..end as usize],
+                    ),
                     cull_back,
                     material_slot: 0,
                     bindless_material_slot: None,
@@ -1665,9 +1696,8 @@ mod gpu {
                 });
             }
 
-            retained.static_scene_bounds = static_scene_min
-                .is_finite()
-                .then_some((static_scene_min, static_scene_max));
+            retained.static_scene_bounds =
+                visible_bounds(&retained.static_instances, &retained.static_bounds);
             retained.static_layout_dirty = false;
             retained.static_full_upload_needed = true;
             retained.aabb_full_upload_needed = true;
@@ -1680,7 +1710,7 @@ mod gpu {
 
         /// Begin an explicit incremental retained-scene delta frame for `world_epoch`.
         pub fn begin_retained_delta(&mut self, world_epoch: u64) {
-            self.retained_scene.promoted_old_aabbs_this_frame.clear();
+            self.retained_scene.start_promotion_list();
             let programs_epoch = self.programs.borrow().epoch;
             if !self.retained_scene.explicit_mode
                 || !self.retained_scene.generations_match(
@@ -2072,26 +2102,15 @@ mod gpu {
             retained.build_group_order.clear();
 
             for (slot_idx, slot) in retained.slots.iter().enumerate() {
-                if slot.removed || !slot.active || slot.is_static {
+                if slot.removed || slot.is_static {
                     continue;
                 }
-                let world = slot.world_matrix;
                 for part_idx in slot.parts_start as usize..slot.parts_end as usize {
                     let part = &retained.part_refs[part_idx];
                     if part.blended {
                         continue;
                     }
-                    let model = if part.part_source_world == Mat4::IDENTITY {
-                        world
-                    } else {
-                        world * part.part_source_world
-                    };
-                    let mut inst =
-                        Instance::with_model(model, part.color, part.roughness, part.metallic);
-                    inst.color[3] = part.opacity;
-                    inst.material[3] += part.instance_flags;
-                    let wb =
-                        gpu_bounds::transform_aabb(part.local_bounds.0, part.local_bounds.1, model);
+                    let (inst, wb) = placed_part(slot, part);
                     let gk = (part.geometry, part.material);
                     let group_idx = if let Some(&existing) = retained.build_group_map.get(&gk) {
                         existing
@@ -2130,14 +2149,10 @@ mod gpu {
                 }
                 let batch_idx = retained.dynamic_batches.len() as u32;
                 let start = retained.dynamic_instances.len() as u32;
-                let mut bmin = Vec3::splat(f32::INFINITY);
-                let mut bmax = Vec3::splat(f32::NEG_INFINITY);
                 for &(_slot_idx, part_idx, inst, wb) in entries {
                     let inst_idx = retained.dynamic_instances.len() as u32;
                     retained.dynamic_instances.push(inst);
                     retained.dynamic_bounds.push(wb);
-                    bmin = bmin.min(wb.0);
-                    bmax = bmax.max(wb.1);
                     let pref = &mut retained.part_refs[part_idx as usize];
                     pref.is_dynamic = true;
                     pref.batch_idx = batch_idx;
@@ -2153,7 +2168,10 @@ mod gpu {
                     material,
                     start,
                     end,
-                    world_bounds: Some((bmin, bmax)),
+                    world_bounds: visible_bounds(
+                        &retained.dynamic_instances[start as usize..end as usize],
+                        &retained.dynamic_bounds[start as usize..end as usize],
+                    ),
                     cull_back,
                     material_slot: 0,
                     bindless_material_slot: None,
@@ -2635,7 +2653,7 @@ mod gpu {
                 return self.rebuild_retained_scene_from_slice(world_epoch, entities, presence);
             }
 
-            self.retained_scene.promoted_old_aabbs_this_frame.clear();
+            self.retained_scene.start_promotion_list();
             let has_probes = self.retained_scene.has_reflection_probes;
             let mut needs_full_rebuild = false;
             let mut check_env_fp = false;
@@ -3065,6 +3083,8 @@ mod gpu {
             let mut outcome = RetainedGpuSyncOutcome::default();
             let static_active_toggled = self.retained_scene.static_active_toggled;
             self.retained_scene.static_active_toggled = false;
+            let static_instance_promoted =
+                std::mem::take(&mut self.retained_scene.static_instance_promoted);
 
             // 1. Static tier: uploaded ONCE on initial build / resize / static structural edit.
             let need_static_full = self.retained_scene.static_full_upload_needed
@@ -3104,12 +3124,10 @@ mod gpu {
                 self.retained_scene.static_dirty_slots.clear();
                 self.instance_upload_cache.invalidate();
                 outcome.any_instance_written = true;
-                if static_active_toggled {
-                    outcome.static_structural_written = true;
-                } else if !self.retained_scene.promoted_old_aabbs_this_frame.is_empty() {
-                    outcome.static_promotion_written = true;
-                }
+                outcome.static_structural_written = static_active_toggled;
             }
+            outcome.static_promotion_changed =
+                static_instance_promoted && !outcome.static_structural_written;
 
             // 2. Dynamic tier: upload ONLY dirty dynamic slots at exact byte offset!
             let need_dyn_full = self.retained_scene.dynamic_full_upload_needed
@@ -3205,7 +3223,7 @@ mod gpu {
                 self.instance_data_revision = self.instance_data_revision.wrapping_add(1);
             }
             if outcome.static_structural_written
-                || outcome.static_promotion_written
+                || outcome.static_promotion_changed
                 || outcome.dynamic_written
                 || (!need_static_full && outcome.any_instance_written && tail_instances.is_empty())
             {
@@ -3216,7 +3234,7 @@ mod gpu {
                 self.static_opaque_instance_data_revision =
                     self.static_opaque_instance_data_revision.wrapping_add(1);
             }
-            if outcome.static_promotion_written {
+            if outcome.static_promotion_changed {
                 self.static_promotion_revision = self.static_promotion_revision.wrapping_add(1);
             }
             if outcome.dynamic_written {

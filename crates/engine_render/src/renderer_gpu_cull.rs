@@ -1717,6 +1717,7 @@ pub(super) struct GpuCuller {
     dynamic_aabb_generation: u64,
     dynamic_aabb_data_revision: u64,
     aabb_mirror: Vec<GpuAabb>,
+    aabbs_synced: bool,
     dirty_aabb_indices_scratch: Vec<u32>,
     dirty_aabb_upload_bytes: u64,
     dirty_aabb_upload_ranges: u64,
@@ -1953,6 +1954,7 @@ impl GpuCuller {
             dynamic_aabb_generation: 1,
             dynamic_aabb_data_revision: 0,
             aabb_mirror: Vec::new(),
+            aabbs_synced: false,
             dirty_aabb_indices_scratch: Vec::new(),
             dirty_aabb_upload_bytes: 0,
             dirty_aabb_upload_ranges: 0,
@@ -2342,6 +2344,12 @@ impl GpuCuller {
         self.unified_table.invalidate();
     }
 
+    /// Whether a pass took in the view's instance AABBs since the last call. A view with nothing
+    /// to cull takes in none, so its dirty AABB slots are still due.
+    pub(super) fn take_aabbs_synced(&mut self) -> bool {
+        std::mem::take(&mut self.aabbs_synced)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn sync_dynamic_aabbs(
         &mut self,
@@ -2353,6 +2361,7 @@ impl GpuCuller {
         batches: &[Batch],
         pending_batches: &[PendingBatch],
     ) {
+        self.aabbs_synced = true;
         let upload_len = instance_world_bounds.len().max(max_dynamic_end);
         if upload_len == 0 {
             return;
