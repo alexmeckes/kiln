@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""`scripts/mobile/env.sh --check`: one line per prerequisite of the phone bring-up kit (SPK-1).
+"""`scripts/mobile/env.sh --check`: one line per prerequisite of the phone bring-up kit.
 
-Each line is `ok: <what>` or `missing: <what> -- <item>: <command>`, where the item is the approval id of
-plan/spikes.md section 1.5 (I-1 ... I-5) or a developer action. Exit status 1 if any line is missing.
+Each line is `ok: <what>` or `missing: <what> -- <fix>`, where the fix is a command or a developer action.
+Exit status 1 if any line is missing.
 Read-only: it never installs, boots, downloads or writes (`cargo fetch --offline` reads the registry cache).
 Run through env.sh, which exports ANDROID_HOME, JAVA_HOME and the rest.
 """
@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -62,7 +63,7 @@ def check_xcode():
         ok('Xcode 26.x installed: ' + ', '.join(f'{v[0]} at {d}' for d, v in found.items() if v[0].startswith('26.')))
     else:
         missing('Xcode 26.x (the previous-SDK half of the iOS 27 canary)',
-                'I-5: the developer starts the download after U-03, about 4 GB download and 10+ GB installed')
+                'developer action: download it, about 4 GB download and 10+ GB installed')
     status, text = run('xcrun', 'simctl', 'list', '-j', 'runtimes', 'devices')
     try:
         data = json.loads(text)
@@ -105,7 +106,7 @@ def check_android():
     emulator = sdk / 'emulator/emulator'
     avd = os.environ.get('AVD', '')
     if emulator.is_file() and avd in run(str(emulator), '-list-avds')[1].split():
-        ok(f'emulator and AVD {avd} (start it with -no-window -no-snapshot-save, see plan/spikes.md section 1.3)')
+        ok(f'emulator and AVD {avd} (start it with -no-window -no-snapshot-save, see scripts/mobile/README.md)')
     else:
         missing(f'emulator with AVD {avd}', 'developer action: Android Studio Device Manager')
 
@@ -120,21 +121,22 @@ def check_rust():
     ok('rustup target wasm32-unknown-unknown') if 'wasm32-unknown-unknown' in installed else missing('rustup target wasm32-unknown-unknown', 'rustup target add wasm32-unknown-unknown')
     for triple in TARGETS:
         ok('rustup target ' + triple) if triple in installed else missing(
-            'rustup target ' + triple, 'I-1: rustup target add aarch64-linux-android aarch64-apple-ios aarch64-apple-ios-sim (about 95 MB each)')
+            'rustup target ' + triple, 'rustup target add aarch64-linux-android aarch64-apple-ios aarch64-apple-ios-sim (about 95 MB each)')
     fetch = ['cargo', 'fetch', '--locked', '--offline'] + [a for t in TARGETS for a in ('--target', t)]
     status, text = run(*fetch, timeout=240, cwd=ROOT)
     if status == 0:
         ok('cargo registry cache holds the crates for the Android and iOS targets')
     else:
         reason = (re.search(r'(failed to (?:download|get|load)[^\n]*|attempting to make an HTTP request[^\n]*|no matching package[^\n]*)', text) or [text.strip()[-160:]])[0]
-        missing('cargo registry cache lacks crates the Android or iOS targets need (' + reason[:120] + ')', 'I-2: cargo fetch --locked (about 30-80 MB)')
+        missing('cargo registry cache lacks crates the Android or iOS targets need (' + reason[:120] + ')', 'cargo fetch --locked (about 30-80 MB)')
     bindgen = Path(os.environ.get('WASM_BINDGEN', ''))
     status, text = run(str(bindgen), '--version') if bindgen.is_file() else (None, '')
     if status == 0 and '0.2.129' in text:
         ok(text.strip())
     else:
-        missing(f'wasm-bindgen 0.2.129 at {bindgen}', 'I-3: cargo install wasm-bindgen-cli --version 0.2.129 --locked --root /Users/alexmeckes/Downloads/hoardkeeper/tools/wasm-bindgen-0.2.129 (about 15 MB)')
-    ok('web/pkg is built') if (ROOT / 'web/pkg/engine_web_bg.wasm').is_file() else missing('web/pkg is not built', 'scripts/build-web.sh, after I-3')
+        missing(f'wasm-bindgen 0.2.129 at {bindgen}',
+                f"cargo install wasm-bindgen-cli --version 0.2.129 --locked --root {shlex.quote(str(ROOT / '.tools'))} (about 15 MB)")
+    ok('web/pkg is built') if (ROOT / 'web/pkg/engine_web_bg.wasm').is_file() else missing('web/pkg is not built', 'scripts/build-web.sh, after installing wasm-bindgen')
     ok('target/debug/engine is built') if (ROOT / 'target/debug/engine').is_file() else missing('target/debug/engine is not built', 'cargo build -p engine_cli --locked -j2')
 
 
@@ -143,8 +145,11 @@ def check_tools():
         path = shutil.which(name)
         status, text = run(path, '--version') if path else (None, '')
         ok(f'{name} {text.strip().split()[-1]}') if status == 0 else missing(name)
-    hl = Path(os.environ.get('HL', ''))
-    ok(f'heavy lock {hl}') if hl.is_file() else missing(f'heavy lock script {hl}')
+    hl = os.environ.get('HL', '')
+    if not hl:
+        ok('no heavy lock script (optional, HL unset): builds and device commands run without a lock')
+    else:
+        ok(f'heavy lock {hl}') if Path(hl).is_file() else missing(f'heavy lock script {hl}')
     free = shutil.disk_usage('/').free // 2 ** 30
     ok(f'{free} GiB free (a proof needs 25)') if free >= 25 else missing(f'25 GiB free disk, have {free}', 'developer action: free disk space')
 

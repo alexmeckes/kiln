@@ -264,7 +264,7 @@
           {
             "name": "independent input tape: independent-campaign",
             "passed": false,
-            "error": "AssertionError [ERR_ASSERTION]: {\"message\":\"Error: spawnSync /Users/alexmeckes/Documents/ChatGPT/engine-campaign-evaluation-20261006/fixtures-01/repair-credit/.engine/builds/a6129dbe2d359b7bc10384e8bf1970451c4daa98f50223e4ad338ed6cfaa3a24/engine_project ETIMEDOUT\",\"status\":null,\"signal\":\"SIGTERM\"}\n    at invoke (file:///Users/alexmeckes/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:84:10)\n    at file:///Users/alexmeckes/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:293:28\n    at check (file:///Users/alexmeckes/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:92:22)\n    at file:///Users/alexmeckes/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:279:5"
+            "error": "AssertionError [ERR_ASSERTION]: {\"message\":\"Error: spawnSync /Users/dev/Documents/ChatGPT/engine-campaign-evaluation-20261006/fixtures-01/repair-credit/.engine/builds/a6129dbe2d359b7bc10384e8bf1970451c4daa98f50223e4ad338ed6cfaa3a24/engine_project ETIMEDOUT\",\"status\":null,\"signal\":\"SIGTERM\"}\n    at invoke (file:///Users/dev/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:84:10)\n    at file:///Users/dev/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:293:28\n    at check (file:///Users/dev/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:92:22)\n    at file:///Users/dev/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:279:5"
           }
         ]
       },

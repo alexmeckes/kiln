@@ -1,9 +1,10 @@
-"""Shared pieces of the SPK-3 lab drivers `mobile-perf.py` and `device-profile.py` (Python 3.9, standard library only).
+"""Shared pieces of the lab drivers `mobile-perf.py` and `device-profile.py` (Python 3.9, standard library only).
 
-* every device command goes through `heavy_lock.py run --device ID --device-only` as a subprocess (the
-  path is `$HEAVY_LOCK`, then `$HL`, then the program's copy; nothing of it is imported), so the lab
-  daemon of LAB-1 can later take the place of this module;
-* request building and launching reuse `lab_request.py` (SPK-2): the same `plan()` steps, run here under
+* every device command goes through `heavy_lock.py run --device ID --device-only` as a subprocess, when
+  there is such a script: `$HEAVY_LOCK`, then `$HL`, then `plan/heavy_lock.py` in a folder one or two
+  levels above the repository (nothing of it is imported). It only keeps concurrent jobs off one device,
+  so without it the commands run directly and one line says so;
+* request building and launching reuse `lab_request.py`: the same `plan()` steps, run here under
   the lock; pulls are `pull_report.py` runs under the lock;
 * the Android readings the drivers need (battery, thermal status, meminfo, density, window origin,
   crash markers) are small pure parsers, tested in tests/test_lab_driver.py;
@@ -14,6 +15,7 @@ An exit code of 75 from the lock means another job holds the device: `DeviceBusy
 turn into their own exit code 75 (retry, never failure).
 """
 import datetime
+import functools
 import json
 import os
 from pathlib import Path
@@ -28,7 +30,6 @@ import acceptance  # noqa: E402
 import lab_request as L  # noqa: E402
 
 REPO = HERE.parents[1]
-DEFAULT_HEAVY_LOCK = '/Users/alexmeckes/Downloads/hoardkeeper/plan/heavy_lock.py'
 BUSY = 75
 CLASS_FOR_PLATFORM = {'android': 'mid_android', 'ios-device': 'iphone', 'ios-sim': 'iphone'}
 SETTINGS_APP = 'com.apple.Preferences'
@@ -43,11 +44,25 @@ class DeviceBusy(DriverError):
 
 
 def heavy_lock_path():
-    return os.environ.get('HEAVY_LOCK') or os.environ.get('HL') or DEFAULT_HEAVY_LOCK
+    """The lock script to run device commands under, or None."""
+    named = os.environ.get('HEAVY_LOCK') or os.environ.get('HL')
+    if named:
+        return named
+    found = (up / 'plan/heavy_lock.py' for up in list(REPO.parents)[:2])
+    return next((str(path) for path in found if path.is_file()), None)
+
+
+@functools.lru_cache(maxsize=None)
+def warn_unlocked():
+    print('lab_driver: no heavy lock script (set HEAVY_LOCK or HL): device commands run without a lock', file=sys.stderr)
 
 
 def lock_command(device, argv, label='SPK-3', wait_max=200):
-    return [sys.executable, heavy_lock_path(), 'run', '--device', device, '--device-only', '--label', label, '--wait-max', str(wait_max), '--',
+    lock = heavy_lock_path()
+    if lock is None:
+        warn_unlocked()
+        return list(map(str, argv))
+    return [sys.executable, lock, 'run', '--device', device, '--device-only', '--label', label, '--wait-max', str(wait_max), '--',
             *map(str, argv)]
 
 

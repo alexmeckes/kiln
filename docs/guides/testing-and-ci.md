@@ -38,7 +38,7 @@ a summary table of per-stage status and elapsed time:
 | # | Stage | What it runs |
 | --- | --- | --- |
 | 1 | `format` | `cargo fmt --all -- --check` |
-| 2 | `policy` | Runs `scripts/check-unsafe-policy.py`, `scripts/check-determinism-math.py`, `scripts/check-architecture.py`, and `scripts/check-docs.py` in parallel |
+| 2 | `policy` | Runs `scripts/check-unsafe-policy.py`, `scripts/check-determinism-math.py`, `scripts/check-architecture.py`, `scripts/check-docs.py`, and `scripts/check-home-paths.py` (no absolute home paths in tracked files) in parallel |
 | 3 | `lockfiles` | Runs `python3 scripts/sync-example-lockfiles.py --check` when present, otherwise runs `cargo metadata --format-version 1 --locked` across every `examples/*/Cargo.toml` with a `Cargo.lock` |
 | 4 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings` plus `cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings` (or `-p <crates>` when `--changed` detects only modified crates) |
 | 5 | `rust-tests` | Uses `cargo nextest run --tests --locked` when `cargo-nextest` is installed (on `PATH` or in `.tools/bin`), otherwise `cargo test --tests --locked`. Platform host tests always use Cargo to share fixtures. Both paths run library, binary and integration tests without linking unrelated examples, then `cargo test --doc --locked` for library doctests. `--changed` scopes these steps to modified crates |
@@ -82,7 +82,7 @@ test, browser, and game jobs:
 
 | Trigger / scope | Tier | What runs | Target wall-clock |
 | --- | --- | --- | --- |
-| Docs-only PR (`docs/**`, `*.md`, `examples/*/README.md`) | **Docs fast-path** | `sdk-lint` policy/docs checks (`check-architecture.py`, `check-docs.py`, `check-doc-examples.py --self-test`) only | ~15–30 s |
+| Docs-only PR (`docs/**`, `*.md`, `examples/*/README.md`) | **Docs fast-path** | `sdk-lint` policy/docs checks (`check-architecture.py`, `check-docs.py`, `check-doc-examples.py --self-test`, `check-home-paths.py`) only | ~15–30 s |
 | Standard code PR | **PR Fast Gate** | `sdk-lint` (including `sync-example-lockfiles.py --check`), `sdk-tests-core`, `sdk-tests-cli`, `sdk-tests-heavy`, `build-cli`, `sdk-conformance`, fast-tier `sdk-browser` smoke checks, and `games` canary (`action-game` plus any `examples/<game>` modified in the PR) | ~5–8 min |
 | PR touching `web/**`, `crates/engine_web/**`, `crates/engine_render/**`, `scripts/browser/**`, or `.github/**` | **PR Fast Gate + Heavy Browser** | Everything in PR Fast Gate plus `project-workflow`, `action-game-browser`, and `engine-lab-browser` | ~15–20 min |
 | Push to `main`, nightly cron (`0 7 * * *` UTC), `workflow_dispatch`, or PR labeled `full-ci` | **Full Matrix** | 100% of jobs: full `sdk-browser` suite, all 6 example games (`action-game`, `workshop-game`, `tactics-game`, `engine-lab`, `neon-swarm`, `sky-citadel`), `project-workflow`, `action-game-browser`, and `engine-lab-browser` | ~20–28 min |
@@ -113,26 +113,46 @@ the same PR. Active pushes to `main` finish while newer pushes share the pending
 slot. A manual run and a scheduled run each have a separate queue. Check the
 tested SHA before attributing a result to a newer commit.
 
-On pushes, manual runs and the nightly schedule, the Engine verification summary
-lists each job result and the tested SHA. It also reports the wait for the first
-check on the initial attempt and the age of the last successful push to `main`
-when the Actions API provides them. The job table remains available if timing
-or history lookup fails. The summary check fails if any required suite fails
-or skips the full run.
+The Engine verification summary lists each job result and the tested SHA. It
+also reports the wait for the first check on the initial attempt and the age of
+the last successful push to `main` when the Actions API provides them. The job
+table remains available if timing or history lookup fails.
+
+### Summary checks
+
+Each workflow ends in one summary check that always reports on pull requests, as
+well as on every other run. Read these three before merging; `main` does not
+require them. Their exact names are:
+
+| Summary check | Workflow |
+| --- | --- |
+| `verification-summary` | Engine verification |
+| `desktop-exports-summary` | Desktop game exports |
+| `mobile-exports-summary` | Mobile game exports |
+
+[`scripts/check-ci-summary.py`](../../scripts/check-ci-summary.py) decides the
+result. A summary fails if the `changes` job did not succeed or any needed job
+failed or was cancelled. On a pull request a job may be skipped only when its
+`if:` condition is false for the outputs of `changes`, such as code suites on a
+docs-only change. Pushes, manual runs and the nightly schedule require every job
+to succeed. When you add a job or change its `if:`, update the rules in the
+script; `scripts/tests/test_ci_scope.py` compares them with the workflows.
 
 ### Path-filtered Desktop and Mobile workflows
 
 Platform export workflows avoid burning macOS/Windows/Android/iOS runner
-minutes on unrelated pull requests while staying unconditional on `main`:
+minutes on unrelated pull requests while staying unconditional on `main`. Both
+start on every pull request; a short `changes` job matches the changed files
+against the path list in the workflow and skips the export jobs when none match.
 
 - **Desktop game exports** ([`.github/workflows/desktop.yml`](../../.github/workflows/desktop.yml)):
-  Runs on PRs touching desktop, render, web, CLI/export, or workflow files, and
-  runs unconditionally on `push` to `main`, nightly schedule (`0 7 * * *`), and
+  Exports on PRs touching desktop, render, web, CLI/export, or workflow files,
+  and unconditionally on `push` to `main`, nightly schedule (`0 7 * * *`), and
   `workflow_dispatch`. Builds `web/pkg` once on Ubuntu and shares the artifact
   with macOS and Windows jobs.
 - **Mobile game exports** ([`.github/workflows/mobile.yml`](../../.github/workflows/mobile.yml)):
-  Runs on PRs touching mobile, desktop, render, web, CLI/export, or workflow
-  files, and runs unconditionally on `push` to `main`, nightly schedule
+  Exports on PRs touching mobile, desktop, render, web, CLI/export, or workflow
+  files, and unconditionally on `push` to `main`, nightly schedule
   (`0 7 * * *`), and `workflow_dispatch`.
 
 ## Shared CI building blocks

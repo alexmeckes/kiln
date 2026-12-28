@@ -9,12 +9,18 @@ budgets (device-lab.md v1), and those belong to SPK-6.
 
 ```sh
 . scripts/mobile/env.sh              # exports; works in zsh and bash
-scripts/mobile/env.sh --check        # `ok:` / `missing: ... -- I-n: command` per prerequisite; exit 1 if any missing
+scripts/mobile/env.sh --check        # `ok:` / `missing: ... -- fix` per prerequisite; exit 1 if any missing
 ```
 
-Same names and values as `plan/runner-env.sh`, plus `ENGINE_ANDROID_BUILD_TOOLS` and `ENGINE_ANDROID_PLATFORM`
-(the choice below). `--check` covers the installs I-1, I-2, I-3 and I-5 and the toolchain around them; I-4 (npm, Playwright),
-I-6 (Capacitor) and I-7 (xcodegen, Gradle) belong to the packages that need them. Values already set in the shell win for `ANDROID_HOME`, `ANDROID_NDK_HOME`, `JAVA_HOME`,
+It exports the Android, iOS and build settings, the `hk_*` helpers, and `ENGINE_ANDROID_BUILD_TOOLS` and
+`ENGINE_ANDROID_PLATFORM` (the choice below). `--check` covers Xcode, the Android SDK, the Rust targets and crates,
+wasm-bindgen and the toolchain around them, not npm, Playwright, Capacitor, xcodegen or Gradle.
+
+Optional tools are looked for under `$HK_ROOT`; unset, under a folder one or two levels above the repository that
+holds `plan/heavy_lock.py`, else under the repository root (wasm-bindgen then comes from `.tools/bin`, as the
+top-level README installs it). `HL` names a lock script that serializes heavy jobs on a shared machine; it is not part
+of this repository. Without one `HL` stays unset, `hk_build` runs the command directly, and you drop the
+`python3 "$HL" run ... --` prefix from the commands below. Values already set in the shell win for `ANDROID_HOME`, `ANDROID_NDK_HOME`, `JAVA_HOME`,
 `WASM_BINDGEN`, `HL`, `SIM_UDID`, `HK_SIM_UDID`, `AVD` and the sccache names (`RUSTC_WRAPPER`, `SCCACHE_DIR`,
 `SCCACHE_CACHE_SIZE`, `CARGO_NET_OFFLINE`, set only when `/opt/homebrew/bin/sccache` exists).
 

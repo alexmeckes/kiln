@@ -161,6 +161,9 @@ jobs:
           python3 scripts/check-docs.py
           python3 scripts/check-docs.py --self-test
           python3 scripts/check-doc-examples.py --self-test
+          python3 scripts/check-ci-summary.py --self-test
+          python3 scripts/check-home-paths.py
+          python3 scripts/check-home-paths.py --self-test
       - uses: ./.github/actions/setup-rust
         if: needs.changes.outputs.code == 'true'
         with:
@@ -809,17 +812,23 @@ jobs:
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/engine-lab/.engine 2>/dev/null || true
 
   verification-summary:
+    name: verification-summary
     needs: [changes, sdk-lint, sdk-tests-core, sdk-tests-cli, sdk-tests-heavy, build-cli, sdk-conformance, sdk-browser, project-workflow, games, action-game-browser, engine-lab-browser]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    # Always reports, including after a failed or cancelled job, and is read
+    # before merging.
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
       actions: read
+      contents: read
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Summarize the tested revision and suite results
         env:
           RESULTS: ${{ toJSON(needs) }}
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           {
             printf '## Verification of `%s`\n\n' "$GITHUB_SHA"
@@ -844,9 +853,4 @@ jobs:
             echo 'No previous successful main push was available.' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-          # A non-PR run always requests every suite. Never mark this
-          # aggregate green if a required result is missing or skipped.
-          if ! jq -e 'all(.[]; .result == "success")' <<< "$RESULTS" >/dev/null; then
-            echo "::error::Full verification did not pass. See the suite results in the summary."
-            exit 1
-          fi
+          python3 scripts/check-ci-summary.py --workflow ci

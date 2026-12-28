@@ -7,7 +7,7 @@
                    [--tap-x X --tap-y Y] [--pacing active|auto] [--judge] [--dry-run]
                    [--record FILE --device-id ID [--run-dir DIR]]
 
-Every device command goes through `heavy_lock.py run --device ID --device-only` (lab_driver.py), and the
+Every device command goes through `heavy_lock.py run --device ID --device-only` when that script is present (lab_driver.py), and the
 lab runs are `lab_request.py` requests pulled with `pull_report.py`. Each case writes `case.json` (the
 metrics of spikes.md section 4 from scripts/device-lab/metrics.py, the host-viability thresholds for
 `--class`, and the status they give) and the primary lab report as `report.json` beside it; pulled
