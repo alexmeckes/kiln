@@ -5,9 +5,11 @@
 //! ensuring native processes spawn at most one persistent worker pool.
 //!
 //! Guarantees:
-//! - On native targets, lazily spawns `available_parallelism().clamp(1, 32) - 1` persistent
-//!   background workers once via [`std::sync::OnceLock`]; the calling thread participates as
-//!   a worker and helps drain tiles alongside background workers.
+//! - On native targets, lazily spawns its persistent background workers once via
+//!   [`std::sync::OnceLock`]; the calling thread participates as a worker and helps drain tiles
+//!   alongside them. Counting that thread, the pool has one worker per available core, up to 32
+//!   on desktop and up to 4 on Android and iOS. A game can choose another limit with
+//!   [`set_worker_limit`] before the pool starts. The count changes cost, never results.
 //! - Lock-free dynamic atomic-tile work stealing: each active dispatch publishes a lightweight
 //!   job descriptor into a fixed-size cache-line-aligned slot table (zero heap allocations per
 //!   dispatch, zero global dispatch mutex) synchronized with `AcqRel` single-word atomics and
@@ -28,13 +30,81 @@
 //! - On `wasm32`, every helper compiles to a direct inline sequential call with zero thread
 //!   code.
 
+use std::num::NonZeroUsize;
 use std::ops::Range;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Mutex, PoisonError};
 
 /// Maximum number of threads participating in a single pool dispatch (including the caller).
 pub const MAX_WORKERS: usize = 32;
 
 /// Maximum composable nesting depth for parallel dispatches before falling back inline.
 pub const MAX_NEST_DEPTH: usize = 8;
+
+/// Default limit on Android and iOS, counting the calling thread. A phone runs on a battery and
+/// throttles when it gets hot, so the pool does not take every core there.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+const MOBILE_DEFAULT_LIMIT: usize = 4;
+
+/// Workers of the process-wide pool, counting the calling thread: one per core, up to `limit` or
+/// the platform's default.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn pool_workers(cores: usize, is_mobile: bool, limit: Option<NonZeroUsize>) -> usize {
+    let limit = match limit {
+        Some(limit) => limit.get().min(MAX_WORKERS),
+        None if is_mobile => MOBILE_DEFAULT_LIMIT,
+        None => MAX_WORKERS,
+    };
+    cores.clamp(1, limit)
+}
+
+/// What [`set_worker_limit`] chose, and whether the process-wide pool has read it.
+#[cfg(not(target_arch = "wasm32"))]
+struct LimitSetting {
+    limit: Option<NonZeroUsize>,
+    pool_started: bool,
+}
+#[cfg(not(target_arch = "wasm32"))]
+static LIMIT_SETTING: Mutex<LimitSetting> = Mutex::new(LimitSetting {
+    limit: None,
+    pool_started: false,
+});
+
+/// Limit the process-wide pool to `limit` threads, counting the calling thread, in place of the
+/// platform's default (4 on Android and iOS, 32 elsewhere). The pool never has more threads than
+/// the device has cores, nor more than [`MAX_WORKERS`].
+///
+/// Call it first thing in the game's application factory: every player host runs the factory
+/// before it uses the pool. Hosts run the factory more than once, so repeating the limit that the
+/// pool started with is fine. The limit applies on every native platform; to change only phones,
+/// put the call under `#[cfg(any(target_os = "android", target_os = "ios"))]`.
+///
+/// This is a cost setting. Results are bit-identical at any worker count, and the limit is not
+/// part of checkpoints, hashes or build identity. On `wasm32`, which has no worker threads, the
+/// call does nothing.
+///
+/// # Errors
+/// The pool has already started with a different limit, which stays in force.
+pub fn set_worker_limit(limit: NonZeroUsize) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut setting = LIMIT_SETTING.lock().unwrap_or_else(PoisonError::into_inner);
+        if !setting.pool_started {
+            setting.limit = Some(limit);
+        } else if setting.limit != Some(limit) {
+            let current = setting.limit.map_or_else(
+                || "the platform's default limit".to_owned(),
+                |current| format!("a limit of {current}"),
+            );
+            return Err(format!(
+                "The worker pool has already started with {current}; set the limit of {limit} before any parallel work"
+            ));
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = limit;
+    Ok(())
+}
 
 /// Global persistent worker pool.
 pub struct ParallelPool {
@@ -49,8 +119,15 @@ impl ParallelPool {
         #[cfg(not(target_arch = "wasm32"))]
         {
             static GLOBAL: std::sync::OnceLock<ParallelPool> = std::sync::OnceLock::new();
-            GLOBAL.get_or_init(|| ParallelPool {
-                inner: native::NativePool::new(),
+            GLOBAL.get_or_init(|| {
+                let limit = {
+                    let mut setting = LIMIT_SETTING.lock().unwrap_or_else(PoisonError::into_inner);
+                    setting.pool_started = true;
+                    setting.limit
+                };
+                ParallelPool {
+                    inner: native::NativePool::new(limit),
+                }
             })
         }
         #[cfg(target_arch = "wasm32")]
@@ -1397,11 +1474,12 @@ mod native {
     }
 
     impl NativePool {
-        pub(super) fn new() -> Self {
-            let desired = std::thread::available_parallelism()
+        pub(super) fn new(limit: Option<std::num::NonZeroUsize>) -> Self {
+            let cores = std::thread::available_parallelism()
                 .map(std::num::NonZeroUsize::get)
                 .unwrap_or(1);
-            Self::with_workers(desired)
+            let is_mobile = cfg!(any(target_os = "android", target_os = "ios"));
+            Self::with_workers(super::pool_workers(cores, is_mobile, limit))
         }
 
         pub(super) fn with_workers(desired: usize) -> Self {
@@ -1739,6 +1817,27 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(MAX_WORKERS, 32);
         assert!((1..=MAX_WORKERS).contains(&worker_count()));
+    }
+
+    #[test]
+    fn pool_workers_follow_the_cores_the_platform_and_the_limit() {
+        for (cores, desktop, mobile) in [(1, 1, 1), (2, 2, 2), (4, 4, 4), (8, 8, 4), (64, 32, 4)] {
+            assert_eq!(pool_workers(cores, false, None), desktop);
+            assert_eq!(pool_workers(cores, true, None), mobile);
+        }
+        for is_mobile in [false, true] {
+            let workers = |limit| pool_workers(8, is_mobile, NonZeroUsize::new(limit));
+            assert_eq!([1, 2, 6, 100].map(workers), [1, 2, 6, 8]);
+            assert_eq!(pool_workers(64, is_mobile, NonZeroUsize::new(100)), 32);
+        }
+    }
+
+    #[test]
+    fn a_limit_is_refused_once_the_pool_runs_with_the_default() {
+        let workers = worker_count();
+        let error = set_worker_limit(NonZeroUsize::MIN).unwrap_err();
+        assert!(error.contains("the platform's default limit"), "{error}");
+        assert_eq!(worker_count(), workers);
     }
 
     #[test]

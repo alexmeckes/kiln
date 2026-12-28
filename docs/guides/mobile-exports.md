@@ -408,3 +408,34 @@ pixel receipt `k` only after a drawn frame while it is stale, never per frame, a
 The development report's `ui` key counts `rasters`, `uploads`, `skipped`, `upload_bytes`,
 `last_dirty`, `divisor` and `raster_scale`; an idle UI adds none to `rasters` or
 `uploads`.
+
+## Worker threads
+
+Kiln runs parallel work on one process-wide pool. On Android and iOS it uses at most 4
+threads by default, counting the calling thread, and fewer on a device with fewer cores.
+Desktop builds use one thread per core, up to 32. Rapier's solver keeps its own threads for
+3D and for 2D physics, each as many as the pool's count, so the limit covers them too; the
+thread that steps physics sleeps while they run.
+
+A game chooses another limit at the top of its application factory. The mobile hosts call
+the factory before they read the package or decode an asset, so the pool has not started:
+
+```rust
+pub fn application() -> Result<EngineBuilder, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    engine_model::parallel::set_worker_limit(std::num::NonZeroUsize::new(2).unwrap())?;
+    // ...
+}
+```
+
+A limit of 1 runs all pool work on the calling thread. Once the pool has started, a
+different limit is an error and the running one stays. Without the `cfg` the limit applies on
+desktop too. A scripted project has no Rust factory and uses the default.
+
+The limit changes cost, never results: simulation is bit-identical at any worker count, and
+the count is not part of checkpoints, hashes or build identity. Editing the call is still a
+change to the game's source, which makes a new build.
+
+The default is a cautious choice, not a measured one. **Battery use and heat have not been
+measured on a phone**, with this limit or without it. Profile on your target devices;
+`EngineBuilder::set_parallel_systems(false)` is the other setting to compare.
