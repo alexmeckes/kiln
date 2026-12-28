@@ -108,6 +108,10 @@ fn discover(project: &Project, request: &Value) -> Result<Value, CliError> {
 }
 
 fn http(root: &Path, body: &[u8]) -> (u16, Value) {
+    post(root, "discover", body)
+}
+
+pub(super) fn post(root: &Path, operation: &str, body: &[u8]) -> (u16, Value) {
     let service = ProjectService::bind(root, &root.join("web"), 0).unwrap();
     let address = service.address();
     let worker = std::thread::spawn(move || service.serve_one(Duration::from_secs(5)).unwrap());
@@ -117,7 +121,7 @@ fn http(root: &Path, body: &[u8]) -> (u16, Value) {
         .unwrap();
     write!(
         stream,
-        "POST /api/discover HTTP/1.0\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "POST /api/{operation} HTTP/1.0\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         body.len()
     )
     .unwrap();
@@ -167,7 +171,7 @@ fn bridge(root: &Path, body: &[u8]) -> Value {
     value
 }
 
-fn adapter(project: &Project) -> McpAdapter {
+pub(super) fn adapter(project: &Project) -> McpAdapter {
     let mut adapter = McpAdapter::new(project.root(), &project.root().join("web")).unwrap();
     adapter.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize",
         "params":{"protocolVersion":"2025-11-25"}}));
@@ -596,4 +600,141 @@ fn missing_or_stale_builds_never_compile_select_launch_or_write_metadata() {
             assert_eq!(STARTUPS.with(Cell::get), 0);
         }
     });
+}
+
+#[test]
+fn scripted_bindings_drive_discovery_and_pin_pages_across_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("controls");
+    engine_cli::scripted_runtime::scaffold_scripted(&root, false).unwrap();
+    fs::create_dir(root.join("web")).unwrap();
+    let project = Project::open(&root).unwrap();
+    let actions = json!({"operation":"list","kind":"action"});
+    let list = discover(&project, &actions).unwrap();
+    let names: Vec<_> = list["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["dash", "move_down", "move_left", "move_right", "move_up"]
+    );
+    assert_eq!(list["effects"]["game_startup"], false);
+    assert_eq!(list["effects"]["registration"], "scripted_entry_scene");
+    let scene = engine_runtime::parse_scene(
+        &fs::read_to_string(root.join("scenes/main.scene.json")).unwrap(),
+    )
+    .unwrap();
+    let registered = engine_runtime::Simulation::scene_catalog(&scene).unwrap();
+    let action = discover(
+        &project,
+        &json!({"operation":"get","kind":"action","name":"dash"}),
+    )
+    .unwrap();
+    assert_eq!(action["value"], registered["actions"]["dash"]);
+    assert_eq!(
+        action["descriptor_revision"],
+        list["rows"][0]["descriptor_revision"]
+    );
+    assert_eq!(
+        list["rows"][0]["description"],
+        "Bound input referenced by a scene script"
+    );
+    assert_transport_result(&project, &actions, &list);
+    let ctx = engine_cli::context::build_project_context(&root).unwrap();
+    assert_eq!(ctx["entry_scene"]["input_actions"], json!(names));
+    assert_eq!(ctx["entry_scene"]["script_action_reads"], json!(names));
+    assert!(
+        ctx["entry_scene"]["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["role"] == "player")
+    );
+    assert!(
+        ctx["entry_scene"]["script_state_paths"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("/resources/engine.script_state@1/globals/status"))
+    );
+    let page = discover(
+        &project,
+        &json!({"operation":"list","kind":"action","limit":1}),
+    )
+    .unwrap();
+    for (term, expected) in [
+        ("branch", "branch"),
+        ("fork", "branch"),
+        ("checkpoint", "branch"),
+        ("playtest", "playtest"),
+        ("last writer", "why"),
+    ] {
+        let result = discover(
+            &project,
+            &json!({"operation":"list","kind":"operation","search":term}),
+        )
+        .unwrap();
+        assert!(
+            result["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["name"] == expected),
+            "{term}"
+        );
+    }
+    let path = root.join("scenes/main.scene.json");
+    let scene = fs::read_to_string(&path)
+        .unwrap()
+        .replace("move_left", "sail_west");
+    fs::write(path, scene).unwrap();
+    let current = discover(&project, &actions).unwrap();
+    assert_ne!(current["catalog_revision"], list["catalog_revision"]);
+    assert!(
+        current["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "sail_west")
+    );
+    assert_eq!(
+        discover(
+            &project,
+            &json!({"operation":"list","kind":"action","cursor":page["next_cursor"]})
+        )
+        .unwrap_err()
+        .code,
+        "stale_discovery_cursor"
+    );
+}
+
+#[test]
+fn custom_application_starts_once_for_multiple_checkpoint_alternatives() {
+    with_application(|| {
+        let (_dir, project) = fixture();
+        let scene = json!({"schema_version":1,"id":"12223000-0000-4000-8000-000000000000","label":"Branch fixture","entities":{}});
+        fs::write(project.root().join("main.scene.json"), scene.to_string()).unwrap();
+        let scenario = json!({"path":"main.scene.json","ticks":3,"actions":[],"assertions":[{"op":"eq","path":"/tick","value":3}]});
+        fs::write(
+            project.root().join("sample.scenario.json"),
+            scenario.to_string(),
+        )
+        .unwrap();
+        let report = project
+            .branch(
+                serde_json::from_value(json!({
+                    "scenario":"sample.scenario.json","at":2,"candidates":[
+                        {"id":"hold","actions":{"fixture_signal":1}},
+                        {"id":"idle","actions":{}}
+                    ]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(report["passed"], true, "{report}");
+        assert_eq!(report["checkpoint"]["tick"], 2);
+        assert_eq!(STARTUPS.with(Cell::get), 1);
+    })
 }

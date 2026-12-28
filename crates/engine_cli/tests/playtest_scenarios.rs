@@ -9,6 +9,33 @@ fn application() -> Result<EngineBuilder, String> {
     Ok(builder)
 }
 
+fn compare_paused_recording(project: &Project, mut tape: Value) {
+    // The pause at 1 consumes an input without advancing the simulation.
+    // A bad hash in the discarded future must never affect the new route.
+    tape["playtest"]["hashes"][3] = json!("0".repeat(64));
+    std::fs::write(project.root().join("pause.scenario.json"), tape.to_string()).unwrap();
+    let branch = |at| {
+        let request = json!({"scenario":"pause.scenario.json","at":at,
+            "candidates":[{"id":"wait","actions":{},"ticks":2}],"replay":"wait"});
+        project.branch(serde_json::from_value(request).unwrap())
+    };
+    for (at, expected_tick) in [(1, 1), (2, 3)] {
+        let report = branch(at).unwrap();
+        assert_eq!(report["checkpoint"]["tick"], 1);
+        assert_eq!(
+            report["checkpoint"]["state_hash"],
+            tape["playtest"]["hashes"][at]
+        );
+        assert_eq!(report["candidates"][0]["tick"], expected_tick);
+        assert_eq!(report["replay"]["verified"], true);
+        let recording = &report["replay"]["scenario"]["playtest"];
+        assert_eq!(recording["checkpoint"], tape["playtest"]["checkpoint"]);
+        assert_eq!(recording["pauses"].as_array().unwrap().len(), at);
+        assert!(recording.get("hashes").is_none());
+    }
+    assert_eq!(branch(3).unwrap_err().code, "branch_prefix_failed");
+}
+
 #[test]
 fn recorded_controls_restore_divergence_and_fresh_regressions() {
     std::thread::spawn(|| {
@@ -40,6 +67,7 @@ fn recorded_controls_restore_divergence_and_fresh_regressions() {
         let result = run(request.clone()).unwrap();
         assert_eq!(result["passed"], true, "{result}");
         assert_eq!(result["continuation"]["passed"], true);
+        compare_paused_recording(&project, request.clone());
         let mut compact_request = request.clone();
         compact_request["response"] = json!({"mode":"compact","paths":["/tick","/fault"]});
         let compact = run(compact_request).unwrap();

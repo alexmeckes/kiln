@@ -362,6 +362,12 @@ impl Simulation {
         })
     }
 
+    /// Exact declarations for this scene, including actions from its input maps.
+    /// Registration only: no world is constructed and no startup callbacks run.
+    pub fn scene_catalog(scene: &Scene) -> Result<serde_json::Value, String> {
+        Ok(Self::builder_for_scene(scene)?.catalog())
+    }
+
     fn builder_for_scene(scene: &Scene) -> Result<EngineBuilder, String> {
         if let Some(builder) = application_builder()? {
             return Ok(builder);

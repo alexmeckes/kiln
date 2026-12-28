@@ -925,8 +925,17 @@ fn prepared_scene_starts_independent_seeded_worlds_with_the_same_validation() {
             assert_eq!(fresh.snapshot().unwrap(), prepared.snapshot().unwrap());
             assert_eq!(fresh.checkpoint().unwrap(), prepared.checkpoint().unwrap());
             assert_eq!(fresh.validation_receipt(), prepared.validation_receipt());
+            let checkpoint = fresh.checkpoint().unwrap();
+            let mut fork = template.restore_checkpoint(checkpoint.clone()).unwrap();
+            assert_eq!(fork.checkpoint().unwrap(), checkpoint);
+            let mut damaged = checkpoint;
+            damaged.tick += 1;
+            assert!(template.restore_checkpoint(damaged).is_err());
+            fork.step(InputState::default()).unwrap();
+            assert_eq!(prepared.tick(), tick);
             fresh.step(InputState::default()).unwrap();
             prepared.step(InputState::default()).unwrap();
+            assert_eq!(fork.snapshot().unwrap(), fresh.snapshot().unwrap());
         }
     }
     let mut invalid = scene();

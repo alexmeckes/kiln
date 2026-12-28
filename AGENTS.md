@@ -18,9 +18,10 @@ CLI (`kiln`), MCP (`kiln mcp`), HTTP (`kiln serve`), and Kiln Studio share one R
 - **Visual, feel & causal feedback:**
   - `kiln see --project ROOT --tick N --software --compact` — 2D/3D framing boxes, HUD overlap warnings, `image_health` 4×4 grid & PNG capture (automatic software `wgpu` fallback).
   - `kiln playtest --project ROOT --runs N --max-ticks T --policy compare --compact` — parallel deterministic bot telemetry (pacing, reachability, entropy, skill spread).
+  - `kiln discover --project ROOT --kind action` lists controls. `kiln branch --project ROOT --scenario FILE --at N --try ACTION --try idle --compact` compares moves after N inputs. Add `--replay ACTION` for a verified scenario.
   - `kiln why --project ROOT --scenario FILE --pointer /path --compact` — retroactive causal chain explaining why any snapshot pointer holds its value at tick `T`.
   - `kiln feedback` (`--batch` + `"compact_passing":true`), `kiln scene-diff`, `kiln image-diff`, `kiln script-check`.
-- **MCP:** `kiln mcp --project ROOT --web ABS_WEB_DIR` lists the 18-tool Core surface (`<12 KiB`, full `kiln_discover`) by default; pass `--all-tools` (70+ compact tools, `<30 KiB`) or `--full-schemas`. Every `kiln_*` and `engine_*` tool is directly callable via `tools/call`.
+- **MCP:** `kiln mcp --project ROOT --web ABS_WEB_DIR` lists the 19-tool Core surface (`<12 KiB`, full `kiln_discover`) by default; pass `--all-tools` (70+ compact tools, `<30 KiB`) or `--full-schemas`. Every `kiln_*` and `engine_*` tool is directly callable via `tools/call`.
 - **CLI ergonomics:** pass `--compact` / `--compact-json` for single-line JSON and `--request -` or `--request-json '{...}'` instead of temp files. Validation errors report all missing/unknown/invalid fields together with a copy-paste `working_example`.
 
 ## Guarded editing rules

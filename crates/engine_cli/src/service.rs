@@ -617,6 +617,12 @@ impl ProjectService {
                 self.project
                     .explain_recording(read_json_bounded(request, 8 * 1024 * 1024)?)?,
             )),
+            ("POST", "/api/branch") => {
+                let body: crate::branch::BranchRequest =
+                    read_json_bounded(request, crate::branch::MAX_REQUEST_BYTES)?;
+                body.validate(10_000)?;
+                Ok(Reply::Json(self.project.branch(body)?))
+            }
             ("POST", "/api/scenario") => {
                 let body: crate::scenario::ScenarioRequest = read_json(request)?;
                 if body.ticks > 10000 {

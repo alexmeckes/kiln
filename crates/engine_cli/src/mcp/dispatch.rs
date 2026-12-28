@@ -464,6 +464,10 @@ impl McpAdapter {
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("invalid_arguments", "feedback", e))?,
             ),
+            "kiln_branch" => self.project.branch(
+                serde_json::from_value(take_request(&mut args))
+                    .map_err(|e| req_err("invalid_arguments", "branch", e))?,
+            ),
             "kiln_scenario" => self.project.scenario(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("invalid_arguments", "scenario", e))?,

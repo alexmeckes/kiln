@@ -22,6 +22,8 @@ pub mod registries;
 #[cfg(feature = "full")]
 pub mod regression_suite;
 pub mod scenario;
+#[cfg(feature = "full")]
+pub mod scripted;
 pub mod store;
 #[cfg(feature = "full")]
 pub mod why;

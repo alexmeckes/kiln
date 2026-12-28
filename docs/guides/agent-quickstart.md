@@ -31,7 +31,7 @@ SCENE=scenes/main.scene.json
 
 Build a missing CLI with `cargo build -p engine_cli --locked -j2`. Pass `--compact`
 (before any subcommand, or after Core subcommands including `new`, `context`, `health`, `find`, `schema`, `inspect`, `set`, `see`, `playtest`, `why`, `feedback`, `scenario`, `discover`, `apply`, `scene-diff`, `project`, `test-suite`, `build-status`), `--compact-json` (anywhere), or `ENGINE_CLI_COMPACT=1`
-for single-line JSON output. For instant (`<10 ms`) AI onboarding, run
+for single-line JSON output. For a project overview, run
 `kiln context --project "$PROJECT" --compact` (optional `--scene <REL_PATH>`
 override and `--max-entities N`, default `64`; also MCP `kiln_project_context`
 with `scene_path` / `max_entities` in `1..=256`, and HTTP `GET /api/context` via
@@ -88,8 +88,8 @@ printf '%s\n' '{"operation":"list","kind":"component","search":"sprite"}' | \
 
 All `--request` commands accept a JSON file path, `-` for stdin, or inline JSON
 via `--request-json`. For MCP clients, `kiln mcp --project "$PROJECT" --web web`
-serves the 18-tool Core MCP surface (`<12 KiB`, preserving the full `kiln_discover`
-schema and including `kiln_see`, `kiln_playtest`, and `kiln_why`) by default; pass
+serves the 19-tool Core MCP surface (`<12 KiB`, preserving the full `kiln_discover`
+schema and including `kiln_see`, `kiln_playtest`, `kiln_branch`, and `kiln_why`) by default; pass
 `--all-tools` to list all 70+ compact tools (`<30 KiB`) or `--full-schemas` for full
 uncompacted schemas on `tools/list`. Every `kiln_*` and legacy `engine_*` tool remains
 directly callable via `tools/call`, and invalid calls report all missing/unknown/invalid
@@ -149,6 +149,8 @@ exact replay.
 | Want to build and iterate a game with zero Rust compilation? | Scaffold a 4-file `runtime = "scripted"` project with `kiln new ../my-scripted-game --scripted` (or inspect [`examples/scripted-arcade`](../../examples/scripted-arcade/README.md)) so `kiln feedback`, `kiln test`, `kiln see`, `kiln playtest`, `kiln why`, and `kiln play` run directly in-process with zero `cargo build`. |
 | Need to visually inspect framing, HUD overlaps, or black frames without a GPU? | Run `kiln see --project examples/scripted-arcade --tick 30 --software --compact` (or MCP `kiln_see`) for structured 2D/3D screen boxes, HUD overlap warnings, `image_health` 4×4 luminance grid, and optional offscreen PNG output with automatic software `wgpu` fallback. |
 | Want to measure game feel, pacing, reachability, and skill differentiation automatically? | Run `kiln playtest --project examples/scripted-arcade --runs 8 --max-ticks 120 --policy compare --compact` (or MCP `kiln_playtest`) for parallel deterministic bot runs reporting win/loss/pacing stats, unreachable areas, action entropy, dominant-strategy warnings, and reproducible outlier seeds. |
+| What controls and game state can I observe? | `kiln context --project "$PROJECT" --compact` shows entry-scene bindings, explicit roles and script state pointers. `kiln discover --project "$PROJECT" --kind action` lists registered controls. |
+| Would a different move have helped? | [Compare moves from one checkpoint](playtest-recording.md#compare-moves-from-one-checkpoint) using `kiln branch` or `kiln_branch`. Inspect the input format with `kiln discover --name branch`. |
 | Need to know why a component field or resource has its value at tick `T`? | Run `kiln why --project examples/scripted-arcade --scenario tests/playthrough.scenario.json --pointer /resources/engine.script_state@1/globals/score --compact` (or MCP `kiln_why` / debugger `explain`) for retroactive walkback and multi-hop causal provenance (exact writer system/script, inputs, and upstream chain). |
 | Want to change one component field (or replace/add a component) without hand-crafting an `apply` envelope? | Run `kiln set --project "$PROJECT" [--scene <PATH>] --entity <UUID-or-label> --component <KIND> [--pointer </field>] --value <JSON> [--dry-run] --compact` (or MCP `kiln_set`) to inspect guards automatically and commit through atomic `apply`. |
 | Want zero-compile validation of every `engine.script@1` across all scenes? | Run `kiln script-check --project "$PROJECT" --all-scenes --compact` (or MCP `kiln_script_check` / HTTP `POST /api/script-check` with `"all_scenes": true`, `ProjectApi.scriptCheckAllScenes`, or Studio's one-click **Check All Scenes** button `#script-check-all-btn`) to syntax-check and dry-run every discovered scene's scripts in one pass. |

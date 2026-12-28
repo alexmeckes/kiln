@@ -473,6 +473,12 @@ impl PreparedScenario {
         self.validation = policy;
     }
 
+    /// Reuse the bundled runtime's immutable registration across repeated starts
+    /// of this pinned scene. Application factories still run for each start.
+    pub fn enable_repeated_starts(&mut self) {
+        self.batch_scene.get_or_insert_default();
+    }
+
     pub fn start(&self) -> Result<ScenarioRun, CliError> {
         let runtime = match self.source.as_ref() {
             ScenarioSource::Scene(scene) => {
@@ -483,8 +489,7 @@ impl PreparedScenario {
                     .as_ref()
                     .and_then(|t| t.checkpoint.as_ref());
                 let sim = match (checkpoint, &self.batch_scene) {
-                    (Some(save), _) => Simulation::from_checkpoint(scene.clone(), save.clone()),
-                    (None, Some(entry))
+                    (save, Some(entry))
                         if engine_runtime::installed_application().is_none()
                             && seed <= u64::from(u32::MAX) =>
                     {
@@ -492,9 +497,13 @@ impl PreparedScenario {
                             .get_or_init(|| Simulation::prepare_scene(scene.clone()))
                             .as_ref()
                             .map_err(Clone::clone)
-                            .and_then(|prepared| prepared.build(seed))
+                            .and_then(|prepared| match save {
+                                Some(save) => prepared.restore_checkpoint(save.clone()),
+                                None => prepared.build(seed),
+                            })
                             .map(Simulation::from_engine)
                     }
+                    (Some(save), _) => Simulation::from_checkpoint(scene.clone(), save.clone()),
                     (None, _) => Simulation::new(scene.clone(), seed),
                 };
                 ScenarioRuntime::Scene(Box::new(sim.map_err(crate::runtime_error)?))

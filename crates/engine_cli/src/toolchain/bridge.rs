@@ -264,6 +264,7 @@ pub(crate) fn execute_bridge_bytes(
         | "ui_layout"
         | "ui_layout_batch"
         | "scenario"
+        | "branch"
         | "playtest"
         | "asset_pipeline"
         | "progress"
@@ -314,6 +315,7 @@ pub(crate) fn execute_bridge_bytes(
                 "ui_layout_batch" => {
                     project.ui_layout_batch(serde_json::from_slice(bytes).map_err(decode_typed)?)
                 }
+                "branch" => project.branch(serde_json::from_slice(bytes).map_err(decode_typed)?),
                 "scenario" => {
                     project.scenario(serde_json::from_slice(bytes).map_err(decode_typed)?)
                 }

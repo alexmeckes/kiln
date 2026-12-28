@@ -13,6 +13,23 @@ use crate::{
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+pub fn request_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["pointer"],
+        "description":"Trace a snapshot value to its last writer. For a scenario, before_input.boundary locates the preceding checkpoint for branch.",
+        "properties":{
+            "scene":{"type":"string"},
+            "scenario":{"type":"string"},
+            "tick":{"type":"integer","minimum":0,"maximum":MAX_TICKS},
+            "pointer":{"type":"string"},
+            "seed":{"type":"integer","minimum":0},
+            "lookback":{"type":"integer","minimum":0,"maximum":MAX_LOOKBACK,"default":DEFAULT_LOOKBACK},
+            "depth":{"type":"integer","minimum":1,"maximum":MAX_DEPTH,"default":DEFAULT_DEPTH},
+            "timeout_ms":{"type":"integer","minimum":100,"maximum":30000,"default":DEFAULT_TIMEOUT_MS}
+        }
+    })
+}
+
 /// The Studio transport admits only exact recordings, never a local file path
 /// or a script supplied outside the saved project.
 #[derive(serde::Deserialize)]

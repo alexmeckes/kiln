@@ -1,15 +1,34 @@
 # Focused application discovery
 
-Use `engine discover --project ROOT --request REQUEST.json`, MCP
-`engine_discover`, or HTTP `POST /api/discover` to find the selected application's
-contracts without loading the complete schema. All three call `Project::discover`.
+Use `kiln discover`, MCP `kiln_discover`, or HTTP `POST /api/discover` to find the
+selected application's contracts. All three call `Project::discover`. From a game
+directory, try these lookups.
 
-Discovery reads registered metadata. It does not compile, change build selection,
-scan scenes, recover transactions, run game startup, step simulation or publish
-content. A manifest project must already have a current selected build; otherwise
-the response is `build_not_fresh`. Run `engine build-status --project ROOT`, then
-build explicitly when needed. As with other catalog operations, the trusted Rust
-application factory executes to register its types and systems.
+```sh
+kiln discover --kind action
+kiln discover --search checkpoint
+kiln discover --name branch
+```
+
+A scripted project reads its entry scene and registers the same plugins and
+action ranges as the simulation without starting the game. Action rows show
+registered names bound in input maps or referenced by literal calls in scripts.
+The list description distinguishes these sources. An exact lookup with
+`--kind action --name ACTION` returns the original runtime descriptor.
+Computed names may be invisible to static inspection. A binding alone does
+not prove a move has an effect.
+Use [branch](playtest-recording.md#compare-moves-from-one-checkpoint) to check it.
+
+`kiln context --scene PATH` can also inspect another scene. Its `entry_scene`
+lists `input_actions`, `script_action_reads`, `script_state_paths` and explicit
+entity roles, with truncation flags on bounded lists. These are authored
+references. Read a scenario to see which fields exist at a particular moment.
+
+A Rust project uses the selected application factory and does not scan scenes.
+It needs a current native build. If you see `build_not_fresh`, check
+`kiln build-status --project ROOT` and build explicitly when needed.
+Discovery never compiles, changes build selection, recovers transactions, runs
+game startup, steps simulation or publishes content.
 
 After a Rust edit, [native authoring](native-authoring.md) can explicitly compile
 only the native application and call this same discovery contract. It returns a
@@ -75,7 +94,7 @@ Discover request contracts using their public CLI spelling:
 {"operation":"get","kind":"operation","name":"tiles"}
 ```
 
-The operation category covers JSON-request contracts, including `apply`,
+The operation category covers JSON-request contracts, including `branch`, `why`, `playtest`, `apply`,
 `transact`, `query`, `change`, `asset-pipeline`, `ui-layout`, `ui-layout-batch` and `discover`.
 It is not a list of every CLI command. Describing an operation does not execute
 it or imply that the described operation is read-only. For example, transactions

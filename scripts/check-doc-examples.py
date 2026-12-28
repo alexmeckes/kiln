@@ -371,10 +371,9 @@ def rewrite_sandbox_args(example, sandbox_dir, repo_root, new_counter):
         else:
             rewritten.append(tok)
 
-    # For `discover`, an unbuilt game project (has `engine.toml` without `.engine/builds`)
-    # requires an explicit `kiln build` first; redirect `--project` to `repo_root` (built-in
-    # SDK registry) so the exact documented JSON payload still executes end-to-end offline.
-    if subcommand == "discover":
+    # Scripted controls come from the entry scene. Only unbuilt Rust games
+    # need the SDK fallback for offline operation-schema examples.
+    if subcommand == "discover" and not project_is_scripted(rewritten, repo_root):
         for idx in range(len(rewritten) - 1):
             if rewritten[idx] == "--project":
                 proj = Path(rewritten[idx + 1])

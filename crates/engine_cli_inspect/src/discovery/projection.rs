@@ -61,6 +61,10 @@ pub(super) fn envelope_with_metadata(catalog: &Catalog, include_metadata: bool) 
             "game_startup":false,"simulation":false,
             "registration":"trusted_application_factory"}
     });
+    if catalog.scripted_entry {
+        value["effects"]["scene_scan"] = json!(true);
+        value["effects"]["registration"] = json!("scripted_entry_scene");
+    }
     if include_metadata {
         value["limits"] = limits();
     }

@@ -18,6 +18,8 @@ pub mod audio_assets;
 pub mod authoring_identity;
 #[path = "behavior.rs"]
 pub mod behavior;
+#[path = "branch.rs"]
+pub mod branch;
 #[path = "change_jobs.rs"]
 pub mod change_jobs;
 #[path = "change_transports.rs"]
