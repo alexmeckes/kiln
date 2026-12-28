@@ -60,10 +60,18 @@ fn compact_description(description: &str) -> String {
         (None, Some(b)) => &trimmed[..b],
         (None, None) => trimmed,
     };
-    if sentence.ends_with('.') {
-        sentence.to_owned()
+    let concise = if sentence.len() > 100
+        && let Some(paren) = sentence.find(" (")
+        && paren >= 24
+    {
+        &sentence[..paren]
     } else {
-        format!("{sentence}.")
+        sentence
+    };
+    if concise.ends_with('.') {
+        concise.to_owned()
+    } else {
+        format!("{concise}.")
     }
 }
 
@@ -158,6 +166,20 @@ pub(super) fn compact_tool_definition(tool: &Value) -> Value {
             schema_obj.remove("additionalProperties");
             schema_obj.insert("properties".into(), Value::Object(slim));
         }
+        return compact;
+    }
+    if let Some(tex_op) = name.strip_prefix("kiln_texture_") {
+        let required = tool["inputSchema"]["required"].clone();
+        let mut schema = serde_json::Map::new();
+        schema.insert("type".into(), json!("object"));
+        if required.as_array().is_some_and(|arr| !arr.is_empty()) {
+            schema.insert("required".into(), required);
+        }
+        schema.insert(
+            "description".into(),
+            json!(format!("kiln texture {tex_op}")),
+        );
+        compact["inputSchema"] = Value::Object(schema);
         return compact;
     }
     if let Some(collab_op) = name.strip_prefix("kiln_collab_") {
@@ -849,6 +871,32 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
                 "status",
             ],
             false,
+        ),
+        (
+            "kiln_texture_compress",
+            "Compress a PNG/JPEG to full-mip KTX2. Supports BC7/BC1/BC4/BC5/ETC2, auto block-alignment, and max-dim resizing",
+            json!({
+                "input": path,
+                "output": {"type": "string", "description": "Optional project-relative .ktx2 output path"},
+                "format": {"type": "string", "enum": ["auto", "bc7", "bc1", "bc4", "bc5", "etc2"], "default": "auto"},
+                "color_space": {"type": "string", "enum": ["auto", "srgb", "linear"], "default": "auto"},
+                "normal_map": {"type": "boolean", "default": false},
+                "max_dim": {"type": "integer", "minimum": 4, "maximum": 4096},
+                "resize_to_block": {"type": "boolean", "default": true},
+                "power_of_two": {"type": "boolean", "default": false},
+                "dry_run": {"type": "boolean", "default": false}
+            }),
+            vec!["input"],
+            false,
+        ),
+        (
+            "kiln_texture_inspect",
+            "Inspect a PNG, JPEG, or KTX2 texture. Reports dimensions, format, color space, mips, alpha, GPU VRAM footprint, and recommended format",
+            json!({
+                "file": path
+            }),
+            vec!["file"],
+            true,
         ),
     ];
     let mut tools: Vec<Value> = definitions

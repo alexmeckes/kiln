@@ -10,7 +10,7 @@ use crate::{
     network, perf_fix, platform, play, profile, progress, project, query, scenario, scene_diff,
     scene_tree, schema, script_check, serialization_error, service,
     store::{self, MAX_DOCUMENT_BYTES, catalog_revision},
-    toolchain, transaction, validate_scenes, verification, verify_package, world,
+    texture_cli, toolchain, transaction, validate_scenes, verification, verify_package, world,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -33,6 +33,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 asset_cook::cook_project(&args)
             }
         },
+        Command::Texture { action } => texture_cli::run(action),
         Command::Cache { action } => match action {
             CacheAction::Status {
                 project,
@@ -628,6 +629,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             output,
             cook,
             cook_profile,
+            compress_textures,
+            texture_format,
+            max_texture_dim,
             options,
         } => {
             if cook_profile.is_some() && !cook {
@@ -635,6 +639,19 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     "invalid_export_options",
                     "--cook-profile requires --cook",
                     json!({ "cook_profile": cook_profile }),
+                ));
+            }
+            if (texture_format.is_some() || max_texture_dim.is_some())
+                && !compress_textures
+                && !cook
+            {
+                return Err(CliError::new(
+                    "invalid_export_options",
+                    "--texture-format and --max-texture-dim require --compress-textures or --cook",
+                    json!({
+                        "texture_format": texture_format,
+                        "max_texture_dim": max_texture_dim,
+                    }),
                 ));
             }
             let opened = project::Project::open(&project)?;
@@ -652,12 +669,37 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     | export::ExportTarget::Windows
                     | export::ExportTarget::Linux => asset_cook::CookProfile::Desktop,
                 });
-                opened.export_with_cook(
+                let tex_opts = asset_cook::ExportTextureCookOptions {
+                    compress_textures: compress_textures
+                        || matches!(
+                            profile,
+                            asset_cook::CookProfile::Web | asset_cook::CookProfile::Mobile
+                        ),
+                    texture_format: texture_format.unwrap_or_default(),
+                    max_texture_dim,
+                    texture_min_dim: None,
+                };
+                opened.export_with_cook_options(
                     &resolved_scene,
                     &resolved_web,
                     &resolved_output,
                     options,
                     profile,
+                    tex_opts,
+                )
+            } else if compress_textures {
+                let tex_opts = asset_cook::ExportTextureCookOptions {
+                    compress_textures: true,
+                    texture_format: texture_format.unwrap_or_default(),
+                    max_texture_dim,
+                    texture_min_dim: Some(0),
+                };
+                opened.export_with_compressed_textures(
+                    &resolved_scene,
+                    &resolved_web,
+                    &resolved_output,
+                    options,
+                    tex_opts,
                 )
             } else {
                 opened.export_with_options(
