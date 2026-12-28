@@ -3,6 +3,7 @@ name = "engine_parallel"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "Zero-dependency persistent scoped worker pool for deterministic data-parallel passes"
 

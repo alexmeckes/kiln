@@ -4,6 +4,7 @@ autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "Host side of the platform services layer: the shared exactly-once driver, the provider port, bindings and consent mapping"
 

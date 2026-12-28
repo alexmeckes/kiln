@@ -36,6 +36,6 @@ exceptions = [
   { allow = ["MPL-2.0"], crate = "symphonia-metadata" },
 ]
 
-# Unpublished workspace crates (`publish = false`) do not carry an SPDX license field.
+# Unpublished workspace crates (`publish = false`) are Kiln's own code, under the root LICENSE.
 [licenses.private]
 ignore = true
