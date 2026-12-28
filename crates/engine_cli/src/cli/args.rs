@@ -204,7 +204,11 @@ pub struct ImageDiffArgs {
     pub compact: bool,
 }
 
+// `defer` builds each subcommand's arguments in its own function. Without it,
+// unoptimized builds put every subcommand's builder temporaries in one stack
+// frame of well over 1 MiB, which overflows 2 MiB test threads.
 #[derive(Debug, Subcommand)]
+#[command(defer = true)]
 pub enum Command {
     /// Prepare a deterministic bitmap atlas without running game startup.
     UiBitmapFont(bitmap_font::BitmapFontArgs),

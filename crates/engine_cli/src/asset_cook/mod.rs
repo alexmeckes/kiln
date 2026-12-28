@@ -57,7 +57,8 @@ const MAX_PREFAB_SCAN_ENTRIES: usize = 512;
 const MAX_LOD_RATIOS: usize = 4;
 pub(crate) const MIB: u64 = 1024 * 1024;
 
-/// Subcommands nested under `kiln assets`.
+// Subcommands nested under `kiln assets`.
+// Not a doc comment: with `defer`, clap would use it as `kiln assets`'s description.
 #[derive(Debug, clap::Subcommand)]
 pub enum AssetsAction {
     /// Cook project assets: compress `.rig` clips to `KRIG2`, generate mesh LOD chains, optionally compress textures to KTX2, and validate platform budgets.

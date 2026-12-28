@@ -4,7 +4,8 @@ use crate::{CliError, store::atomic_write_new};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
-/// Zero-compile scripted project flags flattened onto `kiln new`.
+// Zero-compile scripted project flags flattened onto `kiln new`.
+// Not a doc comment: with `defer`, clap would use it as `kiln new`'s description.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::Args)]
 pub struct ScriptedNewArgs {
     /// Create a zero-compile scripted project (`runtime = "scripted"`, no Rust or Cargo.toml).

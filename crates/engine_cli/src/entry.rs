@@ -1334,6 +1334,31 @@ mod tests {
     }
 
     #[test]
+    fn command_tree_builds_on_a_one_mebibyte_stack_without_changing_descriptions() {
+        // Windows gives a program's main thread 1 MiB.
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let mut cmd = crate::self_teach::apply_core_command_order(EntryCli::command());
+                let abouts = |cmd: &clap::Command| {
+                    cmd.get_subcommands()
+                        .map(|sub| format!("{}: {:?}", sub.get_name(), sub.get_about()))
+                        .collect::<Vec<_>>()
+                };
+                let declared = abouts(&cmd);
+                // Runs every deferred builder. A doc comment on a flattened or
+                // nested argument type would now replace its command's text.
+                cmd.build();
+                assert_eq!(abouts(&cmd)[..declared.len()], declared[..]);
+                cmd.render_long_help();
+                parse_entry_cli(&["kiln".to_owned(), "capabilities".to_owned()]).unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn help_lists_core_commands_before_advanced_and_parse_errors_include_working_example() {
         let help = {
             let mut cmd = crate::self_teach::apply_core_command_order(EntryCli::command());

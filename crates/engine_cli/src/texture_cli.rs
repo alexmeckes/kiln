@@ -22,7 +22,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Subcommands nested under `kiln texture`.
+// Subcommands nested under `kiln texture`.
+// Not a doc comment: with `defer`, clap would use it as `kiln texture`'s description.
 #[derive(Debug, clap::Subcommand)]
 pub enum TextureAction {
     /// Compress a PNG/JPEG texture into a deterministic full-mip KTX2 file using Kiln's pure-Rust encoders (BC7/BC1/BC4/BC5/ETC2).

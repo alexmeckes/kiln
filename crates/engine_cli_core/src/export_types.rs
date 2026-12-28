@@ -204,7 +204,8 @@ pub enum RestoreOption {
 /// Largest store build number (Android `versionCode`, iOS `CFBundleVersion`).
 pub const MAX_BUILD_NUMBER: u64 = 2_100_000_000;
 
-/// Transport-independent export settings. Omitted settings preserve web exports.
+// Transport-independent export settings. Omitted settings preserve web exports.
+// Not a doc comment: with `defer`, clap would use it as `kiln export`'s description.
 #[cfg(feature = "clap")]
 #[derive(Clone, Debug, Default, clap::Args, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
