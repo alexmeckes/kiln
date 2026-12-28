@@ -1,5 +1,10 @@
-use engine_core::{EngineBuilder, InputState, Material, Transform};
-use engine_model::{EntityDef, Scene};
+use engine_core::{
+    AlphaMode, EngineBuilder, EngineWorld, InputState, Material, SystemDescriptor, SystemFn,
+    TickContext, Transform,
+};
+use engine_model::{
+    EntityDef, MaterialOutline, MaterialShading, MaterialTextureTransforms, Scene, ToonShading,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -179,4 +184,140 @@ fn outline_style_projects_and_restores_without_changing_default_material_bytes()
     engine.advance(5, InputState::default()).unwrap();
     engine.restore(checkpoint).unwrap();
     assert_eq!(engine.presentation(), presentation);
+}
+
+const HASHED: &str = "85000000-0000-4000-8000-000000000002";
+
+/// A non-default value for every field. No `..`, so a new field must be added here.
+fn edited_material() -> Material {
+    let mut texture_transforms = MaterialTextureTransforms::default();
+    texture_transforms.color.offset = [0.25, 0.5];
+    Material {
+        shading: MaterialShading::Unlit,
+        toon: Some(ToonShading {
+            thresholds: vec![0.0, 0.5],
+            bands: Some(vec![[0.1; 3], [0.9; 3]]),
+            palette: None,
+            row: 0,
+            row_offset: 0,
+            light_scale: 1.0,
+            ambient_scale: 1.0,
+            texture_mode: Default::default(),
+            parts: Default::default(),
+            glint: None,
+            dither: Default::default(),
+        }),
+        outline: Some(MaterialOutline::default()),
+        color_texture: Some("a".repeat(64)),
+        color: [0.5, 0.25, 0.125],
+        roughness: 0.75,
+        metallic: 0.25,
+        opacity: 0.5,
+        alpha_mode: AlphaMode::Blend,
+        alpha_cutoff: 0.25,
+        normal_texture: Some("b".repeat(64)),
+        normal_scale: 0.5,
+        metallic_roughness_texture: Some("c".repeat(64)),
+        emissive: [1.0, 0.0, 0.5],
+        emissive_texture: Some("d".repeat(64)),
+        double_sided: true,
+        use_vertex_color: false,
+        occlusion_texture: Some("e".repeat(64)),
+        occlusion_strength: 0.5,
+        clearcoat: 0.5,
+        clearcoat_roughness: 0.5,
+        sheen: 0.5,
+        sheen_roughness: 0.5,
+        rim: 0.5,
+        translucency: 0.5,
+        transmission: 0.5,
+        ior: 1.25,
+        uv_scroll: [0.5, -0.25],
+        texture_transforms,
+    }
+}
+
+/// One system per field, each changing only that field. The destructure has no
+/// `..`, so a new `Material` field does not compile until it is listed.
+macro_rules! field_edits {
+    ($($field:ident),* $(,)?) => {{
+        let Material { $($field: _),* } = edited_material();
+        [$((stringify!($field), {
+            let edit: SystemFn = |world: &mut EngineWorld, _: &TickContext| {
+                world.get_mut::<Material>(HASHED).ok_or("missing material")?.$field =
+                    edited_material().$field;
+                Ok(())
+            };
+            edit
+        })),*]
+    }};
+}
+
+/// (state_hash, fast_state_hash, snapshot state_hash) after one tick.
+fn hashes_after(edit: SystemFn) -> (String, [u8; 32], String) {
+    let mut authored = scene();
+    authored.entities.insert(
+        HASHED.into(),
+        entity(json!({
+            "engine.transform3d@1": Transform::default(),
+            "engine.material@1": {"color":[1,1,1],"roughness":0.5,"metallic":0}
+        })),
+    );
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_system(SystemDescriptor::new("edit"), edit)
+        .unwrap();
+    let mut engine = builder.build(authored, 17).unwrap();
+    engine.advance(1, InputState::default()).unwrap();
+    (
+        engine.state_hash().unwrap(),
+        engine.fast_state_hash().unwrap(),
+        engine.snapshot().unwrap().state_hash,
+    )
+}
+
+#[test]
+fn every_material_field_changed_at_runtime_reaches_the_state_hashes() {
+    let unedited = hashes_after(|_, _| Ok(()));
+    assert_eq!(unedited.0, unedited.2);
+    let edits = field_edits!(
+        shading,
+        toon,
+        outline,
+        color_texture,
+        color,
+        roughness,
+        metallic,
+        opacity,
+        alpha_mode,
+        alpha_cutoff,
+        normal_texture,
+        normal_scale,
+        metallic_roughness_texture,
+        emissive,
+        emissive_texture,
+        double_sided,
+        use_vertex_color,
+        occlusion_texture,
+        occlusion_strength,
+        clearcoat,
+        clearcoat_roughness,
+        sheen,
+        sheen_roughness,
+        rim,
+        translucency,
+        transmission,
+        ior,
+        uv_scroll,
+        texture_transforms,
+    );
+    for (field, edit) in edits {
+        let (state, fast, snapshot) = hashes_after(edit);
+        assert_eq!(state, snapshot, "{field}: state_hash differs from snapshot");
+        assert_ne!(state, unedited.0, "{field}: state_hash ignores the edit");
+        assert_ne!(
+            fast, unedited.1,
+            "{field}: fast_state_hash ignores the edit"
+        );
+    }
 }
