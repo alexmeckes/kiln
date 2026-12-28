@@ -21,6 +21,7 @@
 
 mod bc1;
 mod budget;
+pub(crate) mod glb_textures;
 mod lod;
 mod references;
 mod rig;
