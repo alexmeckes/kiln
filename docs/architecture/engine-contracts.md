@@ -628,7 +628,7 @@ across sequential views. Clear all logical lengths on every normal success/error
 drop capacity above 2 MiB per lane after each view. Larger valid draws remain
 allowed. Never retain scene references or use these diagnostics as save state.
 
-`docs/history/render-hotpaths.md` defines material-slot reuse. Admit the complete view set
+For material-slot reuse, admit the complete view set
 before updates; exact live keys keep distinct uniforms and only retired keys with
 identical program/texture/encoding identities can donate bindings. Submit each
 view before rewriting reused buffers, retain asset/view-texture invalidation and
