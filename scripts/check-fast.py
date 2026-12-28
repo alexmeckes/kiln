@@ -37,7 +37,7 @@ STAGE_ORDER: tuple[str, ...] = (
 
 STAGE_DESCRIPTIONS: dict[str, str] = {
     "format": "Check Rust formatting (`cargo fmt --all -- --check`)",
-    "policy": "Run unsafe, determinism-math, architecture, and docs policy checks in parallel",
+    "policy": "Run unsafe, determinism-math, architecture, docs, and home-path policy checks in parallel",
     "lockfiles": "Verify standalone `examples/*/Cargo.lock` files are in sync (`--locked`)",
     "clippy": "Run Clippy with `-D warnings` (workspace + `engine_web` wasm32, or `--changed` crates)",
     "rust-tests": "Run Rust tests and doctests, using nextest when available except for shared platform fixtures",
@@ -51,6 +51,7 @@ POLICY_SCRIPTS: tuple[tuple[str, str], ...] = (
     ("determinism-math", "scripts/check-determinism-math.py"),
     ("architecture", "scripts/check-architecture.py"),
     ("docs", "scripts/check-docs.py"),
+    ("home-paths", "scripts/check-home-paths.py"),
 )
 
 WORKSPACE_WIDE_FILES: frozenset[str] = frozenset(

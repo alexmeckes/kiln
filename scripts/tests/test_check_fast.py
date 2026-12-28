@@ -194,7 +194,7 @@ class TestChangedCrateMapping(unittest.TestCase):
 
 
 class TestStagePlanning(unittest.TestCase):
-    def test_policy_runs_four_scripts_in_parallel(self):
+    def test_policy_runs_five_scripts_in_parallel(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = _make_fake_repo(Path(tmp))
             plan = check_fast.build_stage_plan("policy", root, python_exe="python3")
@@ -206,6 +206,7 @@ class TestStagePlanning(unittest.TestCase):
                     ("python3", "scripts/check-determinism-math.py"),
                     ("python3", "scripts/check-architecture.py"),
                     ("python3", "scripts/check-docs.py"),
+                    ("python3", "scripts/check-home-paths.py"),
                 ],
             )
 
