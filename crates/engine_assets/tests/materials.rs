@@ -291,25 +291,68 @@ fn embedded_ktx2_stays_compressed_with_every_authored_mip() {
     };
     let ktx = "image/ktx2";
     assert_eq!(code(ktx2(BC7_SRGB, &full[..2]), data(), ktx), "image_mips");
-    assert_eq!(code(color(), ktx2(BC5, &full), ktx), "image_channels");
+    // Unsupported vkFormat (e.g. ASTC 4x4 = 157) is refused cleanly.
+    assert_eq!(code(color(), ktx2(157, &full), ktx), "image_encoding");
     assert_eq!(code(vec![0; 90], data(), ktx), "image_encoding");
     assert_eq!(code(color(), data(), "image/png"), "image_encoding");
     // The GPU decodes by format, so a map in the wrong color space is refused.
     assert_eq!(code(data(), data(), ktx), "image_color_space");
     assert_eq!(code(color(), color(), ktx), "image_color_space");
+    // BC5 is admitted for linear data maps and refused for sRGB color maps.
+    let bc5_asset = CharacterAsset::parse(&with_images(color(), ktx2(BC5, &full), ktx)).unwrap();
+    assert_eq!(
+        bc5_asset.compressed_images[&1].format,
+        engine_assets::moldpack::CompressedTextureFormat::Bc5RgUnorm
+    );
+    assert_eq!(code(ktx2(BC5, &full), data(), ktx), "image_color_space");
 }
 
 #[test]
-fn embedded_bc1_ktx2_serves_color_and_data_maps() {
+fn embedded_bc1_bc4_etc2_ktx2_serve_color_and_data_maps() {
+    use engine_assets::moldpack::CompressedTextureFormat;
     const BC1: u32 = 131;
     const BC1_SRGB: u32 = 132;
+    const BC4: u32 = 139;
+    const ETC2: u32 = 147;
+    const ETC2_SRGB: u32 = 148;
     let levels = [32, 8, 8, 8];
-    let asset = CharacterAsset::parse(&with_images(
+
+    let bc1_asset = CharacterAsset::parse(&with_images(
         ktx2_bytes(BC1_SRGB, &levels),
         ktx2_bytes(BC1, &levels),
         "image/ktx2",
     ))
     .unwrap();
-    assert!(asset.compressed_images[&0].format.is_srgb());
-    assert!(!asset.compressed_images[&1].format.is_srgb());
+    assert!(bc1_asset.compressed_images[&0].format.is_srgb());
+    assert!(!bc1_asset.compressed_images[&1].format.is_srgb());
+
+    let bc4_asset = CharacterAsset::parse(&with_images(
+        ktx2_bytes(ETC2_SRGB, &levels),
+        ktx2_bytes(BC4, &levels),
+        "image/ktx2",
+    ))
+    .unwrap();
+    assert_eq!(
+        bc4_asset.compressed_images[&0].format,
+        CompressedTextureFormat::Etc2Rgb8UnormSrgb
+    );
+    assert_eq!(
+        bc4_asset.compressed_images[&1].format,
+        CompressedTextureFormat::Bc4RUnorm
+    );
+
+    let etc2_asset = CharacterAsset::parse(&with_images(
+        ktx2_bytes(ETC2_SRGB, &levels),
+        ktx2_bytes(ETC2, &levels),
+        "image/ktx2",
+    ))
+    .unwrap();
+    assert_eq!(
+        etc2_asset.compressed_images[&0].format,
+        CompressedTextureFormat::Etc2Rgb8UnormSrgb
+    );
+    assert_eq!(
+        etc2_asset.compressed_images[&1].format,
+        CompressedTextureFormat::Etc2Rgb8Unorm
+    );
 }

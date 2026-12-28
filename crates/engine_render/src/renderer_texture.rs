@@ -62,15 +62,19 @@ impl DecodedTexture {
     }
 
     pub fn has_alpha(&self) -> bool {
+        use engine_assets::moldpack::CompressedTextureFormat;
         match self {
             Self::Rgba(img) => img.has_alpha,
-            Self::Compressed(ktx) => matches!(
-                ktx.format,
-                engine_assets::moldpack::CompressedTextureFormat::Bc1RgbaUnormSrgb
-                    | engine_assets::moldpack::CompressedTextureFormat::Bc1RgbaUnorm
-                    | engine_assets::moldpack::CompressedTextureFormat::Bc7RgbaUnormSrgb
-                    | engine_assets::moldpack::CompressedTextureFormat::Bc7RgbaUnorm
-            ),
+            Self::Compressed(ktx) => match ktx.format {
+                CompressedTextureFormat::Bc1RgbaUnormSrgb
+                | CompressedTextureFormat::Bc1RgbaUnorm
+                | CompressedTextureFormat::Bc7RgbaUnormSrgb
+                | CompressedTextureFormat::Bc7RgbaUnorm => true,
+                CompressedTextureFormat::Bc4RUnorm
+                | CompressedTextureFormat::Bc5RgUnorm
+                | CompressedTextureFormat::Etc2Rgb8UnormSrgb
+                | CompressedTextureFormat::Etc2Rgb8Unorm => false,
+            },
         }
     }
 
@@ -868,5 +872,216 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn decoded_texture_admits_all_eight_ktx2_formats() {
+        use engine_assets::moldpack::CompressedTextureFormat;
+        use engine_assets::texture_encode::{
+            encode_bc1_ktx2, encode_bc4_ktx2, encode_bc5_ktx2, encode_bc7_ktx2, encode_etc2_ktx2,
+        };
+
+        let mut rgba = Vec::with_capacity(16 * 16 * 4);
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                rgba.extend_from_slice(&[
+                    (x * 16) as u8,
+                    (y * 16) as u8,
+                    128,
+                    if x < 8 { 64 } else { 255 },
+                ]);
+            }
+        }
+
+        let cases = [
+            (
+                encode_bc1_ktx2(16, 16, &rgba, true).unwrap(),
+                CompressedTextureFormat::Bc1RgbaUnormSrgb,
+                true,
+            ),
+            (
+                encode_bc1_ktx2(16, 16, &rgba, false).unwrap(),
+                CompressedTextureFormat::Bc1RgbaUnorm,
+                true,
+            ),
+            (
+                encode_bc4_ktx2(16, 16, &rgba).unwrap(),
+                CompressedTextureFormat::Bc4RUnorm,
+                false,
+            ),
+            (
+                encode_bc5_ktx2(16, 16, &rgba).unwrap(),
+                CompressedTextureFormat::Bc5RgUnorm,
+                false,
+            ),
+            (
+                encode_bc7_ktx2(16, 16, &rgba, true).unwrap(),
+                CompressedTextureFormat::Bc7RgbaUnormSrgb,
+                true,
+            ),
+            (
+                encode_bc7_ktx2(16, 16, &rgba, false).unwrap(),
+                CompressedTextureFormat::Bc7RgbaUnorm,
+                true,
+            ),
+            (
+                encode_etc2_ktx2(16, 16, &rgba, true).unwrap(),
+                CompressedTextureFormat::Etc2Rgb8UnormSrgb,
+                false,
+            ),
+            (
+                encode_etc2_ktx2(16, 16, &rgba, false).unwrap(),
+                CompressedTextureFormat::Etc2Rgb8Unorm,
+                false,
+            ),
+        ];
+
+        for (ktx2_bytes, expected_fmt, expected_alpha) in cases {
+            let decoded = DecodedTexture::decode_any(&ktx2_bytes).expect("decode KTX2");
+            assert!(decoded.is_compressed());
+            assert_eq!(decoded.dimensions(), (16, 16));
+            assert_eq!(decoded.mip_levels(), 5);
+            assert_eq!(decoded.has_alpha(), expected_alpha);
+            match decoded {
+                DecodedTexture::Compressed(ktx) => {
+                    assert_eq!(ktx.format, expected_fmt);
+                    let fallback = ktx2_to_rgba_image(&ktx).expect("CPU fallback decode");
+                    assert_eq!(fallback.levels.len(), 5);
+                    assert_eq!(
+                        (fallback.levels[0].width, fallback.levels[0].height),
+                        (16, 16)
+                    );
+                }
+                DecodedTexture::Rgba(_) => panic!("expected compressed texture"),
+            }
+        }
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn pure_rust_bc7_rgba_alpha_ktx2_uploads_and_renders_on_native_gpu() {
+        use crate::{PreparedTexture, SceneRenderer};
+        use engine_assets::texture_encode::{
+            TextureEncodeFormat, TextureEncodeOptions, encode_rgba_to_ktx2,
+        };
+        use engine_core::RenderEntity;
+
+        // 64x64 RGBA texture: left half fully transparent (alpha = 0), right half bright emerald opaque (alpha = 255).
+        let w = 64u32;
+        let h = 64u32;
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                if x < w / 2 {
+                    rgba.extend_from_slice(&[240, 30, 30, 0]);
+                } else {
+                    rgba.extend_from_slice(&[30, 235, 90, 255]);
+                }
+            }
+        }
+        let encoded = encode_rgba_to_ktx2(
+            w,
+            h,
+            &rgba,
+            TextureEncodeOptions {
+                format: TextureEncodeFormat::Bc7,
+                srgb: true,
+                ..Default::default()
+            },
+        )
+        .expect("encode BC7 RGBA KTX2");
+        assert!(encoded.has_alpha);
+
+        let prepared = PreparedTexture::decode(&encoded.ktx2).expect("decode BC7 KTX2");
+        assert!(prepared.is_compressed());
+
+        let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+            .expect("native offscreen renderer");
+        renderer.set_grid(false);
+        renderer.set_gizmos(false);
+        renderer
+            .set_camera(
+                r#"{"projection":"orthographic","target":[0,0,0],"yaw":0.0,"pitch":0.0,"distance":4.0,"ortho_height":2.4,"fov_y":0.8,"near":0.05,"far":100.0}"#,
+            )
+            .expect("set front camera");
+        let tex_id = "bc70000000000000000000000000000000000000000000000000000000000001";
+        let meta_json = renderer
+            .import_prepared_texture(tex_id, prepared)
+            .expect("upload BC7 KTX2 to native GPU");
+        let meta: serde_json::Value = serde_json::from_str(&meta_json).expect("valid meta JSON");
+        assert_eq!(meta["compressed"], true);
+        assert_eq!(meta["has_alpha"], true);
+        assert_eq!(meta["width"], 64);
+        assert_eq!(meta["height"], 64);
+        assert_eq!(meta["mip_levels"], 7);
+
+        // Place a bright blue solid backdrop behind a foreground alpha-masked BC7 box.
+        let backdrop: RenderEntity = serde_json::from_value(serde_json::json!({
+            "id": "bc700000-0000-4000-8000-000000000001",
+            "label": "backdrop",
+            "kind": "box",
+            "translation": [0.0, 0.0, -1.2],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [6.0, 6.0, 0.2],
+            "color": [0.1, 0.35, 1.0],
+            "roughness": 0.9,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap();
+        let foreground: RenderEntity = serde_json::from_value(serde_json::json!({
+            "id": "bc700000-0000-4000-8000-000000000002",
+            "label": "bc7_alpha_cutout",
+            "kind": "box",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [2.4, 2.4, 0.2],
+            "color": [1.0, 1.0, 1.0],
+            "color_texture": tex_id,
+            "material_features": {
+                "alpha_mode": "mask",
+                "alpha_cutoff": 0.5
+            },
+            "roughness": 0.7,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap();
+
+        renderer
+            .draw_entities(&[backdrop, foreground], &[])
+            .expect("render BC7 RGBA alpha texture on native GPU");
+        let frame = renderer.capture_rgba().expect("capture rendered frame");
+
+        // Verify both green-dominant (opaque BC7 right half) and blue-dominant (backdrop visible
+        // through transparent BC7 left half) pixels exist, and red (alpha=0) pixels were discarded.
+        let mut green_pixels = 0usize;
+        let mut blue_pixels = 0usize;
+        let mut red_pixels = 0usize;
+        for px in frame.rgba.as_chunks::<4>().0 {
+            if px[1] > px[0].saturating_add(30) && px[1] > px[2].saturating_add(20) {
+                green_pixels += 1;
+            }
+            if px[2] > px[0].saturating_add(30) && px[2] > px[1].saturating_add(15) {
+                blue_pixels += 1;
+            }
+            if px[0] > px[1].saturating_add(40) && px[0] > px[2].saturating_add(40) {
+                red_pixels += 1;
+            }
+        }
+        assert!(
+            green_pixels > 500,
+            "Expected opaque emerald pixels from BC7 RGBA right half, got {green_pixels}"
+        );
+        assert!(
+            blue_pixels > 500,
+            "Expected blue backdrop visible through BC7 alpha=0 cutout, got {blue_pixels}"
+        );
+        assert_eq!(
+            red_pixels, 0,
+            "Transparent alpha=0 red pixels in BC7 left half must be discarded by GPU alpha-mask"
+        );
     }
 }

@@ -36,6 +36,13 @@ mod retarget_anatomy;
 pub use retarget_anatomy::{AnatomicalAxis, AnatomicalCalibration, ResolvedCalibration};
 pub mod atlas;
 pub mod bitmap_font;
+pub mod texture_encode;
+pub use texture_encode::{
+    ResizedRgba, TextureEncodeFormat, TextureEncodeOptions, TextureEncodeOutput,
+    compute_rgb_psnr_and_rms, compute_rgba_psnr_and_rms, encode_bc1_ktx2, encode_bc4_ktx2,
+    encode_bc5_ktx2, encode_bc7_ktx2, encode_etc2_ktx2, encode_rgba_to_ktx2, full_mip_count,
+    resize_rgba_for_compression,
+};
 mod texture_inspect;
 pub use texture_inspect::{
     DecodedTextureRgba, TextureInspection, decode_texture_rgba, inspect_texture,
