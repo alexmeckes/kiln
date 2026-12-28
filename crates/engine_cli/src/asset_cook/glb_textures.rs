@@ -1099,9 +1099,9 @@ pub(crate) fn extract_glb_json(glb_bytes: &[u8]) -> Result<Map<String, Value>, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asset_cook::bc1::encode_bc1_ktx2;
     use crate::image_diff::encode_png_rgba;
     use engine_assets::moldpack::CompressedTextureFormat;
+    use engine_assets::texture_encode::encode_bc1_ktx2;
 
     fn make_noisy_png(width: u32, height: u32, seed: u32, alpha: u8) -> Vec<u8> {
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);

@@ -339,6 +339,8 @@ pub fn cli_example_for_command(command: &str) -> Option<&'static str> {
         }
         "asset-import" => "kiln asset-import --project . --path sources/hero.png",
         "assets" => "kiln --compact assets --project .",
+        "texture-compress" => "kiln texture compress sources/hero.png --format auto --compact",
+        "texture-inspect" => "kiln texture inspect sources/hero.png --compact",
         _ => return None,
     })
 }
@@ -366,6 +368,8 @@ pub fn cli_example_for_tool(canonical_name: &str) -> Option<&'static str> {
         "build_status" => "build-status",
         "test_suite" => "test-suite",
         "asset_import" => "asset-import",
+        "texture_compress" => "texture-compress",
+        "texture_inspect" => "texture-inspect",
         "feedback_batch" => "feedback",
         other => other,
     };

@@ -118,6 +118,8 @@ pub mod sprites;
 #[cfg_attr(not(feature = "full-cli"), allow(dead_code))]
 pub mod store;
 #[cfg(feature = "full-cli")]
+pub mod texture_cli;
+#[cfg(feature = "full-cli")]
 pub mod tiles;
 #[cfg_attr(not(feature = "full-cli"), path = "toolchain/worker.rs")]
 pub mod toolchain;

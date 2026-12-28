@@ -1266,6 +1266,9 @@ fn scripted_project_resolves_entry_scene_and_exports_web_dev_and_ship_without_ga
             output: Some(cli_out.clone()),
             cook: false,
             cook_profile: None,
+            compress_textures: false,
+            texture_format: None,
+            max_texture_dim: None,
             options: ExportOptions::default(),
         },
     })
@@ -1750,6 +1753,146 @@ fn export_rejects_cook_profile_without_cook_flag() {
         output.to_str().unwrap(),
         "--cook-profile",
         "mobile",
+    ])
+    .unwrap();
+    let err = engine_cli::execute(cli).unwrap_err();
+    assert_eq!(err.code, "invalid_export_options");
+    assert!(!output.exists());
+}
+
+#[test]
+fn export_compress_textures_leaves_source_pngs_untouched_and_ships_ktx2() {
+    let (_directory, project, web) = fixture();
+    fs::write(web.join("pkg/engine_web_bg.wasm"), b"\0asm\x01\x00\x00\x00").unwrap();
+
+    // Alpha-bearing 128x64 PNG — exercises pure-Rust BC7 alpha + --max-texture-dim 64.
+    let mut rgba = Vec::with_capacity(128 * 64 * 4);
+    for y in 0..64u32 {
+        for x in 0..128u32 {
+            rgba.extend_from_slice(&[((x * 255) / 128) as u8, ((y * 255) / 64) as u8, 128, 180]);
+        }
+    }
+    let png_bytes = engine_cli::image_diff::encode_png_rgba(128, 64, &rgba).unwrap();
+    let imported = project.import_asset(&png_bytes).unwrap();
+    let png_id = imported["asset_id"].as_str().unwrap().to_owned();
+
+    let scene_json = json!({
+        "schema_version": 1,
+        "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "label": "Export Compress Textures Scene",
+        "entities": {
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb": {
+                "label": "Foliage",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+                    "engine.sprite@1": { "texture": png_id, "size": [2.0, 1.0] }
+                }
+            }
+        }
+    });
+    fs::write(
+        project.root().join("scene.json"),
+        serde_json::to_string_pretty(&scene_json).unwrap() + "\n",
+    )
+    .unwrap();
+
+    let src_scene_before = fs::read(project.root().join("scene.json")).unwrap();
+    let src_png_before = fs::read(project.root().join(format!("assets/{png_id}.png"))).unwrap();
+
+    let output = project.root().join("exports/compressed-web");
+    let cli = engine_cli::Cli::try_parse_from([
+        "kiln",
+        "export",
+        "--project",
+        project.root().to_str().unwrap(),
+        "--scene",
+        "scene.json",
+        "--web",
+        web.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--shell",
+        "ship",
+        "--compress-textures",
+        "--texture-format",
+        "bc7",
+        "--max-texture-dim",
+        "64",
+    ])
+    .unwrap();
+    let result = engine_cli::execute(cli).unwrap();
+
+    // Source project files are completely untouched.
+    assert_eq!(
+        fs::read(project.root().join("scene.json")).unwrap(),
+        src_scene_before
+    );
+    assert_eq!(
+        fs::read(project.root().join(format!("assets/{png_id}.png"))).unwrap(),
+        src_png_before
+    );
+
+    // Export JSON reports texture compression stats.
+    let tc = &result["texture_compression"];
+    assert_eq!(tc["enabled"], true);
+    assert_eq!(tc["compressed_count"], 1);
+    let entry = &tc["compressed"][0];
+    assert_eq!(entry["format"], "bc7_rgba_srgb");
+    assert_eq!(entry["has_alpha"], true);
+    assert_eq!(entry["width"], 64);
+    assert_eq!(entry["height"], 32);
+    assert_eq!(entry["resized_from"], json!([128, 64]));
+    let ktx2_id = entry["new_id"].as_str().unwrap();
+    assert_ne!(ktx2_id, png_id);
+
+    // Export bundle ships the KTX2 and removed the PNG.
+    let ktx2_bytes = fs::read(output.join(format!("assets/{ktx2_id}.ktx2"))).unwrap();
+    assert_eq!(digest(&ktx2_bytes), ktx2_id);
+    assert_eq!(
+        fs::read(output.join(format!("assets/{ktx2_id}"))).unwrap(),
+        ktx2_bytes
+    );
+    assert!(!output.join(format!("assets/{png_id}.png")).exists());
+    let parsed = engine_assets::moldpack::parse_ktx2(&ktx2_bytes).unwrap();
+    assert_eq!(
+        parsed.format,
+        engine_assets::moldpack::CompressedTextureFormat::Bc7RgbaUnormSrgb
+    );
+    assert_eq!((parsed.width, parsed.height), (64, 32));
+
+    let exported_scene: Value =
+        serde_json::from_slice(&fs::read(output.join("scene.json")).unwrap()).unwrap();
+    assert_eq!(
+        exported_scene["entities"]["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]["components"]["engine.sprite@1"]
+            ["texture"],
+        ktx2_id
+    );
+
+    let verified = engine_cli::verify_package::verify(&output, None).unwrap();
+    assert_eq!(
+        verified["passed"], true,
+        "verify-package must pass on --compress-textures export: {verified:#}"
+    );
+}
+
+#[test]
+fn export_rejects_texture_format_without_compress_textures_or_cook() {
+    let (_directory, project, web) = fixture();
+    let output = project.root().join("exports/bad-tex-fmt");
+    let cli = engine_cli::Cli::try_parse_from([
+        "kiln",
+        "export",
+        "--project",
+        project.root().to_str().unwrap(),
+        "--scene",
+        "scene.json",
+        "--web",
+        web.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--texture-format",
+        "bc7",
     ])
     .unwrap();
     let err = engine_cli::execute(cli).unwrap_err();

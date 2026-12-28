@@ -9,9 +9,11 @@
 //! 2. **Mesh LOD generation** ([`lod`]): generates deterministic simplified
 //!    `LOD1`/`LOD2`... GLB tiers via `engine_assets::simplify` for static
 //!    opaque/masked meshes above the target platform's triangle threshold.
-//! 3. **Texture compression** ([`texture`]): optionally encodes eligible opaque
-//!    PNG/JPEG textures into full-mip BC1 KTX2 (pure-Rust, zero new deps, with
-//!    optional `toktx` BC7 external tool path) and rewrites texture references.
+//! 3. **Texture compression** ([`texture`]): optionally encodes eligible
+//!    PNG/JPEG textures (including alpha-bearing and normal/linear maps) into
+//!    full-mip pure-Rust KTX2 (`BC7`, `BC1`, `BC4`, `BC5`, `ETC2`) with optional
+//!    block-alignment / `--max-texture-dim` resizing, repacks embedded `.glb`
+//!    PNG/JPEG textures into KTX2 via [`glb_textures`], and rewrites references.
 //! 4. **Platform budget validation** ([`budget`]): audits total bundle size,
 //!    texture dimensions and compression, mesh triangles, rig joints, and audio
 //!    sizes against `web`, `mobile`, or `desktop` defaults.
@@ -19,13 +21,14 @@
 //! Stages 1 and 3 remove a superseded source file only once no project file names
 //! it ([`references`]).
 
-mod bc1;
 mod budget;
 pub(crate) mod glb_textures;
 mod lod;
 mod references;
 mod rig;
 pub mod texture;
+
+pub use texture::TextureFormatArg;
 
 #[cfg(test)]
 mod tests;
@@ -92,12 +95,30 @@ pub struct AssetCookArgs {
     /// Compute full compression, LOD, texture, and budget report without mutating any files on disk.
     #[arg(long)]
     pub dry_run: bool,
-    /// Compress eligible opaque block-aligned PNG/JPEG textures above `--texture-min-dim` into full-mip BC1 KTX2 (or BC7 via `toktx` if on `PATH`).
+    /// Compress eligible PNG/JPEG textures above `--texture-min-dim` into full-mip pure-Rust KTX2 (BC7/BC1/BC4/BC5/ETC2), and repack embedded `.glb` textures unless `--no-compress-glb-textures` is passed.
     #[arg(long)]
     pub compress_textures: bool,
+    /// Texture block-compression format for `--compress-textures` / `--compress-glb-textures` (`auto`, `bc7`, `bc1`, `bc4`, `bc5`, `etc2`; default `auto`).
+    #[arg(long, value_enum, default_value_t = TextureFormatArg::Auto)]
+    pub texture_format: TextureFormatArg,
     /// Minimum texture max-dimension (strictly greater than this value) eligible for `--compress-textures` (default `512`).
     #[arg(long, default_value_t = 512)]
     pub texture_min_dim: u32,
+    /// Optional maximum texture width/height in pixels; textures exceeding this are aspect-ratio downsampled before KTX2 compression.
+    #[arg(long)]
+    pub max_texture_dim: Option<u32>,
+    /// Automatically resize non-multiple-of-4 textures to block-aligned dimensions before compression (enabled by default).
+    #[arg(long, conflicts_with = "no_resize_to_block")]
+    pub resize_to_block: bool,
+    /// Strictly skip non-multiple-of-4 textures with `not_block_aligned` instead of auto-aligning them.
+    #[arg(long, conflicts_with = "resize_to_block")]
+    pub no_resize_to_block: bool,
+    /// Repack embedded PNG/JPEG textures inside `.glb` assets into KTX2 (enabled automatically when `--compress-textures` is passed).
+    #[arg(long, conflicts_with = "no_compress_glb_textures")]
+    pub compress_glb_textures: bool,
+    /// Disable automatic embedded `.glb` texture repacking when `--compress-textures` is passed.
+    #[arg(long, conflicts_with = "compress_glb_textures")]
+    pub no_compress_glb_textures: bool,
     /// Override the profile's maximum total asset bundle size in MiB.
     #[arg(long)]
     pub max_bundle_mb: Option<f64>,
@@ -131,7 +152,13 @@ impl AssetCookArgs {
             profile,
             dry_run: false,
             compress_textures,
+            texture_format: TextureFormatArg::Auto,
             texture_min_dim: 512,
+            max_texture_dim: None,
+            resize_to_block: false,
+            no_resize_to_block: false,
+            compress_glb_textures: false,
+            no_compress_glb_textures: false,
             max_bundle_mb: None,
             rig_translation_tol: 0.0005,
             rig_rotation_tol_deg: 0.05,
@@ -141,6 +168,23 @@ impl AssetCookArgs {
             compact: false,
         }
     }
+
+    pub fn effective_resize_to_block(&self) -> bool {
+        !self.no_resize_to_block
+    }
+
+    pub fn effective_compress_glb_textures(&self) -> bool {
+        self.compress_glb_textures || (self.compress_textures && !self.no_compress_glb_textures)
+    }
+}
+
+/// Optional texture compression overrides for `kiln export --cook` and `kiln export --compress-textures`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExportTextureCookOptions {
+    pub compress_textures: bool,
+    pub texture_format: TextureFormatArg,
+    pub max_texture_dim: Option<u32>,
+    pub texture_min_dim: Option<u32>,
 }
 
 /// Resolved platform budget limits and LOD thresholds for a cook run.
@@ -212,14 +256,127 @@ pub fn cook_project(args: &AssetCookArgs) -> Result<Value, CliError> {
 }
 
 /// Cook an already-staged export bundle directory (`scene.json`, optional `world.json`,
-/// and `assets/` containing paired `<id>.<ext>` + extensionless `<id>` files).
-pub(crate) fn cook_export_directory(
+/// and `assets/` containing paired `<id>.<ext>` + extensionless `<id>` files) with
+/// explicit texture compression options.
+pub(crate) fn cook_export_directory_with_options(
     bundle_dir: &Path,
     profile: CookProfile,
-    compress_textures: bool,
+    tex_opts: ExportTextureCookOptions,
 ) -> Result<BundleCookOutput, CliError> {
-    let args = AssetCookArgs::for_profile(bundle_dir.to_path_buf(), profile, compress_textures);
+    let mut args = AssetCookArgs::for_profile(
+        bundle_dir.to_path_buf(),
+        profile,
+        tex_opts.compress_textures,
+    );
+    args.texture_format = tex_opts.texture_format;
+    args.max_texture_dim = tex_opts.max_texture_dim;
+    if let Some(min_dim) = tex_opts.texture_min_dim {
+        args.texture_min_dim = min_dim;
+    }
     cook_directory(&args, true)
+}
+
+/// Compress standalone PNG/JPEG and embedded `.glb` textures inside a staged export bundle
+/// directory without running rig/LOD/budget stages and without mutating source project files.
+pub(crate) fn cook_export_textures_only(
+    bundle_dir: &Path,
+    tex_opts: ExportTextureCookOptions,
+) -> Result<BundleCookOutput, CliError> {
+    if let Some(max_dim) = tex_opts.max_texture_dim
+        && (max_dim == 0 || max_dim > engine_assets::moldpack::MAX_KTX2_DIMENSION)
+    {
+        return Err(CliError::new(
+            "invalid_cook_options",
+            format!(
+                "--max-texture-dim must be in 1..={} (got {max_dim})",
+                engine_assets::moldpack::MAX_KTX2_DIMENSION
+            ),
+            json!({ "max_texture_dim": max_dim }),
+        ));
+    }
+
+    let root = fs::canonicalize(bundle_dir).map_err(|err| CliError::io(bundle_dir, err))?;
+    let (assets, _) = discover_project_assets(&root, true);
+    let mut scenes = Vec::new();
+    if root.join("scene.json").is_file() {
+        scenes.push("scene.json".to_owned());
+    }
+    if root.join("world.json").is_file() {
+        scenes.push("world.json".to_owned());
+    }
+    let documents = references::ReferenceDocuments {
+        root: &root,
+        scenes: &scenes,
+        prefabs: &[],
+        project: None,
+    };
+    let config = texture::TextureCompressionConfig {
+        enabled: true,
+        compress_glb_textures: true,
+        format: tex_opts.texture_format.to_encode_format(),
+        min_dim_threshold: tex_opts.texture_min_dim.unwrap_or(0),
+        max_texture_dim: tex_opts.max_texture_dim,
+        resize_to_block: true,
+    };
+
+    let texture_stage =
+        texture::run_texture_compression_stage(&root, &assets, &documents, config, false)?;
+    let glb_texture_stage =
+        texture::run_glb_texture_compression_stage(&root, &assets, &documents, config, false)?;
+
+    let vram_bytes_saved = texture_stage
+        .raw_rgba_bytes_total
+        .saturating_sub(texture_stage.gpu_bytes_total);
+
+    let report = json!({
+        "texture_compression": {
+            "enabled": texture_stage.enabled,
+            "format": tex_opts.texture_format.as_str(),
+            "max_texture_dim": tex_opts.max_texture_dim,
+            "scanned": texture_stage.scanned,
+            "compressed_count": texture_stage.compressed.len(),
+            "skipped_count": texture_stage.skipped.len(),
+            "retained_count": texture_stage.retained.len(),
+            "scenes_updated": texture_stage.scenes_updated,
+            "raw_file_bytes_total": texture_stage.raw_file_bytes_total,
+            "raw_rgba_bytes_total": texture_stage.raw_rgba_bytes_total,
+            "cooked_bytes_total": texture_stage.cooked_bytes_total,
+            "gpu_bytes_total": texture_stage.gpu_bytes_total,
+            "vram_bytes_saved": vram_bytes_saved,
+            "compressed": texture_stage.compressed,
+            "skipped": texture_stage.skipped,
+            "retained": texture_stage.retained,
+        },
+        "glb_texture_compression": {
+            "enabled": glb_texture_stage.enabled,
+            "glbs_scanned": glb_texture_stage.glbs_scanned,
+            "glbs_repacked_count": glb_texture_stage.glbs_repacked.len(),
+            "glbs_skipped_count": glb_texture_stage.glbs_skipped.len(),
+            "retained_count": glb_texture_stage.retained.len(),
+            "scenes_updated": glb_texture_stage.scenes_updated,
+            "images_scanned_total": glb_texture_stage.images_scanned_total,
+            "images_compressed_total": glb_texture_stage.images_compressed_total,
+            "images_skipped_total": glb_texture_stage.images_skipped_total,
+            "original_glb_bytes_total": glb_texture_stage.original_glb_bytes_total,
+            "repacked_glb_bytes_total": glb_texture_stage.repacked_glb_bytes_total,
+            "bytes_saved_total": glb_texture_stage.bytes_saved_total,
+            "gpu_bytes_total": glb_texture_stage.gpu_bytes_total,
+            "repacked": glb_texture_stage.glbs_repacked,
+            "skipped": glb_texture_stage.glbs_skipped,
+            "retained": glb_texture_stage.retained,
+        }
+    });
+
+    let mut id_remaps = texture_stage.id_remaps;
+    id_remaps.extend(glb_texture_stage.id_remaps);
+    let mut scenes_updated: BTreeSet<String> = texture_stage.scenes_updated.into_iter().collect();
+    scenes_updated.extend(glb_texture_stage.scenes_updated);
+
+    Ok(BundleCookOutput {
+        report,
+        id_remaps,
+        scenes_updated,
+    })
 }
 
 fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCookOutput, CliError> {
@@ -283,21 +440,42 @@ fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCoo
         args.dry_run,
     )?;
 
-    // Stage 3: Optional pure-Rust BC1 KTX2 (or `toktx` BC7) texture compression.
+    // Stage 3a & 3b: Optional pure-Rust KTX2 texture compression & embedded `.glb` repacking.
+    let tex_config = texture::TextureCompressionConfig {
+        enabled: args.compress_textures,
+        compress_glb_textures: args.effective_compress_glb_textures(),
+        format: args.texture_format.to_encode_format(),
+        min_dim_threshold: args.texture_min_dim,
+        max_texture_dim: args.max_texture_dim,
+        resize_to_block: args.effective_resize_to_block(),
+    };
     let texture_stage = texture::run_texture_compression_stage(
         &root,
         &assets,
         &documents,
-        args.compress_textures,
-        args.texture_min_dim,
+        tex_config,
+        args.dry_run,
+    )?;
+    let glb_texture_stage = texture::run_glb_texture_compression_stage(
+        &root,
+        &assets,
+        &documents,
+        tex_config,
         args.dry_run,
     )?;
 
     // Stage 4: Target platform budget validation (`web`, `mobile`, `desktop`).
     let total_bytes_after = references::asset_bytes_after(
         &assets,
-        rig_stage.cooked_files().chain(texture_stage.cooked_files()),
-        &[&rig_stage.retained, &texture_stage.retained],
+        rig_stage
+            .cooked_files()
+            .chain(texture_stage.cooked_files())
+            .chain(glb_texture_stage.cooked_files()),
+        &[
+            &rig_stage.retained,
+            &texture_stage.retained,
+            &glb_texture_stage.retained,
+        ],
     )
     .saturating_add(mesh_stage.total_lod_bytes_added);
     let bytes_saved = total_bytes_before.saturating_sub(total_bytes_after);
@@ -313,6 +491,7 @@ fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCoo
             rig_stage: &rig_stage,
             mesh_stage: &mesh_stage,
             texture_stage: &texture_stage,
+            glb_texture_stage: &glb_texture_stage,
             total_bytes_after,
         });
 
@@ -354,7 +533,11 @@ fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCoo
             "rig_translation_tol": args.rig_translation_tol,
             "rig_rotation_tol_deg": args.rig_rotation_tol_deg,
             "compress_textures": args.compress_textures,
+            "compress_glb_textures": args.effective_compress_glb_textures(),
+            "texture_format": args.texture_format.as_str(),
             "texture_min_dim": args.texture_min_dim,
+            "max_texture_dim": args.max_texture_dim,
+            "resize_to_block": args.effective_resize_to_block(),
         },
         "rig_compression": {
             "scanned": rig_stage.scanned,
@@ -399,6 +582,24 @@ fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCoo
             "skipped": texture_stage.skipped,
             "retained": texture_stage.retained,
         },
+        "glb_texture_compression": {
+            "enabled": glb_texture_stage.enabled,
+            "glbs_scanned": glb_texture_stage.glbs_scanned,
+            "glbs_repacked_count": glb_texture_stage.glbs_repacked.len(),
+            "glbs_skipped_count": glb_texture_stage.glbs_skipped.len(),
+            "retained_count": glb_texture_stage.retained.len(),
+            "scenes_updated": glb_texture_stage.scenes_updated,
+            "images_scanned_total": glb_texture_stage.images_scanned_total,
+            "images_compressed_total": glb_texture_stage.images_compressed_total,
+            "images_skipped_total": glb_texture_stage.images_skipped_total,
+            "original_glb_bytes_total": glb_texture_stage.original_glb_bytes_total,
+            "repacked_glb_bytes_total": glb_texture_stage.repacked_glb_bytes_total,
+            "bytes_saved_total": glb_texture_stage.bytes_saved_total,
+            "gpu_bytes_total": glb_texture_stage.gpu_bytes_total,
+            "repacked": glb_texture_stage.glbs_repacked,
+            "skipped": glb_texture_stage.glbs_skipped,
+            "retained": glb_texture_stage.retained,
+        },
         "budget_audit": {
             "passed": budget_passed,
             "profile": args.profile.as_str(),
@@ -417,8 +618,10 @@ fn cook_directory(args: &AssetCookArgs, export_bundle: bool) -> Result<BundleCoo
 
     let mut id_remaps = rig_stage.id_remaps;
     id_remaps.extend(texture_stage.id_remaps);
+    id_remaps.extend(glb_texture_stage.id_remaps);
     let mut scenes_updated: BTreeSet<String> = rig_stage.scenes_updated.into_iter().collect();
     scenes_updated.extend(texture_stage.scenes_updated);
+    scenes_updated.extend(glb_texture_stage.scenes_updated);
 
     Ok(BundleCookOutput {
         report,
@@ -452,6 +655,19 @@ fn resolve_cook_config(
             ));
         }
         budget.lod_min_tris = min_tris;
+    }
+
+    if let Some(max_dim) = args.max_texture_dim
+        && (max_dim == 0 || max_dim > engine_assets::moldpack::MAX_KTX2_DIMENSION)
+    {
+        return Err(CliError::new(
+            "invalid_cook_options",
+            format!(
+                "--max-texture-dim must be in 1..={} (got {max_dim})",
+                engine_assets::moldpack::MAX_KTX2_DIMENSION
+            ),
+            json!({ "max_texture_dim": max_dim }),
+        ));
     }
 
     if !args.rig_translation_tol.is_finite() || args.rig_translation_tol < 0.0 {
