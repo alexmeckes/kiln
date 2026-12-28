@@ -1,4 +1,5 @@
 """Exercise the PR classifier from the workflow against real Git diffs."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -112,6 +113,28 @@ class VerificationPolicyTests(unittest.TestCase):
                 self.assertIn("cargo test --tests -p engine_platform_host --locked", job)
                 self.assertIn("cargo test --doc -p engine_platform_host --locked", job)
 
+    def test_summary_rules_match_the_workflows(self):
+        path = WORKFLOW.parents[2] / "scripts/check-ci-summary.py"
+        spec = importlib.util.spec_from_file_location("check_ci_summary", path)
+        summary = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(summary)
+        names = {"ci": "verification-summary", "desktop": "desktop-exports-summary",
+                 "mobile": "mobile-exports-summary"}
+        for name, rules in summary.WORKFLOWS.items():
+            with self.subTest(name=name):
+                workflow = WORKFLOW.with_name(name + ".yml").read_text(encoding="utf-8")
+                parts = re.split(r"(?m)^  ([a-z-]+):\n", workflow.split("\njobs:\n", 1)[1])
+                jobs = dict(zip(parts[1::2], parts[2::2]))
+                gate = jobs.pop(names[name])
+                self.assertIn(f"\n    if: always()\n", gate)
+                self.assertIn(f"--workflow {name}\n", gate)
+                needs = re.search(r"needs: \[([^\]]+)\]", gate).group(1).split(", ")
+                self.assertEqual(set(needs), set(jobs))
+                self.assertEqual(set(jobs), {"changes", *rules})
+                for job, (condition, _) in rules.items():
+                    found = re.search(r"(?m)^    if: (.+)$", jobs[job])
+                    self.assertEqual(found and found.group(1), condition, job)
+
     def test_only_supersede_pr_runs(self):
         for name in ("ci", "desktop", "mobile"):
             with self.subTest(name=name):
@@ -143,7 +166,9 @@ class VerificationPolicyTests(unittest.TestCase):
                     path.write_text("", encoding="utf-8")
                     run = subprocess.run(
                         ["bash", "-eo", "pipefail", "-c", "gh() { return 1; }\n" + command],
+                        cwd=WORKFLOW.parents[2],
                         env={"PATH": os.environ["PATH"], "GITHUB_SHA": "a" * 40,
+                             "EVENT_NAME": "push",
                              "GITHUB_STEP_SUMMARY": str(path), "RESULTS": json.dumps(results)},
                         capture_output=True, text=True,
                     )

@@ -113,26 +113,49 @@ the same PR. Active pushes to `main` finish while newer pushes share the pending
 slot. A manual run and a scheduled run each have a separate queue. Check the
 tested SHA before attributing a result to a newer commit.
 
-On pushes, manual runs and the nightly schedule, the Engine verification summary
-lists each job result and the tested SHA. It also reports the wait for the first
-check on the initial attempt and the age of the last successful push to `main`
-when the Actions API provides them. The job table remains available if timing
-or history lookup fails. The summary check fails if any required suite fails
-or skips the full run.
+The Engine verification summary lists each job result and the tested SHA. It
+also reports the wait for the first check on the initial attempt and the age of
+the last successful push to `main` when the Actions API provides them. The job
+table remains available if timing or history lookup fails.
+
+### Required checks
+
+Each workflow ends in one summary check that reports on every pull request and
+every other run. To block merges on failing CI, the repository owner requires
+these three checks on `main`, by these exact names:
+
+| Required check | Workflow |
+| --- | --- |
+| `verification-summary` | Engine verification |
+| `desktop-exports-summary` | Desktop game exports |
+| `mobile-exports-summary` | Mobile game exports |
+
+The workflows only report these checks; requiring them is a repository setting
+(a branch protection rule or ruleset for `main`).
+
+[`scripts/check-ci-summary.py`](../../scripts/check-ci-summary.py) decides the
+result. A summary fails if the `changes` job did not succeed or any needed job
+failed or was cancelled. On a pull request a job may be skipped only when its
+`if:` condition is false for the outputs of `changes`, such as code suites on a
+docs-only change. Pushes, manual runs and the nightly schedule require every job
+to succeed. When you add a job or change its `if:`, update the rules in the
+script; `scripts/tests/test_ci_scope.py` compares them with the workflows.
 
 ### Path-filtered Desktop and Mobile workflows
 
 Platform export workflows avoid burning macOS/Windows/Android/iOS runner
-minutes on unrelated pull requests while staying unconditional on `main`:
+minutes on unrelated pull requests while staying unconditional on `main`. Both
+start on every pull request; a short `changes` job matches the changed files
+against the path list in the workflow and skips the export jobs when none match.
 
 - **Desktop game exports** ([`.github/workflows/desktop.yml`](../../.github/workflows/desktop.yml)):
-  Runs on PRs touching desktop, render, web, CLI/export, or workflow files, and
-  runs unconditionally on `push` to `main`, nightly schedule (`0 7 * * *`), and
+  Exports on PRs touching desktop, render, web, CLI/export, or workflow files,
+  and unconditionally on `push` to `main`, nightly schedule (`0 7 * * *`), and
   `workflow_dispatch`. Builds `web/pkg` once on Ubuntu and shares the artifact
   with macOS and Windows jobs.
 - **Mobile game exports** ([`.github/workflows/mobile.yml`](../../.github/workflows/mobile.yml)):
-  Runs on PRs touching mobile, desktop, render, web, CLI/export, or workflow
-  files, and runs unconditionally on `push` to `main`, nightly schedule
+  Exports on PRs touching mobile, desktop, render, web, CLI/export, or workflow
+  files, and unconditionally on `push` to `main`, nightly schedule
   (`0 7 * * *`), and `workflow_dispatch`.
 
 ## Shared CI building blocks

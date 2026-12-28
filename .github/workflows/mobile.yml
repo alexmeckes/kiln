@@ -7,32 +7,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths:
-      - 'crates/engine_android/**'
-      - 'crates/engine_ios/**'
-      - 'crates/engine_ios_scene/**'
-      - 'crates/engine_desktop/**'
-      - 'crates/engine_render/**'
-      - 'crates/engine_web/**'
-      - 'crates/engine_cli/**'
-      - 'crates/engine_cli_export/**'
-      - 'crates/engine_cli_package/**'
-      - 'crates/engine_cli_core/**'
-      - 'crates/engine_platform/**'
-      - 'crates/engine_platform_host/**'
-      - 'hosts/**'
-      - 'web/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - '.cargo/**'
-      - 'scripts/verify/check-mobile-ci.py'
-      - 'scripts/package-android.py'
-      - 'scripts/package-ios.py'
-      - 'scripts/check-16kb.py'
-      - 'scripts/check-android-back.py'
-      - '.github/workflows/mobile.yml'
-      - '.github/actions/setup-rust/**'
 
 permissions:
   contents: read
@@ -52,7 +26,52 @@ env:
   RUSTC_WRAPPER: 'sccache'
 
 jobs:
+  # A workflow skipped by `paths:` never reports, so it cannot be required.
+  # Match the paths here instead; other events always run the export jobs.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      relevant: ${{ steps.filter.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+      - name: Match the pull request against the mobile paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PATHS: |
+            crates/engine_android/**
+            crates/engine_ios/**
+            crates/engine_ios_scene/**
+            crates/engine_desktop/**
+            crates/engine_render/**
+            crates/engine_web/**
+            crates/engine_cli/**
+            crates/engine_cli_export/**
+            crates/engine_cli_package/**
+            crates/engine_cli_core/**
+            crates/engine_platform/**
+            crates/engine_platform_host/**
+            hosts/**
+            web/**
+            Cargo.toml
+            Cargo.lock
+            rust-toolchain.toml
+            .cargo/**
+            scripts/verify/check-mobile-ci.py
+            scripts/package-android.py
+            scripts/package-ios.py
+            scripts/check-16kb.py
+            scripts/check-android-back.py
+            .github/workflows/mobile.yml
+            .github/actions/setup-rust/**
+        run: python3 scripts/check-ci-summary.py --match-paths
+
   ios-simulator:
+    needs: [changes]
+    if: needs.changes.outputs.relevant == 'true'
     runs-on: macos-15
     timeout-minutes: 45
     defaults:
@@ -82,6 +101,8 @@ jobs:
           if-no-files-found: warn
 
   android-dev-apk:
+    needs: [changes]
+    if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
@@ -158,3 +179,17 @@ jobs:
           name: mobile-android-${{ runner.os }}-${{ runner.arch }}
           path: test-results/mobile-android/
           if-no-files-found: warn
+
+  mobile-exports-summary:
+    name: mobile-exports-summary
+    needs: [changes, ios-simulator, android-dev-apk]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Require every needed export job
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: python3 scripts/check-ci-summary.py --workflow mobile
