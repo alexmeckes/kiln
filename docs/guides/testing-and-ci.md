@@ -118,20 +118,17 @@ also reports the wait for the first check on the initial attempt and the age of
 the last successful push to `main` when the Actions API provides them. The job
 table remains available if timing or history lookup fails.
 
-### Required checks
+### Summary checks
 
-Each workflow ends in one summary check that reports on every pull request and
-every other run. To block merges on failing CI, the repository owner requires
-these three checks on `main`, by these exact names:
+Each workflow ends in one summary check that always reports on pull requests, as
+well as on every other run. Read these three before merging; `main` does not
+require them. Their exact names are:
 
-| Required check | Workflow |
+| Summary check | Workflow |
 | --- | --- |
 | `verification-summary` | Engine verification |
 | `desktop-exports-summary` | Desktop game exports |
 | `mobile-exports-summary` | Mobile game exports |
-
-The workflows only report these checks; requiring them is a repository setting
-(a branch protection rule or ruleset for `main`).
 
 [`scripts/check-ci-summary.py`](../../scripts/check-ci-summary.py) decides the
 result. A summary fails if the `changes` job did not succeed or any needed job

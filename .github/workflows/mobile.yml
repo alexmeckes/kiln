@@ -26,7 +26,7 @@ env:
   RUSTC_WRAPPER: 'sccache'
 
 jobs:
-  # A workflow skipped by `paths:` never reports, so it cannot be required.
+  # The summary always reports; a workflow skipped by `paths:` never does.
   # Match the paths here instead; other events always run the export jobs.
   changes:
     runs-on: ubuntu-24.04

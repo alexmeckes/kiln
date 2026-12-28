@@ -812,8 +812,8 @@ jobs:
   verification-summary:
     name: verification-summary
     needs: [changes, sdk-lint, sdk-tests-core, sdk-tests-cli, sdk-tests-heavy, build-cli, sdk-conformance, sdk-browser, project-workflow, games, action-game-browser, engine-lab-browser]
-    # Required on main. A skipped required job counts as passing, so this one
-    # always reports, including after a failed or cancelled job.
+    # Always reports, including after a failed or cancelled job, and is read
+    # before merging.
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decide the one check per CI workflow that `main` can require.
+"""Decide the one summary check per CI workflow, which always reports.
 
 `--workflow NAME` reads `EVENT_NAME` and `RESULTS` (`toJSON(needs)`) and fails
 unless every needed job succeeded. A pull request may also skip a job whose
