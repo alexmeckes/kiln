@@ -2,7 +2,7 @@
 
 Can an agent turn a brief into working gameplay and a useful regression? This small [development suite](../../../docs/architecture/design.md#measuring-the-agent-advantage) exercises the scripted runtime with a prebuilt CLI. Running agents is opt-in and consumes local Codex account usage. No agent calls run in CI.
 
-The [first baseline](BASELINE.md) records the 15 main attempts, six comparison attempts and the verification limits.
+The [first baseline](BASELINE.md) records 15 main attempts and six comparisons. The [design study](DESIGN.md) covers 21 attempts on new and repeated tasks, six follow-ups and the difference between a working game and a compatible replay.
 
 | Task | Starting point | What the grader looks for |
 | --- | --- | --- |

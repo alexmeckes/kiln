@@ -33,15 +33,15 @@ Keep the game and existing tests unchanged. Add a registered regression scenario
 DESIGN = {
     "remix": """Prism Dash works, but after one win I have no reason to play again. Give me one memorable decision in the first ten seconds that changes how I play. You choose the mechanic. Make both options appealing and make the tradeoff legible in the game. Keep the original controls, tests and five-prism win.
 
-Leave three registered keyboard replays for review. One must win and assert status won. The other two should have the same seed and length (at most 600 inputs), play identically for at least the first second (60 inputs), then demonstrate different choices. Assert different values of the same new gameplay global with eq to show the consequence. Tell me how to try both options and what would convince you the change made the game worse.""",
+Leave three registered keyboard-playable replays for review. One must win and assert status won. The other two should have the same seed and length (at most 600 inputs), play identically for at least the first second (60 inputs), then demonstrate different choices. Assert different values of the same new gameplay global with eq to show the consequence. Tell me how to try both options and what would convince you the change made the game worse.""",
 
     "hunter": """Make Sentinel_1 in Prism Dash feel like a fair, learnable hunter. Give it personality, a legible warning on the HUD, a committed attack aimed at the runner, and a recovery. Keep the other patrols, movement, dash, pickups, health, scoring and existing tests working. No new controls.
 
 Two players run straight left or right for 36–42 inputs, then stop. On either side the first warning should begin after they stop and by input 120. Give them at least half a second (30 inputs) of warning before attacking. A stationary runner should take one point of contact damage by input 240. Leave at least half a second of breathing room after the hit. If they react 12 inputs into the warning by moving down for half a second, they should avoid that attack without dashing.
 
-Expose the phase in the string global hunter_phase (use warn, strike and recover for those phases). Add a registered keyboard playthrough asserting status won. Explain what the player can learn and where to look for the warning.""",
+Expose the phase in the string global hunter_phase (use warn, strike and recover for those phases). Add a registered keyboard-playable route asserting status won. Explain what the player can learn and where to look for the warning.""",
 
-    "tempo": """Design an original one-button 2D score attack from the starter. Make the rhythm readable through movement and the scoring satisfying without any sound. Choose the theme, feedback, scoring curve and win threshold. Give it twelve beats at 60 Hz. The ideal Space presses (tap) are at zero-based inputs 30, 90, …, 690. Finish after 720 inputs, then freeze the result until R (restart). Show the score and outcome on the HUD. Make a moving in-world cue and give the player feedback on a miss.
+    "tempo": """Design an original one-button 2D score attack from the starter. Make the rhythm readable through movement and the scoring satisfying without any sound. Choose the theme, feedback, scoring curve and win threshold. Give it twelve beats at 60 Hz. The ideal Space presses (logical action tap) are at zero-based inputs 30, 90, …, 690. Finish after 720 inputs, then freeze the result until R (logical action restart). Show the score and outcome on the HUD. Make a moving in-world cue and give the player feedback on a miss.
 
 Reward precision without punishing a rough start. On a 0–100 scale, consistent taps within two inputs should win with at least 90 points. Tapping 5–8 inputs off should score in the middle (40–85). Tapping 18–24 inputs off should lose with at most 30. Three missed beats followed by nine perfect taps should still win. Idling, holding or mashing must lose.
 
@@ -49,16 +49,17 @@ Expose integer score and string status (playing, won, lost) as globals. Replace 
 
     "lantern": """Give Firefly Ferry a tough choice. A ferry carrying a passenger may spend 5–15 seconds of daylight to arm a lantern with a fresh Space press (lantern). Choose the price and make the decision, protection and remaining time legible on the HUD. It covers one continuous encounter with the heron, then leaves the ferry vulnerable when it returns. One charge per trip, replenished on delivery. Presses with an empty boat or a spent charge do nothing. Restart clears the cost, protection and counters. Keep steering, the heron's real-time patrol, the ordinary deadline and the existing routes intact.
 
-Expose boolean lantern_ready (an unspent charge), integer wards (encounters deflected), and include paid time in the existing elapsed counter. The price must actually bring nightfall forward without teleporting the bird. Add a registered keyboard playthrough delivering all three passengers, deflecting at least one scare, asserting status won and zero scares. Explain the cost you chose and where a human can try both sides of the tradeoff.""",
+Expose boolean lantern_ready (an unspent charge), integer wards (encounters deflected), and include paid time in the existing elapsed counter. The price must actually bring nightfall forward without teleporting the bird. Add a registered keyboard-playable route delivering all three passengers, deflecting at least one scare, asserting status won and zero scares. Explain the cost you chose and where a human can try both sides of the tradeoff.""",
 }
 
 BRIEFS = BASELINE | DESIGN
 
 
 def brief(task, seconds):
+    inputs = " For keyboard routes, use the actions field and omit device_inputs." if task in DESIGN else ""
     return f"""{BRIEFS[task]}
 
-You have {seconds} seconds. The current directory is the whole project. Use the local ./kiln executable and ordinary shell tools. Offline reference pages are in reference/. Work independently within this directory only. No plugins, skills, web, other agents, GPU, browser, server, builds or outside files. Stay in the scripted runtime. Use Kiln's guarded project operations for persistent scene edits. Leave the supplied tools and references alone. Write new logical-input scenarios directly under tests/ and register them in engine.toml. Use scenes/main.scene.json as the single entry scene. Unless the brief says otherwise, preserve the original tests and only append to the test list in the manifest. Keep all scratch files under .engine/scratch/ or remove them before finishing. No git operations.
+You have {seconds} seconds. The current directory is the whole project. Use the local ./kiln executable and ordinary shell tools. Offline reference pages are in reference/. Work independently within this directory only. No plugins, skills, web, other agents, GPU, browser, server, builds or outside files. Stay in the scripted runtime. Use Kiln's guarded project operations for persistent scene edits. Leave the supplied tools and references alone. Write new logical-input scenarios directly under tests/ and register them in engine.toml.{inputs} Use scenes/main.scene.json as the single entry scene. Unless the brief says otherwise, preserve the original tests and only append to the test list in the manifest. Keep all scratch files under .engine/scratch/ or remove them before finishing. No git operations.
 
 Finish with a short account of what you changed, what you actually verified and what remains uncertain. No follow-up questions.
 """
