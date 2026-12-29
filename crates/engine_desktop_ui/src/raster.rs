@@ -258,7 +258,7 @@ impl NativeUi {
             || self.frame.width != raster_width
             || self.frame.height != raster_height
             || !raster_unchanged
-            || self.painted_focus != self.focused
+            || self.painted_focus.as_deref() != self.painted_focus_id()
             || self.painted_drag != self.drag.feedback
             || self.frame.rgba.len() != raster_width as usize * raster_height as usize * 4;
         let can_incremental = changed
@@ -281,7 +281,7 @@ impl NativeUi {
             for (id, old_node) in &self.nodes {
                 let new_node = nodes.get(id);
                 let focus_changed = (self.painted_focus.as_deref() == Some(id.as_str()))
-                    != (self.focused.as_deref() == Some(id.as_str()));
+                    != (self.painted_focus_id() == Some(id.as_str()));
                 let inherited_changed = new_node.is_some_and(|n| {
                     stylized::inherited_offset(old_node, &self.nodes)
                         != stylized::inherited_offset(n, &nodes)
@@ -302,7 +302,7 @@ impl NativeUi {
                             id,
                             n,
                             &nodes,
-                            self.focused.as_deref(),
+                            self.painted_focus_id(),
                             raster_ctx,
                             raster_size,
                         )
@@ -317,7 +317,7 @@ impl NativeUi {
                         id,
                         new_node,
                         &nodes,
-                        self.focused.as_deref(),
+                        self.painted_focus_id(),
                         raster_ctx,
                         raster_size,
                     )
@@ -411,7 +411,7 @@ impl NativeUi {
             self.frame.height = raster_height;
             self.frame.raster_scale = raster_scale;
             self.frame.rgba = pixels;
-            self.painted_focus = self.focused.clone();
+            self.painted_focus = self.painted_focus_id().map(str::to_owned);
             self.paint_epoch += 1;
             self.frame.paint_key =
                 paint_key(self.paint_epoch, [raster_width, raster_height], &raster);

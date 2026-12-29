@@ -73,6 +73,27 @@ hold/stick mapping applies the same boundary. Generic logical actions are still
 trusted game input: a modal is not an authorization boundary against a plugin or
 scenario deliberately submitting actions.
 
+## When focus is painted
+
+A press or touch focuses the control it hits, but adapters paint focus only for
+people who use it. **Focus visibility** is a transient device observation: it starts
+false and is false again after a UI reset, load or session replacement. A key or
+controller input that moves or uses focus (Tab, arrows, Enter, Space, Page/Home/End,
+and whatever a host maps to these) makes it true in the same frame. A pointer or
+touch press makes it false. In a browser, DOM focus that arrives without a press or
+a host command (a screen reader, Tab from another part of the page) makes it true if
+the browser itself would show it (`:focus-visible`).
+Reconciliation, a modal's default
+focus and restoration leave it unchanged. A focused text input always paints as
+focused.
+
+Focus paint is the default outline, the `focused` variant of a styled control, the
+focused cell or option highlight of lists and collections, and focused collection
+buttons. Visibility changes nothing else: focus, routing, scopes, restoration,
+reports (`data-focused` in the browser) and saves are the same either way. The
+browser marks painted focus with `data-focus-visible` and never paints from its own
+`:focus-visible` state.
+
 ## Focus lifetime and saves
 
 `ui_focus_transition(report, state, command)` owns reconciliation, explicit focus,

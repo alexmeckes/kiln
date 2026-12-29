@@ -55,6 +55,7 @@ impl NativeUi {
     pub fn pointer_button(&mut self, down: bool) -> bool {
         self.bump_non_scroll_interaction();
         if down {
+            self.focus_visible = false;
             if let Some(id) = self.hit(self.pointer, true) {
                 self.released.remove(&id);
             }
@@ -212,6 +213,7 @@ impl NativeUi {
         }
         match phase {
             TouchPhase::Started => {
+                self.focus_visible = false;
                 if self.collection_touch.phase == engine_features::UiCollectionTouchPhase::Coast {
                     self.collection_touch_command(
                         &self.frame.layout.clone(),
@@ -419,6 +421,26 @@ impl NativeUi {
             .position(|key| *key == code)
         {
             self.shortcut[index] = down;
+        }
+        // A key that moves or uses focus shows it; other keys leave its paint alone.
+        if down
+            && (code == "Tab"
+                || self.focused.is_some()
+                    && matches!(
+                        code,
+                        "ArrowUp"
+                            | "ArrowDown"
+                            | "ArrowLeft"
+                            | "ArrowRight"
+                            | "Enter"
+                            | "Space"
+                            | "PageUp"
+                            | "PageDown"
+                            | "Home"
+                            | "End"
+                    ))
+        {
+            self.focus_visible = true;
         }
         if let Some(id) = &self.focused {
             if code == "Escape" && down {

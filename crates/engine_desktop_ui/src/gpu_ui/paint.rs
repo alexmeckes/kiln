@@ -78,6 +78,7 @@ impl NativeUi {
             options,
         };
         let mut bitmap_text = false;
+        let focus_paint = self.painted_focus_id().map(str::to_owned);
         let mut emitter = GpuQuadEmitter {
             viewport: [raster_width, raster_height],
             raster,
@@ -295,7 +296,7 @@ impl NativeUi {
                     )?;
                 }
 
-                if self.focused.as_ref() == Some(id) {
+                if focus_paint.as_ref() == Some(id) {
                     if let Some(option) = node.option {
                         let row_height = node.text.size[1] / node.text.line_count.max(1) as f32;
                         emitter.push_solid(
@@ -364,7 +365,7 @@ impl NativeUi {
                     );
                 }
 
-                if self.focused.as_ref() == Some(id) && node.paint.is_none() {
+                if focus_paint.as_ref() == Some(id) && node.paint.is_none() {
                     emitter.push_box(
                         node.resolved.rect,
                         node.resolved.clip,

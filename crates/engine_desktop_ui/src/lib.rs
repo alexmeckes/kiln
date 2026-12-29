@@ -304,6 +304,9 @@ pub struct NativeUi {
     world_projections: engine_features::UiWorldProjections,
     scroll: BTreeMap<String, [f32; 2]>,
     focused: Option<String>,
+    /// Transient device observation: the last focus-moving input was a key or controller
+    /// rather than a press. It decides only whether focus is painted.
+    focus_visible: bool,
     focus_state: engine_features::UiFocusState,
     popup_state: engine_features::UiPopupState,
     presentation_started: std::time::Instant,
@@ -415,6 +418,7 @@ impl NativeUi {
             world_projections: BTreeMap::new(),
             scroll: BTreeMap::new(),
             focused: None,
+            focus_visible: false,
             focus_state: Default::default(),
             popup_state: Default::default(),
             presentation_started: std::time::Instant::now(),
@@ -483,6 +487,14 @@ impl NativeUi {
 
     pub fn focused(&self) -> Option<&str> {
         self.focused.as_deref()
+    }
+
+    /// The control whose focus is painted: the focused one while focus is visible, and
+    /// a focused text input always. Routing and input ownership use `focused`.
+    fn painted_focus_id(&self) -> Option<&str> {
+        self.focused
+            .as_deref()
+            .filter(|id| self.focus_visible || self.widgets.is_text(id))
     }
 
     /// Dirty raster-pixel rectangles produced by the most recent `render_*` call.
@@ -559,6 +571,7 @@ impl NativeUi {
         self.popup_pointer = None;
         self.shortcut = [false; 4];
         self.focused = None;
+        self.focus_visible = false;
         self.focus_state = Default::default();
         self.popup_state = Default::default();
         self.presentation_started = std::time::Instant::now();

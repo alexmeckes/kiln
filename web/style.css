@@ -1567,8 +1567,11 @@ body.play-mode .viewport-bottom #interaction-hint {
 
 /* Resolved UI positions/clips come from Rust. Focus decoration stays inside the
    clipped rectangle, including small controls along a scroll viewport edge. */
-.game-ui-element[data-focused='true'],
+/* The host decides when focus is painted, not the browser's :focus-visible heuristic. */
 .game-ui-element:focus-visible {
+  outline: none;
+}
+.game-ui-element[data-focus-visible='true'] {
   outline: 2px solid #a9e6ff;
   outline-offset: -3px;
 }

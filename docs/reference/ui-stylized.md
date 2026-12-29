@@ -77,15 +77,15 @@ one pixel each side): it is clipped by the ancestors' clips and the viewport
 
 ### States
 
-| State       | Kind   | Owner                                                            | Selected when                                             |
-| ----------- | ------ | ---------------------------------------------------------------- | --------------------------------------------------------- |
-| `disabled`  | game   | `engine.ui_style@1.disabled` (exists) or the widget's `disabled` | the flag is set                                           |
-| `selected`  | game   | new `engine.ui_style@1.selected`                                 | the flag is set (a current tab, a chosen option)          |
-| `attention` | game   | new `engine.ui_style@1.attention`                                | the flag is set (the one ready thing the game points at)  |
-| `pressed`   | device | host                                                             | a pointer, touch or key holds the element (exists)        |
-| `released`  | device | host                                                             | for `release_ms` after a press ends with activation (new) |
-| `focused`   | device | host                                                             | keyboard/gamepad focus (exists)                           |
-| `hover`     | device | host                                                             | a mouse is over it (exists)                               |
+| State       | Kind   | Owner                                                            | Selected when                                                                         |
+| ----------- | ------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `disabled`  | game   | `engine.ui_style@1.disabled` (exists) or the widget's `disabled` | the flag is set                                                                       |
+| `selected`  | game   | new `engine.ui_style@1.selected`                                 | the flag is set (a current tab, a chosen option)                                      |
+| `attention` | game   | new `engine.ui_style@1.attention`                                | the flag is set (the one ready thing the game points at)                              |
+| `pressed`   | device | host                                                             | a pointer, touch or key holds the element (exists)                                    |
+| `released`  | device | host                                                             | for `release_ms` after a press ends with activation (new)                             |
+| `focused`   | device | host                                                             | keyboard/gamepad focus, not press ([when painted](ui-focus.md#when-focus-is-painted)) |
+| `hover`     | device | host                                                             | a mouse is over it (exists)                                                           |
 
 Game states are resolved in Rust into the element's **base paint**; device states
 then overlay that base exactly as today. Resolution order (each `⊕` replaces only

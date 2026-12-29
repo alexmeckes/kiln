@@ -406,7 +406,7 @@ impl NativeUi {
                     id,
                     node,
                     &self.nodes,
-                    self.focused.as_deref(),
+                    self.painted_focus_id(),
                     raster,
                     [raster_width, raster_height],
                 ) else {
@@ -585,7 +585,7 @@ impl NativeUi {
                 )?;
             }
 
-            if self.focused.as_ref() == Some(id) {
+            if self.painted_focus_id() == Some(id) {
                 if let Some(option) = node.option {
                     let row_height = node.text.size[1] / node.text.line_count.max(1) as f32;
                     canvas.rect(
@@ -647,7 +647,7 @@ impl NativeUi {
                     ui_accent(),
                 );
             }
-            if self.focused.as_ref() == Some(id) && node.paint.is_none() {
+            if self.painted_focus_id() == Some(id) && node.paint.is_none() {
                 let [x, y, w, h] = node.resolved.rect;
                 for rect in [
                     [x, y, w, 2.],

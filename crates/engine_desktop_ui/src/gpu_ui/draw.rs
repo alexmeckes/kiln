@@ -527,7 +527,7 @@ impl NativeUi {
             || self.frame.width != raster_width
             || self.frame.height != raster_height
             || !raster_unchanged
-            || self.painted_focus != self.focused
+            || self.painted_focus.as_deref() != self.painted_focus_id()
             || self.painted_drag != self.drag.feedback;
 
         let previous_nodes = std::mem::replace(&mut self.nodes, nodes);
@@ -593,7 +593,7 @@ impl NativeUi {
             self.frame.width = raster_width;
             self.frame.height = raster_height;
             self.frame.raster_scale = raster_scale;
-            self.painted_focus = self.focused.clone();
+            self.painted_focus = self.painted_focus_id().map(str::to_owned);
             self.paint_epoch += 1;
             self.frame.paint_key = paint_key(
                 self.paint_epoch,

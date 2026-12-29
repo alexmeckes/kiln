@@ -36,7 +36,7 @@ impl NativeUi {
                         self.released
                             .get(id)
                             .is_some_and(|deadline| *deadline > elapsed_ms),
-                        self.focused.as_deref() == Some(id),
+                        self.painted_focus_id() == Some(id),
                     )
                     .clone()
             });
@@ -198,13 +198,30 @@ impl NativeUi {
                 ) = (&widget.control, &value)
                 {
                     text = measure("", resolved.rect[2])?;
-                    for cell in resolved
+                    let view = resolved
                         .collection
                         .as_ref()
-                        .ok_or("Collection view missing")?
-                        .cells
-                        .clone()
-                    {
+                        .ok_or("Collection view missing")?;
+                    for mut cell in view.cells.clone() {
+                        // The report keeps real focus. Hidden focus is taken out of the
+                        // painted copy, re-presenting just the cell that carried it.
+                        if cell.focused && !self.focus_visible {
+                            cell.focused = false;
+                            if cell.presentation.is_some()
+                                && let engine_features::UiWidgetKind::Collection { collection } =
+                                    &widget.control
+                            {
+                                let mut one = engine_features::UiCollectionView {
+                                    cells: vec![cell],
+                                    images: Default::default(),
+                                    ..*view
+                                };
+                                engine_features::present_world_ui_collection(
+                                    world, id, collection, &mut one,
+                                )?;
+                                cell = one.cells.remove(0);
+                            }
+                        }
                         let mut measured = measure(
                             if cell.presentation.is_some() {
                                 ""
@@ -287,11 +304,11 @@ impl NativeUi {
                                             false,
                                             pressed || touch_pressed,
                                             released,
-                                            focused && self.focused.as_deref() == Some(id),
+                                            focused && self.painted_focus_id() == Some(id),
                                         ))
                                     } else if pressed || touch_pressed {
                                         Some(&button.pressed_paint)
-                                    } else if focused && self.focused.as_deref() == Some(id) {
+                                    } else if focused && self.painted_focus_id() == Some(id) {
                                         Some(&button.focused_paint)
                                     } else {
                                         None
