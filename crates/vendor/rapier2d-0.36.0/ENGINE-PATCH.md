@@ -59,3 +59,8 @@ solver checkpoints plus continuation; no quantization or excluded fields.
 The shared [vendor guide](../README.md#joint-substep-load-observation-2d-and-3d)
 describes the additional diagnostic-only substep observation and serialized field.
 Reapply it alongside the angle patches when reproducing this package.
+
+## Deferred BVH wait
+
+A pool worker no longer blocks on the pass it spawned. See the shared
+[vendor guide](../README.md#deferred-bvh-wait-patch-2d-and-3d).
