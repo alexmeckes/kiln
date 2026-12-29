@@ -1,0 +1,36 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 117,
+  "seed": 42,
+  "actions": [
+    {
+      "actions": {
+        "move_right": 1
+      },
+      "hold": 52
+    },
+    {
+      "actions": {
+        "move_up": 1
+      },
+      "hold": 65
+    }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/globals/scares",
+      "value": 1
+    },
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/globals/carrying",
+      "value": 0
+    },
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/last_errors",
+      "value": []
+    }
+  ]
+}

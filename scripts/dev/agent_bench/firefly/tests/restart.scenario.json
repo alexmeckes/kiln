@@ -1,0 +1,45 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 32,
+  "seed": 42,
+  "actions": [
+    {
+      "actions": {
+        "move_right": 1
+      },
+      "hold": 30
+    },
+    {
+      "actions": {
+        "restart": 1
+      },
+      "hold": 1
+    },
+    {
+      "actions": {},
+      "hold": 1
+    }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/globals/elapsed",
+      "value": 2
+    },
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/globals/delivered",
+      "value": 0
+    },
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/globals/status",
+      "value": "playing"
+    },
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/last_errors",
+      "value": []
+    }
+  ]
+}

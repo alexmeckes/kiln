@@ -19,7 +19,7 @@ SDK = Path(__file__).resolve().parents[2]
 # Evidence scans never build or inspect generated binaries. Keep source, authored
 # content and lockfiles, but exclude caches, generated packages and trial output.
 EXCLUDED_DIRECTORIES = {
-    ".git", ".engine", ".tools", ".venv", "venv", "target", "node_modules",
+    ".git", ".engine", ".engine-cache", ".tools", ".venv", "venv", "target", "node_modules",
     "exports", "dist", "pkg", "test-results", "previews", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".ruff_cache",
 }
@@ -63,7 +63,7 @@ def source_manifest(root, excluded_roots=()):
     return {"sha256": hashlib.sha256(encoded).hexdigest(), "file_count": len(files), "files": files}
 
 
-def capture_identity(project, output, label):
+def capture_identity(project, output, label, *, game_only=False):
     """Retain exact manifests separately from the compact run summary."""
     revision = subprocess.run(
         ["git", "-C", str(SDK), "rev-parse", "HEAD"],
@@ -74,8 +74,10 @@ def capture_identity(project, output, label):
         "scope": "Source/content tree identity, not the engine build fingerprint; generated outputs and caches excluded. Symlinks identify their target string, not external contents.",
         "excluded_directory_names": sorted(EXCLUDED_DIRECTORIES),
         "project": source_manifest(project, [output]),
-        "sdk": source_manifest(SDK, [project, output]),
-        "sdk_git_revision": revision.stdout.strip() if revision.returncode == 0 else None,
+        # Detached tasks include the CLI, reference pages and starter in the
+        # project manifest. The harness checkout is not an input to the agent.
+        "sdk": None if game_only else source_manifest(SDK, [project, output]),
+        "sdk_git_revision": revision.stdout.strip() if not game_only and revision.returncode == 0 else None,
     }
     encoded = (json.dumps(identity, indent=2, sort_keys=True) + "\n").encode()
     name = f"{label}-identity.json"
@@ -84,7 +86,7 @@ def capture_identity(project, output, label):
         "manifest": name,
         "manifest_sha256": hashlib.sha256(encoded).hexdigest(),
         "project_source_sha256": identity["project"]["sha256"],
-        "sdk_source_sha256": identity["sdk"]["sha256"],
+        "sdk_source_sha256": None if game_only else identity["sdk"]["sha256"],
         "sdk_git_revision": identity["sdk_git_revision"],
     }
 
@@ -109,20 +111,32 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seconds", type=int, default=1200)
     parser.add_argument("--brief", type=Path, help="Use a prespecified UTF-8 brief verbatim instead of Relay Collector")
+    parser.add_argument("--game-only", action="store_true",
+                        help="For a detached game brief, disable integrations, memory, search and delegation")
     args = parser.parse_args()
+    if args.game_only and not args.brief:
+        parser.error("--game-only requires --brief")
     project, output = args.project.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     brief = args.brief.read_text() if args.brief else prompt(project)
     (output / "brief.txt").write_text(brief)
-    initial_identity = capture_identity(project, output, "initial")
+    initial_identity = capture_identity(project, output, "initial", game_only=args.game_only)
     start = time.monotonic()
     timed_out = False
+    options = []
+    if args.game_only:
+        options = [
+            "--skip-git-repo-check", "--ignore-user-config", "-c", 'web_search="disabled"',
+            "--disable", "apps", "--disable", "plugins", "--disable", "memories",
+            "--disable", "multi_agent", "--enable", "skip_host_skill_discovery",
+        ]
     with (output / "transcript.jsonl").open("w") as transcript, (output / "stderr.log").open("w") as stderr:
         child = subprocess.Popen([
-            "codex", "exec", "--ephemeral", "--json", "--sandbox", "workspace-write",
+            "codex", "exec", "--ephemeral", "--json", "--sandbox", "workspace-write", *options,
             "-c", 'approval_policy="never"', "--cd", str(project),
             "--output-last-message", str(output / "final.txt"), "-",
-        ], stdin=subprocess.PIPE, stdout=transcript, stderr=stderr, text=True, start_new_session=True)
+        ], stdin=subprocess.PIPE, stdout=transcript, stderr=stderr, text=True,
+            cwd=project if args.game_only else None, start_new_session=True)
         try:
             child.communicate(brief, timeout=args.seconds)
         except subprocess.TimeoutExpired:
@@ -134,7 +148,7 @@ def main():
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
     elapsed_seconds = round(time.monotonic() - start, 3)
-    final_identity = capture_identity(project, output, "final")
+    final_identity = capture_identity(project, output, "final", game_only=args.game_only)
     events = []
     for line in (output / "transcript.jsonl").read_text().splitlines():
         try:
@@ -161,6 +175,7 @@ def main():
         "initial_identity": initial_identity,
         "final_identity": final_identity,
         "sandbox": "workspace-write",
+        "game_only": args.game_only,
         "functional_success": "not_scored",
     }
     (output / "run.json").write_text(json.dumps(metadata, indent=2) + "\n")

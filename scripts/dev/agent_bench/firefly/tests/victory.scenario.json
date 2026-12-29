@@ -1,0 +1,120 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 940,
+  "seed": 42,
+  "actions": [
+    {
+      "actions": {
+        "move_right": 1
+      },
+      "hold": 52
+    },
+    {
+      "actions": {
+        "move_up": 1
+      },
+      "hold": 25
+    },
+    {
+      "actions": {
+        "move_down": 1
+      },
+      "hold": 25
+    },
+    {
+      "actions": {
+        "move_left": 1
+      },
+      "hold": 52
+    },
+    {
+      "actions": {
+        "move_left": 1
+      },
+      "hold": 72
+    },
+    {
+      "actions": {
+        "move_up": 1
+      },
+      "hold": 103
+    },
+    {
+      "actions": {
+        "move_right": 1
+      },
+      "hold": 22
+    },
+    {
+      "actions": {
+        "move_left": 1
+      },
+      "hold": 22
+    },
+    {
+      "actions": {
+        "move_down": 1
+      },
+      "hold": 103
+    },
+    {
+      "actions": {
+        "move_right": 1
+      },
+      "hold": 72
+    },
+    {
+      "actions": {
+        "move_right": 1
+      },
+      "hold": 72
+    },
+    {
+      "actions": {
+        "move_up": 1
+      },
+      "hold": 101
+    },
+    {
+      "actions": {
+        "move_left": 1
+      },
+      "hold": 23
+    },
+    {
+      "actions": {
+        "move_right": 1
+      },
+      "hold": 23
+    },
+    {
+      "actions": {
+        "move_down": 1
+      },
+      "hold": 101
+    },
+    {
+      "actions": {
+        "move_left": 1
+      },
+      "hold": 72
+    }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/globals/delivered",
+      "value": 3
+    },
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/globals/status",
+      "value": "won"
+    },
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/last_errors",
+      "value": []
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+format_version = 1
+name = "Firefly Ferry"
+runtime = "scripted"
+entry_scene = "scenes/main.scene.json"
+tests = ["tests/victory.scenario.json", "tests/night.scenario.json", "tests/scare.scenario.json", "tests/restart.scenario.json"]
+
+[build]
+physics2d = false
+physics3d = false
