@@ -251,6 +251,9 @@ pub fn compact_result_with_fields(
         }
     }
     result["fault"] = compact_fault(&full["fault"])?;
+    if !full["fault"].is_null() {
+        result["assertion_summary"]["blocked_by_fault"] = json!(true);
+    }
     if result["fault"].get("details_omitted").is_some() || result["fault"].get("omitted").is_some()
     {
         result["response"]["truncated"] = json!(true);

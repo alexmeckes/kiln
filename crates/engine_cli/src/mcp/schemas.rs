@@ -316,7 +316,7 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
             json!({
                 "path": path,
                 "source_only": {"type": "boolean", "default": false},
-                "summary": {"type": "boolean", "default": false, "description": "Omit full component payloads and return guards plus a compact entity directory"},
+                "summary": {"type": "boolean", "default": false, "description": "Return guards, entity directory and startup errors. Omit runtime catalog and schedule."},
                 "entity_ids": {"type": "array", "maxItems": 256, "items": {"type": "string"}, "description": "Optional list of entity UUIDs to include"}
             }),
             vec!["path"],

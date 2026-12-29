@@ -89,6 +89,11 @@ Compact output includes:
   run's checks. A repeatable gameplay failure can leave both runs failing
   with identical state.
 
+When a runtime fault prevents completion, `assertion_summary.blocked_by_fault`
+is true. Assertions stay failed even if the last available values happen to
+match. Check `fault` first. Kiln suppresses the redundant assertion diagnostics
+in `failure_summary` and skips the trace suggestion for the interrupted run.
+
 On a compact CLI failure, `result.next.why` may contain an argument array
 for the first failed assertion in a project-local scenario. Pass the array
 directly to a process runner. Inline requests, stdin, external files,

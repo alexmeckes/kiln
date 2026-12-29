@@ -791,9 +791,10 @@ pub enum Command {
         scene: PathBuf,
         #[arg(long)]
         project: Option<PathBuf>,
+        /// Observe authored source without starting the game.
         #[arg(long)]
         source_only: bool,
-        /// Omit full component payloads and return guards plus a compact entity directory.
+        /// Return guards, a compact entity directory and any startup error. Omit runtime catalog and schedule.
         #[arg(long)]
         summary: bool,
         /// Return only the specified entity UUIDs (repeatable or comma-separated).
@@ -870,7 +871,7 @@ pub enum Command {
         #[arg(long)]
         compact: bool,
     },
-    /// Check scripted or native dev gameplay. Trace a failed assertion with `kiln why --scenario FILE --pointer PATH`.
+    /// Check gameplay assertions. Use --compact for probes and `kiln why --scenario FILE --pointer PATH` for a trace.
     Feedback {
         #[arg(long, default_value = ".")]
         project: PathBuf,

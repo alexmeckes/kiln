@@ -23,6 +23,38 @@ fn run(root: &Path, args: &[&str], success: bool) -> Value {
 }
 
 #[test]
+fn inferred_project_respects_inspection_filters_and_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("game");
+    scaffold_scripted(&root, false).unwrap();
+    let scene = "scenes/main.scene.json";
+    let summary = run(&root, &["inspect", scene, "--summary", "--compact"], true);
+    let id = summary["entities"][0]["id"].as_str().unwrap();
+    assert!(summary["omitted_runtime"].is_array());
+    for opts in [
+        vec!["--summary"],
+        vec!["--source-only", "--summary"],
+        vec!["--source-only"],
+    ] {
+        let mut args = vec!["inspect", scene, "--entity-id", id, "--compact"];
+        args.extend(opts);
+        let inferred = run(&root, &args, true);
+        args.extend(["--project", "."]);
+        assert_eq!(inferred, run(&root, &args, true));
+        assert_eq!(inferred["matched_entity_count"], 1);
+        assert_eq!(inferred["document_revision"], summary["document_revision"]);
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .current_dir(&root)
+        .args(["inspect", scene, "--entity-id", &vec![id; 257].join(",")])
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(!out.status.success());
+    assert_eq!(value["error"]["code"], "invalid_arguments");
+}
+
+#[test]
 fn compact_preserves_failure_evidence_and_offers_a_replayable_trace() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("game");
@@ -71,6 +103,31 @@ fn compact_preserves_failure_evidence_and_offers_a_replayable_trace() {
         assert!(argv.contains(&STATUS));
         run(&root, &argv[1..], true);
     }
+}
+
+#[test]
+fn a_fault_invalidates_matching_values_without_suggesting_an_assertion_trace() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("game");
+    scaffold_scripted(&root, false).unwrap();
+    let request = json!({"path":"scenes/main.scene.json","ticks":3,
+        "actions":[{"actions":{"unbound_test_action":1}}],
+        "assertions":[{"op":"eq","path":"/tick","value":0}]});
+    fs::write(root.join(FILE), request.to_string()).unwrap();
+    let result = run(&root, &["feedback", "--request", FILE, "--compact"], false);
+    let scenario = &result["scenario"];
+    assert_eq!(scenario["passed"], false);
+    assert_eq!(scenario["assertion_summary"]["blocked_by_fault"], true);
+    assert_eq!(scenario["assertions"][0]["passed"], false);
+    assert_eq!(scenario["assertions"][0]["actual"], 0);
+    assert!(
+        scenario["fault"]
+            .to_string()
+            .contains("unbound_test_action")
+    );
+    assert_eq!(result["failure_summary"].as_array().unwrap().len(), 1);
+    assert_eq!(result["failure_summary"][0]["kind"], "fault");
+    assert!(result.get("next").is_none());
 }
 
 #[test]

@@ -89,18 +89,13 @@ pub(super) fn execute_scene(command: Command) -> Result<Value, CliError> {
             entity_ids,
             compact: _,
         } => {
-            if entity_ids.len() > 256 {
-                return Err(CliError::new(
-                    "invalid_arguments",
-                    "entity-id may list at most 256 entities",
-                    json!({"maximum": 256, "actual": entity_ids.len()}),
-                ));
-            }
             let project = project::Project::open(&root)?;
-            let path = scene.to_str().ok_or_else(|| {
-                CliError::new("invalid_path", "Scene path must be UTF-8", Value::Null)
-            })?;
-            project.inspect_filtered(path, source_only, summary, &entity_ids)
+            project.inspect_filtered(
+                relative_scene_text(&scene)?,
+                source_only,
+                summary,
+                &entity_ids,
+            )
         }
         Command::Inspect {
             scene,
@@ -110,13 +105,6 @@ pub(super) fn execute_scene(command: Command) -> Result<Value, CliError> {
             entity_ids,
             compact: _,
         } => {
-            if entity_ids.len() > 256 {
-                return Err(CliError::new(
-                    "invalid_arguments",
-                    "entity-id may list at most 256 entities",
-                    json!({"maximum": 256, "actual": entity_ids.len()}),
-                ));
-            }
             let report = inspect_scene(&scene, !source_only)?;
             Ok(project::project_inspection(report, summary, &entity_ids))
         }

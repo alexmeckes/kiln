@@ -24,6 +24,17 @@ fn select_evidence(request: &mut scenario::ScenarioRequest, compact: bool) {
 }
 
 pub fn execute(cli: Cli) -> Result<Value, CliError> {
+    // Inspect can route through an inferred project, an explicit one or a loose
+    // file. Enforce the same bound before choosing the route.
+    if let Command::Inspect { entity_ids, .. } = &cli.command
+        && entity_ids.len() > 256
+    {
+        return Err(CliError::new(
+            "invalid_arguments",
+            "entity-id may list at most 256 entities",
+            json!({"maximum": 256, "actual": entity_ids.len()}),
+        ));
+    }
     if let Some(result) = toolchain::dispatch_cli(&cli) {
         return result;
     }

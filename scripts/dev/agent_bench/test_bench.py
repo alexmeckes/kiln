@@ -47,6 +47,21 @@ class GraderTests(unittest.TestCase):
         with patch("grade.subprocess.run", return_value=response), self.assertRaises(ValueError):
             grade.Judge("unused", self.source).run()
 
+    def test_report_fault_before_blocked_assertions(self):
+        response = subprocess.CompletedProcess([], 1, '{"ok":true,"result":{"passed":false,'
+                                               '"fault":"Unknown input action: tap","assertions":'
+                                               '[{"expected":[],"actual":[],"passed":false}]}}')
+        with patch("grade.subprocess.run", return_value=response), self.assertRaisesRegex(
+                ValueError, "Unknown input action: tap"):
+            grade.Judge("unused", self.source).run()
+
+    def test_nearby_hunter_can_diverge_after_first_contact(self):
+        gaps = {98: 0.162, 113: 3.462, 128: 6.762}
+        self.assertEqual(design.attack_gap(98, 98, gaps.__getitem__), (3.462, 113))
+        self.assertEqual(design.attack_gap(97, 98, lambda t: 2 if t == 128 else 0), (2, 128))
+        with self.assertRaisesRegex(ValueError, "same path"):
+            design.attack_gap(98, 98, lambda t: 0)
+
     def test_block_invalid_input_duration(self):
         tape = grade.tape_for([("move_up", 2)])
         tape["ticks"] = 1

@@ -44,8 +44,10 @@ and HTTP `GET /api/project?summary=true`) returns manifest metadata, `build`,
 `scenes`, `test_suite`, and asset/prefab counts in one zero-build call; use
 `build-status` or `test-suite` (MCP `kiln_test_suite`, HTTP `GET /api/test-suite`)
 when you only need one slice. On `inspect`, pass `--summary` for guards plus a
-compact entity directory, or `--entity-id UUID` to filter specific entities. The
-commands above inspect the project without compiling the game or running startup.
+compact entity directory, or `--entity-id UUID` to filter specific entities.
+Summary mode keeps startup errors and lists excluded runtime data under
+`omitted_runtime`. Drop `--summary` to see the catalog and schedule. Use
+`--source-only` to skip game startup altogether.
 
 *(Note: MCP exposes canonical `kiln_*` tool names in `tools/list`; shorthand aliases `kiln_context`, `kiln_health`, `kiln_find`, and `kiln_budget` plus all legacy `engine_*` tool names remain accepted on `tools/call`.)*
 

@@ -378,7 +378,11 @@ pub(crate) fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
                 "fault": scenario["fault"],
             }));
         }
-        if let Some(assertions) = scenario["assertions"].as_array() {
+        // A fault forces every final assertion to fail, even when the values
+        // seen at the last good tick agree. Report the fault once.
+        if scenario["fault"].is_null()
+            && let Some(assertions) = scenario["assertions"].as_array()
+        {
             for assertion in assertions {
                 if rows.len() >= MAX_FAILURE_SUMMARY_ROWS {
                     break;

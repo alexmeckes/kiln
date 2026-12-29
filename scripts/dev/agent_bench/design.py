@@ -65,6 +65,16 @@ def first(lo, hi, condition):
     return lo
 
 
+def attack_gap(contact, hit, separation):
+    # An attack can start beside one of its targets. Compare both steering
+    # choices at the same times through the required 30 inputs of recovery.
+    for t in (contact, hit + 15, hit + 30):
+        gap = separation(t)
+        if gap > 1:
+            return gap, t
+    raise ValueError("hunter followed the same path despite opposite steering")
+
+
 def encounter(judge, base, direction, run):
     route = [("move_" + direction, run)]
 
@@ -94,15 +104,20 @@ def encounter(judge, base, direction, run):
     hunter = position(at(contact), "Sentinel_1")
     require(dist(hunter, runner) <= 1.3, "damage without hunter contact")
     other = "move_right" if direction == "left" else "move_left"
-    mirror = judge.probe(direction + " mirrored", tape_for([(other, run), ("", contact - run)]), {})
-    gap = dist(hunter, position(mirror, "Sentinel_1"))
-    require(gap > 1, "hunter followed the same path despite opposite steering")
+
+    def separation(t):
+        label = direction + (" mirrored" if t == contact else f" mirrored at {t}")
+        mirror = judge.probe(label, tape_for([(other, run), ("", t - run)]), {})
+        return dist(position(at(t), "Sentinel_1"), position(mirror, "Sentinel_1"))
+
+    gap, mirror_at = attack_gap(contact, hit, separation)
     require(any(phase(t) == "recover" for t in range(hit, hit + 61, 5)), "no recovery phase")
     turn = warn + 12
     steps = route + [("", turn - run), ("move_down", 30), ("", hit - turn)]
     dodge = judge.probe(direction + " dodge", tape_for(steps, checkpoint=turn), {"hp": 3})
     require(position(dodge, "Runner")[1] > 2.5, "sidestep did not move")
-    judge.measures[direction] = dict(warn=warn, hit=hit, reaction=turn, contact=runner, mirror_gap=gap)
+    judge.measures[direction] = dict(warn=warn, hit=hit, reaction=turn, contact=runner,
+                                     mirror_gap=gap, mirror_at=mirror_at)
 
 
 def taps(indices):

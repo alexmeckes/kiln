@@ -130,9 +130,11 @@ pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
         let project = Project::open(root)?;
         match &cli.command {
             Command::Inspect {
-                source_only: true, ..
-            } => project.inspect_source(&relative),
-            Command::Inspect { .. } => project.inspect(&relative),
+                source_only,
+                summary,
+                entity_ids,
+                ..
+            } => project.inspect_filtered(&relative, *source_only, *summary, entity_ids),
             Command::Check { .. } => {
                 let value = project.inspect_with_runtime(&relative, false)?;
                 Ok(

@@ -393,6 +393,15 @@ pub(crate) fn project_inspection(mut report: Value, summary: bool, entity_ids: &
         }
         if let Some(map) = report.as_object_mut() {
             map.remove("scene");
+            // Keep startup diagnostics and all edit guards. The runtime catalog
+            // and schedule can dwarf even a one-entity directory.
+            let omitted: Vec<_> = ["runtime_catalog", "schedule_plan"]
+                .into_iter()
+                .filter(|key| map.remove(*key).is_some())
+                .collect();
+            if !omitted.is_empty() {
+                map.insert("omitted_runtime".into(), json!(omitted));
+            }
             map.insert("summary".into(), json!(true));
             map.insert("entity_count".into(), json!(total_entities));
             map.insert("matched_entity_count".into(), json!(summaries.len()));

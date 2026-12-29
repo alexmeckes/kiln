@@ -47,7 +47,9 @@ def check_edits(task, base, source):
         keys = {(b["action"], b["code"]) for b in bindings
                 if b["kind"] == "keyboard" and b.get("value", 1) > 0}
         if task in ("pulse", "tempo"):
-            require({("tap", "Space"), ("restart", "KeyR")} <= keys, "missing tap or restart key")
+            actual = sorted(f"{code} → {action}" for action, code in keys if code in ("Space", "KeyR"))
+            require({("tap", "Space"), ("restart", "KeyR")} <= keys,
+                    f"expected Space → tap and KeyR → restart, found {actual}")
         else:
             if task == "shield":
                 require({("shield", "KeyQ"), ("shield", "KeyE")} <= keys, "missing shield keys")
@@ -141,7 +143,7 @@ class Judge:
         r = data["result"]
         if proc.returncode or r.get("passed") is not True or r.get("fault"):
             failed = [a for a in r.get("assertions", r.get("cases", [])) if a.get("passed") is not True]
-            raise ValueError(str(failed or r.get("fault") or "unsuccessful run")[:400])
+            raise ValueError(str(r.get("fault") or failed or "unsuccessful run")[:400])
         if tape:
             require(r["tick"] == tape["ticks"], "short replay")
             if "checkpoint_at" in tape:

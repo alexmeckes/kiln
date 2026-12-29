@@ -140,6 +140,7 @@ fn why_args(report: &Value, project: &Path, request: Option<&Path>) -> Option<Va
         )
     };
     if result["response"]["mode"] != "compact"
+        || !result["fault"].is_null()
         || result["mode"] == "session"
         || result["requested_ticks"].as_u64()? > crate::debug::types::MAX_TICKS as u64
     {
