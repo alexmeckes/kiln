@@ -342,6 +342,15 @@ impl EngineWorld {
                 .state,
         )
     }
+    /// Whether any context holds `action` at zero until its input is released. A host that
+    /// reports a lasting state as an action must release it for one sample to be heard again.
+    pub fn action_awaits_release(&self, action: &str) -> bool {
+        self.resource::<ContextState>().is_some_and(|s| {
+            s.slots
+                .values()
+                .any(|slots| slots.get(action).is_some_and(|v| v.state.awaiting_release))
+        })
+    }
     pub fn buffered_presses(
         &self,
         context: &str,

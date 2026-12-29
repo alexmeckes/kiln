@@ -643,6 +643,13 @@ impl VerifiedPackage {
 /// after each simulation step as host-side I/O without mutating simulation state.
 pub const HOST_SAVE_EVENT: &str = "host.save";
 pub const HOST_WRITE_DOCUMENT_EVENT: &str = "host.write_document";
+/// Close the player as if its window had been closed. Ignored in co-op and while a script drives
+/// the player.
+pub const HOST_QUIT_EVENT: &str = "host.quit";
+/// Enter or leave borderless fullscreen; the message is `on` or `off`. Ignored like `host.quit`.
+/// A game that registers an input action of the same name reads 1 from it while the player's
+/// window is fullscreen, also after Alt+Enter or `--fullscreen`.
+pub const HOST_FULLSCREEN_EVENT: &str = "host.fullscreen";
 pub const MAX_HOST_REQUESTS_PER_TICK: usize = 8;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -655,6 +662,8 @@ pub enum DesktopHostRequest {
         name: String,
         document: serde_json::Value,
     },
+    Quit,
+    Fullscreen(bool),
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -664,6 +673,11 @@ pub struct DesktopHostStats {
     pub documents: u64,
     pub failed: u64,
     pub last_error: Option<String>,
+    /// Asked of the window and not yet done. Hosts without a window leave these alone.
+    #[serde(skip)]
+    pub quit: bool,
+    #[serde(skip)]
+    pub fullscreen: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -681,7 +695,8 @@ struct HostWriteDocumentPayload {
     document: serde_json::Value,
 }
 
-/// Parse one game-emitted desktop host request event (`host.save` or `host.write_document`).
+/// Parse one game-emitted desktop host request event (`host.save`, `host.write_document`,
+/// `host.quit` or `host.fullscreen`).
 pub fn parse_desktop_host_event(
     event: &engine_core::GameEvent,
 ) -> Option<Result<DesktopHostRequest>> {
@@ -735,6 +750,14 @@ pub fn parse_desktop_host_event(
                     }),
             )
         }
+        HOST_QUIT_EVENT => Some(Ok(DesktopHostRequest::Quit)),
+        HOST_FULLSCREEN_EVENT => Some(match event.message.trim() {
+            "on" => Ok(DesktopHostRequest::Fullscreen(true)),
+            "off" => Ok(DesktopHostRequest::Fullscreen(false)),
+            other => Err(format!(
+                "host.fullscreen message must be on or off, not {other:?}"
+            )),
+        }),
         _ => None,
     }
 }
@@ -797,6 +820,14 @@ pub(super) fn dispatch_desktop_host_requests(
             DesktopHostRequest::WriteDocument { name, document } => {
                 store.write_document(&name, &document)?;
                 stats.documents = stats.documents.saturating_add(1);
+                Ok(())
+            }
+            DesktopHostRequest::Quit => {
+                stats.quit = true;
+                Ok(())
+            }
+            DesktopHostRequest::Fullscreen(on) => {
+                stats.fullscreen = Some(on);
                 Ok(())
             }
         });
@@ -1648,6 +1679,28 @@ mod tests {
     }
 
     #[test]
+    fn desktop_host_requests_parse_quit_and_fullscreen_events() {
+        let parse = |kind: &str, message: &str| {
+            parse_desktop_host_event(&engine_core::GameEvent {
+                tick: 0,
+                kind: kind.into(),
+                entity_id: "00000000-0000-4000-8000-000000000001".into(),
+                other_id: None,
+                message: message.into(),
+            })
+            .unwrap()
+        };
+        assert_eq!(parse(HOST_QUIT_EVENT, ""), Ok(DesktopHostRequest::Quit));
+        for (message, on) in [("on", true), ("off", false)] {
+            assert_eq!(
+                parse(HOST_FULLSCREEN_EVENT, message),
+                Ok(DesktopHostRequest::Fullscreen(on))
+            );
+        }
+        assert!(parse(HOST_FULLSCREEN_EVENT, "maybe").is_err());
+    }
+
+    #[test]
     fn dispatch_desktop_host_requests_writes_named_slot_and_bounded_document() {
         let temp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(temp.path()).unwrap().join("saves");
@@ -1681,6 +1734,15 @@ mod tests {
                             None,
                             r#"{"name":"run-log","document":{"kills":42,"cleared":true}}"#,
                         );
+                    }
+                    if world.tick() == 2 {
+                        for (kind, message) in [
+                            (HOST_FULLSCREEN_EVENT, "on"),
+                            (HOST_FULLSCREEN_EVENT, "off"),
+                            (HOST_QUIT_EVENT, ""),
+                        ] {
+                            world.emit(kind, "00000000-0000-4000-8000-000000000001", None, message);
+                        }
                     }
                     Ok(())
                 },
@@ -1728,5 +1790,16 @@ mod tests {
         dispatch_desktop_host_requests(&mut runtime, &store, app_id, tick1, pre1, &mut stats, true)
             .unwrap();
         assert_eq!(stats.executed, 2);
+        assert!(!stats.quit && stats.fullscreen.is_none());
+
+        // Tick 2 leaves the window requests for the host; the last fullscreen request wins.
+        let tick2 = runtime.engine().tick();
+        let pre2 = count_events_at_tick(&runtime, tick2);
+        runtime.step(Default::default()).unwrap();
+        dispatch_desktop_host_requests(&mut runtime, &store, app_id, tick2, pre2, &mut stats, true)
+            .unwrap();
+        assert_eq!(stats.executed, 5);
+        assert!(stats.quit);
+        assert_eq!(stats.fullscreen, Some(false));
     }
 }
