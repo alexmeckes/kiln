@@ -85,31 +85,17 @@ impl Host {
             return Ok(());
         }
         let [width, height] = self.surface.size_px;
-        let scale = self.surface.scale;
-        let logical = logical_size(self.surface.size_px, scale);
-        let rect = self.content_rect();
-        let Some(devices) = self.devices.as_mut() else {
-            return Ok(());
-        };
         if width == 0 || height == 0 {
             self.accumulator = 0.;
             return Ok(());
         }
-        let Some(viewport) = mobile_viewport::ui_viewport(logical, scale, rect)? else {
+        let Some(mut view) = self.ui_view()? else {
             self.accumulator = 0.;
             return Ok(());
         };
-        let view = UiViewport {
-            surface_px: self.surface.size_px,
-            scale,
-            origin_pt: viewport.origin,
-            size_pt: viewport.size,
+        let Some(devices) = self.devices.as_mut() else {
+            return Ok(());
         };
-        if devices.ui_origin != view.origin_pt || devices.ui_size != view.size_pt {
-            touch::cancel_all(devices);
-        }
-        devices.ui_origin = view.origin_pt;
-        devices.ui_size = view.size_pt;
         // H6: resource ownership, poll and readiness.
         stage!(self, "H6");
         let settlement_before = devices.resources.settlement_epoch();
@@ -197,6 +183,10 @@ impl Host {
             self.accumulator -= DT;
         }
         if !skip {
+            // A tick can add or remove the UI grid, which decides how the safe area is rounded.
+            if stepped && let Some(next) = self.ui_view()? {
+                view = next;
+            }
             match self.render_frame(&view, effective, host_ms, stepped || poll_settled)? {
                 None => return Ok(()),
                 Some(changed) => self.ui_changed = Some(changed),
@@ -223,6 +213,38 @@ impl Host {
             )?;
         }
         Ok(())
+    }
+
+    /// The safe area as the painter sees it, `None` while it is empty. A change drops live touches.
+    fn ui_view(&mut self) -> Result<Option<UiViewport>> {
+        let scale = self.surface.scale;
+        let logical = logical_size(self.surface.size_px, scale);
+        let rect = self.content_rect();
+        // An entity with a grid, not the registered component type.
+        let grid = self
+            .runtime
+            .engine()
+            .world()
+            .iter::<engine_features::UiGrid>()
+            .next()
+            .is_some();
+        let Some(viewport) = mobile_viewport::ui_viewport(logical, scale, rect, grid)? else {
+            return Ok(None);
+        };
+        let view = UiViewport {
+            surface_px: self.surface.size_px,
+            scale,
+            origin_pt: viewport.origin,
+            size_pt: viewport.size,
+        };
+        if let Some(devices) = self.devices.as_mut() {
+            if devices.ui_origin != view.origin_pt || devices.ui_size != view.size_pt {
+                touch::cancel_all(devices);
+            }
+            devices.ui_origin = view.origin_pt;
+            devices.ui_size = view.size_pt;
+        }
+        Ok(Some(view))
     }
 
     /// H8-H14: resource start, the draw and the share capture. `None` is an early return (the

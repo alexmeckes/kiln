@@ -1,14 +1,16 @@
-//! Convert a mobile safe-area rectangle into bounded logical UI pixels.
+//! Convert a mobile safe-area rectangle into bounded logical UI points: whole points, or the exact
+//! physical rectangle for a grid scene, whose pixels must reach the safe area's edges.
 use crate::Result;
 #[derive(Debug, PartialEq)]
 pub(super) struct UiViewport {
-    pub origin: [u32; 2],
-    pub size: [u32; 2],
+    pub origin: [f64; 2],
+    pub size: [f64; 2],
 }
 pub(super) fn ui_viewport(
     full: [u32; 2],
     scale: f64,
     rect: [i32; 4],
+    grid: bool,
 ) -> Result<Option<UiViewport>> {
     if !scale.is_finite()
         || scale <= 0.
@@ -29,9 +31,21 @@ pub(super) fn ui_viewport(
     };
     let (x, width) = axis(rect[0], rect[2], full[0]);
     let (y, height) = axis(rect[1], rect[3], full[1]);
-    Ok((width > 0 && height > 0).then_some(UiViewport {
-        origin: [x, y],
-        size: [width, height],
+    if width == 0 || height == 0 {
+        return Ok(None);
+    }
+    if !grid {
+        return Ok(Some(UiViewport {
+            origin: [x, y].map(f64::from),
+            size: [width, height].map(f64::from),
+        }));
+    }
+    // Dividing by the scale round-trips: `points * scale` gives the pixels back once rounded.
+    let origin = |axis: usize| f64::from(rect[axis].max(0)) / scale;
+    let size = |axis: usize| f64::from(rect[axis + 2].max(0) - rect[axis].max(0)) / scale;
+    Ok(Some(UiViewport {
+        origin: [origin(0), origin(1)],
+        size: [size(0), size(1)],
     }))
 }
 /// The window rectangle minus `[left, top, right, bottom]` insets, never inverted.
@@ -68,21 +82,52 @@ mod tests {
     #[test]
     fn visible_content_excludes_system_bars_and_handles_empty_resizes() {
         assert_eq!(
-            ui_viewport([411, 862], 2.625, [0, 0, 1080, 2201]).unwrap(),
+            ui_viewport([411, 862], 2.625, [0, 0, 1080, 2201], false).unwrap(),
             Some(UiViewport {
-                origin: [0, 0],
-                size: [411, 838]
+                origin: [0., 0.],
+                size: [411., 838.]
             })
         );
         assert_eq!(
-            ui_viewport([800, 400], 2., [40, 20, 1560, 760]).unwrap(),
+            ui_viewport([800, 400], 2., [40, 20, 1560, 760], false).unwrap(),
             Some(UiViewport {
-                origin: [20, 10],
-                size: [760, 370]
+                origin: [20., 10.],
+                size: [760., 370.]
             })
         );
-        assert_eq!(ui_viewport([800, 400], 2., [0, 0, 0, 0]).unwrap(), None);
-        assert!(ui_viewport([4096, 4096], 1., [0, 0, 4096, 4096]).is_err());
-        assert!(ui_viewport([800, 400], f64::NAN, [0, 0, 1, 1]).is_err());
+        assert_eq!(
+            ui_viewport([800, 400], 2., [0, 0, 0, 0], false).unwrap(),
+            None
+        );
+        assert!(ui_viewport([4096, 4096], 1., [0, 0, 4096, 4096], false).is_err());
+        assert!(ui_viewport([800, 400], f64::NAN, [0, 0, 1, 1], false).is_err());
+    }
+    #[test]
+    fn a_grid_scene_takes_the_exact_safe_area() {
+        let view = |full, rect, grid| {
+            ui_viewport(full, 2.625, rect, grid)
+                .unwrap()
+                .map(|view| (view.origin, view.size))
+        };
+        // 1080 x 2400 px with a status and a navigation bar: 411.43 points wide.
+        let portrait = [0, 132, 1080, 2337];
+        assert_eq!(
+            view([411, 914], portrait, false),
+            Some(([0., 51.], [411., 839.]))
+        );
+        assert_eq!(
+            view([411, 914], portrait, true),
+            Some(([0., 132. / 2.625], [1080. / 2.625, 2205. / 2.625]))
+        );
+        // The same phone rotated, with its cutout at the left.
+        let landscape = [132, 0, 2400, 1080];
+        assert_eq!(
+            view([914, 411], landscape, false),
+            Some(([51., 0.], [863., 411.]))
+        );
+        assert_eq!(
+            view([914, 411], landscape, true),
+            Some(([132. / 2.625, 0.], [2268. / 2.625, 1080. / 2.625]))
+        );
     }
 }

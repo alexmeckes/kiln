@@ -194,8 +194,10 @@ pub(crate) enum SurfaceSource {
 pub(crate) struct UiViewport {
     pub surface_px: [u32; 2],
     pub scale: f64,
-    pub origin_pt: [u32; 2],
-    pub size_pt: [u32; 2],
+    /// Whole points, or the exact pixel rectangle divided by `scale` in an `engine.ui_grid@1`
+    /// scene.
+    pub origin_pt: [f64; 2],
+    pub size_pt: [f64; 2],
 }
 
 pub(crate) fn logical_size(pixels: [u32; 2], scale: f64) -> [u32; 2] {
@@ -214,8 +216,8 @@ pub(super) struct Devices {
     pub(super) input: NativeInput,
     pub(super) world_pointer: touch::WorldPointer,
     pub(super) admitted: bool,
-    ui_origin: [u32; 2],
-    ui_size: [u32; 2],
+    ui_origin: [f64; 2],
+    ui_size: [f64; 2],
     sprite_batches_pool: Arc<engine_model::SpriteBatches2d>,
     sprite_batches_dirty: bool,
 }
@@ -227,8 +229,8 @@ struct Kept {
     ui: NativeUi,
     input: NativeInput,
     world_pointer: touch::WorldPointer,
-    ui_origin: [u32; 2],
-    ui_size: [u32; 2],
+    ui_origin: [f64; 2],
+    ui_size: [f64; 2],
 }
 
 struct Surface {

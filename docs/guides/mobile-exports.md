@@ -405,6 +405,8 @@ them) and `nearest_images` (at most 256 texture hashes). Until a release manifes
 carries it, no export command sets it; the CLI writes the default. The hosts read the
 pixel receipt `k` only after a drawn frame while it is stale, never per frame, and an
 `engine.ui_grid@1` scene always rasterizes at its own pixels and draws them ×`d` nearest.
+Its safe area is taken in physical pixels, not whole points: 1080 px is 270 columns at
+`d` = 4 on every density.
 The development report's `ui` key counts `rasters`, `uploads`, `skipped`, `upload_bytes`,
 `last_dirty`, `divisor` and `raster_scale`; an idle UI adds none to `rasters` or
 `uploads`.

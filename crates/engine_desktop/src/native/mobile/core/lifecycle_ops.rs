@@ -132,8 +132,8 @@ impl Host {
             input: fresh_input(),
             world_pointer: Default::default(),
             admitted: false,
-            ui_origin: [0, 0],
-            ui_size: [0, 0],
+            ui_origin: [0.; 2],
+            ui_size: [0.; 2],
             sprite_batches_pool: Arc::new(engine_model::SpriteBatches2d::default()),
             sprite_batches_dirty: true,
         });

@@ -74,8 +74,7 @@ impl WorldPointer {
             return Ok(());
         }
         let n: [f32; 2] = std::array::from_fn(|axis| {
-            let px =
-                (f64::from(self.point_pt[axis]) + f64::from(view.origin_pt[axis])) * view.scale;
+            let px = (f64::from(self.point_pt[axis]) + view.origin_pt[axis]) * view.scale;
             (px / f64::from(view.surface_px[axis])) as f32
         });
         let available = n.iter().all(|v| (0. ..1.).contains(v));
@@ -162,8 +161,8 @@ mod tests {
         UiViewport {
             surface_px,
             scale: 2.,
-            origin_pt: [0, 47],
-            size_pt: [390, 797],
+            origin_pt: [0., 47.],
+            size_pt: [390., 797.],
         }
     }
 
@@ -218,8 +217,8 @@ mod tests {
             self.ui
                 .render(
                     self.engine.world(),
-                    self.view.size_pt[0],
-                    self.view.size_pt[1],
+                    self.view.size_pt[0] as u32,
+                    self.view.size_pt[1] as u32,
                 )
                 .unwrap();
         }
