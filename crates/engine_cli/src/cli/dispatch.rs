@@ -2,7 +2,7 @@ use super::args::{CacheAction, Cli, Command};
 use super::dispatch_scene::execute_scene;
 use super::replay_release::run_replay_release;
 use super::support::{
-    read_request_bytes, read_request_bytes_for_project, request_deserialization_error,
+    read_request_bytes, read_request_bytes_for_project, request_deserialization_error, suggest_why,
 };
 use crate::{
     CliError, asset_audit, asset_cook, asset_pipeline, bitmap_font, budget, changes,
@@ -14,6 +14,14 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::path::Path;
+
+fn select_evidence(request: &mut scenario::ScenarioRequest, compact: bool) {
+    if compact {
+        request
+            .response
+            .get_or_insert(scenario::ScenarioResponse::Compact { paths: vec![] });
+    }
+}
 
 pub fn execute(cli: Cli) -> Result<Value, CliError> {
     if let Some(result) = toolchain::dispatch_cli(&cli) {
@@ -466,15 +474,20 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::Scenario {
             project,
             request,
-            compact: _,
+            compact,
         } => {
-            let request = serde_json::from_slice(&read_request_bytes_for_project(
+            let mut scenario = serde_json::from_slice(&read_request_bytes_for_project(
                 &project,
                 &request,
                 MAX_DOCUMENT_BYTES,
             )?)
             .map_err(|error| request_deserialization_error("invalid_request", "scenario", error))?;
-            project::Project::open(&project)?.scenario(request)
+            select_evidence(&mut scenario, compact);
+            let mut result = project::Project::open(&project)?.scenario(scenario)?;
+            if compact {
+                suggest_why(&mut result, &project, Some(&request));
+            }
+            Ok(result)
         }
         Command::Feedback {
             project,
@@ -484,7 +497,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             captures,
             capture_ui,
             validation,
-            compact: _,
+            compact,
         } => {
             let validation = validation
                 .map(|text| {
@@ -507,12 +520,16 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     })?;
                 request.timeout_ms = timeout_ms.unwrap_or(request.timeout_ms);
                 request.validation = validation.unwrap_or(request.validation);
+                for case in &mut request.cases {
+                    select_evidence(&mut case.scenario, compact);
+                }
                 return project::Project::open(&project)?.feedback_batch(request);
             }
-            let scenario: scenario::ScenarioRequest =
+            let mut scenario: scenario::ScenarioRequest =
                 serde_json::from_slice(&bytes).map_err(|error| {
                     request_deserialization_error("invalid_request", "feedback", error)
                 })?;
+            select_evidence(&mut scenario, compact);
             let captures = if let Some(directory) = capture_ui {
                 toolchain::feedback::FeedbackCapture::for_ui(&scenario.ui_observations, &directory)?
             } else if let Some(path) = captures {
@@ -528,12 +545,18 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             let timeout_ms = timeout_ms.unwrap_or_else(|| {
                 toolchain::feedback::default_timeout_for_ticks(u64::from(scenario.ticks))
             });
-            project::Project::open(&project)?.feedback(toolchain::feedback::FeedbackRequest {
-                scenario,
-                captures,
-                timeout_ms,
-                validation: validation.unwrap_or_default(),
-            })
+            let mut result = project::Project::open(&project)?.feedback(
+                toolchain::feedback::FeedbackRequest {
+                    scenario,
+                    captures,
+                    timeout_ms,
+                    validation: validation.unwrap_or_default(),
+                },
+            )?;
+            if compact {
+                suggest_why(&mut result, &project, Some(&request));
+            }
+            Ok(result)
         }
         Command::FeedbackSession { project } => toolchain::feedback::session::run(&project),
         Command::FeedbackSessionWorker { .. } | Command::FeedbackWorker { .. } => {
@@ -908,7 +931,14 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             } else if rust_only {
                 toolchain::test_rust_project(&project)
             } else {
-                toolchain::test_project_with_options(&project, toolchain::TestOptions { compact })
+                let mut result = toolchain::test_project_with_options(
+                    &project,
+                    toolchain::TestOptions { compact },
+                )?;
+                if compact {
+                    suggest_why(&mut result, &project, None);
+                }
+                Ok(result)
             }
         }
         Command::ProjectOperation { project, operation } => {

@@ -152,7 +152,7 @@ export function compareNativeReplays({
     mkdirSync(join(fixture, 'scenes'));
     const source = join(fixture, request.path);
     writeFileSync(source, scene, { flag: 'wx' });
-    const args = ['--compact', 'scenario', '--project', fixture, '--request', '-'];
+    const args = ['--compact-json', 'scenario', '--project', fixture, '--request', '-'];
     let referenceCatalog;
     function run(side, input, validation = {}) {
       checkOutsideProject(fixture);

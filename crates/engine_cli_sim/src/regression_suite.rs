@@ -4,7 +4,7 @@
 //! Admission budgets belong to the consumer, not this source reader.
 use crate::{CliError, scenario::ScenarioRequest};
 use engine_cli_core::{confined_path, digest, read_bounded, relative_string};
-use engine_cli_toolchain::Manifest;
+use engine_cli_toolchain::{Manifest, ManifestRuntime};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
@@ -103,6 +103,15 @@ pub fn observe(root: &Path) -> Result<SuitePin, CliError> {
 }
 
 pub fn observe_sources(root: &Path) -> Result<SuitePin, CliError> {
+    read_suite(root, false)
+}
+
+/// Inspection can list scripted games without widening change-plan admission.
+pub fn observe_declared(root: &Path) -> Result<SuitePin, CliError> {
+    read_suite(root, true).map_err(bound_diagnostic)
+}
+
+fn read_suite(root: &Path, allow_scripted: bool) -> Result<SuitePin, CliError> {
     let root = fs::canonicalize(root).map_err(|error| CliError::io(root, error))?;
     let canonical_root = root
         .to_str()
@@ -126,13 +135,14 @@ pub fn observe_sources(root: &Path) -> Result<SuitePin, CliError> {
                     json!({"path":"engine.toml","cause":error.to_string()}),
                 )
             })?;
+            let scripted = allow_scripted && manifest.runtime == ManifestRuntime::Scripted;
             if manifest.format_version != 1
                 || manifest.name.is_empty()
-                || manifest.game_crate != "game"
+                || (!scripted && manifest.game_crate != "game")
                 || manifest.tests.len() > 128
             {
                 return Err(invalid(
-                    "Expected a version-1 project manifest with a name, game/ crate and at most 128 declared tests",
+                    "Expected a named version-1 project with at most 128 tests. Native suites require the game/ crate.",
                     json!({"path":"engine.toml"}),
                 ));
             }

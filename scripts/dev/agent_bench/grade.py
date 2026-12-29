@@ -122,7 +122,8 @@ class Judge:
             self.failures[name] = str(exc)[:480]
 
     def run(self, tape=None, project=None):
-        args = [self.kiln, "scenario" if tape else "test", "--project", project or self.project, "--compact"]
+        args = [self.kiln, "scenario" if tape else "test", "--project", project or self.project,
+                "--compact-json" if tape else "--compact"]
         if tape:
             args.extend(["--request", "-"])
         proc = subprocess.run(args, capture_output=True, text=True, timeout=90,

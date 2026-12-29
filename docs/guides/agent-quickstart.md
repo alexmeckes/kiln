@@ -29,9 +29,10 @@ SCENE=scenes/main.scene.json
 "$KILN" --compact inspect --source-only --summary --project "$PROJECT" "$SCENE"
 ```
 
-Build a missing CLI with `cargo build -p engine_cli --locked -j2`. Pass `--compact`
-(before any subcommand, or after Core subcommands including `new`, `context`, `health`, `find`, `schema`, `inspect`, `set`, `see`, `playtest`, `why`, `feedback`, `scenario`, `discover`, `apply`, `scene-diff`, `project`, `test-suite`, `build-status`), `--compact-json` (anywhere), or `ENGINE_CLI_COMPACT=1`
-for single-line JSON output. For a project overview, run
+Build a missing CLI with `cargo build -p engine_cli --locked -j2`. Use `--compact`
+for single-line JSON with bounded evidence on `scenario`, `feedback` and `test`.
+The flag works before or after these commands. Use `--compact-json` anywhere
+or `ENGINE_CLI_COMPACT=1` for single-line formatting alone. For a project overview, run
 `kiln context --project "$PROJECT" --compact` (optional `--scene <REL_PATH>`
 override and `--max-entities N`, default `64`; also MCP `kiln_project_context`
 with `scene_path` / `max_entities` in `1..=256`, and HTTP `GET /api/context` via
@@ -132,21 +133,23 @@ For Workshop's launch rule, run this from the same shell. In another game,
 replace the request with a path from its declared suite.
 
 ```sh
-"$KILN" feedback --project "$PROJECT" --request "$PROJECT/tests/launch.scenario.json"
+"$KILN" feedback --project "$PROJECT" --request "$PROJECT/tests/launch.scenario.json" --compact
 ```
 
-Read `result.passed` for the gameplay outcome (and `result.failure_summary` when
-failed). Native feedback checks the requested assertions and save continuation
-and leaves the selected browser build in place. For compact output, request
-`"response":{"mode":"compact","paths":["/tick","/fault"]}` and inspect
-`response.truncated`; in `feedback-batch`, pass `"compact_passing":true` to
-collapse passing cases while keeping full failure details. Keep full output for
-exact replay.
+Read `result.passed` for the outcome and `result.failure_summary` for failures.
+For a failed assertion in a project file, `result.next.why` can supply an
+argument array for tracing the value to its last writer. For example, run
+`kiln why --project examples/scripted-arcade --scenario tests/hazard_loss.scenario.json --pointer /resources/engine.script_state@1/globals/hp --compact`.
+Native feedback leaves the selected browser build in place.
+
+To see extra fields, set `"response":{"mode":"compact","paths":["/tick","/fault"]}`
+in the scenario and check `response.truncated`. Use `"response":{"mode":"full"}`
+for complete snapshots and saves. See [response selection](scenario-feedback.md).
 
 | What you need to know | Next operation |
 | --- | --- |
 | Need an instant one-shot AI onboarding snapshot of a project? | Run zero-compile `kiln context --project "$PROJECT" --compact` (`<10 ms`, optional `--scene <PATH>` & `--max-entities N`), MCP `kiln_project_context` (`scene_path`, `max_entities`), or HTTP `GET /api/context` (`ProjectApi.context` in `web/project-api.js`) for manifest metadata, discovered `project.scenes` (`scenes_truncated`), bounded scene entities & scripts, `performance_readiness`, and next-step commands. |
-| Want to build and iterate a game with zero Rust compilation? | Scaffold a 4-file `runtime = "scripted"` project with `kiln new ../my-scripted-game --scripted` (or inspect [`examples/scripted-arcade`](../../examples/scripted-arcade/README.md)) so `kiln feedback`, `kiln test`, `kiln see`, `kiln playtest`, `kiln why`, and `kiln play` run directly in-process with zero `cargo build`. |
+| Want to iterate without compiling game code? | Scaffold a `runtime = "scripted"` project with `kiln new ../my-scripted-game --scripted` or inspect [Prism Dash](../../examples/scripted-arcade/README.md). Run `feedback`, `test`, `playtest` and `why` directly. Use `kiln play --target web` with a matching browser package. Native play can build the shared desktop player. |
 | Need to visually inspect framing, HUD overlaps, or black frames without a GPU? | Run `kiln see --project examples/scripted-arcade --tick 30 --software --compact` (or MCP `kiln_see`) for structured 2D/3D screen boxes, HUD overlap warnings, `image_health` 4×4 luminance grid, and optional offscreen PNG output with automatic software `wgpu` fallback. |
 | Want to measure game feel, pacing, reachability, and skill differentiation automatically? | Run `kiln playtest --project examples/scripted-arcade --runs 8 --max-ticks 120 --policy compare --compact` (or MCP `kiln_playtest`) for parallel deterministic bot runs reporting win/loss/pacing stats, unreachable areas, action entropy, dominant-strategy warnings, and reproducible outlier seeds. |
 | What controls and game state can I observe? | `kiln context --project "$PROJECT" --compact` shows entry-scene bindings, explicit roles and script state pointers. `kiln discover --project "$PROJECT" --kind action` lists registered controls. |

@@ -120,10 +120,10 @@ fn watched_worker_command() -> Option<std::ffi::OsString> {
     after_help = crate::self_teach::CORE_HELP_FOOTER
 )]
 struct EntryCli {
-    /// Emit single-line compact JSON instead of pretty-printed JSON.
+    /// Single-line JSON. For scenario, feedback and test, select bounded evidence too.
     #[arg(long)]
     compact: bool,
-    /// Emit single-line compact JSON instead of pretty-printed JSON (global).
+    /// Single-line JSON only. Keep the original response selection.
     #[arg(long = "compact-json", global = true)]
     compact_json: bool,
     #[command(subcommand)]
@@ -197,7 +197,18 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
 fn parse_entry_cli(raw_args: &[String]) -> Result<EntryCli, clap::Error> {
     let matches = crate::self_teach::apply_core_command_order(EntryCli::command())
         .try_get_matches_from(raw_args)?;
-    EntryCli::from_arg_matches(&matches)
+    let mut cli = EntryCli::from_arg_matches(&matches)?;
+    // Only --compact selects evidence. Minifying with --compact-json or
+    // ENGINE_CLI_COMPACT must leave the request intact.
+    if cli.compact {
+        match &mut cli.command {
+            Command::Scenario { compact, .. }
+            | Command::Feedback { compact, .. }
+            | Command::Test { compact, .. } => *compact = true,
+            _ => {}
+        }
+    }
+    Ok(cli)
 }
 
 #[cfg(feature = "full-cli")]
@@ -281,6 +292,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                         | Command::ValidateScenes { compact: true, .. }
                         | Command::Feedback { compact: true, .. }
                         | Command::Scenario { compact: true, .. }
+                        | Command::Test { compact: true, .. }
                         | Command::Branch { compact: true, .. }
                         | Command::Discover { compact: true, .. }
                         | Command::Project { compact: true, .. }

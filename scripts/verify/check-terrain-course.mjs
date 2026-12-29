@@ -38,7 +38,7 @@ try {
     save(file, request);
     const { result } = runProofCommand(
       build.native,
-      ['--compact', command, '--project', project, '--request', resolve(output, file)],
+      ['--compact-json', command, '--project', project, '--request', resolve(output, file)],
       {
         label: name,
         record(reply) {

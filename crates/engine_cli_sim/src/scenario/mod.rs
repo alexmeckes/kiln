@@ -311,7 +311,15 @@ pub struct ScenarioRun {
 
 pub fn validate_request(request: &ScenarioRequest) -> Result<(), CliError> {
     validate_replay_inputs(request)?;
-    validate_assertions(&request.assertions)?;
+    validate_assertions(&request.assertions).map_err(|mut error| {
+        if request.assertions.is_empty() {
+            error.details = json!({
+                "example_assertions":[{"path":"/state_hash","op":"exists"}],
+                "hint":"To observe values, choose response.paths in compact mode. To trace a saved scene tape without assertions, use kiln why --scenario FILE --pointer PATH."
+            });
+        }
+        error
+    })?;
     ui::validate(request)
 }
 
@@ -780,10 +788,15 @@ impl PreparedScenario {
         if let Some(restored) = continuation {
             let checkpoint = self.request.checkpoint_at.unwrap();
             let mut restored = restored.finish_state(&self.request)?;
-            let mut passed = restored["passed"] == true
-                && semantic_equal(&result["snapshot"], &restored["snapshot"]);
+            // Both runs may fail the very same gameplay assertion. Report state
+            // agreement independently, even then. A missing snapshot proves nothing.
+            let state_matches = (!result["snapshot"].is_null() && !restored["snapshot"].is_null())
+                .then(|| semantic_equal(&result["snapshot"], &restored["snapshot"]));
+            let mut passed = restored["passed"] == true && state_matches == Some(true);
             let mut evidence = json!({
                 "checkpoint_at": checkpoint,
+                "state_matches": state_matches,
+                "restored_passed": restored["passed"],
                 "continued_input_frames": self.request.ticks - checkpoint
             });
             evidence["save"] = save;
@@ -1143,6 +1156,9 @@ impl ScenarioRun {
             let mut cont_passed = r_ui_passed && r_assertions.iter().all(|a| a["passed"] == true);
             let mut evidence = json!({
                 "checkpoint_at": checkpoint,
+                // Both simulation and presentation hashes matched above.
+                "state_matches": true,
+                "restored_passed": cont_passed,
                 "continued_input_frames": request.ticks - checkpoint,
                 "fault": Value::Null,
             });

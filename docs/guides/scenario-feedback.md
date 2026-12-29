@@ -5,7 +5,20 @@ or HTTP `POST /api/scenario`. All three share the same execution and response
 selection. This is an observation primitive; agents choose edits, assertions and
 follow-up checks.
 
-Existing requests return the complete result. Add `response` for compact feedback:
+Without a selection, requests return the complete result. On the CLI,
+`kiln scenario --compact` and `kiln feedback --compact` default each request
+to bounded evidence, including every case of a batch. The flag works before
+or after the command. Explicit `response` settings take precedence. Use
+`--compact-json` to minify without changing selection, or set
+`"response":{"mode":"full"}` for snapshots, the catalog and exact saves.
+The optional batch setting `compact_passing` further collapses successful cases.
+MCP and HTTP clients can select the same compact format in the request.
+
+`kiln test --compact` selects bounded results for **every** declared test,
+including failures and cases that normally return a full snapshot. It keeps
+authored compact paths. Scripted projects return the evidence under
+`result.cases[].result` and compiled projects under `result.tests[].result`.
+Use `kiln test --compact-json` to keep each test's original response choice.
 
 ```json
 {
@@ -71,8 +84,17 @@ Compact output includes:
   `exists:true,value:null`; a missing path has `exists:false,value:null`.
 - Fault diagnostics and save-continuation verdict/boundary when requested.
   A fault or continuation failure still makes overall `passed:false`.
+  `continuation.state_matches` records whether the original and restored
+  states agree (null if unavailable). `restored_passed` records the restored
+  run's checks. A repeatable gameplay failure can leave both runs failing
+  with identical state.
 
-The complete result is computed first. Response selection never changes stepping,
+On a compact CLI failure, `result.next.why` may contain an argument array
+for the first failed assertion in a project-local scenario. Pass the array
+directly to a process runner. Inline requests, stdin, external files,
+batch IDs and world sessions do not identify a replayable single-scene file.
+
+Response selection never changes stepping,
 assertion evaluation, save restoration, full-state continuation comparison or the
 state hash. It does not make an incomplete simulation check pass. Transport
 `ok:true` still requires checking `result.passed`.
@@ -95,8 +117,8 @@ additional detail. Omitting snapshot/catalog/save payloads is intentional compac
 selection, separately listed in `response.omitted_state`, not size truncation.
 The API does not store another evidence artifact or rerun automatically.
 
-Use `"response":{"mode":"full"}` (or omit `response`) for the original complete
-result, including snapshot, catalog, save and restored snapshot. Full mode accepts
+Use `"response":{"mode":"full"}` on a scenario, or omit both `response` and
+`--compact`, for the complete snapshot, catalog, save and restored snapshot. Full mode accepts
 no `paths`. Existing replay consumers remain compatible. The shared native/Wasm
 verifier explicitly requests full output even if a declared scenario prefers
 compact responses; source guards still bind the exact authored request. `engine

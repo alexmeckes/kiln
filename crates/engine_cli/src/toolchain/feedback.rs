@@ -351,7 +351,7 @@ fn execute_build(
 const MAX_FAILURE_SUMMARY_ROWS: usize = 16;
 
 #[cfg(feature = "full-cli")]
-fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
+pub(crate) fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
     let mut rows = Vec::new();
     for case in cases {
         if rows.len() >= MAX_FAILURE_SUMMARY_ROWS {
@@ -384,14 +384,22 @@ fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
                     break;
                 }
                 if assertion["passed"] != true {
-                    rows.push(json!({
-                        "case_id": case_id,
-                        "kind": "assertion",
-                        "path": assertion["path"],
-                        "op": assertion["op"],
-                        "expected": assertion["expected"],
-                        "actual": assertion["actual"],
-                    }));
+                    // Compact evidence distinguishes absent, null and omitted-for-size.
+                    let mut row = json!({"case_id":case_id, "kind":"assertion"});
+                    for key in [
+                        "index",
+                        "path",
+                        "op",
+                        "expected",
+                        "actual",
+                        "actual_exists",
+                        "omitted",
+                    ] {
+                        if let Some(value) = assertion.get(key) {
+                            row[key] = value.clone();
+                        }
+                    }
+                    rows.push(row);
                 }
             }
         }
@@ -399,6 +407,11 @@ fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
             .get("continuation")
             .or_else(|| scenario.get("save_continuation"))
             && save["passed"] == false
+            // The same failed assertion on an identical restored run is already
+            // explained above. Keep faults, mismatches and older worker evidence.
+            && (save["state_matches"] != true || !save["fault"].is_null()
+                || save["ui_observations_match"] == false || scenario["assertions"]
+                    .as_array().is_none_or(|rows| rows.iter().all(|a| a["passed"] == true)))
             && rows.len() < MAX_FAILURE_SUMMARY_ROWS
         {
             rows.push(json!({

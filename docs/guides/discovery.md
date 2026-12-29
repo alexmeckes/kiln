@@ -8,7 +8,13 @@ directory, try these lookups.
 kiln discover --kind action
 kiln discover --search checkpoint
 kiln discover --name branch
+kiln discover --name project.apply
 ```
+
+Both `apply` and its JSON method `project.apply` resolve to the same `apply`
+contract in `get` and `get_many`. Exact names take priority. Use `test-suite`
+to list declared scenarios in scripted and native projects and `test --compact`
+to run them. Scripted tests run without a build.
 
 A scripted project reads its entry scene and registers the same plugins and
 action ranges as the simulation without starting the game. Action rows show

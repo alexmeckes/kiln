@@ -32,6 +32,8 @@ pub mod characters;
 pub mod cloud_progress;
 #[path = "collider.rs"]
 pub mod collider;
+#[path = "compact_feedback.rs"]
+pub mod compact_feedback;
 #[path = "controllable_character.rs"]
 pub mod controllable_character;
 #[path = "debug_sessions.rs"]
