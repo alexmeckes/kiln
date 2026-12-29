@@ -5,7 +5,11 @@ use engine_assets::audio::{AudioInfo, decode_compressed_audio, inspect_audio};
 pub(super) fn decode(bytes: &[u8]) -> Result<(AudioInfo, Vec<f32>), String> {
     let info = inspect_audio(bytes).map_err(|error| error.message)?;
     if info.codec != "wav" {
-        return decode_compressed_audio(bytes).map_err(|error| error.message);
+        let (info, mut samples) = decode_compressed_audio(bytes).map_err(|error| error.message)?;
+        // Packet-by-packet decoding grows the buffer by doubling. The clip is kept
+        // for as long as it is loaded and charged by its length, so drop the excess.
+        samples.shrink_to_fit();
+        return Ok((info, samples));
     }
     // Shared inspection has checked every offset, unique fmt/data chunks,
     // encodings, frame alignment, finite floats and the decoded allocation cap.

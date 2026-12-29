@@ -562,3 +562,57 @@ fn doctor_fix_flag_previews_and_resolves_missing_release_profile_advisories() {
     assert_eq!(second["performance_readiness"]["status"], "ok");
     assert_eq!(second["performance_readiness"]["advisory_count"], 0);
 }
+
+#[test]
+fn audio_residency_is_observed_and_judged_on_decoded_pcm() {
+    // One second less than the per-file bound: 48 kHz stereo, 8,000,000 decoded bytes.
+    let data = 4_000_000_u32;
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((36 + data).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(2_u16.to_le_bytes());
+    wav.extend(48_000_u32.to_le_bytes());
+    wav.extend(192_000_u32.to_le_bytes());
+    wav.extend(4_u16.to_le_bytes());
+    wav.extend(16_u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(data.to_le_bytes());
+    wav.resize(44 + data as usize, 0);
+    for (clips, over) in [(16_u64, false), (17, true)] {
+        let mut scene = engine_legacy::sample_scene();
+        scene.entities.clear();
+        for index in 0..clips {
+            scene.entities.insert(
+                format!("ca000000-0000-4000-8000-{index:012}"),
+                serde_json::from_value(json!({
+                    "label":format!("Clip {index}"), "parent":null,
+                    "components":{"engine.audio_source@1":{"asset":format!("{index:064x}")}}
+                }))
+                .unwrap(),
+            );
+        }
+        let request: DoctorRequest = serde_json::from_value(json!({"target":"android"})).unwrap();
+        let mut report = Report::new(&request);
+        engine_cli_inspect::doctor::native::check(
+            &scene,
+            "scenes/main.scene.json",
+            true,
+            |_| Ok(wav.clone()),
+            &mut report,
+        )
+        .unwrap();
+        let observed = &report.observations["native_audio_residency"];
+        assert_eq!(observed["assets"], clips);
+        assert_eq!(observed["resident_bytes"], clips * 8_000_000);
+        assert_eq!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.code == "native_audio_residency"),
+            over
+        );
+    }
+}

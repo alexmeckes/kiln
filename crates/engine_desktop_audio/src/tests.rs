@@ -118,6 +118,53 @@ fn immutable_asset_and_capacity_failures_do_not_publish_cache_entries() {
     assert_eq!(clips.len(), 1);
 }
 
+fn stereo_48k_wav(frames: usize, first: i16) -> Vec<u8> {
+    let mut samples = vec![0; frames * 2];
+    samples[0] = first;
+    let mut bytes = wav(&samples, 2);
+    bytes[24..28].copy_from_slice(&48_000_u32.to_le_bytes());
+    bytes[28..32].copy_from_slice(&192_000_u32.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn clips_are_charged_the_decoded_pcm_they_hold() {
+    let second = stereo_48k_wav(48_000, 0);
+    let conservative = engine_assets::audio::inspect_audio(&second)
+        .unwrap()
+        .decoded_bytes;
+    let id = format!("{:x}", Sha256::digest(&second));
+    let clip = PreparedClip::decode(&id, &second).unwrap();
+    assert_eq!(clip.bytes(), 384_000);
+    assert_eq!(clip.bytes() as u64 * 4, conservative);
+    assert_eq!(clip.clip.samples.capacity() * 4, clip.bytes());
+
+    // Compressed decoding appends packet by packet; no spare capacity may stay resident.
+    for bytes in [
+        &include_bytes!("../../../scripts/fixtures/audio-stream/tone.flac")[..],
+        &include_bytes!("../../../test-assets/audio-codecs/tone.mp3")[..],
+        &include_bytes!("../../../test-assets/audio-codecs/tone.aac")[..],
+        &include_bytes!("../../../test-assets/audio-codecs/tone.opus")[..],
+    ] {
+        let id = format!("{:x}", Sha256::digest(bytes));
+        let clip = PreparedClip::decode(&id, bytes).unwrap();
+        assert_eq!(clip.clip.samples.capacity() * 4, clip.bytes());
+    }
+
+    // The per-file bound stays at the 192 kHz rate, although this would decode to 8 MiB.
+    assert!(engine_assets::audio::inspect_audio(&stereo_48k_wav(1_048_577, 0)).is_err());
+
+    // 8,000,000 bytes each: sixteen fit under 128 MiB and the seventeenth does not.
+    let mut assets = NativeAudioAssets::default();
+    for index in 0..17 {
+        let bytes = stereo_48k_wav(1_000_000, index);
+        let id = format!("{:x}", Sha256::digest(&bytes));
+        let inserted = assets.insert_asset(&id, &bytes);
+        assert_eq!(inserted.is_ok(), index < 16, "clip {index}: {inserted:?}");
+    }
+    assert_eq!(assets.reserved_bytes, 128_000_000);
+}
+
 #[test]
 fn malformed_stream_manifests_are_rejected_before_admission() {
     let bytes = br#"{"format":"engine-audio-stream","version":1}"#;

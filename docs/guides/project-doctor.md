@@ -41,8 +41,10 @@ and declared regression-suite discovery. Native checks reuse the player's author
 input, widget, text and audio restrictions through a device-independent module.
 They also inspect each unique declared audio asset, compare authored cue/source
 durations with its validated frame count, and aggregate the native 128 MiB
-reserved-byte / 1,024-asset budget per scene. Shared references count once;
+decoded-PCM (`frames × channels × 4`) / 1,024-asset budget per scene. Shared references count once;
 dormant variants are included. No audio device or game startup is required.
+The `native_audio_residency` observation reports `assets`, `resident_bytes` and the
+caps whenever a scene declares audio; with several scenes it names the largest.
 Prerequisite checks inspect host compatibility, executable presence, installed
 pinned Rust target directories, Android SDK paths, pinned mobile SDK/store deadlines
 (`hosts/sdk-deadlines.toml`: `sdk_deadline_approaching` warning within 90 days of an

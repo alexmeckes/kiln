@@ -106,7 +106,8 @@ Shared [drag feedback](../reference/ui-drag.md#transient-feedback) paints captur
 compatible destination/placement without changing simulation. Native windows cap each logical side at 2,896 pixels so every
 allowed resize fits that budget; HiDPI framebuffer size follows GPU limits.
 Audio shares a 64-voice pool across legacy sources and the mixer, with a 128 MiB
-decoded/reserved clip cache and the shared 32 MiB per-file bounds. Missing output
+clip cache and the shared 32 MiB per-file bounds (see
+[native residency](../reference/audio.md#native-and-mobile-residency)). Missing output
 devices and unsupported content return errors; no silent null device is counted
 as working output. Native panning is not browser HRTF, and output samples are not
 promised to match Web Audio.

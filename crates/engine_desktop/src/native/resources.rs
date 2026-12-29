@@ -246,7 +246,7 @@ fn prepare_asset_entry_bytes(asset: &Asset, bytes: &[u8]) -> Result<PreparedAsse
         } else {
             engine_assets::audio::inspect_audio(bytes)
                 .map_err(|error| error.message)?
-                .decoded_bytes
+                .resident_bytes()
         };
         return Ok(PreparedAssetEntry::Audio { clip, reserved });
     }
