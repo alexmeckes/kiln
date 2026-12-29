@@ -34,6 +34,10 @@ void engine_scene_touch(void *_Nonnull host, uint64_t id, uint32_t phase, double
 void engine_scene_safe_area(void *_Nonnull host, double top, double left, double bottom,
                             double right);
 
+/* UIKit's memory warning. In the background the player releases its GPU and audio
+ * devices; the next activation re-creates them. */
+void engine_scene_memory_warning(void *_Nonnull host);
+
 /* UIScene lifecycle: 0 will_resign_active, 1 did_enter_background, 2 will_enter_foreground,
  * 3 did_become_active, 4 did_disconnect. Event 4 saves and frees the host: the pointer is
  * invalid after the call. */

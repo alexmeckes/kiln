@@ -222,7 +222,7 @@ def main():
         (out / 'android.png').write_bytes(adb('exec-out', 'screencap', '-p', binary=True))
         report['stage'] = 'background'
         adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
-        background = wait_report(lambda r: not r.get('focused') and r.get('renderer') is None, 'background')
+        background = wait_report(lambda r: not r.get('focused') and r.get('effective_state') == 'background', 'background')
         background_exact = host_state().get('generations', {}).get('exact', 0)
         time.sleep(1)
         background_advance = read_report()['tick'] - background['tick']
@@ -235,7 +235,7 @@ def main():
             raise AssertionError('Held touch survived suspension')
         report['stage'] = 'saved'
         adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
-        saved = wait_report(lambda r: not r.get('focused') and r.get('renderer') is None and r['tick'] >= resumed['tick'], 'saved')
+        saved = wait_report(lambda r: not r.get('focused') and r.get('effective_state') == 'background' and r['tick'] >= resumed['tick'], 'saved')
         report['stage'] = 'relaunched'
         # The exit save is asynchronous (MH-07): wait up to 10 s for it to land before the kill (Fable M7).
         deadline = time.monotonic() + 10

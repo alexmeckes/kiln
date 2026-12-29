@@ -505,10 +505,10 @@ impl ReportBuilder {
     pub fn add_lifecycle(&mut self, t_ns: u64, event: Lifecycle, tick: u64) {
         self.last_ns = self.last_ns.max(t_ns);
         self.tick = tick;
-        // Devices are rebuilt or lost, or focus changed (L3: INACTIVE renders one frame, then
-        // stops): the next interval would span a frozen-time gap, and a held touch never survives
-        // it. A focus change can arrive inside a frame (after `frame_begin`); that frame keeps its
-        // record, so only the device events settle it.
+        // The app was suspended or resumed, the surface was lost, or focus changed (L3: INACTIVE
+        // renders one frame, then stops): the next interval would span a frozen-time gap, and a
+        // held touch never survives it. A focus change can arrive inside a frame (after
+        // `frame_begin`); that frame keeps its record, so only the device events settle it.
         if matches!(
             event,
             Lifecycle::Suspended | Lifecycle::Resumed | Lifecycle::SurfaceLost

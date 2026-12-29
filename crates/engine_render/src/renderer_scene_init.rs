@@ -1,6 +1,36 @@
 //! Device/surface initialization and scene pipeline builder for `SceneRenderer`.
 use super::*;
 
+/// The configuration this renderer uses on `surface`, and the present modes it supports.
+pub(super) fn surface_config(
+    surface: &wgpu::Surface<'_>,
+    adapter: &wgpu::Adapter,
+    size: [u32; 2],
+) -> Result<(wgpu::SurfaceConfiguration, Vec<wgpu::PresentMode>), RenderError> {
+    let mut config = surface
+        .get_default_config(adapter, size[0], size[1])
+        .ok_or_else(|| error("No supported surface format"))?;
+    let surface_caps = surface.get_capabilities(adapter);
+    let present_modes = if surface_caps.present_modes.is_empty() {
+        vec![wgpu::PresentMode::Fifo]
+    } else {
+        surface_caps.present_modes
+    };
+    if let Some(format) = surface_caps
+        .formats
+        .into_iter()
+        .find(wgpu::TextureFormat::is_srgb)
+    {
+        config.format = format;
+    }
+    // A surface that is not sRGB (a WebGPU canvas) is viewable as sRGB, which
+    // pixel mode's translucent `rect` views blend through.
+    config.view_formats = compose::surface_view_formats(config.format);
+    config.desired_maximum_frame_latency =
+        SceneRenderer::desired_frame_latency_for_present_mode(config.present_mode);
+    Ok((config, present_modes))
+}
+
 /// Everything needed to compile a [`ScenePipelines`] for one scene format. The sRGB set
 /// is built on first use (pixel mode with `tone_mapping: none`), so the inputs are kept.
 pub(super) struct SceneBuilder {
@@ -649,26 +679,11 @@ impl SceneRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         let mut supported_present_modes = vec![wgpu::PresentMode::Fifo];
         let config = if let Some(surface) = &surface {
-            let mut config = surface
-                .get_default_config(&adapter, width, height)
-                .ok_or_else(|| error("No supported surface format"))?;
-            let surface_caps = surface.get_capabilities(&adapter);
+            let (config, _present_modes) = surface_config(surface, &adapter, [width, height])?;
             #[cfg(not(target_arch = "wasm32"))]
-            if !surface_caps.present_modes.is_empty() {
-                supported_present_modes = surface_caps.present_modes;
-            }
-            if let Some(format) = surface_caps
-                .formats
-                .into_iter()
-                .find(wgpu::TextureFormat::is_srgb)
             {
-                config.format = format;
+                supported_present_modes = _present_modes;
             }
-            // A surface that is not sRGB (a WebGPU canvas) is viewable as sRGB, which
-            // pixel mode's translucent `rect` views blend through.
-            config.view_formats = compose::surface_view_formats(config.format);
-            config.desired_maximum_frame_latency =
-                Self::desired_frame_latency_for_present_mode(config.present_mode);
             surface.configure(&device, &config);
             config
         } else {
@@ -1189,6 +1204,10 @@ impl SceneRenderer {
             offscreen_output,
             #[cfg(not(target_arch = "wasm32"))]
             offscreen_ready: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            instance,
+            #[cfg(not(target_arch = "wasm32"))]
+            adapter,
             device,
             queue,
             config,

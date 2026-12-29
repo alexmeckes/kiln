@@ -93,6 +93,9 @@ mod morph;
 mod oit;
 #[path = "renderer_outline.rs"]
 mod outline;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "renderer_output.rs"]
+mod output;
 #[path = "renderer_particles.rs"]
 mod particles;
 #[path = "renderer_pixel.rs"]
@@ -487,6 +490,11 @@ pub struct SceneRenderer {
     offscreen_output: Option<wgpu::TextureView>,
     #[cfg(not(target_arch = "wasm32"))]
     offscreen_ready: bool,
+    /// Kept so that [`SceneRenderer::replace_output`] can put a new surface on the same device.
+    #[cfg(not(target_arch = "wasm32"))]
+    instance: wgpu::Instance,
+    #[cfg(not(target_arch = "wasm32"))]
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,

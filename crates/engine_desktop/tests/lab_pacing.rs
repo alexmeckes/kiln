@@ -11,9 +11,9 @@
 //! frame loop runs on the fake vsync `t` passed in, while the lab times its run on the wall clock,
 //! so a test that needs the run to end keeps calling frames until `frames.bin` appears.
 use super::mobile_device_loss::{
-    application, engine_host_attach_surface, engine_host_destroy, engine_host_environment,
-    engine_host_frame, engine_host_lifecycle, engine_host_poll, engine_host_prepare,
-    engine_host_touch, fixture, serial,
+    application, engine_host_attach_surface, engine_host_destroy, engine_host_detach_surface,
+    engine_host_environment, engine_host_frame, engine_host_lifecycle, engine_host_poll,
+    engine_host_prepare, engine_host_touch, fixture, serial,
 };
 use engine_desktop::native::mobile::ffi::{
     EH_ENV_LOW_POWER, EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_report,
@@ -29,6 +29,8 @@ use std::{
 
 const EH_OK: u32 = 0;
 const EH_ACTIVE: u32 = 0;
+const EH_INACTIVE: u32 = 1;
+const EH_BACKGROUND: u32 = 3;
 const EH_SURFACE_HEADLESS: u32 = 3;
 const EH_FLAG_DEV_DIAGNOSTICS: u32 = 1;
 /// `lab_request.py build --mode play --duration-s 40 --run-id en34-pin --pacing active`.
@@ -355,4 +357,74 @@ fn ei836_lab_discards_follow_the_tick_cap() {
         "{}",
         final_report["ticks"]
     );
+}
+
+/// The lab events of an Android Home trip (the surface goes before BACKGROUND) and of a plain
+/// surface swap: one `suspended`/`resumed` pair on the same tick, none for the swap.
+#[test]
+fn suspend_and_resume_events_pair() {
+    let _serial = serial();
+    let harness = Harness::new(CAP);
+    let host = harness.running();
+    let t = until_ticking(host, 10.);
+    let lifecycle = |state| assert_eq!(unsafe { engine_host_lifecycle(host, state) }, EH_OK);
+    let detach = || assert_eq!(unsafe { engine_host_detach_surface(host) }, EH_OK);
+    let attach = || {
+        assert_eq!(
+            unsafe {
+                engine_host_attach_surface(
+                    host,
+                    EH_SURFACE_HEADLESS,
+                    ptr::null_mut(),
+                    780,
+                    1688,
+                    2.,
+                )
+            },
+            EH_OK
+        );
+    };
+    lifecycle(EH_INACTIVE);
+    detach();
+    lifecycle(EH_BACKGROUND);
+    lifecycle(EH_INACTIVE);
+    attach();
+    lifecycle(EH_ACTIVE);
+    let t = frames(host, t, 20);
+    detach();
+    attach();
+    let t = frames(host, t, 20);
+    let resumes = report(host)["resumes"].clone();
+    let t = harness.run_to_completion(host, t);
+    let final_report = harness.final_report(host, t);
+    unsafe { engine_host_destroy(host) };
+    let events: Vec<&Value> = final_report["lifecycle"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip_while(|event| event["event"] != "unfocused")
+        .filter(|event| event["event"] != "run_complete")
+        .collect();
+    let names: Vec<&str> = events
+        .iter()
+        .map(|event| event["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "unfocused",
+            "surface_lost",
+            "suspended",
+            "surface_restored",
+            "resumed",
+            "focused",
+            "surface_lost",
+            "unfocused",
+            "surface_restored",
+            "focused",
+        ]
+    );
+    assert_eq!(events[2]["tick"], events[4]["tick"], "{events:?}");
+    // The launch and the one return.
+    assert_eq!(resumes, 2);
 }

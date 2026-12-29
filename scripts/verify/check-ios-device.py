@@ -182,7 +182,7 @@ def main():
         except RuntimeError as refused:
             print(f'devicectl cannot open Settings ({str(refused)[:120]}). On the iPhone: press Home or swipe up to leave the app; waiting up to {WAIT_S} s.', flush=True)
             step(name, 'assisted')
-        return wait_report(lambda r: r.get('focused') is False and r.get('renderer') is None, name)
+        return wait_report(lambda r: r.get('focused') is False and r.get('effective_state') == 'background', name)
 
     try:
         details = ctl('device', 'info', 'details', '--device', udid)

@@ -365,6 +365,20 @@ fn frames(host: *mut EngineHost, from: f64, count: usize, dt: f64) -> f64 {
 fn report(host: *mut EngineHost) -> Value {
     unsafe { debug_report(host) }.expect("a live host")
 }
+/// Frames until a voice plays: clips decode on worker threads, in wall time, not in frames.
+fn frames_until_voices(host: *mut EngineHost, from: f64) -> f64 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut t = from;
+    loop {
+        t = frames(host, t, 1, 0.05);
+        let report = report(host);
+        if report["audio"]["voices"].as_u64() > Some(0) {
+            return t;
+        }
+        assert!(std::time::Instant::now() < deadline, "no voice: {report}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
 
 #[test]
 fn layout_matches_header() {
@@ -562,10 +576,10 @@ fn panic_becomes_fault() {
     unsafe { engine_host_destroy(host) };
 }
 
-/// Releasing the devices drops the overlay texture, so the first frame after a resume
-/// must upload the UI in full; a partial upload against the new renderer would fault the host.
+/// BACKGROUND keeps the renderer and its overlay texture, so the frames after a resume draw
+/// without a fault and without an invalidation.
 #[test]
-fn resume_uploads_the_ui_in_full() {
+fn resume_keeps_the_ui_overlay() {
     let _serial = serial();
     let harness = Harness::new();
     let host = harness.running();
@@ -578,11 +592,86 @@ fn resume_uploads_the_ui_in_full() {
     }
     frames(host, t, 4, 0.02);
     let ui = report(host)["ui"].clone();
-    assert!(ui["uploads"].as_u64().unwrap() > before, "{ui}");
-    assert_eq!(ui["last_dirty"], json!([0, 0, 780, 1688]), "{ui}");
     // The attach and the resume are not device losses or memory warnings.
     assert_eq!(ui["invalidations"], 0, "{ui}");
     unsafe { engine_host_destroy(host) };
+}
+
+/// A `CAMetalLayer` with no window, released on drop.
+#[cfg(target_os = "macos")]
+struct MetalLayer(*mut c_void);
+#[cfg(target_os = "macos")]
+#[link(name = "QuartzCore", kind = "framework")]
+unsafe extern "C" {}
+#[cfg(target_os = "macos")]
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_getClass(name: *const c_char) -> *mut c_void;
+    fn sel_registerName(name: *const c_char) -> *mut c_void;
+    fn objc_msgSend(receiver: *mut c_void, selector: *mut c_void) -> *mut c_void;
+}
+#[cfg(target_os = "macos")]
+impl MetalLayer {
+    fn new() -> Self {
+        // SAFETY: `+[CAMetalLayer new]` takes no arguments and returns an owned object.
+        let layer = unsafe {
+            objc_msgSend(
+                objc_getClass(c"CAMetalLayer".as_ptr()),
+                sel_registerName(c"new".as_ptr()),
+            )
+        };
+        assert!(!layer.is_null());
+        Self(layer)
+    }
+}
+#[cfg(target_os = "macos")]
+impl Drop for MetalLayer {
+    fn drop(&mut self) {
+        // SAFETY: this owns the one reference `new` returned.
+        unsafe { objc_msgSend(self.0, sel_registerName(c"release".as_ptr())) };
+    }
+}
+
+/// A real surface swap: the kept renderer takes a second layer of another size.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_metal_layer_swap_keeps_the_renderer() {
+    let _serial = serial();
+    let mut harness = Harness::new();
+    harness.config.platform = 1; // EH_PLATFORM_IOS
+    let (first, second) = (MetalLayer::new(), MetalLayer::new());
+    let (status, host, error) = harness.prepare();
+    assert_eq!(status, EH_OK, "{error}");
+    let attach = |layer: &MetalLayer, width, height| {
+        let status = unsafe {
+            engine_host_attach_surface(host, EH_SURFACE_CA_METAL_LAYER, layer.0, width, height, 2.)
+        };
+        assert_eq!(status, EH_OK, "{}", last_error(host));
+    };
+    unsafe { assert_eq!(engine_host_poll(host), EH_OK) };
+    attach(&first, 780, 1688);
+    unsafe { assert_eq!(engine_host_lifecycle(host, EH_ACTIVE), EH_OK) };
+    let t = frames(host, 10., 10, 0.02);
+    let before = report(host)["presented_frames"].as_u64().unwrap();
+    assert!(before >= 1, "{}", report(host));
+    unsafe {
+        assert_eq!(engine_host_detach_surface(host), EH_OK);
+        assert_eq!(engine_host_lifecycle(host, EH_BACKGROUND), EH_OK);
+    }
+    attach(&second, 720, 1600);
+    unsafe { assert_eq!(engine_host_lifecycle(host, EH_ACTIVE), EH_OK) };
+    frames(host, t, 10, 0.02);
+    let after = report(host);
+    assert_eq!(after["renderer_creations"], 1, "{after}");
+    assert!(
+        after["presented_frames"].as_u64().unwrap() > before,
+        "{after}"
+    );
+    assert!(harness.shell.faults.lock().unwrap().is_empty());
+    unsafe {
+        assert_eq!(engine_host_detach_surface(host), EH_OK);
+        engine_host_destroy(host);
+    }
 }
 
 /// A 1080 px wide safe area at 2.625 is 411.43 points: a grid scene still gets all 270 columns at
@@ -717,7 +806,9 @@ fn shell_call_sequence() {
     assert_eq!(live["touch_events"], 1);
     unsafe {
         assert_eq!(engine_host_lifecycle(host, EH_BACKGROUND), EH_OK);
-        assert!(report(host)["renderer"].is_null()); // L5: devices released
+        // L5: the output is released, the devices stay.
+        assert_eq!(report(host)["effective_state"], "background");
+        assert!(report(host)["renderer"].is_object());
         assert_eq!(engine_host_detach_surface(host), EH_OK);
         engine_host_destroy(host);
         assert_eq!(engine_host_last_error(ptr::null(), ptr::null_mut(), 0), 0);
@@ -1098,9 +1189,7 @@ fn leaving_active_during_readmission_silences_live_voices() {
     for leave in ["overlay", "inactive"] {
         let harness = Harness::with_content(write_looping_audio_content);
         let host = harness.running();
-        let t = frames(host, 10., 20, 0.05);
-        let playing = report(host);
-        assert!(playing["audio"]["voices"].as_u64() > Some(0), "{playing}");
+        let t = frames_until_voices(host, 10.);
         // The re-admission frame keeps the audio device and its voices, but the new resources
         // have not polled their clips yet.
         unsafe { debug_lose_device(host) };
@@ -1124,9 +1213,8 @@ fn leaving_active_during_readmission_silences_live_voices() {
             "overlay" => assert!(unsafe { debug_force_overlay(host, false) }),
             _ => assert_eq!(unsafe { engine_host_lifecycle(host, EH_ACTIVE) }, EH_OK),
         }
-        frames(host, t, 10, 0.05);
+        frames_until_voices(host, t);
         let back = report(host);
-        assert!(back["audio"]["voices"].as_u64() > Some(0), "{back}");
         assert!(back["error"].is_null(), "{back}");
         unsafe { engine_host_destroy(host) };
     }

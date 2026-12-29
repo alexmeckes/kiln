@@ -418,6 +418,7 @@ elif cmd == 'device copy from':
               'touch_events': state['touches'], 'resumes': state['resumes'], 'loaded_save': state['loaded'],
               'restored_checkpoint_hash': state['saved'] if state['loaded'] else None, 'checkpoint_hash': 'h%d' % state['tick'],
               'action_samples': state['touches'] * 3, 'focused': state['focused'], 'tick': state['tick'],
+              'effective_state': 'active' if state['focused'] else 'background',
               'renderer': {'backend': 'Metal', 'adapter': 'Apple A16 GPU'} if state['focused'] else None,
               'initial_checkpoint': {}, 'input_frames': [{}] * state['tick'], 'trace_truncated': False, 'state': {}}
     open(option('--destination'), 'w').write(json.dumps(report))
@@ -495,6 +496,7 @@ if a[:3] == ['shell', 'run-as', app]:
     report = {'error': None, 'frames': state['tick'], 'presented_frames': 10 if state['focused'] else None, 'touch_events': state['touches'],
               'resumes': state['resumes'], 'loaded_save': state['loaded'], 'restored_checkpoint_hash': state['saved'] if state['loaded'] else None,
               'checkpoint_hash': 'h%d' % state['tick'], 'action_samples': state['samples'], 'focused': state['focused'], 'tick': state['tick'],
+              'effective_state': 'active' if state['focused'] else 'background',
               'viewport': {'scale': 2.0, 'content_rect': [0, 66, 1080, 2304]}, 'renderer': {'backend': 'Vulkan'} if state['focused'] else None, 'initial_checkpoint': {},
               'input_frames': [{}] * (4097 if os.environ.get('FAKE_TRUNCATE') else state['tick']), 'trace_truncated': bool(os.environ.get('FAKE_TRUNCATE')), 'state': {}}
     say(json.dumps(report))

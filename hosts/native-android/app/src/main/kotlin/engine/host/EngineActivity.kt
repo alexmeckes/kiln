@@ -2,6 +2,7 @@ package engine.host
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Intent
@@ -353,11 +354,21 @@ class EngineActivity : ComponentActivity() {
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        // API 34 and later send no COMPLETE or RUNNING_* level, and BACKGROUND alone is not
+        // pressure: it arrives for any app that moved to the LRU list.
         when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ->
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && lowMemory()) ->
                 host.memoryWarning(Eh.MEMORY_CRITICAL)
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> host.memoryWarning(Eh.MEMORY_LOW)
         }
+    }
+
+    private fun lowMemory(): Boolean {
+        val info = ActivityManager.MemoryInfo()
+        getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+        return info.lowMemory
     }
 
     override fun onDestroy() {

@@ -249,8 +249,9 @@ impl MobilePlayer {
         }
     }
     fn suspend(&mut self) -> core::CoreResult<()> {
-        // Release the devices before returning Android's suspension callback; UIKit's window is
-        // retained and reused when becoming active again. Nothing catches up on background time.
+        // Release the surface and silence the audio before returning Android's suspension callback;
+        // the devices stay. UIKit's window is retained and reused when becoming active again.
+        // Nothing catches up on background time.
         self.host.lifecycle(OsState::Background)?;
         self.host.detach_surface()?;
         self.attached = false;
@@ -290,6 +291,11 @@ impl ApplicationHandler for MobilePlayer {
     }
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
         let result = self.suspend();
+        self.check(event_loop, result);
+    }
+    /// UIKit's memory warning and Android's `onLowMemory`, at the lower level.
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        let result = self.host.memory_warning(0);
         self.check(event_loop, result);
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {

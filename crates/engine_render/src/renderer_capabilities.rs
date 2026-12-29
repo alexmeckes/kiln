@@ -147,7 +147,9 @@ impl SceneRenderer {
             let mut offscreen = engine_model::parse_static_json(
                 r#"{"headless":false,"max_side":2048,"max_pixels":4194304,"format":"top-left packed RGBA8 sRGB","shared_native_ui":true,"gpu_wait_seconds":10,"surface_required":false}"#,
             );
-            offscreen["headless"] = self.surface.is_none().into();
+            // A phone in BACKGROUND has no surface either, and is not headless.
+            offscreen["headless"] =
+                (self.config.format == post::DISPLAY_FORMAT && self.surface.is_none()).into();
             value["offscreen_capture"] = offscreen;
         }
 
