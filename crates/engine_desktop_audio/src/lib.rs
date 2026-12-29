@@ -707,7 +707,7 @@ fn insert_clip(
         return Ok(());
     }
     let info = engine_assets::audio::inspect_audio(bytes).map_err(|e| e.message)?;
-    let reservation = usize::try_from(info.decoded_bytes).map_err(|e| e.to_string())?;
+    let reservation = usize::try_from(info.resident_bytes()).map_err(|e| e.to_string())?;
     if reservation > MAX_NATIVE_AUDIO_BYTES - *reserved_bytes {
         return Err("Native audio decoded/reserved cache exceeds 128 MiB".into());
     }

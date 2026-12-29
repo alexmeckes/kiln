@@ -23,10 +23,13 @@ pub fn check(
     }
 
     let audio = audio_metadata(scene, path, mobile, asset_bytes, report)?;
+    let resident_bytes: u64 = audio.values().map(AudioInfo::resident_bytes).sum();
+    if !audio.is_empty() {
+        observe_residency(path, audio.len(), resident_bytes, report);
+    }
     for diagnostic in capabilities::audio_scene_diagnostics(scene, &audio) {
         let actual = if diagnostic.code == "native_audio_residency" {
-            let reserved_bytes: u64 = audio.values().map(|info| info.decoded_bytes).sum();
-            json!({"assets":audio.len(),"reserved_bytes":reserved_bytes})
+            json!({"assets":audio.len(),"reserved_bytes":resident_bytes})
         } else {
             source
                 .pointer(&diagnostic.path)
@@ -60,6 +63,29 @@ pub fn check(
         );
     }
     Ok(())
+}
+
+/// Reported with or without a finding. Several scenes share one report, so it keeps
+/// the scene that holds the most.
+fn observe_residency(path: &str, assets: usize, resident_bytes: u64, report: &mut Report) {
+    let largest = report
+        .observations
+        .get("native_audio_residency")
+        .and_then(|seen| seen["resident_bytes"].as_u64());
+    if largest.is_some_and(|seen| seen >= resident_bytes) {
+        return;
+    }
+    report.observations.insert(
+        "native_audio_residency".into(),
+        json!({
+            "scene":path,
+            "assets":assets,
+            "resident_bytes":resident_bytes,
+            "cap_bytes":capabilities::MAX_NATIVE_AUDIO_BYTES,
+            "max_assets":capabilities::MAX_NATIVE_AUDIO_ASSETS,
+            "rule":"decoded_pcm_f32"
+        }),
+    );
 }
 
 fn audio_metadata(

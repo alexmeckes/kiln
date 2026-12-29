@@ -216,6 +216,17 @@ trim a non-integral final tick explicitly. The helper requires a fresh output
 folder and never publishes scene edits. Studio auditions use the same stream
 scheduler and cancellation rules in their isolated device graph.
 
+### Native and mobile residency
+
+Native desktop, Android and iOS hosts charge each decoded clip the `f32` PCM it
+keeps, `frames × channels × 4` bytes at the source rate, against 128 MiB of
+loaded clips. The mixer resamples while it renders and keeps no resampled copy.
+A 1,024,000-frame 48 kHz stereo loop costs 8,192,000 bytes. The 32 MiB per-file
+check still assumes a 192 kHz device on every host, so it limits one such file to
+1,048,576 frames. Stream manifests are charged their own length and each decoded
+segment like a clip. `engine doctor --target ios|android` applies the same charge
+to a scene's declared audio. The browser's reservation is unchanged.
+
 ### Native desktop streaming
 
 The native desktop player accepts the same immutable version 1 stream manifests

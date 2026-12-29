@@ -246,7 +246,7 @@ fn prepare_asset_entry_bytes(asset: &Asset, bytes: &[u8]) -> Result<PreparedAsse
         } else {
             engine_assets::audio::inspect_audio(bytes)
                 .map_err(|error| error.message)?
-                .decoded_bytes
+                .resident_bytes()
         };
         return Ok(PreparedAssetEntry::Audio { clip, reserved });
     }
@@ -2026,6 +2026,8 @@ mod desktop_resource_tests {
         assert_eq!(res_a.ledger.status().budget.concurrent, expected_concurrent);
         assert_eq!(res_a.assets.len(), 6);
         assert_eq!(res_a.audio_reservations, res_b.audio_reservations);
+        // Each clip reserves the decoded PCM it keeps: 800 mono frames x 4 bytes.
+        assert!(res_a.audio_reservations.values().all(|&b| b == 800 * 4));
         assert_eq!(
             res_a.assets.keys().collect::<Vec<_>>(),
             res_b.assets.keys().collect::<Vec<_>>()

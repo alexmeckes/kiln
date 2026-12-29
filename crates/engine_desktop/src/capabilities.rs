@@ -30,11 +30,11 @@ pub fn audio_scene_diagnostics(
     let mut diagnostics = Vec::new();
     let bytes = metadata
         .values()
-        .fold(0u64, |sum, info| sum.saturating_add(info.decoded_bytes));
+        .fold(0u64, |sum, info| sum.saturating_add(info.resident_bytes()));
     if metadata.len() > MAX_NATIVE_AUDIO_ASSETS || bytes > MAX_NATIVE_AUDIO_BYTES as u64 {
         diagnostics.push(Diagnostic::new(
             "native_audio_residency", "/entities",
-            format!("Declared audio needs {} unique assets and {bytes} reserved bytes; native limits are {MAX_NATIVE_AUDIO_ASSETS} assets and {MAX_NATIVE_AUDIO_BYTES} bytes", metadata.len()),
+            format!("Declared audio needs {} unique assets and {bytes} decoded PCM bytes; native limits are {MAX_NATIVE_AUDIO_ASSETS} assets and {MAX_NATIVE_AUDIO_BYTES} bytes", metadata.len()),
         ));
     }
     let mut check = |asset: &str, ticks: Option<u32>, path: String| {
@@ -281,19 +281,20 @@ mod repair_tests {
                 sample_rate: 48000,
                 channels: 2,
                 frames: 48000,
-                decoded_bytes: MAX_NATIVE_AUDIO_BYTES as u64,
+                decoded_bytes: 384_000,
             },
         )]);
         let diagnostics = audio_scene_diagnostics(&scene, &metadata);
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].code, "native_audio_duration");
         assert!(diagnostics[0].path.ends_with("/duration_ticks"));
-        metadata.get_mut(&asset).unwrap().frames = 96000;
+        // Stereo f32 PCM at exactly the cap, then one more frame.
+        metadata.get_mut(&asset).unwrap().frames = MAX_NATIVE_AUDIO_BYTES as u64 / 8;
         assert!(audio_scene_diagnostics(&scene, &metadata).is_empty());
         metadata.insert(
             "b".repeat(64),
             engine_assets::audio::AudioInfo {
-                decoded_bytes: 1,
+                frames: 1,
                 ..metadata[&asset].clone()
             },
         );

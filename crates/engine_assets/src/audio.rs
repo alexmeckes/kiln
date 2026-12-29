@@ -24,6 +24,21 @@ pub struct AudioInfo {
     pub decoded_bytes: u64,
 }
 
+impl AudioInfo {
+    /// Bytes of decoded `f32` PCM a native or mobile device keeps for this clip:
+    /// `frames * channels * 4` at the source rate (nothing is resampled into a second
+    /// copy). A stream declaration holds no PCM; its manifest and each decoded
+    /// segment are charged where they are loaded.
+    pub fn resident_bytes(&self) -> u64 {
+        if self.codec == "stream" {
+            return 0;
+        }
+        self.frames
+            .saturating_mul(u64::from(self.channels))
+            .saturating_mul(4)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioSegment {
