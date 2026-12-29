@@ -778,3 +778,90 @@ fn collection_button_keyboard_focus_does_not_retarget_after_external_item_focus(
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].payload["item"], "item-0");
 }
+#[test]
+#[ignore = "measurement: run with --release --nocapture"]
+fn bitmap_collection_frame_cost() {
+    const FONT: &str = "d6000000-0000-4000-8000-0000000000f0";
+    let atlas = "a".repeat(64);
+    let glyphs = (' '..='~')
+        .chain(['\u{a1}'])
+        .enumerate()
+        .map(|(i, c)| {
+            json!({"char":c.to_string(),"source":[(i % 16) * 8,(i / 16) * 8,6,8],"offset":[0,-7],"advance":7})
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(glyphs.len(), 96);
+    let text = json!({"bitmap":{"font":FONT,"scale":1},"line_height":1.0});
+    let items = (0..200)
+        .map(|i| json!({"id":format!("item-{i}"),"label":format!("Item {i}")}))
+        .collect::<Vec<_>>();
+    let presented = (0..200)
+        .map(|i| {
+            (
+                format!("item-{i}"),
+                json!({"secondary":"Rare","buttons":{"buy":{"label":"10"}}}),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    let mut entities = json!({
+        FONT:{"label":"Font","parent":null,"components":{"engine.ui_bitmap_font@1":{
+            "name":"Cost fixture","texture":atlas,"size":[128,64],"line_height":10,"baseline":8,
+            "glyphs":glyphs,"fallback":"?","license":"x".repeat(4096)
+        }}},
+        OWNER:{"label":"Collection","parent":null,"components":{
+            "engine.ui@1":{"rect":[8,8,400,320],"color":[1,1,1,1],"background":[0.1,0.1,0.1,1]},
+            "engine.ui_text@1":text,
+            "engine.ui_widget@1":{"control":{"kind":"collection","collection":{
+                "items":items,"columns":4,"row_height":32,"max_selected":4,
+                "presentation":{
+                    "buttons":[{"id":"buy","width":40,"inset":[2,2,2,2]}],
+                    "items":presented,"style":{"font_size":12}
+                }
+            }}}
+        }}
+    });
+    for i in 0..60 {
+        entities[format!("d6000000-0000-4000-8000-0000000001{i:02}")] = json!({
+            "label":format!("Label {i}"),"parent":null,"components":{
+                "engine.ui@1":{"kind":"text","text":format!("Label {i}: 1234"),"rect":[420 + (i % 2) * 100,8 + (i / 2) * 20,96,16]},
+                "engine.ui_text@1":text
+            }
+        });
+    }
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let mut engine = builder
+        .build(
+            serde_json::from_value(json!({"schema_version":1,"id":"d6000000-0000-4000-8000-000000000000","label":"Bitmap cost fixture","entities":entities}))
+                .unwrap(),
+            1,
+        )
+        .unwrap();
+    let images = [(
+        atlas,
+        std::sync::Arc::new(NativeUiImage {
+            width: 128,
+            height: 64,
+            rgba: vec![255; 128 * 64 * 4],
+        }),
+    )]
+    .into();
+    let mut ui = NativeUi::new();
+    let draw = |ui: &mut NativeUi, engine: &Engine| {
+        ui.render_frame(engine.world(), 640, 720, &images, &Default::default(), 0)
+            .unwrap();
+    };
+    draw(&mut ui, &engine);
+    // 40 visible cells, each followed by its button.
+    assert_eq!(ui.nodes[OWNER].collection_cells.len(), 80);
+    let started = std::time::Instant::now();
+    for _ in 0..200 {
+        let input = ui.take_input(engine.world()).unwrap();
+        engine.step(input).unwrap();
+        draw(&mut ui, &engine);
+    }
+    println!(
+        "bitmap_collection_frame_cost: {:.3} ms/round",
+        started.elapsed().as_secs_f64() * 1000. / 200.
+    );
+}

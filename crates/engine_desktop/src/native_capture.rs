@@ -3,7 +3,7 @@
 //! This module owns rendering and bounded render-asset admission only. Callers
 //! retain complete runtime/session state guards, output paths and build provenance.
 use crate::{Result, native_ui::NativeUi};
-use engine_core::Engine;
+use engine_core::{ComponentValuesStamp, Engine};
 use engine_render::{
     CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE, PreparedMesh, PreparedTexture,
     SceneRenderer,
@@ -11,7 +11,7 @@ use engine_render::{
 use engine_runtime::presentation::PresentationHistory;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -309,43 +309,100 @@ pub(crate) fn asset_ref_component_names(engine: &Engine) -> Vec<String> {
         .collect()
 }
 
+/// Declared references of one world, kept per entity so that a later scan of the
+/// same world encodes only written entities.
+#[derive(Default)]
+pub(crate) struct DeclaredAssets {
+    /// `(world_instance_id, world_swap_epoch, asset_ref_epoch)` of the last complete scan.
+    world: Option<(u64, u64, u64)>,
+    entities: HashMap<ComponentValuesStamp, Box<[String]>>,
+    pub(crate) ids: BTreeSet<String>,
+    #[cfg(test)]
+    pub(crate) encoded_entities: u64,
+}
+
 pub(crate) fn declared_assets_for_components(
     engine: &Engine,
     components: &[String],
+    cache: &mut DeclaredAssets,
 ) -> Result<BTreeSet<String>> {
-    let mut ids = BTreeSet::new();
     if components.is_empty() {
-        return Ok(ids);
+        return Ok(BTreeSet::new());
     }
     let world = engine.world();
-    if world.entity_count() == 0 {
-        return Ok(ids);
+    let key = (
+        world.world_instance_id(),
+        world.world_swap_epoch(),
+        world.asset_ref_epoch(),
+    );
+    if cache.world == Some(key) {
+        return Ok(cache.ids.clone());
     }
+    // Taken first: an error leaves the cache empty and the next call is a full scan.
+    let last = cache.world.take();
+    let mut previous = std::mem::take(&mut cache.entities);
+    if last.is_none_or(|(instance, swap, _)| (instance, swap) != (key.0, key.1)) {
+        previous.clear();
+    }
+    let mut kept = HashMap::with_capacity(previous.len());
+    let mut scanned: Vec<(Option<ComponentValuesStamp>, Box<[String]>)> = Vec::new();
     let registry = engine.model_registry();
     let mut entity = engine_model::EntityDef {
         label: String::new(),
         parent: None,
         components: BTreeMap::new(),
     };
-    world.visit_entity_components_json(components, |_entity_id, encoded| {
-        std::mem::swap(&mut entity.components, encoded);
-        let result = registry
-            .entity_asset_references(&entity)
-            .map_err(|e| format!("{e:?}"));
-        std::mem::swap(&mut entity.components, encoded);
-        for reference in result? {
-            if !matches!(reference.kind.as_str(), "terrain_page" | "tile_chunk") {
-                ids.insert(reference.asset_id);
+    world.visit_changed_entity_components_json(
+        components,
+        |stamp| {
+            previous
+                .remove(&stamp)
+                .map(|ids| kept.insert(stamp, ids))
+                .is_some()
+        },
+        |_entity_id, stamp, encoded| {
+            #[cfg(test)]
+            {
+                cache.encoded_entities += 1;
             }
+            std::mem::swap(&mut entity.components, encoded);
+            let result = registry
+                .entity_asset_references(&entity)
+                .map_err(|e| format!("{e:?}"));
+            std::mem::swap(&mut entity.components, encoded);
+            let ids = result?
+                .into_iter()
+                .filter(|r| !matches!(r.kind.as_str(), "terrain_page" | "tile_chunk"))
+                .map(|r| r.asset_id)
+                .collect();
+            scanned.push((stamp, ids));
+            Ok(())
+        },
+    )?;
+    let mut ids = BTreeSet::new();
+    for id in kept
+        .values()
+        .chain(scanned.iter().map(|(_, ids)| ids))
+        .flatten()
+    {
+        if !ids.contains(id) {
+            ids.insert(id.clone());
         }
-        Ok(())
-    })?;
+    }
+    kept.extend(
+        scanned
+            .into_iter()
+            .filter_map(|(stamp, ids)| Some((stamp?, ids))),
+    );
+    cache.entities = kept;
+    cache.ids.clone_from(&ids);
+    cache.world = Some(key);
     Ok(ids)
 }
 
 pub(crate) fn declared_assets(engine: &Engine) -> Result<BTreeSet<String>> {
     let components = asset_ref_component_names(engine);
-    declared_assets_for_components(engine, &components)
+    declared_assets_for_components(engine, &components, &mut DeclaredAssets::default())
 }
 
 fn validate_asset_index(assets: &[CaptureAsset]) -> Result<()> {

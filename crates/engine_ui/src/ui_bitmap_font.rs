@@ -211,8 +211,30 @@ impl<'a> PreparedBitmapFont<'a> {
 fn label(hash: &str) -> String {
     format!("bitmap:{hash}")
 }
+/// Distinct fonts whose canonical hash is remembered per thread.
+const FONT_HASH_MEMO: usize = 8;
+thread_local! {
+    static FONT_HASHES: RefCell<Vec<(UiBitmapFont, String)>> = const { RefCell::new(Vec::new()) };
+}
+#[cfg(test)]
+thread_local! {
+    static FONT_HASH_RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+/// Keyed by the whole font value, so an edited font can never return an old hash.
 fn font_hash(font: &UiBitmapFont) -> Result<String, String> {
-    engine_core::canonical_hash(font)
+    FONT_HASHES.with(|cell| {
+        let mut memo = cell.borrow_mut();
+        if let Some(i) = memo.iter().position(|(known, _)| known == font) {
+            memo[..=i].rotate_right(1);
+            return Ok(memo[0].1.clone());
+        }
+        #[cfg(test)]
+        FONT_HASH_RUNS.set(FONT_HASH_RUNS.get() + 1);
+        let hash = engine_core::canonical_hash(font)?;
+        memo.truncate(FONT_HASH_MEMO - 1);
+        memo.insert(0, (font.clone(), hash.clone()));
+        Ok(hash)
+    })
 }
 pub fn measure_bitmap_text(
     text: &UiText,
@@ -577,5 +599,98 @@ mod wave50_tests {
         assert_eq!(normalized.plain_text, "A    V\nZ");
         assert_eq!(normalized.line_count, 2);
         assert_eq!(normalized.missing_glyphs, 1);
+    }
+
+    #[test]
+    fn font_hash_is_computed_once_per_distinct_content() {
+        const FONTS: [&str; 2] = [
+            "e9530000-0000-4000-8000-000000000001",
+            "e9530000-0000-4000-8000-000000000002",
+        ];
+        let mut font = sample_font();
+        let text = UiText {
+            bitmap: Some(UiBitmapText {
+                font: FONTS[0].into(),
+                scale: 1,
+            }),
+            ..UiText::default()
+        };
+        let label_of = |font: &UiBitmapFont| {
+            measure_bitmap_text(&text, "AV", [1.; 4], 200., font)
+                .unwrap()
+                .font
+        };
+        let fresh = |font: &UiBitmapFont| label(&engine_core::canonical_hash(font).unwrap());
+        FONT_HASH_RUNS.set(0);
+        for _ in 0..3 {
+            assert_eq!(label_of(&font), fresh(&font));
+        }
+        assert_eq!(label_of(&font.clone()), fresh(&font));
+        assert_eq!(FONT_HASH_RUNS.get(), 1);
+
+        // Two font entities of equal content, through the prepared-font callers.
+        let mut entities = serde_json::Map::new();
+        for (i, id) in FONTS.iter().enumerate() {
+            entities.insert(
+                (*id).into(),
+                json!({"label":"Font","parent":null,"components":{UI_BITMAP_FONT:font}}),
+            );
+            entities.insert(
+                format!("e9530000-0000-4000-8000-00000000001{i}"),
+                json!({"label":"Text","parent":null,"components":{
+                    crate::UI:{"kind":"text","text":"AV"},
+                    crate::UI_TEXT:{"bitmap":{"font":id},"wrap":"none"}
+                }}),
+            );
+        }
+        let mut builder = EngineBuilder::new();
+        builder
+            .register_component::<crate::UiElement>(
+                crate::UI,
+                json!({"type":"object"}),
+                crate::validate_ui,
+            )
+            .unwrap();
+        crate::ui_text::register(&mut builder).unwrap();
+        register(&mut builder).unwrap();
+        let engine = builder
+            .build(
+                serde_json::from_value(json!({"schema_version":1,"id":"e9530000-0000-4000-8000-000000000000","label":"Equal fonts","entities":entities}))
+                    .unwrap(),
+                1,
+            )
+            .unwrap();
+        let request = crate::UiLayoutRequest {
+            device: None,
+            viewport: [640., 480.],
+            scroll: Default::default(),
+        };
+        for _ in 0..2 {
+            let report = crate::resolve_world_ui_layout(engine.world(), &request).unwrap();
+            let labels = report
+                .elements
+                .values()
+                .filter_map(|e| e.text.as_ref())
+                .map(|t| t.font.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(labels, [fresh(&font), fresh(&font)]);
+        }
+        assert_eq!(FONT_HASH_RUNS.get(), 1);
+
+        let first = font.clone();
+        font.glyphs[2].advance += 1;
+        assert_eq!(label_of(&font), fresh(&font));
+        assert_eq!(FONT_HASH_RUNS.get(), 2);
+        font.license.push('!');
+        assert_eq!(label_of(&font), fresh(&font));
+        assert_eq!(FONT_HASH_RUNS.get(), 3);
+        assert_eq!(label_of(&first), fresh(&first));
+        assert_eq!(FONT_HASH_RUNS.get(), 3);
+
+        for i in 0..20 {
+            font.name = format!("font {i}");
+            assert_eq!(label_of(&font), fresh(&font));
+        }
+        assert!(FONT_HASHES.with(|memo| memo.borrow().len()) <= FONT_HASH_MEMO);
     }
 }

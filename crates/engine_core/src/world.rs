@@ -463,6 +463,16 @@ impl<T: Component<Mutability = Mutable>> Drop for ComponentWriteAccessor<'_, T> 
     }
 }
 
+/// Transient identity of one entity's listed component values. Within one
+/// `(world_instance_id, world_swap_epoch)` and one component list, equal stamps mean equal values.
+/// Never serialized or hashed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ComponentValuesStamp {
+    entity: u64,
+    archetype: usize,
+    newest: u32,
+}
+
 pub struct EngineWorld {
     pub(crate) world_instance_id: u64,
     pub(crate) derived_identity: Arc<()>,
@@ -959,6 +969,26 @@ impl EngineWorld {
         components: &[String],
         mut visitor: impl FnMut(&str, &mut BTreeMap<String, Value>) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.visit_changed_entity_components_json(
+            components,
+            |_| false,
+            |id, _, encoded| visitor(id, encoded),
+        )
+    }
+    /// Like [`Self::visit_entity_components_json`], but an entity whose listed
+    /// values have a stamp that `known` accepts is not encoded or visited. The
+    /// visitor receives no stamp for an entity written in the still-open change
+    /// tick; such an entity cannot be skipped later.
+    pub fn visit_changed_entity_components_json(
+        &self,
+        components: &[String],
+        mut known: impl FnMut(ComponentValuesStamp) -> bool,
+        mut visitor: impl FnMut(
+            &str,
+            Option<ComponentValuesStamp>,
+            &mut BTreeMap<String, Value>,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
         if components.is_empty() || self.entities.len() == 0 {
             return Ok(());
         }
@@ -980,6 +1010,7 @@ impl EngineWorld {
         let mut arch_ranges: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
         let mut arch_indices: Vec<usize> = Vec::with_capacity(active.len().saturating_mul(2));
         let mut encoded: BTreeMap<String, Value> = BTreeMap::new();
+        let now = self.ecs.read_change_tick().get();
         for (&handle, &ecs_entity) in self
             .entities
             .ordered_handles()
@@ -1001,6 +1032,21 @@ impl EngineWorld {
             if start == end {
                 continue;
             }
+            // Age 0 is a write in the still-open change tick: a later write would carry the same tick.
+            let age = arch_indices[start..end]
+                .iter()
+                .filter_map(|&idx| entity_ref.get_change_ticks_by_id(active[idx].0))
+                .map(|ticks| now.wrapping_sub(ticks.changed.get()))
+                .min()
+                .unwrap_or(0);
+            let stamp = (age != 0).then(|| ComponentValuesStamp {
+                entity: ecs_entity.to_bits(),
+                archetype: arch_idx,
+                newest: now.wrapping_sub(age),
+            });
+            if stamp.is_some_and(&mut known) {
+                continue;
+            }
             encoded.clear();
             for &idx in &arch_indices[start..end] {
                 let (_, name, binding) = active[idx];
@@ -1010,7 +1056,7 @@ impl EngineWorld {
             }
             if !encoded.is_empty() {
                 let id = self.entities.id_by_handle_live(handle);
-                visitor(id, &mut encoded)?;
+                visitor(id, stamp, &mut encoded)?;
             }
         }
         Ok(())
@@ -2382,5 +2428,130 @@ mod component_write_accessor_tests {
                     ChangeKind::ComponentChanged { component } if component == "engine.transform3d@1"
                 )
         }));
+    }
+}
+
+#[cfg(test)]
+mod component_value_stamp_tests {
+    use super::ComponentValuesStamp;
+    use crate::{Engine, EngineBuilder, EngineWorld, InputState, Material, Mesh};
+    use serde_json::{Value, json};
+    use std::collections::{BTreeMap, HashSet};
+
+    const FIRST: &str = "fb000000-0000-4000-8000-000000000001";
+    const SECOND: &str = "fb000000-0000-4000-8000-000000000002";
+
+    fn names() -> Vec<String> {
+        vec!["engine.material@1".into(), "engine.mesh@1".into()]
+    }
+
+    fn entity() -> Value {
+        json!({"label":"entity","parent":null,"components":{
+            "engine.transform3d@1":{"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+            "engine.mesh@1":{"asset":"a".repeat(64)},
+            "engine.material@1":{"color":[0.2,0.3,0.4],"roughness":0.5,"metallic":0.1}
+        }})
+    }
+
+    fn engine() -> Engine {
+        EngineBuilder::new()
+            .build(
+                serde_json::from_value(
+                    json!({"schema_version":1,"id":"fb000000-0000-4000-8000-000000000000",
+                    "label":"Stamps","entities":{FIRST:entity(),SECOND:entity()}}),
+                )
+                .unwrap(),
+                1,
+            )
+            .unwrap()
+    }
+
+    /// Encoded entities and their stamps, skipping the known stamps.
+    fn visit(
+        world: &EngineWorld,
+        known: &HashSet<ComponentValuesStamp>,
+    ) -> BTreeMap<String, Option<ComponentValuesStamp>> {
+        let mut seen = BTreeMap::new();
+        world
+            .visit_changed_entity_components_json(
+                &names(),
+                |stamp| known.contains(&stamp),
+                |id, stamp, _| {
+                    seen.insert(id.to_owned(), stamp);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        seen
+    }
+
+    fn settled(world: &EngineWorld) -> HashSet<ComponentValuesStamp> {
+        visit(world, &HashSet::new())
+            .into_values()
+            .map(|stamp| stamp.expect("settled stamp"))
+            .collect()
+    }
+
+    #[test]
+    fn component_value_stamps_never_match_after_a_change() {
+        let mut engine = engine();
+        let built = visit(engine.world(), &HashSet::new());
+        assert_eq!(built.len(), 2);
+        assert!(built.values().all(Option::is_none));
+
+        engine.step(InputState::default()).unwrap();
+        let known = settled(engine.world());
+        assert_eq!(known.len(), 2);
+        assert!(visit(engine.world(), &known).is_empty());
+
+        // A write in the open tick has no stamp, also when repeated.
+        for _ in 0..2 {
+            engine.world.get_mut::<Mesh>(FIRST).unwrap().asset = "b".repeat(64);
+            assert_eq!(
+                visit(engine.world(), &known),
+                BTreeMap::from([(FIRST.to_owned(), None)])
+            );
+        }
+        engine.step(InputState::default()).unwrap();
+        let written = visit(engine.world(), &known);
+        assert_eq!(written.keys().collect::<Vec<_>>(), [FIRST]);
+        assert!(written[FIRST].is_some());
+
+        // Removing the component that is not the newest changes no remaining tick.
+        let known = settled(engine.world());
+        assert!(engine.world.remove_component::<Material>(FIRST).unwrap());
+        assert_eq!(
+            visit(engine.world(), &known).keys().collect::<Vec<_>>(),
+            [FIRST]
+        );
+
+        engine.step(InputState::default()).unwrap();
+        let known = settled(engine.world());
+        engine.world.despawn(SECOND).unwrap();
+        engine
+            .world
+            .spawn(SECOND, serde_json::from_value(entity()).unwrap())
+            .unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(
+            visit(engine.world(), &known).keys().collect::<Vec<_>>(),
+            [SECOND]
+        );
+
+        // The plain visit still yields every entity with the listed wire values.
+        let mut plain = Vec::new();
+        engine
+            .world()
+            .visit_entity_components_json(&names(), |id, encoded| {
+                plain.push((id.to_owned(), encoded.clone()));
+                Ok(())
+            })
+            .unwrap();
+        let expected = [FIRST, SECOND].map(|id| {
+            let mut components = engine.world().encode_entity_checked(id).unwrap().components;
+            components.retain(|name, _| names().contains(name));
+            (id.to_owned(), components)
+        });
+        assert_eq!(plain, expected);
     }
 }
