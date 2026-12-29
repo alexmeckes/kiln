@@ -80,7 +80,10 @@ people who use it. **Focus visibility** is a transient device observation: it st
 false and is false again after a UI reset, load or session replacement. A key or
 controller input that moves or uses focus (Tab, arrows, Enter, Space, Page/Home/End,
 and whatever a host maps to these) makes it true in the same frame. A pointer or
-touch press on the UI surface makes it false. Reconciliation, a modal's default
+touch press makes it false. In a browser, DOM focus that arrives without a press or
+a host command (a screen reader, Tab from another part of the page) makes it true if
+the browser itself would show it (`:focus-visible`).
+Reconciliation, a modal's default
 focus and restoration leave it unchanged. A focused text input always paints as
 focused.
 
@@ -88,8 +91,8 @@ Focus paint is the default outline, the `focused` variant of a styled control, t
 focused cell or option highlight of lists and collections, and focused collection
 buttons. Visibility changes nothing else: focus, routing, scopes, restoration,
 reports (`data-focused` in the browser) and saves are the same either way. The
-browser marks painted focus with `data-focus-visible` and does not use its own
-`:focus-visible` heuristic.
+browser marks painted focus with `data-focus-visible` and never paints from its own
+`:focus-visible` state.
 
 ## Focus lifetime and saves
 

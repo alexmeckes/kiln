@@ -162,6 +162,7 @@ export class GameHostUi {
     this.focused = null;
     // Transient device observation: keys and controllers show focus, presses hide it.
     this.focusVisible = false;
+    this.pressing = false;
     this.focusState = {};
     this.popupState = {};
     this.popupPoint = null;
@@ -196,9 +197,12 @@ export class GameHostUi {
       },
       true,
     );
+    for (const name of ['pointerup', 'pointercancel'])
+      globalThis.window?.addEventListener(name, () => (this.pressing = false), true);
     globalThis.window?.addEventListener(
       'pointerdown',
       (event) => {
+        this.pressing = true;
         this.setFocusVisible(false);
         if (event.pointerType !== 'touch') return;
         if (this.collectionTouch.state.phase === 'coast') this.collectionTouch.cancel();
@@ -230,6 +234,7 @@ export class GameHostUi {
     this.suppressClick.clear();
     this.focusState = {};
     this.focusVisible = false;
+    this.pressing = false;
     this.focus(null, true, true, true);
     this.popupState = {};
     this.navigationScroll = null;
@@ -1478,9 +1483,15 @@ export class GameHostUi {
     listen('pointerleave', () => {
       if (this.hovered === id) this.hovered = null;
     });
-    listen('focus', () => {
-      if (this.rendering) return;
-      if (this.enabled) this.focus(id, false);
+    listen('focus', (event) => {
+      if (this.rendering || !this.enabled) return;
+      // The host sets its own focus before it moves the DOM's. Focus that arrives any other way, with no press,
+      // comes from assistive technology or from a key pressed elsewhere on the page.
+      const arrived =
+        this.focused !== id && !this.pressing && event.target?.matches?.(':focus-visible');
+      this.focus(id, false);
+      // A text input is painted without the flag, and a tap on one can end in DOM focus after the press.
+      if (arrived && this.focused === id && !this.paintsFocus(id)) this.setFocusVisible(true);
     });
     listen('blur', () => {
       if (this.rendering) return;
@@ -1942,11 +1953,11 @@ export class GameHostUi {
   }
   keyDown(event) {
     if (!this.enabled) return false;
-    if (
-      FOCUS_KEYS.has(event.code) &&
-      (event.code === 'Tab' || this.focused || this.navigationScroll)
-    )
-      this.setFocusVisible(true);
+    const uses = this.focused
+      ? FOCUS_KEYS.has(event.code)
+      : event.code === 'Tab' ||
+        (this.navigationScroll && ['PageUp', 'PageDown', 'Home', 'End'].includes(event.code));
+    if (uses) this.setFocusVisible(true);
     if (this.modalActive() && event.code === 'Escape') {
       const modal = this.report.routing.active_modal;
       const action = this.scene?.entities[modal]?.components[FOCUS_SCOPE]?.back_action;

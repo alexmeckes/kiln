@@ -775,6 +775,33 @@ try {
   host.clearInput();
   redraw();
   assert.deepEqual(look(), quiet, 'A reset hides focus again');
+  // Focus the browser moves by itself (a screen reader, Tab from another part of the page) shows; a press does not.
+  const arrive = () => {
+    const node = host.nodes.get('button');
+    node.matches = (selector) => selector === ':focus-visible';
+    host.ui.focus(null);
+    node.emit('focus', { target: node });
+    redraw();
+  };
+  modal = null;
+  redraw();
+  press();
+  arrive();
+  assert.deepEqual(look(), quiet, 'Focus that follows a press stays unpainted');
+  window.emit('pointerup', { pointerType: 'mouse', button: 0 });
+  arrive();
+  assert.deepEqual(look(), shown, 'Focus from outside the host is painted');
+  // A tap on a text input can move DOM focus once more after the press: the next control must stay unpainted.
+  press();
+  window.emit('pointerup', { pointerType: 'touch', button: 0 });
+  const components = scene.entities.button.components;
+  components['engine.ui_widget@1'] = { control: { kind: 'text_entry' } };
+  host.ui.focus(null);
+  host.nodes.get('button').emit('focus', { target: host.nodes.get('button') });
+  assert.equal(host.nodes.get('button').dataset.focusVisible, 'true', 'A text input is painted');
+  delete components['engine.ui_widget@1'];
+  redraw();
+  assert.deepEqual(look(), quiet, 'A tapped text input does not turn focus paint on');
   // Only the host's own visibility state may draw the outline, not the browser's heuristic.
   for (const sheet of ['style.css', 'player.css']) {
     const css = readFileSync(new URL(`../../web/${sheet}`, import.meta.url), 'utf8');
