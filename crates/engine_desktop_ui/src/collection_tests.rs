@@ -677,6 +677,39 @@ fn collection_button_paints_mouse_press_and_transient_keyboard_focus() {
 }
 
 #[test]
+fn collection_focus_paint_waits_for_a_key_without_changing_the_report() {
+    let engine = button_fixture(false);
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    let cell_border = |ui: &NativeUi| {
+        let cell = &ui.nodes[OWNER].collection_cells[0].0;
+        (
+            cell.focused,
+            cell.presentation.as_ref().unwrap().paint.border_width,
+        )
+    };
+    let button_background = |ui: &NativeUi| {
+        let button = &ui.nodes[OWNER].collection_cells[1].0;
+        button.presentation.as_ref().unwrap().paint.background
+    };
+    ui.key("Tab", true, false, false);
+    ui.key("Home", true, false, false);
+    ui.key("ArrowRight", true, false, false);
+    render(&mut ui, &engine);
+    assert_eq!(cell_border(&ui), (true, Some(1.)));
+    assert_eq!(button_background(&ui), Some([0.1, 0.1, 0.6, 1.]));
+    // Press the row beside its button: focus stays on the same cell and button.
+    let point = button_point(&ui);
+    ui.pointer_move([point[0] - 60., point[1]]);
+    ui.pointer_button(true);
+    let frame = render(&mut ui, &engine);
+    assert_eq!(cell_border(&ui), (false, Some(0.)));
+    assert_eq!(button_background(&ui), Some([0.6, 0.1, 0.1, 1.]));
+    let report = frame.layout.elements[OWNER].collection.as_ref().unwrap();
+    assert!(report.cells[0].focused, "the report keeps real focus");
+}
+
+#[test]
 fn collection_button_touch_press_paints_and_scroll_cancels() {
     let engine = button_fixture(false);
     let mut ui = NativeUi::new();

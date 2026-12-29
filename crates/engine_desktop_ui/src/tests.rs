@@ -1112,3 +1112,156 @@ fn parallel_canvas_rasterization_matches_sequential_bit_exact() {
         );
     }
 }
+
+/// The default focus outline's color in either painter.
+const OUTLINE: [f32; 4] = [0.3, 0.8, 1., 1.];
+
+/// Whether the CPU raster and the GPU painter draw the default focus outline, which
+/// both painters must agree on. `key` drives the CPU frame through the steady cache.
+fn outlines(ui: &mut NativeUi, engine: &engine_core::Engine, left_edge: [usize; 2]) -> bool {
+    let (images, projections) = Default::default();
+    let frame = ui
+        .render_with_projected_images_cached(engine.world(), 320, 180, &images, &projections, 1)
+        .unwrap();
+    let offset = (left_edge[1] * 320 + left_edge[0]) * 4;
+    let cpu = frame.rgba[offset..offset + 4] == [77, 204, 255, 255];
+    let gpu = ui
+        .emit_gpu_draw_list_cached(engine.world(), 320, 180, &images, &projections, Some(1))
+        .unwrap()
+        .quads
+        .iter()
+        .any(|quad| quad.border_width > 0. && quad.border_color == OUTLINE);
+    assert_eq!(cpu, gpu, "painters disagree");
+    cpu
+}
+
+#[test]
+fn press_focuses_without_an_outline_until_a_key_uses_focus() {
+    let engine = engine();
+    let mut ui = NativeUi::new();
+    let edge = [8, 30];
+    assert!(!outlines(&mut ui, &engine, edge));
+    ui.pointer_move([30., 20.]);
+    ui.pointer_button(true);
+    ui.pointer_button(false);
+    assert_eq!(ui.focused(), Some(BUTTON));
+    assert!(!outlines(&mut ui, &engine, edge));
+    ui.key("Tab", true, false, false);
+    assert!(outlines(&mut ui, &engine, edge));
+    ui.touch(1, TouchPhase::Started, [30., 20.]);
+    ui.touch(1, TouchPhase::Ended, [30., 20.]);
+    assert_eq!(ui.focused(), Some(BUTTON));
+    assert!(!outlines(&mut ui, &engine, edge));
+    ui.key("Enter", true, false, false);
+    assert!(outlines(&mut ui, &engine, edge));
+    // A press on empty surface clears focus; the next default or restored focus stays quiet.
+    ui.pointer_move([300., 170.]);
+    ui.pointer_button(true);
+    assert_eq!(ui.focused(), None);
+    assert!(!outlines(&mut ui, &engine, edge));
+}
+
+#[test]
+fn visibility_change_alone_repaints_incrementally() {
+    let engine = engine();
+    let mut ui = NativeUi::new();
+    ui.render(engine.world(), 320, 180).unwrap();
+    ui.pointer_move([30., 20.]);
+    ui.pointer_button(true);
+    ui.pointer_button(false);
+    let pressed = ui.render(engine.world(), 320, 180).unwrap().rgba.clone();
+    ui.key("Tab", true, false, false);
+    assert_eq!(ui.focused(), Some(BUTTON), "only visibility changes");
+    let keyed = ui.render(engine.world(), 320, 180).unwrap().rgba.clone();
+    assert_ne!(pressed, keyed);
+    assert!(ui.last_dirty_rects().is_some_and(|rects| !rects.is_empty()));
+    ui.pointer_button(true);
+    ui.pointer_button(false);
+    assert_eq!(ui.render(engine.world(), 320, 180).unwrap().rgba, pressed);
+    assert!(ui.last_dirty_rects().is_some_and(|rects| !rects.is_empty()));
+}
+
+#[test]
+fn modal_default_focus_paints_nothing_before_a_key_or_after_a_reset() {
+    let engine = engine()
+        .edited_candidate(|world| {
+            world.insert(
+                BUTTON,
+                engine_features::UiFocusScope {
+                    active: true,
+                    modal: true,
+                    order: 0,
+                    default_focus: Some(BUTTON.into()),
+                    back_action: None,
+                },
+            )
+        })
+        .unwrap();
+    let mut ui = NativeUi::new();
+    let edge = [8, 30];
+    assert!(!outlines(&mut ui, &engine, edge));
+    assert_eq!(ui.focused(), Some(BUTTON));
+    ui.key("ArrowDown", true, false, false);
+    assert!(outlines(&mut ui, &engine, edge));
+    ui.clear_input();
+    assert!(!outlines(&mut ui, &engine, edge));
+    assert_eq!(ui.focused(), Some(BUTTON));
+}
+
+#[test]
+fn styled_button_takes_its_focused_paint_only_after_a_key() {
+    let engine = engine()
+        .edited_candidate(|world| {
+            world.insert(
+                BUTTON,
+                engine_features::UiStyle {
+                    overrides: engine_features::UiStyleRule {
+                        focused: engine_features::UiPaint {
+                            background: Some([1., 1., 0., 1.]),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let mut ui = NativeUi::new();
+    let pixel = |ui: &mut NativeUi| {
+        let frame = ui.render(engine.world(), 320, 180).unwrap();
+        frame.rgba[(10 * 320 + 100) * 4..][..4] == [255, 255, 0, 255]
+    };
+    assert!(!pixel(&mut ui));
+    // The pointer rests away from the button, so only focus or press could restyle it.
+    ui.touch(1, TouchPhase::Started, [30., 20.]);
+    ui.touch(1, TouchPhase::Ended, [30., 20.]);
+    assert_eq!(ui.focused(), Some(BUTTON));
+    assert!(!pixel(&mut ui));
+    ui.key("Tab", true, false, false);
+    assert!(pixel(&mut ui));
+}
+
+#[test]
+fn a_pressed_text_input_paints_as_focused() {
+    let engine = engine()
+        .edited_candidate(|world| {
+            world.get_mut::<UiElement>(BUTTON).unwrap().action = None;
+            world.insert(
+                BUTTON,
+                serde_json::from_value::<engine_features::UiWidget>(
+                    json!({"control":{"kind":"text_entry","initial":"","max_bytes":8}}),
+                )
+                .map_err(|error| error.to_string())?,
+            )
+        })
+        .unwrap();
+    let mut ui = NativeUi::new();
+    let edge = [8, 30];
+    assert!(!outlines(&mut ui, &engine, edge));
+    ui.pointer_move([30., 20.]);
+    ui.pointer_button(true);
+    ui.pointer_button(false);
+    assert!(ui.text_focused());
+    assert!(outlines(&mut ui, &engine, edge));
+}

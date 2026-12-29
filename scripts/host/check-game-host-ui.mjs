@@ -708,6 +708,81 @@ try {
   assert.ok(host.ui.eligible('child'));
   assert.equal(host.ui.eligible('button'), false, 'A new modal replaces the old eligible controls');
 
+  // Focus paint follows the last device used: keys show it, presses hide it.
+  modal = null;
+  allowed = ['child', 'button', 'hold'];
+  visibility = {};
+  const unpainted = modalSimulation.ui_layout;
+  const paint = (background) => ({
+    color: [1, 1, 1, 1],
+    background,
+    border_width: 0,
+    border_color: [0, 0, 0, 0],
+  });
+  modalSimulation.ui_layout = (request) => {
+    const report = JSON.parse(unpainted(request));
+    const normal = paint([0, 0, 0, 1]);
+    report.elements.button.visual = {
+      font_size: 14,
+      disabled: false,
+      normal,
+      hover: normal,
+      pressed: normal,
+      disabled_paint: normal,
+      focused: paint([1, 1, 0, 1]),
+    };
+    return JSON.stringify(report);
+  };
+  const redraw = () => {
+    layoutKey++;
+    host.renderUi(scene, modalSimulation);
+  };
+  const look = () => {
+    const node = host.nodes.get('button');
+    return [node.dataset.focused, node.dataset.focusVisible, node.style.background];
+  };
+  const quiet = ['true', 'false', 'rgba(0,0,0,1)'],
+    shown = ['true', 'true', 'rgba(255,255,0,1)'];
+  const press = () => window.emit('pointerdown', { pointerType: 'mouse', button: 0 });
+  host.clearInput();
+  redraw();
+  press();
+  host.ui.focus('button');
+  redraw();
+  assert.deepEqual(look(), quiet, 'A pressed control keeps focus without its paint');
+  window.emit('keydown', { code: 'Tab' });
+  window.emit('keydown', { code: 'Tab', shiftKey: true });
+  assert.equal(host.nodes.get('button').dataset.focusVisible, 'true', 'Painted in the same frame');
+  redraw();
+  assert.deepEqual(look(), shown);
+  press();
+  redraw();
+  assert.deepEqual(look(), quiet);
+  host.ui.gamepads([pad([13])], 5000);
+  host.ui.gamepads([pad([])], 5001);
+  host.ui.gamepads([pad([12])], 5002);
+  redraw();
+  assert.deepEqual(look(), shown, 'Controller navigation shows focus');
+  press();
+  host.ui.focus(null);
+  modal = 'outer';
+  allowed = ['button'];
+  redraw();
+  assert.deepEqual(look(), quiet, 'A modal default focus paints nothing before a key');
+  window.emit('keydown', { code: 'ArrowDown' });
+  redraw();
+  assert.deepEqual(look(), shown);
+  host.clearInput();
+  redraw();
+  assert.deepEqual(look(), quiet, 'A reset hides focus again');
+  // Only the host's own visibility state may draw the outline, not the browser's heuristic.
+  for (const sheet of ['style.css', 'player.css']) {
+    const css = readFileSync(new URL(`../../web/${sheet}`, import.meta.url), 'utf8');
+    assert.match(css, /\.game-ui-element:focus-visible \{\s*outline: none;\s*\}/, sheet);
+    assert.match(css, /\.game-ui-element\[data-focus-visible='true'\] \{\s*outline: 2px/, sheet);
+    assert.doesNotMatch(css, /\.game-ui-element\[data-focused/, sheet);
+  }
+
   assert.deepEqual(errors, []);
   console.log(
     'Rust-resolved DOM/clipping, multitouch/quick taps/cancellation, keyboard/gamepad focus, scroll routing and scene ownership passed',

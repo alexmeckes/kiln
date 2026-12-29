@@ -2,6 +2,10 @@ import { pickUiPaint, resolveFaceImage, uiFaceRect } from './game-host-ui-styliz
 // Native form controls collect device drafts. Rust validates/commits each value
 // at the fixed tick. Composition text and selection/caret positions stay local.
 export const WIDGET = 'engine.ui_widget@1';
+// Keys that move or use focus, and so show where it is. The native adapter has the same list.
+export const FOCUS_KEYS = new Set(
+  'Tab ArrowUp ArrowDown ArrowLeft ArrowRight Enter Space PageUp PageDown Home End'.split(' '),
+);
 export function widgetTag(widget) {
   switch (widget?.control.kind) {
     case 'collection':
@@ -31,6 +35,7 @@ export class WidgetDevices {
     this.buttonFocus = new Map();
     this.buttonPress = new Map();
     this.buttonReleased = new Map();
+    this.unfocusedViews = new WeakMap();
   }
   clear() {
     this.pending.clear();
@@ -89,6 +94,7 @@ export class WidgetDevices {
       if (!this.composing.has(id)) this.queue(id, node);
     });
     listen('keydown', (event) => {
+      if (FOCUS_KEYS.has(event.code)) this.host.setFocusVisible(true);
       // Native arrows, text editing and IME retain their browser behavior. Only
       // Tab/Escape participate in the engine's deterministic UI focus order.
       if (!event.isComposing && !this.composing.has(id) && ['Tab', 'Escape'].includes(event.code)) {
@@ -587,6 +593,7 @@ function bindCollection(devices, id, node, listen) {
   });
   listen('keydown', (event) => {
     devices.host.collectionTouch.cancel();
+    if (FOCUS_KEYS.has(event.code)) devices.host.setFocusVisible(true);
     if (['Tab', 'Escape'].includes(event.code)) {
       if (event.code === 'Escape') devices.cancel(id);
       devices.host.keyDown(event);
@@ -617,8 +624,26 @@ function bindCollection(devices, id, node, listen) {
   );
 }
 
+// Rust bakes the focused cell into its presentation. While focus is hidden, paint a
+// projection without it; the report and the device draft keep the real focus.
+function paintedView(devices, id, { value, view }) {
+  if (devices.host.focusVisible || !view.cells.some((cell) => cell.focused)) return view;
+  let unfocused = devices.unfocusedViews.get(view);
+  if (!unfocused) {
+    const size = devices.host.report.elements[id].rect.slice(2);
+    unfocused = JSON.parse(
+      devices.host.simulation.ui_collection(
+        JSON.stringify({ entity: id, value: { ...value, focused: null }, size, command: null }),
+      ),
+    ).view;
+    devices.unfocusedViews.set(view, unfocused);
+  }
+  return unfocused;
+}
+
 function renderCollection(devices, id, node) {
-  const { view } = collectionProjection(devices, id);
+  const projection = collectionProjection(devices, id);
+  const view = paintedView(devices, id, projection);
   node.setAttribute('role', 'listbox');
   node.setAttribute(
     'aria-multiselectable',
@@ -657,7 +682,7 @@ function renderCollection(devices, id, node) {
       delete cell.dataset.paint;
       continue;
     }
-    if (item.focused) active = `collection-${id}-${slot}`;
+    if (projection.view.cells[slot].focused) active = `collection-${id}-${slot}`;
     const signature = JSON.stringify(item);
     if (cell.dataset.paint === signature) {
       if (item.presentation) paintCollectionCell(devices.host, cell, item.presentation);
@@ -732,8 +757,11 @@ function paintCollectionButtons(devices, id, cell, item) {
     node.dataset.collectionButton = button.id;
     node.setAttribute('role', 'button');
     const focus = devices.buttonFocus.get(id);
+    const shown = devices.host.focusVisible;
     node.style.outline =
-      focus?.item === item.id && focus?.button === button.id ? '1px solid #8bd5ff' : 'none';
+      shown && focus?.item === item.id && focus?.button === button.id
+        ? '1px solid #8bd5ff'
+        : 'none';
     node.style.outlineOffset = '-1px';
     node.setAttribute('aria-disabled', String(item.disabled || button.disabled));
     const [x, y, w, h] = button.rect;
@@ -768,11 +796,11 @@ function paintCollectionButtons(devices, id, cell, item) {
         ? pickUiPaint(button.visual, {
             pressed,
             released: matches(release) && release.deadline > performance.now(),
-            focused: matches(focus),
+            focused: shown && matches(focus),
           })
         : pressed
           ? button.pressed_paint
-          : matches(focus)
+          : shown && matches(focus)
             ? button.focused_paint
             : button.presentation.paint;
       let presentation = button.presentation;

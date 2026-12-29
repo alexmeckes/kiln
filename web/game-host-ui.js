@@ -6,7 +6,13 @@ import {
   resolveFaceImage,
 } from './game-host-ui-stylized.js';
 import { uiImageBitmap, uiImageUrl } from './game-host-ui-images.js';
-import { CollectionTouch, WidgetDevices, WIDGET, widgetTag } from './game-host-widgets.js';
+import {
+  CollectionTouch,
+  FOCUS_KEYS,
+  WidgetDevices,
+  WIDGET,
+  widgetTag,
+} from './game-host-widgets.js';
 // DOM/device adapter for Rust's resolved UI. This module never resolves authored
 // layout or maps controls to game actions; those operations belong to Wasm.
 const measuredFonts = new Map();
@@ -154,6 +160,8 @@ export class GameHostUi {
     this.enabled = false;
     this.hovered = null;
     this.focused = null;
+    // Transient device observation: keys and controllers show focus, presses hide it.
+    this.focusVisible = false;
     this.focusState = {};
     this.popupState = {};
     this.popupPoint = null;
@@ -191,6 +199,7 @@ export class GameHostUi {
     globalThis.window?.addEventListener(
       'pointerdown',
       (event) => {
+        this.setFocusVisible(false);
         if (event.pointerType !== 'touch') return;
         if (this.collectionTouch.state.phase === 'coast') this.collectionTouch.cancel();
         this.popupPoint = null;
@@ -220,6 +229,7 @@ export class GameHostUi {
     this.padNavigation.clear();
     this.suppressClick.clear();
     this.focusState = {};
+    this.focusVisible = false;
     this.focus(null, true, true, true);
     this.popupState = {};
     this.navigationScroll = null;
@@ -528,7 +538,7 @@ export class GameHostUi {
       const paint = pickUiPaint(visual, {
         pressed,
         released: (this.released.get(id) || 0) > performance.now(),
-        focused: this.focused === id,
+        focused: this.paintsFocus(id),
         hover: this.hovered === id,
       });
       let textReport = resolved.text;
@@ -559,7 +569,7 @@ export class GameHostUi {
             (o) => o.entity === ancestor && !o.canceled,
           ),
           released: (this.released.get(ancestor) || 0) > performance.now(),
-          focused: this.focused === ancestor,
+          focused: this.paintsFocus(ancestor),
           hover: this.hovered === ancestor,
         });
         const offset = ap?.face_offset || [0, 0];
@@ -652,6 +662,7 @@ export class GameHostUi {
       this.write(node, 'dataset', 'action', ui.action || '');
       this.write(node, 'dataset', 'control', control?.kind || '');
       this.write(node, 'dataset', 'focused', String(this.focused === id));
+      this.write(node, 'dataset', 'focusVisible', String(this.paintsFocus(id)));
       this.write(
         node.paintControl || node,
         'property',
@@ -1798,6 +1809,19 @@ export class GameHostUi {
     for (const key of this.keyHolds.keys()) this.pending.delete(key);
     this.keyHolds.clear();
   }
+  // `data-focused` reports focus; only this decides its paint. A text input always shows it.
+  paintsFocus(id) {
+    return (
+      this.focused === id &&
+      (this.focusVisible ||
+        this.scene?.entities[id]?.components[WIDGET]?.control.kind === 'text_entry')
+    );
+  }
+  setFocusVisible(visible) {
+    this.focusVisible = visible;
+    const node = this.nodes.get(this.focused);
+    if (node) this.write(node, 'dataset', 'focusVisible', String(this.paintsFocus(this.focused)));
+  }
   focus(id, moveDom = true, resolved = false, skipPopup = false) {
     if (this.report.routing && !resolved) {
       this.transitionFocus(id ? { kind: 'set', value: id } : { kind: 'clear' });
@@ -1810,11 +1834,15 @@ export class GameHostUi {
     if (id) this.navigationScroll = this.scrollTarget(id);
     if (previous) {
       const node = this.nodes.get(previous);
-      if (node && previous !== id) this.write(node, 'dataset', 'focused', 'false');
+      if (node && previous !== id) {
+        this.write(node, 'dataset', 'focused', 'false');
+        this.write(node, 'dataset', 'focusVisible', 'false');
+      }
     }
     const node = this.nodes.get(id);
     if (node) {
       this.write(node, 'dataset', 'focused', 'true');
+      this.write(node, 'dataset', 'focusVisible', String(this.paintsFocus(id)));
       if (moveDom && document.activeElement !== node) node.focus?.({ preventScroll: true });
     } else if (moveDom && this.nodes.get(previous) === document.activeElement)
       this.nodes.get(previous)?.blur?.();
@@ -1914,6 +1942,11 @@ export class GameHostUi {
   }
   keyDown(event) {
     if (!this.enabled) return false;
+    if (
+      FOCUS_KEYS.has(event.code) &&
+      (event.code === 'Tab' || this.focused || this.navigationScroll)
+    )
+      this.setFocusVisible(true);
     if (this.modalActive() && event.code === 'Escape') {
       const modal = this.report.routing.active_modal;
       const action = this.scene?.entities[modal]?.components[FOCUS_SCOPE]?.back_action;
@@ -1995,7 +2028,10 @@ export class GameHostUi {
       if (pad.buttons[8] > 0.5 && unbound(index, 8)) {
         if (!this.padNavigation.has(toggle)) {
           if (this.focused || this.navigationScroll) this.leaveFocus();
-          else this.navigate('next');
+          else {
+            this.setFocusVisible(true);
+            this.navigate('next');
+          }
           this.padNavigation.set(toggle, { next: Infinity });
         }
         pad.buttons[8] = 0;
@@ -2013,6 +2049,7 @@ export class GameHostUi {
         const previous = this.padNavigation.get(key);
         if (down && this.focused) {
           if (!previous || (direction !== 'activate' && now >= previous.next)) {
+            this.setFocusVisible(true);
             if (direction === 'activate') this.press(key);
             else if (this.widgets.definition(this.focused)?.control.kind === 'collection')
               this.widgets.collectionKey(

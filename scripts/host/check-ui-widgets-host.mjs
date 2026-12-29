@@ -178,7 +178,14 @@ text.emit('input');
 assert.equal(host.input(runtime).messages, undefined);
 assert.equal(text.readOnly, true);
 const toggle = host.nodes.get(id(2));
+text.focus();
+assert.equal(text.dataset.focusVisible, 'true', 'A pressed text input paints as focused');
 toggle.focus();
+assert.equal(toggle.dataset.focusVisible, 'false');
+toggle.emit('keydown', { code: 'Space' });
+assert.equal(toggle.dataset.focusVisible, 'true', 'A native widget key shows focus');
+window.emit('pointerdown', { pointerType: 'mouse' });
+assert.equal(toggle.dataset.focusVisible, 'false');
 toggle.checked = true;
 toggle.emit('input');
 assert.equal(host.input(runtime).messages[0].payload.value.value, true);
@@ -474,6 +481,8 @@ collectionHost.writeText = (_node, report) => {
   if (report) paintedText = report;
 };
 const collectionNode = new CollectionNode();
+// Keyboard button focus is painted only while the host shows focus.
+collectionHost.focusVisible = true;
 const widgetDefinition = collectionHost.scene.entities.owner.components[WIDGET];
 widgetDefinition.control.collection = { max_selected: 0 };
 const renderButtons = () =>
@@ -508,6 +517,27 @@ assert.deepEqual(textReport.fragments[0].color, normal.color);
 cell.buttons[0].presentation.texts[0].text.plain_text = 'new price';
 renderButtons();
 assert.equal(pooledCell.querySelector('[data-collection-button]'), pooledButton);
+
+// After a press the button keeps device focus unpainted, and the focused cell is
+// projected again without the paint Rust bakes into it. The report keeps real focus.
+collectionHost.focusVisible = false;
+let projected = 0;
+collectionHost.simulation.ui_collection = (request) => {
+  assert.equal(JSON.parse(request).value.focused, null);
+  projected++;
+  return JSON.stringify({ view: { cells: [{ ...cell, focused: false }], total: 1 } });
+};
+renderButtons();
+renderButtons();
+assert.equal(projected, 1, 'The unfocused projection is reused for an unchanged report');
+assert.equal(pooledButton.style.outline, 'none');
+assert.deepEqual(paintedText.fragments[0].color, normal.color);
+assert.equal(pooledCell.style.outline, 'none');
+assert.equal(collectionNode['aria-activedescendant'], 'collection-owner-0');
+assert.equal(cell.focused, true);
+collectionHost.focusVisible = true;
+renderButtons();
+assert.equal(pooledButton.style.outline, '1px solid #8bd5ff');
 
 cell.disabled = true;
 cell.buttons[0].presentation.opacity = 0.45;
