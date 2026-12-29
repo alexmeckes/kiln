@@ -5,8 +5,8 @@ use crate::CliError;
 use crate::project::confined_path;
 use engine_features::script_vm::{
     DEFAULT_SCRIPT_FUEL, MAX_DRY_RUN_TICKS, MAX_SCRIPT_FUEL, MAX_SCRIPT_SOURCE_BYTES,
-    MIN_SCRIPT_FUEL, SCRIPT, ScriptComponent, ScriptDryRunReport, ScriptValue,
-    dry_run_scene_script, dry_run_script,
+    MIN_SCRIPT_FUEL, SCRIPT, SceneScriptChecker, ScriptComponent, ScriptDryRunReport, ScriptValue,
+    dry_run_script,
 };
 use engine_model::{MAX_JSON_BYTES, Scene, parse_unique_json};
 use serde::Serialize;
@@ -148,6 +148,7 @@ fn check_scene_source(
         )
     })?;
 
+    let mut checks = SceneScriptChecker::new(&scene);
     let mut entries = Vec::new();
     let mut failed_count = 0usize;
     for (entity_id, entity) in &scene.entities {
@@ -160,7 +161,7 @@ fn check_scene_source(
                 if let Some(limit) = fuel_override {
                     component.fuel_limit = limit;
                 }
-                let report = dry_run_scene_script(&scene, entity_id, component, dry_run_ticks);
+                let report = checks.check(entity_id, component, dry_run_ticks);
                 if !report.valid {
                     failed_count += 1;
                 }
@@ -534,6 +535,8 @@ mod tests {
         let script = r#"let h = find_entity_by_label("Score");
             set_var("wrote", set_ui_text(h, "42"));
             set_var("source", h);
+            set_entity_pos(h, 11.0, 0.0, 0.0);
+            game_set("changed", 1);
             translate(1.0, 0.0, 0.0);"#;
         let mut scene = json!({
             "schema_version":1, "id":"d3100000-0000-4000-8000-000000000010", "label":"Game",
@@ -567,6 +570,21 @@ mod tests {
                 .unwrap()
                 .contains("script_fuel_exhausted")
         );
+
+        // Reusing the scene must never carry a previous script, its writes or its globals.
+        scene["entities"][hud]["components"][SCRIPT] = json!({
+            "enabled":false, "source":r#"let p = find_entity_by_label("Player");
+                set_var("start", get_pos_x(p));
+                set_var("changed", game_get("changed", 0));"#
+        });
+        let isolated = check(&scene, 3);
+        assert_eq!(isolated["passed"], true, "{isolated}");
+        assert_eq!(&isolated["scripts"][0]["report"], report);
+        let peer = &isolated["scripts"][1];
+        assert_eq!(peer["enabled"], false);
+        assert_eq!(peer["report"]["vars"]["start"], 2.0);
+        assert_eq!(peer["report"]["vars"]["changed"], 0);
+        assert_eq!(peer["report"]["final_pos"], json!([0.0, 0.0, 0.0]));
 
         // Neither query writes a HUD. Both still need their neighbors.
         // entity_count counts only entities with a transform.

@@ -27,8 +27,8 @@ pub use eval::{
     evaluate_program_with_scratch, splitmix64_mix,
 };
 pub use host::{
-    ScriptCacheStats, ScriptPlugin, ScriptTypesPlugin, clear_compiled_script_cache,
-    compiled_script_cache_stats, dry_run_scene_script, dry_run_script, emit_script_signal,
+    SceneScriptChecker, ScriptCacheStats, ScriptPlugin, ScriptTypesPlugin,
+    clear_compiled_script_cache, compiled_script_cache_stats, dry_run_script, emit_script_signal,
     set_script_global, validate_script_component, validate_script_state,
 };
 pub use parser::{BinOp, Expr, FnDef, ParseError, Program, Span, Stmt, UnaryOp, parse_program};

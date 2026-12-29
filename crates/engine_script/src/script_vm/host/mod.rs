@@ -28,7 +28,7 @@ use super::{
     is_valid_script_name, is_valid_script_string, validate_script_value,
 };
 use engine_core::{
-    EngineBuilder, EngineWorld, InputState, Plugin, SystemDescriptor, Transform,
+    Engine, EngineBuilder, EngineWorld, InputState, Plugin, SystemDescriptor, Transform,
     activation::{ACTIVATION, ActivationPlugin},
 };
 use engine_model::{EntityDef, Scene};
@@ -497,62 +497,106 @@ pub fn dry_run_script(
         )]),
     };
 
-    dry_run_scene_script(&scene, DRY_RUN_ENTITY_ID, component, ticks)
+    SceneScriptChecker::new(&scene).check(DRY_RUN_ENTITY_ID, component, ticks)
 }
 
-/// Profile one script against authored entities, without running other scripts or game systems.
-/// Like inline checks, this validates disabled scripts and never writes back into the source.
-pub fn dry_run_scene_script(
-    scene: &Scene,
-    entity_id: &str,
-    mut component: ScriptComponent,
-    ticks: u32,
-) -> ScriptDryRunReport {
-    component.enabled = true;
-    let mut report = ScriptDryRunReport {
-        valid: false,
-        diagnostics: Vec::new(),
-        source_bytes: component.source.len(),
-        fuel_limit: component.fuel_limit,
-        ticks_run: 0,
-        total_fuel_used: 0,
-        max_tick_fuel: 0,
-        events: Vec::new(),
-        signals: Vec::new(),
-        cues: Vec::new(),
-        vars: BTreeMap::new(),
-        final_pos: [0.0, 0.0, 0.0],
-    };
+/// Independent script checks for one immutable scene. The shared template has no
+/// scripts. Each check installs only its target in a private, validated world.
+pub struct SceneScriptChecker<'a> {
+    scene: &'a Scene,
+    template: Option<Result<Engine, String>>,
+}
 
-    if ticks > MAX_DRY_RUN_TICKS {
-        report.diagnostics.push(format!(
-            "dry_run_ticks {ticks} exceeds maximum of {MAX_DRY_RUN_TICKS}"
-        ));
-        return report;
+impl<'a> SceneScriptChecker<'a> {
+    pub fn new(scene: &'a Scene) -> Self {
+        Self {
+            scene,
+            template: None,
+        }
     }
 
-    if let Err(err) = validate_script_component(&component) {
-        report.diagnostics.push(err);
-        return report;
-    }
-    if ticks == 0 {
-        report.valid = true;
-        return report;
+    fn isolated_engine(&mut self, id: &str, script: ScriptComponent) -> Result<Engine, String> {
+        // Compiled access includes indirect calls and fused label lookups.
+        // A local script need not clone a large level just to move itself.
+        let (_, program) = cache::get_or_compile_script_global(id, &script.source)?;
+        let access = program.bytecode.purity;
+        if access.self_only
+            && !access.reads_other_transform
+            && !access.reads_entity_metadata
+            && !access.uses_label_index
+        {
+            return build_script_scene(self.scene, Some((id, &script)));
+        }
+        let template = self
+            .template
+            .get_or_insert_with(|| build_script_scene(self.scene, None));
+        template
+            .as_ref()
+            .map_err(Clone::clone)?
+            .edited_candidate(|world| world.insert(id, script))
     }
 
-    let mut engine = match dry_run_engine(scene, entity_id, &component) {
-        Ok(engine) => engine,
-        Err(err) => {
+    /// Validate even disabled scripts. A zero tick budget skips world construction.
+    pub fn check(
+        &mut self,
+        entity_id: &str,
+        mut component: ScriptComponent,
+        ticks: u32,
+    ) -> ScriptDryRunReport {
+        component.enabled = true;
+        let mut report = ScriptDryRunReport {
+            valid: false,
+            diagnostics: Vec::new(),
+            source_bytes: component.source.len(),
+            fuel_limit: component.fuel_limit,
+            ticks_run: 0,
+            total_fuel_used: 0,
+            max_tick_fuel: 0,
+            events: Vec::new(),
+            signals: Vec::new(),
+            cues: Vec::new(),
+            vars: BTreeMap::new(),
+            final_pos: [0.0, 0.0, 0.0],
+        };
+
+        if ticks > MAX_DRY_RUN_TICKS {
+            report.diagnostics.push(format!(
+                "dry_run_ticks {ticks} exceeds maximum of {MAX_DRY_RUN_TICKS}"
+            ));
+            return report;
+        }
+
+        if let Err(err) = validate_script_component(&component) {
             report.diagnostics.push(err);
             return report;
         }
-    };
+        if ticks == 0 {
+            report.valid = true;
+            return report;
+        }
 
-    let mut had_runtime_error = false;
+        let mut engine = match self.isolated_engine(entity_id, component) {
+            Ok(engine) => engine,
+            Err(err) => {
+                report.diagnostics.push(err);
+                return report;
+            }
+        };
+
+        profile_script(&mut engine, entity_id, ticks, &mut report);
+        report
+    }
+}
+
+fn profile_script(
+    engine: &mut Engine,
+    entity_id: &str,
+    ticks: u32,
+    report: &mut ScriptDryRunReport,
+) {
     for _ in 0..ticks {
         if let Err(err) = engine.step(InputState::default()) {
             report.diagnostics.push(err);
-            had_runtime_error = true;
             break;
         }
         report.ticks_run += 1;
@@ -576,7 +620,6 @@ pub fn dry_run_scene_script(
                 }
             }
             if !state.last_errors.is_empty() {
-                had_runtime_error = true;
                 for err in &state.last_errors {
                     report
                         .diagnostics
@@ -599,33 +642,19 @@ pub fn dry_run_scene_script(
             canonical_f64(f64::from(t.translation[2])),
         ];
     }
-    report.valid = !had_runtime_error && report.diagnostics.is_empty();
-    report
+    report.valid = report.diagnostics.is_empty();
 }
 
-fn dry_run_engine(
+fn build_script_scene(
     scene: &Scene,
-    entity_id: &str,
-    script: &ScriptComponent,
-) -> Result<engine_core::Engine, String> {
+    local: Option<(&str, &ScriptComponent)>,
+) -> Result<Engine, String> {
     use engine_ui::{
         UI,
         ui::{UiElement, validate_ui},
         ui_text::{UI_TEXT, UiText, validate_ui_text},
     };
 
-    // A script that can only observe itself doesn't need to instantiate the
-    // whole level. Include indirect calls and the compiler's fused lookups.
-    let (_, program) = cache::get_or_compile_script_global(entity_id, &script.source)?;
-    let access = program.bytecode.purity;
-    let peers = !access.self_only
-        || access.reads_other_transform
-        || access.reads_entity_metadata
-        || access.uses_label_index;
-    let target = scene
-        .entities
-        .get(entity_id)
-        .ok_or_else(|| format!("missing script entity {entity_id}"))?;
     let mut view = Scene {
         schema_version: scene.schema_version,
         id: scene.id.clone(),
@@ -639,24 +668,32 @@ fn dry_run_engine(
                 components.insert(kind.into(), value.clone());
             }
         }
-        if id == entity_id {
+        if let Some((_, script)) = local {
             components.insert(SCRIPT.into(), json!(script));
         }
         view.entities.insert(
             id.to_owned(),
             EntityDef {
                 label: entity.label.clone(),
-                parent: if peers { entity.parent.clone() } else { None },
+                parent: if local.is_some() {
+                    None
+                } else {
+                    entity.parent.clone()
+                },
                 components,
             },
         );
     };
-    if peers {
+    if let Some((id, _)) = local {
+        let target = scene
+            .entities
+            .get(id)
+            .ok_or_else(|| format!("missing script entity {id}"))?;
+        include(id, target);
+    } else {
         for (id, entity) in &scene.entities {
             include(id, entity);
         }
-    } else {
-        include(entity_id, target);
     }
 
     let mut builder = EngineBuilder::new();
