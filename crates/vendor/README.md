@@ -9,7 +9,7 @@ The physics directories below contain upstream Apache-2.0 source, not engine-aut
 Source was copied from the exact crates.io packages. Each directory retains its
 upstream README, original manifest, Cargo VCS provenance and Apache-2.0 LICENSE.
 Upstream tests, examples, benches and their manifest entries/dev dependencies are
-omitted. Runtime patches include the angle and 2D signed-slope corrections, the hull face feature selection (EI-060) and the diagnostic joint-load observation below. Rust source is also
+omitted. Runtime patches include the angle and 2D signed-slope corrections, the hull face feature selection (EI-060), the deferred BVH wait and the diagnostic joint-load observation below. Rust source is also
 normalized with the repository's pinned Rust 1.98.1 formatter; those formatting
 changes do not alter behavior. Rapier's manifest
 points directly to the adjacent Parry package; engine_physics points directly to
@@ -117,6 +117,35 @@ Regression: `engine_physics/tests/hull_trimesh_contacts.rs` (the selected vertic
 also compares complete native/Wasm snapshots and checkpoints. Remove the patch when
 an upstream Parry release spans the whole face for faces with more than four vertices
 and these regressions pass.
+
+## Deferred BVH wait patch (2D and 3D)
+
+`src/pipeline/physics_pipeline/mod.rs`, `PhysicsPipeline::join_deferred_bvh_optimize`,
+in both Rapier forks. A step hands its broad-phase tree optimization to the pool with
+`rayon::spawn` and collects the result later in the same step. Upstream collects it
+with a blocking channel `recv`, on the worker that spawned it. Rayon does not promise
+to wake another worker for such a job (`rayon-core`, `Sleep::new_internal_jobs`: "in
+that case the existing thread should eventually pop the job"). When the wake-up is
+missed, the job stays in the queue of the worker that is blocked on it, every other
+worker sleeps and the step never returns. A sample of a hung test process showed that
+worker blocked and every other worker asleep. Pools of one worker already ran the pass
+inline upstream.
+
+The blocking wait can also hang after another worker has taken the job. On a tree of
+more than 2048 leaves the pass itself waits inside Rayon, where its worker may pick up
+the step of another world on the same pool. That step's narrow phase calls
+`rayon::broadcast`, which needs every worker, including the blocked one.
+
+The patched wait keeps serving the worker's own queue, broadcasts included, until the
+result is there; with nothing to run it sleeps on the channel for 50 microseconds at a
+time. The pass and the point where its tree is put back are unchanged, so results,
+checkpoints and serialization are too.
+
+Regressions, in `engine_physics/tests/step_pool.rs` and
+`engine_physics2d/tests/step_pool.rs`: `a_step_finishes_while_every_other_worker_is_busy`
+hangs every time without the patch; `worlds_that_share_a_pool_all_finish` covers the
+second case and depends on timing. Remove the patch only when upstream no longer blocks a
+pool worker on a job it spawned (read `join_deferred_bvh_optimize`) and both pass.
 
 ## Package checksums
 

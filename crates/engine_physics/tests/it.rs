@@ -88,6 +88,8 @@ pub mod ragdoll_expansion;
 pub mod root_motion_character;
 #[path = "rope_break.rs"]
 pub mod rope_break;
+#[path = "step_pool.rs"]
+pub mod step_pool;
 #[path = "terrain.rs"]
 pub mod terrain;
 #[path = "terrain_stream.rs"]

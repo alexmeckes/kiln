@@ -136,7 +136,26 @@ impl PhysicsPipeline {
     fn join_deferred_bvh_optimize(&mut self, broad_phase: &mut BroadPhaseBvh) {
         #[cfg(feature = "parallel")]
         if let Some(rx) = self.deferred_bvh.get_mut().unwrap().take() {
-            let task = rx.recv().expect("the deferred BVH optimization task died");
+            // ENGINE PATCH: this worker spawned the task, and Rayon does not promise to wake
+            // another worker for it, so it may still be in this worker's own queue: run that
+            // queue instead of blocking. When the queue is empty another worker has the task,
+            // but that worker may be inside another world's step whose `rayon::broadcast`
+            // needs this one, so keep looking for such jobs until the task is back.
+            use std::sync::mpsc::TryRecvError;
+            let task = loop {
+                match rx.try_recv() {
+                    Ok(task) => break task,
+                    Err(TryRecvError::Disconnected) => {
+                        panic!("the deferred BVH optimization task died")
+                    }
+                    Err(TryRecvError::Empty) => {}
+                }
+                if rayon::yield_local() != Some(rayon::Yield::Executed)
+                    && let Ok(task) = rx.recv_timeout(std::time::Duration::from_micros(50))
+                {
+                    break task;
+                }
+            };
             broad_phase.finish_deferred_optimize(task);
             return;
         }

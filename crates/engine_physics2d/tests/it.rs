@@ -57,6 +57,8 @@ pub mod platforms;
 pub mod polygon_routes;
 #[path = "rope_break.rs"]
 pub mod rope_break;
+#[path = "step_pool.rs"]
+pub mod step_pool;
 #[path = "tile_surfaces.rs"]
 pub mod tile_surfaces;
 #[path = "top_down.rs"]
