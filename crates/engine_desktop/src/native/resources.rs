@@ -207,6 +207,7 @@ pub(super) struct Resources {
     hints: BTreeMap<String, &'static str>,
     /// Cached component names declaring asset references for the current engine catalog hash.
     asset_ref_components: Option<(String, Vec<String>)>,
+    declared_assets: crate::native_capture::DeclaredAssets,
     /// Per-owner O(1) cache key `(world_instance_id, world_swap_epoch, asset_ref_epoch)` for `own_engine`.
     owned_engine_cache: BTreeMap<String, (u64, u64, u64)>,
     #[cfg(test)]
@@ -482,6 +483,7 @@ impl Resources {
             degrade,
             hints: BTreeMap::new(),
             asset_ref_components: None,
+            declared_assets: Default::default(),
             owned_engine_cache: BTreeMap::new(),
             #[cfg(test)]
             own_engine_cache_hits: 0,
@@ -774,7 +776,11 @@ impl Resources {
             .asset_ref_components
             .as_ref()
             .map_or(&[][..], |(_, names)| names.as_slice());
-        let mut ids = crate::native_capture::declared_assets_for_components(engine, components)?;
+        let mut ids = crate::native_capture::declared_assets_for_components(
+            engine,
+            components,
+            &mut self.declared_assets,
+        )?;
         let mut textures = engine_features::particle_texture_ids(world);
         textures.extend(engine_features::trail_texture_ids(world));
         let ui_textures = engine_features::ui_texture_ids(world);
@@ -2250,6 +2256,260 @@ mod desktop_resource_tests {
             .unwrap();
         assert_eq!(resources.own_engine_scans, 4);
         assert_eq!(resources.ledger.ids("active"), BTreeSet::from([mesh_b]));
+    }
+
+    #[test]
+    #[ignore = "measurement: run with --release --nocapture"]
+    fn own_engine_scan_cost() {
+        use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};
+
+        const RIG: &str = "e2000000-0000-4000-8000-000000000001";
+        const JOINT: &str = "e2000000-0000-4000-8000-000000000002";
+        const FIRST: &str = "e2000000-0000-4000-8000-000000001000";
+
+        let meshes: Vec<Vec<u8>> = (0..4).map(|i| format!("mesh-{i}").into_bytes()).collect();
+        let ids: Vec<String> = meshes
+            .iter()
+            .map(|b| format!("{:x}", Sha256::digest(b)))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let entries: Vec<(&str, &[u8])> = meshes.iter().map(|b| ("mesh", b.as_slice())).collect();
+        let mut resources = Resources::new(desktop_package(&root, &entries)).unwrap();
+        let renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([64, 64])).unwrap();
+
+        let identity =
+            json!({"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]});
+        let keys = |value: &[f32]| -> Vec<serde_json::Value> {
+            (0..4000)
+                .map(|tick| json!({"tick": tick, "value": value}))
+                .collect()
+        };
+        let clips = json!({"walk": {"duration_ticks": 3999, "looped": true, "tracks": [
+            {"joint": "bone", "property": "translation", "keys": keys(&[0.125, 0.25, 0.5])},
+            {"joint": "bone", "property": "rotation", "keys": keys(&[0.0, 0.0, 0.0, 1.0])},
+            {"joint": "bone", "property": "scale", "keys": keys(&[1.0, 1.0, 1.0])}
+        ]}});
+        println!(
+            "own_engine_scan_cost: clip JSON {} bytes",
+            clips.to_string().len()
+        );
+        let mut entities = json!({
+            RIG: {"label": "Rig", "parent": null, "components": {
+                "engine.transform3d@1": identity,
+                "engine.rig@1": {"clips": clips}
+            }},
+            JOINT: {"label": "Bone", "parent": RIG, "components": {
+                "engine.transform3d@1": identity,
+                "engine.joint@1": {"rig": RIG, "name": "bone", "rest": identity}
+            }}
+        });
+        for i in 0..400 {
+            entities[format!("e2000000-0000-4000-8000-000000001{i:03}")] = json!({
+                "label": format!("Mesh {i}"), "parent": null, "components": {
+                    "engine.transform3d@1": identity,
+                    "engine.mesh@1": {"asset": ids[i % 4]}
+                }
+            });
+        }
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin).unwrap();
+        builder
+            .add_presentation_modifier("test.noop@1", |_, _| Ok(()))
+            .unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("move_one").writes(engine_model::TRANSFORM),
+                |world, _| {
+                    if let Some(t) = world.get_mut::<Transform>(FIRST) {
+                        t.translation[0] += 0.25;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let mut engine = builder
+            .build(
+                serde_json::from_value(json!({"schema_version": 1, "id": "e2000000-0000-4000-8000-000000000000", "label": "Scan cost fixture", "entities": entities})).unwrap(),
+                1,
+            )
+            .unwrap();
+        resources.own_engine("active", &engine, &renderer).unwrap();
+        let mut spent = std::time::Duration::ZERO;
+        for _ in 0..200 {
+            engine.step(InputState::default()).unwrap();
+            let started = std::time::Instant::now();
+            resources.own_engine("active", &engine, &renderer).unwrap();
+            spent += started.elapsed();
+        }
+        println!(
+            "own_engine_scan_cost: {:.1} us/own_engine, own_engine_scans {}",
+            spent.as_secs_f64() * 1e6 / 200.,
+            resources.own_engine_scans
+        );
+    }
+
+    const SCANNED: [&str; 4] = [
+        "e3000000-0000-4000-8000-000000000001",
+        "e3000000-0000-4000-8000-000000000002",
+        "e3000000-0000-4000-8000-000000000003",
+        "e3000000-0000-4000-8000-000000000004",
+    ];
+    const SCANNED_MESHES: [&[u8]; 5] = [b"mesh-a", b"mesh-b", b"mesh-c", b"mesh-d", b"mesh-e"];
+
+    fn mesh_id(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    fn scanned_entity(mesh: &[u8]) -> serde_json::Value {
+        json!({"label": "Mesh", "parent": null, "components": {
+            "engine.transform3d@1": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+            "engine.mesh@1": {"asset": mesh_id(mesh)}
+        }})
+    }
+
+    /// Four mesh entities; every write moves the asset epoch. The first entity moves
+    /// every tick and from tick 3 also alternates between two meshes.
+    fn scanned_fixture(root: &std::path::Path) -> (Resources, SceneRenderer, Engine) {
+        use engine_core::{EngineBuilder, Mesh, SystemDescriptor, Transform};
+        let entries = SCANNED_MESHES.map(|bytes| ("mesh", bytes));
+        let resources = Resources::new(desktop_package(root, &entries)).unwrap();
+        let renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([64, 64])).unwrap();
+        let mut builder = EngineBuilder::new();
+        builder
+            .add_presentation_modifier("test.noop@1", |_, _| Ok(()))
+            .unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("drive")
+                    .writes(engine_model::TRANSFORM)
+                    .writes("engine.mesh@1"),
+                |world, ctx| {
+                    if let Some(t) = world.get_mut::<Transform>(SCANNED[0]) {
+                        t.translation[0] += 0.25;
+                    }
+                    if ctx.tick >= 3
+                        && let Some(mesh) = world.get_mut::<Mesh>(SCANNED[0])
+                    {
+                        mesh.asset = mesh_id(SCANNED_MESHES[(ctx.tick % 2) as usize]);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let entities = SCANNED
+            .iter()
+            .zip([
+                SCANNED_MESHES[0],
+                SCANNED_MESHES[2],
+                SCANNED_MESHES[3],
+                SCANNED_MESHES[3],
+            ])
+            .map(|(id, mesh)| ((*id).to_owned(), scanned_entity(mesh)))
+            .collect::<serde_json::Map<_, _>>();
+        let engine = builder
+            .build(
+                serde_json::from_value(json!({"schema_version": 1, "id": "e3000000-0000-4000-8000-000000000000", "label": "Declared asset fixture", "entities": entities})).unwrap(),
+                1,
+            )
+            .unwrap();
+        (resources, renderer, engine)
+    }
+
+    /// Own the engine and compare with a full scan.
+    fn own_and_check(
+        resources: &mut Resources,
+        renderer: &SceneRenderer,
+        engine: &Engine,
+    ) -> BTreeSet<String> {
+        resources.own_engine("active", engine, renderer).unwrap();
+        let oracle = crate::native_capture::declared_assets(engine).unwrap();
+        assert_eq!(resources.declared_assets.ids, oracle);
+        assert_eq!(resources.ledger.ids("active"), oracle);
+        oracle
+    }
+
+    #[test]
+    fn own_engine_encodes_only_entities_whose_asset_components_were_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (mut resources, renderer, mut engine) = scanned_fixture(&root);
+
+        // Admission loads one unstepped world several times.
+        for _ in 0..4 {
+            own_and_check(&mut resources, &renderer, &engine);
+            resources.own_initial_audio("active", &engine).unwrap();
+        }
+        assert_eq!(resources.own_engine_scans, 4);
+        assert_eq!(resources.declared_assets.encoded_entities, 4);
+
+        let encoded = [(); 8].map(|_| {
+            engine.step(Default::default()).unwrap();
+            own_and_check(&mut resources, &renderer, &engine);
+            resources.declared_assets.encoded_entities
+        });
+        assert_eq!(encoded, [8, 8, 8, 9, 10, 11, 12, 13]);
+    }
+
+    #[test]
+    fn declared_assets_follow_restore_candidates_and_respawn() {
+        use engine_core::Mesh;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (mut resources, renderer, mut engine) = scanned_fixture(&root);
+
+        let original = own_and_check(&mut resources, &renderer, &engine);
+        let saved = engine.checkpoint().unwrap();
+        for _ in 0..4 {
+            engine.step(Default::default()).unwrap();
+            own_and_check(&mut resources, &renderer, &engine);
+        }
+        assert_ne!(resources.declared_assets.ids, original);
+        engine.restore(saved).unwrap();
+        assert_eq!(own_and_check(&mut resources, &renderer, &engine), original);
+
+        // Once settled, a tick that writes no asset component encodes nothing.
+        engine.step(Default::default()).unwrap();
+        own_and_check(&mut resources, &renderer, &engine);
+        let before = resources.declared_assets.encoded_entities;
+        engine.step(Default::default()).unwrap();
+        own_and_check(&mut resources, &renderer, &engine);
+        assert_eq!(resources.declared_assets.encoded_entities, before);
+
+        let respawned = engine
+            .edited_candidate(|world| {
+                world.despawn(SCANNED[1])?;
+                world.spawn(
+                    SCANNED[1],
+                    serde_json::from_value(scanned_entity(SCANNED_MESHES[4])).unwrap(),
+                )
+            })
+            .unwrap();
+        let replaced = own_and_check(&mut resources, &renderer, &respawned);
+        assert!(replaced.contains(&mesh_id(SCANNED_MESHES[4])));
+        assert!(!replaced.contains(&mesh_id(SCANNED_MESHES[2])));
+        assert_eq!(own_and_check(&mut resources, &renderer, &engine), original);
+
+        // A stepped candidate can carry the stamps of the world it was cloned from.
+        let mut edited = engine
+            .edited_candidate(|world| {
+                world.get_mut::<Mesh>(SCANNED[1]).unwrap().asset = mesh_id(SCANNED_MESHES[4]);
+                Ok(())
+            })
+            .unwrap();
+        edited.step(Default::default()).unwrap();
+        assert_eq!(own_and_check(&mut resources, &renderer, &edited), replaced);
+        assert_eq!(own_and_check(&mut resources, &renderer, &engine), original);
+
+        let removed = engine
+            .edited_candidate(|world| world.remove_component::<Mesh>(SCANNED[1]).map(|_| ()))
+            .unwrap();
+        assert!(
+            !own_and_check(&mut resources, &renderer, &removed)
+                .contains(&mesh_id(SCANNED_MESHES[2]))
+        );
     }
 
     fn build_test_ktx2_bc1(width: u32, height: u32, mips: &[Vec<u8>]) -> Vec<u8> {

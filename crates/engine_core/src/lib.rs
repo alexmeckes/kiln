@@ -204,7 +204,7 @@ pub(crate) use wire_codecs::{
     validate_wire_numbers,
 };
 pub use wire_codecs::{canonical_hash, f32_to_json_checked, u64_to_json_checked};
-pub use world::{ComponentWriteAccessor, EngineWorld, EntityView};
+pub use world::{ComponentValuesStamp, ComponentWriteAccessor, EngineWorld, EntityView};
 pub(crate) use world_validation::ValidationOutput;
 
 #[cfg(test)]

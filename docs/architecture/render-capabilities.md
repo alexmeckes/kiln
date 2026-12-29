@@ -641,7 +641,8 @@ fallback contracts:
   tracking into dedicated `asset_ref_epoch`, `ui_mutation_epoch`, and
   `audio_mutation_epoch` counters so native window, UI, audio, and asset
   synchronization skip per-tick full-world scans, JSON roundtrips, and redundant
-  clones on idle ticks.
+  clones on idle ticks; when the asset epoch does move, only entities whose
+  asset-capable components were written are encoded again.
 - **O(dirty) physics reconciliation & zero-QuickHull steady state**
   (`crates/engine_core/src/tick_dirty.rs`, `crates/engine_physics/src/reconcile.rs`,
   `crates/engine_physics/src/state.rs`, `crates/engine_physics2d/src/simulation.rs`):
