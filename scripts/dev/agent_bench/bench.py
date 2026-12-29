@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from challenges import BRIEFS, HERE, ROOT, brief, prepare
+from challenges import BASELINE, BRIEFS, HERE, ROOT, brief, prepare
 
 RUNNER = HERE.parent / "run-agent-evaluation.py"
 
@@ -32,7 +32,8 @@ def save(path, data):
 
 def instruments():
     return {p.name: digest(p) for p in [RUNNER, HERE / "bench.py", HERE / "challenges.py",
-                                       HERE / "observe.py", HERE / "grade.py"]}
+                                       HERE / "observe.py", HERE / "grade.py", HERE / "design.py",
+                                       HERE / "report.py", HERE / "parity.mjs", HERE.parent / "scenario-inputs.mjs"]}
 
 
 def freeze(args):
@@ -120,7 +121,7 @@ def main():
     parser.add_argument("output", type=lambda p: Path(p).resolve())
     parser.add_argument("--kiln", type=lambda p: Path(p).resolve(), required=True)
     parser.add_argument("--revision", help="Kiln source revision for freeze")
-    parser.add_argument("--tasks", nargs="+", choices=list(BRIEFS), default=list(BRIEFS))
+    parser.add_argument("--tasks", nargs="+", choices=list(BRIEFS), default=list(BASELINE))
     parser.add_argument("--seconds", type=int, default=1200)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--jobs", type=int, default=1, choices=(1, 2, 3))

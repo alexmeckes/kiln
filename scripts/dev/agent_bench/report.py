@@ -16,6 +16,11 @@ def metrics(job, result):
     path = job / "calls.jsonl"
     calls = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
     usage = (run.get("usage") or [{}])[-1]
+    reply_bytes, errors = Counter(), Counter()
+    for call in calls:
+        reply_bytes[call["command"]] += call["stdout"] + call["stderr"]
+        if call.get("error"):
+            errors[call["error"]] += 1
     return {
         "passed": result["passed"], "failures": list(result.get("failures", {})),
         "seconds": run.get("elapsed_seconds"), "timeout": run.get("timed_out"),
@@ -23,7 +28,8 @@ def metrics(job, result):
         "kiln_calls": len(calls),
         "unsuccessful_calls": sum(bool(c["exit"]) or c.get("ok") is False or c.get("passed") is False
                                   for c in calls),
-        "reply_bytes": sum(c["stdout"] + c["stderr"] for c in calls),
+        "reply_bytes": sum(reply_bytes.values()), "bytes_by_command": dict(reply_bytes),
+        "error_codes": dict(errors), "measures": result.get("measures", {}),
         "largest_reply": max((c["stdout"] + c["stderr"] for c in calls), default=0),
         "commands": dict(Counter(c["command"] for c in calls if "--help" not in c["flags"])),
         "input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens"),

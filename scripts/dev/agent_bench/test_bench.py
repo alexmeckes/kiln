@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import bench
 from challenges import SCENE, prepare
+import design
 import grade
 
 
@@ -51,6 +52,39 @@ class GraderTests(unittest.TestCase):
         tape["ticks"] = 1
         with self.assertRaisesRegex(ValueError, "hold"):
             grade.frames(tape)
+
+    def test_rhythm_probes_are_single_presses_at_zero_based_inputs(self):
+        indices = [0, 30, 90, 690, 719]
+        frames = grade.frames(grade.tape_for(design.taps(indices)))
+        self.assertEqual(len(frames), 720)
+        self.assertEqual([i for i, frame in enumerate(frames) if frame == {"tap": 1}], indices)
+
+    def test_transition_search_checks_both_endpoints(self):
+        for hit in (42, 78, 240):
+            self.assertEqual(design.first(42, 240, lambda t: t >= hit), hit)
+        with self.assertRaisesRegex(ValueError, "no transition"):
+            design.first(42, 240, lambda t: False)
+
+    def test_remix_needs_distinct_replayable_consequences(self):
+        prepare("remix", None, self.source)
+        judge = grade.Judge("unused", self.source)
+
+        def demo(action, key, value):
+            tape = grade.tape_for([("", 60), (action, 20)])
+            tape["assertions"] = [{"op": "eq", "path": grade.GLOBALS + key, "value": value}]
+            return tape
+
+        win = demo("move_right", "status", "won")
+        left, right = demo("move_left", "risk", 1), demo("move_right", "risk", 2)
+        original = {"resources": {"engine.script_state@1": {"globals": {"status": "playing"}}}}
+        with patch.object(judge, "probe", return_value=original) as probe:
+            design.remix(judge, self.base, [win, left, right])
+            self.assertEqual(judge.measures["common_inputs"], 60)
+            self.assertEqual(probe.call_args.args[1]["checkpoint_at"], 60)
+            for bad in (dict(right, seed=1), demo("move_left", "risk", 2),
+                        demo("move_right", "risk", 1), demo("fake", "risk", 2)):
+                with self.assertRaisesRegex(ValueError, "no comparable pair"):
+                    design.remix(judge, self.base, [win, left, bad])
 
     def test_control_does_not_change_recorded_replay(self):
         tape = grade.tape_for([("shield", 1)])

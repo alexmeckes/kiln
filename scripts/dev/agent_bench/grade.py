@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from challenges import SCENE
+from challenges import DESIGN, SCENE
 
 STATE = "/resources/engine.script_state@1/"
 GLOBALS = STATE + "globals/"
@@ -42,22 +42,29 @@ def check_edits(task, base, source):
                 was[i] = now[i]
     if task in ("level", "recover", "dodge"):
         require(before == after, "unauthorized scene changes")
-    if task in ("pulse", "shield"):
+    if task in ("pulse", "shield") or task in DESIGN:
         bindings = [b for e in new.values() for b in e.get("engine.input_map@1", {}).get("bindings", [])]
         keys = {(b["action"], b["code"]) for b in bindings
                 if b["kind"] == "keyboard" and b.get("value", 1) > 0}
-        if task == "pulse":
+        if task in ("pulse", "tempo"):
             require({("tap", "Space"), ("restart", "KeyR")} <= keys, "missing tap or restart key")
         else:
-            require({("shield", "KeyQ"), ("shield", "KeyE")} <= keys, "missing shield keys")
-            for b in old["Arena Director"]["engine.input_map@1"]["bindings"]:
+            if task == "shield":
+                require({("shield", "KeyQ"), ("shield", "KeyE")} <= keys, "missing shield keys")
+            if task == "lantern":
+                require(("lantern", "Space") in keys, "missing lantern key")
+            camera = "Pond camera" if task == "lantern" else "Arena Director"
+            original = old[camera]["engine.input_map@1"]["bindings"]
+            for b in original:
                 require(b in bindings, "existing input binding changed")
+            if task == "hunter":
+                require(all(b in original for b in bindings), "unexpected new controls")
 
 
 def tests(task, base, source):
     old, new = (tomllib.loads((p / "engine.toml").read_text()) for p in (base, source))
     prior, current = old.pop("tests"), new.pop("tests")
-    if task == "pulse":
+    if task in ("pulse", "tempo"):
         old.pop("name")
         new.pop("name")
         prior = []
@@ -113,6 +120,7 @@ class Judge:
     def __init__(self, kiln, project):
         self.kiln, self.project = kiln, project
         self.checks, self.failures, self.replays = [], {}, []
+        self.measures = {}
 
     def check(self, name, fn):
         try:
@@ -224,7 +232,7 @@ def recover(judge):
 
 def regression(task, judge, added, base):
     """Rebuild a clean player-input tape. Do not trust reported scores or agent-supplied checks alone."""
-    if task == "pulse":
+    if task in ("pulse", "tempo"):
         for status in ("won", "lost"):
             require(any(asserts(t, "status", status) for t in added), f"missing {status} assertion")
         return
@@ -244,11 +252,23 @@ def regression(task, judge, added, base):
                 judge.probe("safe delivery", tape, dict(scares=0, delivered=1, f3=2, carrying=0))
                 delayed = dict(tape, actions=[{"actions": a} for a in inputs[:105] + [reference[105]] + inputs[106:]])
                 judge.probe("one input late", delayed, {"scares": 1})
-            if task == "level":
+            if task in ("level", "hunter", "lantern"):
                 require(asserts(original, "status", "won"), "no win assertion")
-                require(all(row.keys() <= DIRECTIONS | {"dash"} and all(v == 1 for v in row.values())
+                extra = "lantern" if task == "lantern" else "dash"
+                require(all(row.keys() <= DIRECTIONS | {extra} and all(v == 1 for v in row.values())
                             for row in inputs), "non-keyboard tape")
+            if task == "lantern":
+                require(asserts(original, "scares", 0), "no zero scares assertion")
+                won = judge.probe("safe night crossing", tape, dict(status="won", delivered=3, scares=0))
+                require(won["resources"]["engine.script_state@1"]["globals"]["wards"] >= 1, "no deflection")
+                for action in tape["actions"]:
+                    action["actions"].pop("lantern", None)
+                bare = judge.probe("same trip unlit", tape, {})
+                require(bare["resources"]["engine.script_state@1"]["globals"]["scares"] > 0,
+                        "the same route is safe without light")
+            if task in ("level", "hunter"):
                 judge.probe("ordinary win", tape, dict(status="won", score=1000, prisms_collected=5))
+            if task == "level":
                 broken = judge.probe("original layout", tape, {}, base)
                 require(broken["resources"]["engine.script_state@1"]["globals"]["status"] != "won",
                         "unchanged game also won")
@@ -309,6 +329,10 @@ def score(kiln, fixture, job, details):
             judge.check("registered tests pass", judge.run)
             if task in ("pulse", "shield", "recover"):
                 {"pulse": pulse, "shield": shield, "recover": recover}[task](judge)
-            judge.check("effective new regression", lambda: regression(task, judge, added, base))
+            if task in DESIGN:
+                from design import evaluate
+                evaluate(task, judge, base, added)
+            if task != "remix":
+                judge.check("effective new regression", lambda: regression(task, judge, added, base))
         return {"passed": not judge.failures, "checks": judge.checks, "failures": judge.failures,
-                "replays": judge.replays}
+                "replays": judge.replays, "measures": judge.measures}
