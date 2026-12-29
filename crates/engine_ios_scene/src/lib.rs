@@ -137,6 +137,16 @@ mod ios {
         unsafe { with_host(host, |host| host.safe_area([top, left, bottom, right])) }
     }
 
+    /// UIKit's memory warning. In the background the host releases its devices.
+    ///
+    /// # Safety
+    /// `host` is null or a live pointer from `engine_scene_start`.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn engine_scene_memory_warning(host: *mut c_void) {
+        // SAFETY: forwarded from this function's contract.
+        unsafe { with_host(host, SceneHost::memory_warning) }
+    }
+
     /// A UIScene lifecycle event: 0 will_resign_active, 1 did_enter_background,
     /// 2 will_enter_foreground, 3 did_become_active, 4 did_disconnect. Event 4 saves
     /// and frees the host; the pointer is invalid after the call.

@@ -124,10 +124,10 @@ class RelaunchFailureTest(unittest.TestCase):
                 return logcat
             if 'cat' in parts:
                 if not state['back']:
-                    return json.dumps({'presented_frames': 1, 'focused': True, 'renderer': 'x'})
+                    return json.dumps({'presented_frames': 1, 'focused': True, 'effective_state': 'active', 'renderer': 'x'})
                 if state.get('relaunched'):
                     raise subprocess.CalledProcessError(1, cmd)
-                return json.dumps({'focused': False, 'renderer': None})
+                return json.dumps({'focused': False, 'effective_state': 'background', 'renderer': None})
             if parts[:3] == ['shell', 'am', 'start'] and state['back']:
                 state['relaunched'] = True
             return ''

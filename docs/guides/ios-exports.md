@@ -73,12 +73,14 @@ streaming, gamepads or software-keyboard text-entry widgets. The shared painter
 accepts authored-font glyphs, images and themes; touch can activate non-text widgets. A failed device
 admission is an error, never a silent fallback game or renderer.
 
-UIKit's resign-active callback clears captured touches, drops GPU/audio devices
-and joins workers, resets elapsed time and writes the current checkpoint. Its
-key window stays alive; become-active recreates devices around that window and
-retained runtime. No simulation runs while suspended and elapsed background time
-is not caught up. Game pause remains the registered kernel control, separate from
-OS suspension. Touch ownership never jumps between controls while held.
+UIKit's resign-active callback clears captured touches, silences audio,
+resets elapsed time and writes the current checkpoint. Entering the
+background releases the GPU surface and pauses the audio stream; the window,
+the runtime and the GPU device stay, unless a memory warning arrives in the
+background. Returning puts the device on the window's layer again, or creates
+a new one. No simulation runs while suspended and elapsed background time is
+not caught up. Game pause remains the registered kernel control, separate
+from OS suspension. Touch ownership never jumps between controls while held.
 
 Winit's iOS inner rectangle is the UIKit safe area. The Metal layer covers the
 full window, while UI painting and touch coordinates use the observed safe-area

@@ -58,6 +58,12 @@ final class EngineViewController: UIViewController {
     pushSafeArea()
   }
 
+  override func didReceiveMemoryWarning() {
+    super.didReceiveMemoryWarning()
+    guard let host else { return }
+    engine_scene_memory_warning(host)
+  }
+
   private func start(_ layer: CAMetalLayer, width: UInt32, height: UInt32, scale: Double) {
     view.contentScaleFactor = CGFloat(scale)
     guard

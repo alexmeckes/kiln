@@ -276,12 +276,13 @@ in it; see the [export manifest](../architecture/release-pipeline.md#export-mani
 
 ## Lifecycle, saves and admission
 
-Focus loss clears all device capture and silences the mixer. Suspension drops GPU
-surfaces/audio and joins resource workers before returning control to Android,
-then writes the current checkpoint to app-private atomic SaveStore storage.
-Resume creates and admits fresh devices around the retained runtime. The fixed
-clock does not catch up for time spent suspended. Game pause remains the existing
-registered kernel control; changing it also clears captured fingers.
+Focus loss clears all device capture and silences the mixer. Suspension releases
+the GPU surface and pauses audio before returning control to Android, and the
+current checkpoint is written to app-private atomic SaveStore storage. The GPU
+device and its resources stay, unless the system reports memory pressure; resume
+puts them on the new surface, or creates new ones. The fixed clock does not
+catch up for time spent suspended. Game pause remains the existing registered
+kernel control; changing it also clears captured fingers.
 
 A new process restores an existing quick slot before admitting devices. Missing
 slots start fresh. A slot that exists but does not restore (corrupt, incompatible or

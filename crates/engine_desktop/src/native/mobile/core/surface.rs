@@ -32,14 +32,6 @@ impl Host {
         );
         let was_presented = std::mem::replace(&mut self.presented, false);
         self.diag.lab.lifecycle(LabEvent::SurfaceRestored);
-        // L5: devices kept through an OBSCURED detach get the new surface size.
-        if self.devices.is_some()
-            && let Err(error) = self.resize_devices()
-        {
-            self.surface = previous;
-            self.presented = was_presented;
-            return Err(error);
-        }
         let transition = self
             .lifecycle
             .transition(self.lifecycle.os(), self.overlay_open(), true);
@@ -76,6 +68,11 @@ impl Host {
         self.touch_ids.clear();
         if let Some(devices) = self.devices.as_mut() {
             touch::cancel_all(devices);
+            // Without an output (UIKit resizes the view in the background for its snapshots) the
+            // next admission takes the recorded size.
+            if !devices.renderer.has_output() {
+                return Ok(());
+            }
             let [width, height] = self.diag.lab.surface_size(self.surface.size_px);
             devices.renderer.resize(width, height)?;
             let logical = logical_size(self.surface.size_px, self.surface.scale);
@@ -127,18 +124,15 @@ impl Host {
         self.insets(safe, self.gesture_px)
     }
 
-    /// L5: returns after the GPU released the surface. In OBSCURED only the wgpu surface goes and
-    /// the device stays. A headless renderer has no wgpu surface, so it stays whole; a raw
-    /// surface cannot be released alone (`SceneRenderer` has no such API, EI filed for the PX
-    /// lane), so it takes the devices with it.
+    /// L5: returns after the wgpu surface is destroyed. The devices stay in every state.
     pub fn detach_surface(&mut self) -> CoreResult<()> {
         if self.surface.source.is_none() {
             return Ok(());
         }
-        let keep = self.lifecycle.effective() == Effective::Obscured
-            && matches!(self.surface.source, Some(SurfaceSource::Headless));
-        if !keep {
-            self.release_devices();
+        match self.devices.as_mut() {
+            Some(devices) => devices.renderer.release_output(),
+            // Parked after a failed re-admission.
+            None => self.release_devices(),
         }
         self.surface.source = None;
         self.presented = false;

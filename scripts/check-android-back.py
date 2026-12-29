@@ -10,7 +10,7 @@ enabled only while EH_STATE_WANTS_BACK) and `engine back home moved=<bool>` (any
 `moveTaskToBack(true)`).
 
   without --expect-consumed (no modal; the engine does not want back): no `consumed=true` line, the
-      report shows BACKGROUND (not focused, no renderer), the same activity record is kept and not
+      report shows BACKGROUND (`effective_state` background), the same activity record is kept and not
       finishing in `dumpsys activity activities`, and the last WM transition for its task is not CLOSE.
       A Back that finishes the activity fails with "Back finished the activity" (EI-926).
   with --expect-consumed (an active modal focus scope, `prepare-mobile-fixture.py --modal`): a
@@ -197,7 +197,7 @@ def main():
             after = read_report()
             report['focused_after_back'] = bool(after and after.get('focused'))
         else:
-            after = wait(lambda r: not r.get('focused') and r.get('renderer') is None, 'back: the app did not reach BACKGROUND')
+            after = wait(lambda r: not r.get('focused') and r.get('effective_state') == 'background', 'back: the app did not reach BACKGROUND')
             report['focused_after_back'] = False
         time.sleep(4)  # a finish reaches DESTROYING or removal by now
         activities_after = adb('shell', 'dumpsys', 'activity', 'activities')

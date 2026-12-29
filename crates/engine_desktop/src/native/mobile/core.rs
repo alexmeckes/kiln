@@ -345,6 +345,8 @@ pub(crate) struct Host {
     devices: Option<Devices>,
     /// L8: audio, UI and input while the renderer could not be re-created.
     parked: Option<Kept>,
+    /// BACKGROUND was entered with devices and no admission has run since.
+    suspended: bool,
     /// Test hook: an overlay that is open although no provider opened one.
     force_overlay: bool,
     /// Test hook: how many coming re-admissions fail as if the new device could not be created.
@@ -407,6 +409,7 @@ impl Host {
             cb,
             devices: None,
             parked: None,
+            suspended: false,
             force_overlay: false,
             fail_readmissions: 0,
             surface: Surface {
@@ -562,6 +565,7 @@ impl Host {
     fn release_devices(&mut self) {
         self.devices = None;
         self.parked = None;
+        self.inactive_frame_pending = false;
     }
 
     /// For tests and the embed driver (outside the ABI).

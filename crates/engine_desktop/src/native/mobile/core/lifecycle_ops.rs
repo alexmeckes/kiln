@@ -2,6 +2,13 @@
 use super::surface::create_surface;
 use super::*;
 
+/// A new stream on the current route; with no output there, keep the old stream playing if it can.
+fn restart_stream(audio: &mut NativeAudio) -> Result<()> {
+    audio
+        .reopen()
+        .or_else(|error| audio.play().map_err(|_| error))
+}
+
 impl Host {
     // ---- lifecycle --------------------------------------------------------------------
 
@@ -64,17 +71,17 @@ impl Host {
                         }
                     }
                 }
-                Step::ReleaseDevices => {
-                    if self.devices.is_some() || self.parked.is_some() {
+                Step::SuspendDevices => {
+                    if !self.suspended && (self.devices.is_some() || self.parked.is_some()) {
                         self.diag.lab.lifecycle(LabEvent::Suspended);
-                        self.release_devices();
+                        self.suspend_devices();
+                        self.suspended = true;
                         self.presented = false;
                     }
                 }
                 Step::AdmitDevices => {
-                    if self.phase != HandlePhase::Faulted && self.devices.is_none() {
-                        self.open_devices()?;
-                        self.diag.lab.lifecycle(LabEvent::Resumed);
+                    if self.phase != HandlePhase::Faulted {
+                        self.admit_devices()?;
                     }
                 }
                 Step::ClockSample => {
@@ -101,8 +108,9 @@ impl Host {
                 }
             }
         }
-        self.inactive_frame_pending =
-            transition.to == Effective::Inactive && self.devices.is_some();
+        self.inactive_frame_pending = transition.to == Effective::Inactive
+            && self.devices.is_some()
+            && self.surface.source.is_some();
         if transition.changed() {
             self.diag.breadcrumbs.push(&format!(
                 "lifecycle {} -> {}",
@@ -115,6 +123,92 @@ impl Host {
             self.write_report();
         }
         Ok(())
+    }
+
+    /// L5: release the output and silence the audio. Parked devices (a failed re-admission) go.
+    fn suspend_devices(&mut self) {
+        let Some(devices) = self.devices.as_mut() else {
+            self.release_devices();
+            return;
+        };
+        devices.renderer.release_output();
+        if let Err(error) = devices.audio.silence() {
+            self.cb.log(1, &format!("suspend: {error}"));
+        }
+    }
+
+    /// L6: put kept devices on the attached surface, or open new ones.
+    fn admit_devices(&mut self) -> CoreResult<()> {
+        if self.devices.is_some() && !self.rebind_output() {
+            // Other pipelines are needed, or the swap failed.
+            self.release_devices();
+        }
+        let suspended = std::mem::take(&mut self.suspended);
+        if self.devices.is_none() {
+            self.open_devices()?;
+            self.diag.lab.lifecycle(LabEvent::Resumed);
+        } else if suspended {
+            self.diag.resumes += 1;
+            self.reopen_audio();
+            self.diag.lab.lifecycle(LabEvent::Resumed);
+        }
+        Ok(())
+    }
+
+    /// Give a kept renderer without an output one on the attached surface. False: rebuild. A lost
+    /// renderer is left for H5, which counts the loss.
+    fn rebind_output(&mut self) -> bool {
+        let Some(devices) = self.devices.as_mut() else {
+            return true;
+        };
+        let renderer = &mut devices.renderer;
+        if renderer.has_output() || matches!(renderer.status(), RenderStatus::Lost { .. }) {
+            return true;
+        }
+        let Some(source) = self.surface.source.clone() else {
+            return true;
+        };
+        let size = self.diag.lab.surface_size(self.surface.size_px);
+        let logical = logical_size(self.surface.size_px, self.surface.scale);
+        // A rejected surface is dropped here, before a new renderer connects to the window.
+        let bound = match &source {
+            SurfaceSource::Headless => Ok(None),
+            other => create_surface(renderer.instance(), other).map(Some),
+        }
+        .map_err(|error| error.message().to_owned())
+        .and_then(|surface| renderer.replace_output(surface, size))
+        .and_then(|replaced| {
+            if !replaced {
+                return Err("the new surface needs other pipelines".into());
+            }
+            renderer.set_logical_size([logical[0] as f32, logical[1] as f32])
+        });
+        match bound {
+            Ok(()) => {
+                touch::cancel_all(devices);
+                self.touch_ids.clear();
+                self.reset_clock();
+                self.presented = false;
+                true
+            }
+            Err(_) if matches!(renderer.status(), RenderStatus::Lost { .. }) => true,
+            Err(reason) => {
+                let line = format!("renderer rebuilt: {reason}");
+                self.diag.breadcrumbs.push(&line);
+                self.cb.log(1, &line);
+                false
+            }
+        }
+    }
+
+    /// A new audio stream on the current route. Audio never changes game state, so a failure is
+    /// logged, not a fault.
+    fn reopen_audio(&mut self) {
+        if let Some(devices) = self.devices.as_mut()
+            && let Err(error) = restart_stream(&mut devices.audio)
+        {
+            self.cb.log(1, &format!("resume audio: {error}"));
+        }
     }
 
     /// L6: re-create what was released, re-own resources and wait until ready.
@@ -174,6 +268,7 @@ impl Host {
         let mut resources = Resources::new_degrading(self.package.clone(), self.faults.clone())?;
         resources.own_engine("active", self.runtime.engine(), &renderer)?;
         resources.own_initial_audio("active", self.runtime.engine())?;
+        self.diag.renderer_creations += 1;
         Ok((renderer, resources))
     }
 
@@ -295,14 +390,28 @@ impl Host {
     }
 
     /// Drops rebuildable caches only, never simulation state: the UI raster cache (rebuilt at the
-    /// next paint) and the renderer's speculative render targets. Decoded audio and the renderer's
-    /// active pipelines are owned by the resource ledger and the draw in flight, so they stay; a
-    /// critical warning outside ACTIVE has nothing further the renderer can release today.
+    /// next paint) and the renderer's speculative render targets. While nothing of ours is on
+    /// screen (BACKGROUND, or detached) either level releases the kept GPU and audio devices; the
+    /// next admission re-creates them. With an output, decoded audio and the renderer's active
+    /// pipelines are owned by the resource ledger and the draw in flight, so they stay.
     pub fn memory_warning(&mut self, level: u32) -> CoreResult<()> {
         if level > 1 {
             return arg("unknown memory level");
         }
         self.ui_scale.invalidate();
+        // Nothing of ours is on screen: the devices are a cache, and being killed costs a cold
+        // launch. With a surface bound, a renderer without an output is lost and H5 recovers it.
+        let unbound =
+            self.surface.source.is_none() || self.lifecycle.effective() == Effective::Background;
+        if unbound && self.devices.is_some() {
+            self.release_devices();
+            let line = format!("memory warning {level}: released the GPU and audio devices");
+            self.diag.breadcrumbs.push(&line);
+            self.cb.log(1, &line);
+            // No frame runs in BACKGROUND to write it.
+            self.write_report();
+            return Ok(());
+        }
         if let Some(devices) = self.devices.as_mut() {
             devices.renderer.discard_render_pipeline_hints();
         }
@@ -319,10 +428,14 @@ impl Host {
     }
 
     /// Audio session events (the shell owns the OS session). The simulation and its ticks are
-    /// untouched; with no devices the next admission opens a fresh stream anyway.
+    /// untouched; with no devices the next admission opens a fresh stream anyway, and while
+    /// suspended it restarts the kept one, so nothing may start it before then.
     pub fn audio(&mut self, event: u32) -> CoreResult<()> {
         if event > 2 {
             return arg("unknown audio event");
+        }
+        if self.suspended {
+            return Ok(());
         }
         let Some(devices) = self.devices.as_mut() else {
             return Ok(());
@@ -330,10 +443,7 @@ impl Host {
         let result = match event {
             AUDIO_INTERRUPTED => devices.audio.silence(),
             // RESUMED and ROUTE_CHANGED: a new stream on the current route.
-            _ => devices.audio.reopen().or_else(|error| {
-                // No output on the new route: keep the old stream playing if it can.
-                devices.audio.play().map_err(|_| error)
-            }),
+            _ => restart_stream(&mut devices.audio),
         };
         if let Err(error) = result {
             // Audio never changes game state, so a failure is logged, not a fault.

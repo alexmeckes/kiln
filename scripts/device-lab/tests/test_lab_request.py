@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 sys.path.insert(0, str(SCRIPTS))
 import lab_request as L  # noqa: E402
+import metrics  # noqa: E402
 import pull_report  # noqa: E402
 
 FIXTURES = HERE / 'fixtures'
@@ -546,6 +547,24 @@ class CheckLabReport(unittest.TestCase):
         for kind, os_name, expected in (('native', 'iOS 27.0 (Simulator)', 1), ('webview', 'Android 16 (API 36)', 0), ('native', 'macOS 27.0', 0)):
             report['host']['kind'], report['device']['os'] = kind, os_name
             self.assertEqual(self.check(report)[0], expected, (kind, os_name))
+
+    def test_an_android_home_trip_pairs(self):
+        # The surface goes before BACKGROUND and returns after INACTIVE; the admission resumes.
+        events = self.report['lifecycle']
+        start = next(i for i, event in enumerate(events) if event['event'] == 'suspended')
+        at, tick = events[start]['t_ms'], events[start]['tick']
+        names = ('unfocused', 'surface_lost', 'suspended', 'surface_restored', 'resumed', 'focused')
+        events[start:start + 2] = [{'event': name, 't_ms': at + i, 'tick': tick} for i, name in enumerate(names)]
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(metrics.background_ticks(self.report), 0)
+        resumed = next(i for i, event in enumerate(events) if event['event'] == 'resumed')
+        for event in events[resumed:]:
+            event['tick'] += 3
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn('between suspend and resume', out)
+        self.assertEqual(metrics.background_ticks(self.report), 3)
 
     def test_incomplete_and_faulted_runs(self):
         report = copy.deepcopy(self.report)

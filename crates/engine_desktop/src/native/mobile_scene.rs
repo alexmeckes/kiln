@@ -221,8 +221,17 @@ impl SceneHost {
         );
     }
 
-    /// OS state changes. Leaving active freezes time and saves; BACKGROUND releases the devices;
-    /// returning admits the devices before the first tick.
+    /// UIKit's memory warning. In the background this releases the kept devices.
+    pub fn memory_warning(&mut self) {
+        if self.host.failure().is_some() {
+            return;
+        }
+        let result = self.host.memory_warning(0);
+        self.check(result);
+    }
+
+    /// OS state changes. Leaving active freezes time and saves; BACKGROUND releases the surface and
+    /// silences the audio, and the devices stay; returning admits the devices before the first tick.
     pub fn lifecycle(&mut self, event: LifecycleEvent) {
         if self.host.failure().is_some() {
             return;

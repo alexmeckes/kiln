@@ -163,6 +163,8 @@ const EH_OK: u32 = 0;
 const EH_ERR: u32 = 1;
 const EH_FAULTED: u32 = 3;
 const EH_ACTIVE: u32 = 0;
+const EH_INACTIVE: u32 = 1;
+const EH_BACKGROUND: u32 = 3;
 const EH_SURFACE_HEADLESS: u32 = 3;
 const EH_FLAG_DEV_DIAGNOSTICS: u32 = 1;
 const EH_RECOVERY_RESTART: u32 = 1;
@@ -181,6 +183,8 @@ pub fn serial() -> MutexGuard<'static, ()> {
 #[derive(Default)]
 struct Shell {
     faults: Mutex<Vec<(String, u32)>>,
+    /// The preferred rate of every `set_frame_rate` call.
+    rates: Mutex<Vec<f32>>,
 }
 unsafe fn shell<'a>(user: *mut c_void) -> &'a Shell {
     unsafe { &*(user as *const Shell) }
@@ -206,7 +210,9 @@ unsafe extern "C" fn on_fault(
     };
 }
 unsafe extern "C" fn on_host_state(_: *mut c_void, _: u32) {}
-unsafe extern "C" fn on_rate(_: *mut c_void, _: f32, _: f32, _: f32) {}
+unsafe extern "C" fn on_rate(user: *mut c_void, _: f32, _: f32, preferred: f32) {
+    unsafe { shell(user).rates.lock().unwrap().push(preferred) };
+}
 unsafe extern "C" fn on_request(_: *mut c_void, _: *const c_char, _: *const u8, _: usize) {}
 unsafe extern "C" fn on_clock(_: *mut c_void, out: *mut EhClockSample) -> bool {
     let out = unsafe { &mut *out };
@@ -568,9 +574,197 @@ fn obscured_detach_keeps_device() {
         after["presented_frames"].as_u64() > before["presented_frames"].as_u64(),
         "{before} {after}"
     );
-    // Outside OBSCURED a detach releases the device as before.
+    // Outside OBSCURED a detach keeps the device too.
     assert_eq!(unsafe { engine_host_detach_surface(host) }, EH_OK);
-    assert!(report(host)["renderer"].is_null());
+    let detached = report(host);
+    assert!(detached["renderer"].is_object(), "{detached}");
+    assert_eq!(detached["renderer_creations"], 1);
+    unsafe { engine_host_destroy(host) };
+}
+
+fn lifecycle(host: *mut EngineHost, state: u32) {
+    assert_eq!(
+        unsafe { engine_host_lifecycle(host, state) },
+        EH_OK,
+        "{}",
+        last_error(host)
+    );
+}
+fn detach(host: *mut EngineHost) {
+    assert_eq!(unsafe { engine_host_detach_surface(host) }, EH_OK);
+}
+fn attach(host: *mut EngineHost, width: u32, height: u32) {
+    let status = unsafe {
+        engine_host_attach_surface(
+            host,
+            EH_SURFACE_HEADLESS,
+            ptr::null_mut(),
+            width,
+            height,
+            2.,
+        )
+    };
+    assert_eq!(status, EH_OK, "{}", last_error(host));
+}
+
+#[test]
+fn home_round_trip_keeps_the_renderer() {
+    let _serial = serial();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    let host = harness.running();
+    let mut t = frames(host, 10., 20, 0.05);
+    let resumes = report(host)["resumes"].as_u64().unwrap();
+    assert_eq!(report(host)["renderer_creations"], 1);
+    // The Android order: the surface goes before BACKGROUND and returns after INACTIVE.
+    lifecycle(host, EH_INACTIVE);
+    detach(host);
+    lifecycle(host, EH_BACKGROUND);
+    let background = report(host);
+    lifecycle(host, EH_INACTIVE);
+    attach(host, 720, 1600);
+    let attached = report(host);
+    assert_eq!(attached["renderer_creations"], 1, "{attached}");
+    assert_eq!(attached["checkpoint_hash"], background["checkpoint_hash"]);
+    lifecycle(host, EH_ACTIVE);
+    t = frames(host, t, 1, 0.05);
+    let first = report(host);
+    assert_eq!(first["renderer_creations"], 1, "{first}");
+    assert_eq!(first["resumes"], resumes + 1, "{first}");
+    assert_eq!(first["error"], Value::Null);
+    assert!(
+        first["presented_frames"].as_u64() > attached["presented_frames"].as_u64(),
+        "{attached} {first}"
+    );
+    t = frames(host, t, 10, 0.05);
+    assert!(report(host)["tick"].as_u64() > background["tick"].as_u64());
+    // The other order: BACKGROUND first, then the surface goes.
+    lifecycle(host, EH_BACKGROUND);
+    detach(host);
+    attach(host, 780, 1688);
+    lifecycle(host, EH_ACTIVE);
+    frames(host, t, 2, 0.05);
+    let second = report(host);
+    assert_eq!(second["renderer_creations"], 1, "{second}");
+    assert_eq!(second["resumes"], resumes + 2, "{second}");
+    assert!(harness.faults().is_empty());
+    unsafe { engine_host_destroy(host) };
+}
+
+#[test]
+fn leaving_obscured_while_detached_draws_nothing() {
+    let _serial = serial();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    let host = harness.running();
+    let t = frames(host, 10., 20, 0.05);
+    assert!(unsafe { debug_force_overlay(host, true) });
+    detach(host);
+    assert!(unsafe { debug_force_overlay(host, false) });
+    let detached = report(host);
+    assert_eq!(detached["effective_state"], "inactive");
+    assert_eq!(harness.shell.rates.lock().unwrap().last(), Some(&0.));
+    let t = frames(host, t, 1, 0.05);
+    let after = report(host);
+    assert_eq!(after["presented_frames"], detached["presented_frames"]);
+    assert_eq!(after["error"], Value::Null);
+    assert!(harness.faults().is_empty(), "{:?}", harness.faults());
+    attach(host, 780, 1688);
+    lifecycle(host, EH_ACTIVE);
+    frames(host, t, 1, 0.05);
+    let back = report(host);
+    assert!(
+        back["presented_frames"].as_u64() > after["presented_frames"].as_u64(),
+        "{after} {back}"
+    );
+    assert_eq!(back["renderer_creations"], 1);
+    unsafe { engine_host_destroy(host) };
+}
+
+#[test]
+fn loss_in_background_recovers_on_return() {
+    let _serial = serial();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    let host = harness.running();
+    let t = frames(host, 10., 20, 0.05);
+    let tick = report(host)["tick"].as_u64().unwrap();
+    lifecycle(host, EH_BACKGROUND);
+    detach(host);
+    unsafe { debug_lose_device(host) };
+    lifecycle(host, EH_INACTIVE);
+    attach(host, 780, 1688);
+    lifecycle(host, EH_ACTIVE);
+    let t = frames(host, t, 3, 0.05);
+    let back = report(host);
+    assert_eq!(back["device_loss"]["total"], 1, "{back}");
+    assert_eq!(back["renderer_creations"], 2, "{back}");
+    assert!(harness.faults().is_empty(), "{:?}", harness.faults());
+    assert!(back["presented_frames"].as_u64().unwrap() >= 1, "{back}");
+    frames(host, t, 10, 0.05);
+    assert!(report(host)["tick"].as_u64().unwrap() > tick);
+    unsafe { engine_host_destroy(host) };
+}
+
+#[test]
+fn memory_warning_without_a_surface_releases_devices() {
+    let _serial = serial();
+    for level in [0, 1] {
+        let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+        let host = harness.running();
+        let warn = |host| unsafe {
+            assert_eq!(engine_host_memory_warning(host, level), EH_OK);
+        };
+        let invalidations = |host| report(host)["ui"]["invalidations"].as_u64().unwrap();
+        let mut t = frames(host, 10., 20, 0.05);
+        // With an output a warning keeps the devices.
+        let before = invalidations(host);
+        warn(host);
+        let live = report(host);
+        assert!(live["renderer"].is_object(), "{live}");
+        assert_eq!(live["renderer_creations"], 1);
+        assert_eq!(invalidations(host), before + 1);
+        t = frames(host, t, 2, 0.05);
+        lifecycle(host, EH_BACKGROUND);
+        assert!(report(host)["renderer"].is_object(), "{}", report(host));
+        let before = invalidations(host);
+        warn(host);
+        let released = report(host);
+        assert!(released["renderer"].is_null(), "{released}");
+        assert!(released["audio"].is_null(), "{released}");
+        assert!(!unsafe { debug_has_devices(host) });
+        assert_eq!(invalidations(host), before + 1);
+        lifecycle(host, EH_ACTIVE);
+        frames(host, t, 2, 0.05);
+        let back = report(host);
+        assert_eq!(back["renderer_creations"], 2, "{back}");
+        assert!(back["presented_frames"].as_u64().unwrap() >= 1, "{back}");
+        assert_eq!(back["ui"]["last_dirty"], json!([0, 0, 780, 1688]), "{back}");
+        assert_eq!(invalidations(host), before + 1);
+        unsafe { engine_host_destroy(host) };
+    }
+}
+
+/// A loss nobody has handled yet is H5's to recover: a warning with a surface bound leaves it.
+#[test]
+fn memory_warning_after_a_loss_in_background_still_recovers() {
+    let _serial = serial();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    let host = harness.running();
+    let t = frames(host, 10., 20, 0.05);
+    let tick = report(host)["tick"].as_u64().unwrap();
+    lifecycle(host, EH_BACKGROUND);
+    detach(host);
+    unsafe { debug_lose_device(host) };
+    lifecycle(host, EH_INACTIVE);
+    attach(host, 780, 1688);
+    lifecycle(host, EH_ACTIVE);
+    assert_eq!(unsafe { engine_host_memory_warning(host, 0) }, EH_OK);
+    let t = frames(host, t, 3, 0.05);
+    let back = report(host);
+    assert!(back["renderer"].is_object(), "{back}");
+    assert_eq!(back["device_loss"]["total"], 1, "{back}");
+    assert_eq!(back["renderer_creations"], 2, "{back}");
+    assert!(harness.faults().is_empty(), "{:?}", harness.faults());
+    frames(host, t, 10, 0.05);
+    assert!(report(host)["tick"].as_u64().unwrap() > tick);
     unsafe { engine_host_destroy(host) };
 }
 

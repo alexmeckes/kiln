@@ -66,8 +66,8 @@ pub(crate) enum Step {
     SuspendServices,
     /// L4: the mixer as the L3 table says.
     SetMixer,
-    /// L5: drop renderer, GPU device, audio stream and workers.
-    ReleaseDevices,
+    /// L5: release the output, silence the audio; keep the devices.
+    SuspendDevices,
     /// L6: re-create what was released, re-own resources, wait until ready.
     AdmitDevices,
     /// L6: queue `clock.sample`.
@@ -82,8 +82,8 @@ pub(crate) struct Transition {
     pub to: Effective,
     /// Leaving ACTIVE for any other state (L4).
     pub leave_active: bool,
-    /// BACKGROUND wants no devices (L5).
-    pub release_devices: bool,
+    /// L5: release the output, silence the audio; keep the devices.
+    pub suspend_devices: bool,
     /// The devices are wanted: a surface is attached and the state is not BACKGROUND.
     pub admit: bool,
 }
@@ -107,8 +107,8 @@ impl Transition {
                 Step::SetMixer,
             ]);
         }
-        if self.release_devices {
-            steps.push(Step::ReleaseDevices);
+        if self.suspend_devices {
+            steps.push(Step::SuspendDevices);
         }
         if self.admit {
             steps.push(Step::AdmitDevices);
@@ -148,7 +148,7 @@ impl Lifecycle {
             from,
             to,
             leave_active: from == Effective::Active && to != Effective::Active,
-            release_devices: to == Effective::Background,
+            suspend_devices: to == Effective::Background,
             admit: surface && to != Effective::Background,
         }
     }
@@ -201,7 +201,7 @@ mod tests {
             active.steps(),
             [Step::AdmitDevices, Step::ClockSample, Step::ResumedFact]
         );
-        // Leaving ACTIVE saves once; BACKGROUND then only releases (no tick ran, nothing to save).
+        // Leaving ACTIVE saves once; BACKGROUND then only suspends (no tick ran, nothing to save).
         let inactive = life.transition(OsState::Inactive, false, true);
         assert_eq!(
             inactive.steps(),
@@ -216,14 +216,14 @@ mod tests {
         );
         let background = life.transition(OsState::Background, false, true);
         assert!(!background.leave_active);
-        assert_eq!(background.steps(), [Step::ReleaseDevices]);
+        assert_eq!(background.steps(), [Step::SuspendDevices]);
         // Back to the foreground: admit before anything else.
         let back = life.transition(OsState::Inactive, false, true);
         assert_eq!(back.steps(), [Step::AdmitDevices]);
-        // An overlay obscures without releasing the device.
+        // An overlay obscures without suspending the devices.
         life.transition(OsState::Active, false, true);
         let obscured = life.transition(OsState::Active, true, true);
         assert_eq!(obscured.to, Effective::Obscured);
-        assert!(obscured.leave_active && !obscured.release_devices);
+        assert!(obscured.leave_active && !obscured.suspend_devices);
     }
 }

@@ -114,8 +114,9 @@ def check(out, driver, names, expect_no_report=False):
     resumed, saved, relaunched = reports['resumed'], reports['saved'], reports['relaunched']
     if not (touched['action_samples'] > 0 and touched['touch_events'] >= 1):
         problems.append('the held touch produced no action samples')
-    if background['effective_state'] != 'background' or background['renderer'] is not None:
-        problems.append('background: devices were not released')
+    if (background['effective_state'] != 'background'
+            or not touched['renderer_creations'] == background['renderer_creations'] == resumed['renderer_creations']):
+        problems.append('background: the renderer was not kept')
     if frozen['tick'] != background['tick']:
         problems.append(f'background advanced the simulation: {background["tick"]} -> {frozen["tick"]}')
     if background['touch_events'] != touched['touch_events']:

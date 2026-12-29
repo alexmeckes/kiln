@@ -117,6 +117,30 @@ fn a_lost_device_is_a_recoverable_status_and_draws_nothing() {
     assert_eq!(fresh.status(), RenderStatus::Ready);
 }
 
+#[test]
+fn an_output_swap_keeps_the_device() {
+    let entities = entities();
+    let mut renderer = native_renderer();
+    renderer.draw_entities(&entities, &[]).expect("draw");
+    assert!(renderer.has_output());
+
+    renderer.release_output();
+    assert!(!renderer.has_output());
+    assert!(renderer.draw_entities(&entities, &[]).is_err());
+    assert_eq!(renderer.status(), RenderStatus::Ready);
+
+    assert_eq!(renderer.replace_output(None, [96, 64]), Ok(true));
+    renderer
+        .draw_entities(&entities, &[])
+        .expect("draw on the new output");
+    let frame = renderer.capture_rgba().expect("capture");
+    assert_eq!((frame.width, frame.height), (96, 64));
+
+    renderer.release_output();
+    renderer.simulate_device_loss();
+    assert!(renderer.replace_output(None, [96, 64]).is_err());
+}
+
 // LUT strips are ordinary texture assets: their references are declared, and the
 // renderer checks their dimensions when it admits the configuration.
 const IDENTITY32: &[u8] = include_bytes!("../../../test-assets/pixel-art/palette/identity32.png");

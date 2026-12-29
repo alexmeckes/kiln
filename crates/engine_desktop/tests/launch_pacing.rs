@@ -300,16 +300,18 @@ fn state(host: *mut EngineHost) -> String {
     report(host)["pacing"]["state"].as_str().unwrap().to_owned()
 }
 
-/// Frames at `STEP` from `*t` until the current renderer has presented, asserting the pacer Active
-/// on each callback before it. The loop's wall-clock load decides how many callbacks that takes,
-/// so it is bounded by a 90 s deadline, not a count. Returns the vsync `t` of the drawing callback.
+/// Frames at `STEP` from `*t` until the first frame after the wake (the renderer's count rising
+/// above what it is now), asserting the pacer Active on each callback before it. The loop's
+/// wall-clock load decides how many callbacks that takes, so it is bounded by a 90 s deadline, not
+/// a count. Returns the vsync `t` of the drawing callback.
 fn until_drawn(host: *mut EngineHost, t: &mut f64) -> f64 {
     let deadline = Instant::now() + Duration::from_secs(90);
+    let before = presented(host);
     loop {
         assert!(Instant::now() < deadline, "the host never drew");
         *t += STEP;
         frame(host, *t);
-        if presented(host) >= 1 {
+        if presented(host) > before {
             return *t;
         }
         assert_eq!(state(host), "active", "before the first draw, at {t}");
@@ -366,7 +368,7 @@ fn ei868_launch_is_active_until_the_first_draw() {
 }
 
 /// Resume: a run at Deep idle 20 goes INACTIVE (its pending frame), BACKGROUND and ACTIVE. The first
-/// rate after the wake is 60 (main: 20), Active holds until the new devices draw, and Idle 30
+/// rate after the wake is 60 (main: 20), Active holds until the first frame after it, and Idle 30
 /// follows 2 s after that draw (the wake restarted the Deep-idle clock).
 #[test]
 fn ei868_resume_is_active_until_drawn() {

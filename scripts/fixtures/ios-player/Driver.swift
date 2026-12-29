@@ -54,7 +54,7 @@ final class Driver: XCTestCase {
     try app.screenshot().pngRepresentation.write(to: output.appendingPathComponent("ios.png"))
     XCUIDevice.shared.press(.home)
     let background = try wait("background") {
-      $0["focused"] as? Bool == false && $0["renderer"] is NSNull
+      $0["focused"] as? Bool == false && $0["effective_state"] as? String == "background"
     }
     Thread.sleep(forTimeInterval: 1)
     XCTAssertEqual(
@@ -68,7 +68,7 @@ final class Driver: XCTestCase {
     XCTAssertEqual(number(resumed, "action_samples"), number(background, "action_samples"))
     XCUIDevice.shared.press(.home)
     let saved = try wait("saved") {
-      $0["focused"] as? Bool == false && $0["renderer"] is NSNull
+      $0["focused"] as? Bool == false && $0["effective_state"] as? String == "background"
         && self.number($0, "tick") >= self.number(resumed, "tick")
     }
     app.terminate()

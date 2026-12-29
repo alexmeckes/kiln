@@ -143,7 +143,7 @@ The header is [`hosts/abi/engine_host.h`](../../hosts/abi/engine_host.h). It imp
 | `engine_host_poll(host)` | every state | Non-frame work: drain the inbound queue into the driver and journal ([B5](#service-bridge)), finish save and journal I/O and run the commit barrier, deliver pending callbacks. Never ticks or renders. Shells call it after every `wake` and as the binding call. |
 | `engine_host_service_event(host, json, len)` | every state; after a `panic` fault `EH_FAULTED` | [B4](#service-bridge). |
 | `engine_host_back(host, &consumed)` | RUNNING | [U4](#back). |
-| `engine_host_memory_warning(host, level)` | RUNNING | MobileCore drops rebuildable caches (UI raster cache, idle render targets, decoded audio not playing); never simulation state. |
+| `engine_host_memory_warning(host, level)` | RUNNING | MobileCore drops rebuildable caches (UI raster cache, idle render targets); never simulation state. While no surface is bound (BACKGROUND, or detached) either level releases the kept GPU and audio devices (L5). |
 | `engine_host_environment(host, env)` | any but FAULTED | [E1](#environment). |
 | `engine_host_audio(host, event)` | RUNNING | `INTERRUPTED` silences the mixer and pauses the stream; `RESUMED` and `ROUTE_CHANGED` restart the output stream on the current route. The shell owns the iOS `AVAudioSession` category and Android audio focus. |
 | `engine_host_clock_changed(host)` | RUNNING | The wall clock or time zone changed; MobileCore pulls a sample ([B6](#service-bridge)). |
@@ -257,21 +257,21 @@ A newly prepared handle starts with OS state INACTIVE and no surface.
 | State | Ticks | Render | GPU | Audio | Saves | Input | Frame rate (C4) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | ACTIVE | Yes, fixed 60 Hz accumulator | By pacing policy | Admitted | On | Autosave every 10 s of ACTIVE time | Live | Pacer |
-| INACTIVE | No; clock frozen | One frame, then stop | **Kept** | Mixer silent | Exact + progress on entry from ACTIVE | Touches cancelled; release barrier | 0 after that frame |
+| INACTIVE | No; clock frozen | One frame, then stop; none without a surface | **Kept**; if the shell detaches the surface, only the surface is released | Mixer silent | Exact + progress on entry from ACTIVE | Touches cancelled; release barrier | 0 after that frame |
 | OBSCURED | No | Stopped | Kept; if the shell detaches the surface, only the surface is released | Mixer paused (the ad module syncs the SDK volume) | On entry from ACTIVE | Cancelled | 0 |
-| BACKGROUND | No | None | Surface and device released; workers joined (current contract) | Released | On entry from ACTIVE, inside an iOS background task (`SAVE_IN_FLIGHT`) | Cancelled | 0 |
+| BACKGROUND | No | None | Surface released; device, resources and idle workers kept until a memory warning (L5) | Mixer cleared, stream paused; released with the device | On entry from ACTIVE, inside an iOS background task (`SAVE_IN_FLIGHT`) | Cancelled | 0 |
 
 ### Transitions
 
 - **L4 Leaving ACTIVE** (to any state): cancel touches and arm the release barrier (the existing capture-reset message on the next admitted tick), reset the tick accumulator, write one exact + progress pair ([saves](#writes)), run `PlatformHost::suspend` (force reconcile), set the mixer as the table says. Moves among non-ACTIVE states write nothing more, because no tick ran.
-- **L5 Surfaces.** Entering BACKGROUND drops the renderer, GPU device, audio stream and workers, and keeps the runtime, the CPU-side UI state and (on iOS) the retained layer handle. In OBSCURED, a detached surface releases only the wgpu surface and keeps the device. `engine_host_detach_surface` always returns after the wgpu surface is dropped. A new `ANativeWindow` (Android re-creates the `Surface`) is a detach then an attach.
+- **L5 Surfaces.** Entering BACKGROUND releases the wgpu surface, clears the mixer and pauses the audio stream; it keeps the runtime, the renderer with its GPU device and resources, the CPU-side UI state and (on iOS) the retained layer handle, and submits no GPU work. In every state a detached surface releases only the wgpu surface and keeps the device. `engine_host_detach_surface` always returns after the wgpu surface is dropped. A new `ANativeWindow` (Android re-creates the `Surface`) is a detach then an attach; the kept renderer takes the new surface, and is re-created only if the surface needs another format or cannot be configured. A memory warning while no surface is bound releases the renderer, device, audio stream and workers, and the next admission re-creates them. Tests: `crates/engine_desktop/tests/mobile_device_loss.rs::home_round_trip_keeps_the_renderer`, `::memory_warning_without_a_surface_releases_devices`, `::obscured_detach_keeps_device`.
 - **L6 Entering ACTIVE** admits devices before the first tick (existing rule: re-create what was released, re-own resources, wait until ready), then queues `clock.sample` (B6) and `lifecycle.resumed` facts. Test: `lifecycle::tests::resume_admits_before_tick_then_facts`.
 - **L7 Time.** Only ACTIVE time counts for autosave, the clock-sample cadence and watchdog; INACTIVE and OBSCURED time does not ([driver timing](platform-services.md#driver-timing)).
-- **L9** Mobile suspension rule: suspension releases device resources only in BACKGROUND; INACTIVE and OBSCURED keep the GPU, freeze time and save.
+- **L9** Mobile suspension rule: INACTIVE, OBSCURED and BACKGROUND keep the GPU device, freeze time and save; suspension releases the surface in BACKGROUND, and the device only on a memory warning while no surface is bound (L5).
 
 ### Device loss
 
-**L8.** A loss is `RenderStatus::Lost` from the renderer ([pixel presentation](pixel-presentation.md)), a surface acquire that still reports lost or outdated after one reconfiguration, or a failed re-admission. On a loss MobileCore drops the renderer and its GPU resources (audio, UI and the runtime are untouched), freezes ticks and re-admits on the next frame from the retained surface handle; the simulation is untouched and replay is unaffected. **At most three recoveries in any 60,000 ms window of host monotonic time; the fourth loss inside the window is terminal**: MobileCore writes exact and progress saves (the runtime is healthy), releases devices and raises `fault("device_lost", RESTART)`. The web host applies the same count and acts on the fourth loss with its one-time WebGPU → WebGL2 downgrade, then its fatal screen ([WebView host](#webview-host)). Validation errors stay fatal on both. Tests: `crates/engine_desktop/tests/mobile_device_loss.rs::three_losses_in_60s_recover`, `::fourth_loss_in_60s_faults_after_saving`, `::window_slides`, `::obscured_detach_keeps_device`.
+**L8.** A loss is `RenderStatus::Lost` from the renderer ([pixel presentation](pixel-presentation.md)), a surface acquire that still reports lost or outdated after one reconfiguration, or a failed re-admission. On a loss MobileCore drops the renderer and its GPU resources (audio, UI and the runtime are untouched), freezes ticks and re-admits on the next frame from the retained surface handle; the simulation is untouched and replay is unaffected. A device lost while no frame renders (BACKGROUND, or detached) is counted once and re-admitted the same way on the first rendering frame after the return. **At most three recoveries in any 60,000 ms window of host monotonic time; the fourth loss inside the window is terminal**: MobileCore writes exact and progress saves (the runtime is healthy), releases devices and raises `fault("device_lost", RESTART)`. The web host applies the same count and acts on the fourth loss with its one-time WebGPU → WebGL2 downgrade, then its fatal screen ([WebView host](#webview-host)). Validation errors stay fatal on both. Tests: `crates/engine_desktop/tests/mobile_device_loss.rs::three_losses_in_60s_recover`, `::fourth_loss_in_60s_faults_after_saving`, `::window_slides`, `::obscured_detach_keeps_device`, `::loss_in_background_recovers_on_return`.
 
 ## Frame loop, pacing and power
 
@@ -500,7 +500,7 @@ Provider specifics (all versions pinned in the module fragments; the SDK calls a
 | `lab.time(Phase::Ui/Upload/Render,...)` | H10, H11, H13 |
 | `lab.frame_end(now, ticks_run)` | H15 |
 | `lab.touch(id, phase, now)` | `engine_host_touch`, on arrival |
-| `lab.lifecycle(event)` | `engine_host_lifecycle` transitions, attach and detach (`surface_restored`, `surface_lost`), faults |
+| `lab.lifecycle(event)` | `engine_host_lifecycle` transitions, attach and detach (`surface_restored`, `surface_lost`), faults. `suspended`: BACKGROUND was entered with devices, whether or not the surface was detached first. `resumed`: the first admission after it, and every opening of new devices; a detach and attach that keeps the devices emits neither |
 | `lab.full_report_due(frames)` | H15 |
 | `lab.surface_size(pixels)` | `engine_host_attach_surface` and `engine_host_resize` (MobileCore configures the wgpu surface at the returned size; Android also calls `ANativeWindow_setBuffersGeometry`) |
 
@@ -532,7 +532,7 @@ The same games also ship as the web export inside a WebView wrapper (Capacitor),
 | Native/Wasm parity | Tapes include host messages; `scripts/check-mobile-replay.mjs` compares both hosts unchanged |
 | Checkpoint and build identities | Exact restore unchanged; progress uses its explicit contract and preparation hash; a reconstructed run never claims exact continuation; shells, modules and the host driver are not simulation identity |
 | Corrupt or incompatible saves are never overwritten | Restore matrix, recovery screen, backups only on explicit choice |
-| Suspension rules | BACKGROUND releases devices and saves; resume admits devices before ticking; INACTIVE and OBSCURED are documented additions (L9) |
+| Suspension rules | BACKGROUND releases the surface and saves, and keeps the device until a memory warning; resume admits devices before ticking; INACTIVE and OBSCURED are documented additions (L9) |
 | Both-host checks for shared-loop changes | Every `MobileCore` change runs Simulator and emulator acceptance plus mobile replay before merge |
 | Build storage discipline | Gradle and SPM caches are shared dependency caches; per-proof DerivedData and Gradle build directories are removed by `finish_proof` |
 
@@ -554,7 +554,7 @@ The winit mobile host stays buildable until both shells reach parity on touch, l
 The design's open questions are settled for version 1:
 
 1. **Engine thread:** the platform main thread on both OSes (T1); a render thread needs ABI version 2.
-2. **GPU across short backgrounding:** no grace timer. BACKGROUND releases the device (current contract); INACTIVE and OBSCURED keep it.
+2. **GPU across short backgrounding:** no grace timer. Every state keeps the device; a memory warning while no surface is bound releases it (L5).
 3. **iPad at launch:** iPhone-only (`UIDeviceFamily [1]`); DL-IPAD-COMPAT covers App Review's compatibility mode.
 4. **Minimum OS:** iOS 16.0 and Android API 26 (`minSdk`), `targetSdk 36`. A provider SDK pinned later that needs more is a change to this section.
 5. **Screen sleep and bars:** the screen sleeps as the OS decides (`KEEP_SCREEN_ON` only during lab runs); the status bar is hidden on both OSes, the iOS home indicator and the Android navigation bar stay visible.
@@ -577,3 +577,4 @@ The design's open questions are settled for version 1:
   - The Writes commit-barrier bullet and B2 specify one `committed` call per save job and `restorable_slots` at the first poll after each restore.
   - B5's journal writes are synchronous on the engine thread, at the end of the call that journaled the grant (no I/O-worker hand-off).
   - The Frame pacer's Active row adds launch and every return to an awake effective state until the first presented frame, and that frame counts as a touch so a wake restarts the 60 s Deep-idle clock; the row also cross-references the lab's `pacing: active` pin.
+  - L3, L5, L8, L9 and `engine_host_memory_warning`: a detach in any state and BACKGROUND release only the wgpu surface; the GPU device stays until a memory warning arrives while no surface is bound. Before, each return to the app re-created every pipeline on the main thread. No declaration, layout or enum value changes.

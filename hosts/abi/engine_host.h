@@ -84,7 +84,8 @@ typedef enum EhTouchPhase {
 
 typedef enum EhMemoryLevel {
     EH_MEMORY_LOW = 0,     /* iOS memory warning; Android TRIM_MEMORY_RUNNING_LOW */
-    EH_MEMORY_CRITICAL = 1 /* Android TRIM_MEMORY_RUNNING_CRITICAL or TRIM_MEMORY_COMPLETE */
+    EH_MEMORY_CRITICAL = 1 /* Android TRIM_MEMORY_RUNNING_CRITICAL or TRIM_MEMORY_COMPLETE, or
+                            * TRIM_MEMORY_BACKGROUND and above while the system is low on memory */
 } EhMemoryLevel;
 
 typedef enum EhAudioEvent {
