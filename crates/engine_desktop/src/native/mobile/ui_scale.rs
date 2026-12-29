@@ -58,7 +58,7 @@ struct ContentKey {
     paint: [u8; 32],
     surface_px: [u32; 2],
     origin_px: [u32; 2],
-    size_pt: [u32; 2],
+    size_pt: [f64; 2],
     divisor: u32,
     nearest: bool,
     fit: Option<(u32, [i32; 2])>,
@@ -130,8 +130,7 @@ fn device(
 }
 
 fn origin_px(view: &UiViewport) -> [u32; 2] {
-    view.origin_pt
-        .map(|v| (f64::from(v) * view.scale).round() as u32)
+    view.origin_pt.map(|v| (v * view.scale).round() as u32)
 }
 
 /// The pixel receipt (`capabilities_json()["pixel"]`) read lazily: it has a fit only after a
@@ -183,7 +182,7 @@ pub(crate) struct UiScale {
     uploaded: Option<ContentKey>,
     painted: Option<[u8; 32]>,
     /// The viewport the fit was last read for.
-    viewport: Option<([u32; 2], [u32; 2], u64)>,
+    viewport: Option<([u32; 2], [f64; 2], u64)>,
     region: Vec<u8>,
     warned: bool,
 }
@@ -219,7 +218,7 @@ impl UiScale {
     ) -> Result<UiPaint<'a>> {
         let ui_surface = view
             .size_pt
-            .map(|v| (f64::from(v) * view.scale).round().max(1.) as u32);
+            .map(|v| (v * view.scale).round().max(1.) as u32);
         let viewport = (view.surface_px, view.size_pt, view.scale.to_bits());
         if self.viewport.replace(viewport) != Some(viewport) {
             self.fit.stale = true;
@@ -240,7 +239,8 @@ impl UiScale {
         let raster_scale = view.scale as f32 / plan.divisor as f32;
         let frame = ui.render_scaled(
             world,
-            view.size_pt,
+            // A grid scene paints its own pixels and uses this only for the raster bounds.
+            view.size_pt.map(|v| (v as u32).max(1)),
             raster_scale,
             &self.options,
             images,
@@ -349,7 +349,11 @@ impl UiScale {
         let (frame, view) = (paint.frame, &paint.view);
         let scale = view.scale as f32;
         let mut surfaces = frame.layout.view_surfaces(scale)?;
-        let origin = view.origin_pt.map(|v| v as f32 * scale);
+        // A grid scene's surfaces start on the drawn corner, like its raster.
+        let origin = match frame.layout.grid {
+            Some(_) => origin_px(view).map(|v| v as f32),
+            None => view.origin_pt.map(|v| v as f32 * scale),
+        };
         for surface in &mut surfaces {
             for rect in std::iter::once(&mut surface.rect)
                 .chain(std::iter::once(&mut surface.clip))
@@ -413,6 +417,10 @@ impl UiScale {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native::{
+        mobile::core::logical_size,
+        mobile_viewport::{rect_minus_insets, ui_viewport},
+    };
 
     fn raster(mode: UiRasterMode, divisor: Option<u32>, filter: UiRasterFilter) -> UiRaster {
         UiRaster {
@@ -452,12 +460,12 @@ mod tests {
         assert_eq!(bounded_divisor([8192, 4000], 3), 3);
     }
 
-    fn view(origin_pt: [u32; 2]) -> UiViewport {
+    fn view(origin_pt: [f64; 2]) -> UiViewport {
         UiViewport {
             surface_px: [1170, 2532],
             scale: 3.,
             origin_pt,
-            size_pt: [390, 800],
+            size_pt: [390., 800.],
         }
     }
 
@@ -487,10 +495,10 @@ mod tests {
         }));
         assert_eq!((reads, cache.fit), (1, fit));
         // The safe area starts at point (0, 59): 177 px. `align` is the receipt origin minus it.
-        let facts = device(&view([0, 59]), [1170, 2400], cache.fit);
+        let facts = device(&view([0., 59.]), [1170, 2400], cache.fit);
         assert_eq!((facts.pixel_k, facts.align), (Some(3), [650, 10 - 177]));
         assert_eq!(facts.surface, [1170, 2400]);
-        assert_eq!(device(&view([0, 59]), [1170, 2400], None).pixel_k, None);
+        assert_eq!(device(&view([0., 59.]), [1170, 2400], None).pixel_k, None);
     }
 
     fn frame(width: u32, height: u32, key: u8) -> NativeUiFrame {
@@ -540,7 +548,7 @@ mod tests {
     fn an_unchanged_frame_is_skipped_and_a_change_uploads_its_tiles() {
         let device_raster = UiRaster::default();
         let mut scale = UiScale::new(device_raster);
-        let view = view([0, 0]);
+        let view = view([0., 0.]);
         let plan = plan(&scale.raster, None);
         let mut first = frame(200, 150, 1);
 
@@ -576,7 +584,7 @@ mod tests {
     #[test]
     fn freshly_opened_devices_upload_in_full_without_counting_an_invalidation() {
         let mut scale = UiScale::new(UiRaster::default());
-        let view = view([0, 0]);
+        let view = view([0., 0.]);
         let plan = plan(&scale.raster, None);
         let first = frame(200, 150, 1);
         let paint = scale.account(&first, &view, plan);
@@ -590,28 +598,32 @@ mod tests {
         assert_eq!((scale.stats().uploads, scale.stats().invalidations), (2, 0));
     }
 
-    #[test]
-    fn a_grid_scene_takes_the_receipt_k_as_its_divisor_and_ignores_the_raster_scale() {
+    /// One button, on an `engine.ui_grid@1` scene when `grid` is set.
+    fn button_scene(grid: bool) -> engine_core::Engine {
         const GRID: &str = "d8000000-0000-4000-8000-000000000001";
         const BUTTON: &str = "d8000000-0000-4000-8000-000000000002";
         let mut builder = engine_core::EngineBuilder::new();
         builder.add_plugin(engine_features::FeaturesPlugin).unwrap();
-        let engine = builder
-            .build(
-                serde_json::from_value(serde_json::json!({"schema_version":1,
-                "id":"d8000000-0000-4000-8000-000000000000","label":"Grid",
-                "entities":{
-                    GRID:{"label":"Grid","parent":null,"components":{
-                        engine_features::UI_GRID:{"unit":"world"}}},
-                    BUTTON:{"label":"Button","parent":null,"components":{
-                        engine_features::UI:{"kind":"button","text":"","rect":[4,4,24,12],
-                            "background":[0.9,0.1,0.1,1.0]}}}}}))
-                .unwrap(),
-                1,
-            )
-            .unwrap();
+        let mut scene = serde_json::json!({"schema_version":1,
+            "id":"d8000000-0000-4000-8000-000000000000","label":"Grid",
+            "entities":{
+                BUTTON:{"label":"Button","parent":null,"components":{
+                    engine_features::UI:{"kind":"button","text":"","rect":[4,4,24,12],
+                        "background":[0.9,0.1,0.1,1.0]}}}}});
+        if grid {
+            scene["entities"][GRID] = serde_json::json!({"label":"Grid","parent":null,
+                "components":{engine_features::UI_GRID:{"unit":"world"}}});
+        }
+        builder
+            .build(serde_json::from_value(scene).unwrap(), 1)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_grid_scene_takes_the_receipt_k_as_its_divisor_and_ignores_the_raster_scale() {
+        let engine = button_scene(true);
         // Safe area from point (0, 59) at 3x: 177 px. The receipt's origin is the pixel grid's.
-        let view = view([0, 59]);
+        let view = view([0., 59.]);
         let fit = Some(PixelFit {
             k: 3,
             origin: [650, 10],
@@ -623,7 +635,7 @@ mod tests {
         let frame = ui
             .render_scaled(
                 engine.world(),
-                view.size_pt,
+                view.size_pt.map(|v| v as u32),
                 view.scale as f32 / 4.,
                 &RasterOptions::default(),
                 &NativeUiImages::new(),
@@ -643,5 +655,55 @@ mod tests {
             [safe[0] + grid.origin[0], safe[1] + grid.origin[1]]
         );
         assert_eq!(scale.stats().divisor, 3);
+    }
+
+    #[test]
+    fn a_grid_scene_fills_the_safe_area_to_its_last_pixel() {
+        // The view and the raster of a 2.625x phone with no pixel receipt: `d` = 4 on a grid.
+        let paint = |surface: [u32; 2], insets, grid| {
+            let rect = rect_minus_insets(surface[0] as i32, surface[1] as i32, insets);
+            let viewport = ui_viewport(logical_size(surface, 2.625), 2.625, rect, grid)
+                .unwrap()
+                .expect("a safe area");
+            let view = UiViewport {
+                surface_px: surface,
+                scale: 2.625,
+                origin_pt: viewport.origin,
+                size_pt: viewport.size,
+            };
+            let engine = button_scene(grid);
+            let mut ui = NativeUi::new();
+            let mut scale = UiScale::new(UiRaster::default());
+            let paint = scale
+                .paint(
+                    &mut ui,
+                    engine.world(),
+                    &view,
+                    &UiWorldProjections::new(),
+                    &NativeUiImages::new(),
+                )
+                .unwrap();
+            (
+                paint.origin_px,
+                paint.divisor,
+                [paint.frame.width, paint.frame.height],
+                paint.frame.raster_scale,
+            )
+        };
+        // 270 columns from x = 0 reach pixel 1080.
+        assert_eq!(
+            paint([1080, 2400], [0, 132, 0, 63], true),
+            ([0, 132], 4, [270, 551], 1.)
+        );
+        // A cutout at the left: 567 columns from x = 132 reach pixel 2400.
+        assert_eq!(
+            paint([2400, 1080], [132, 0, 0, 0], true),
+            ([132, 0], 4, [567, 270], 1.)
+        );
+        // Without a grid the safe area stays in whole points.
+        assert_eq!(
+            paint([1080, 2400], [0, 132, 0, 63], false),
+            ([0, 134], 1, [1079, 2203], 2.625)
+        );
     }
 }

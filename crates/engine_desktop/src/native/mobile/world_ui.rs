@@ -32,7 +32,7 @@ fn to_safe_area_all(projections: &mut UiWorldProjections, view: &UiViewport) {
 pub(crate) fn to_safe_area(n: [f32; 2], view: &UiViewport) -> [f32; 2] {
     std::array::from_fn(|axis| {
         let pt = f64::from(n[axis]) * f64::from(view.surface_px[axis]) / view.scale;
-        ((pt - f64::from(view.origin_pt[axis])) / f64::from(view.size_pt[axis])) as f32
+        ((pt - view.origin_pt[axis]) / view.size_pt[axis]) as f32
     })
 }
 
@@ -46,8 +46,8 @@ mod tests {
         let view = UiViewport {
             surface_px: [1170, 2532],
             scale: 3.,
-            origin_pt: [0, 47],
-            size_pt: [390, 763],
+            origin_pt: [0., 47.],
+            size_pt: [390., 763.],
         };
         // Surface centre: 195 pt across, 422 pt down, which is (422 - 47) / 763 into the safe area.
         let [x, y] = to_safe_area([0.5, 0.5], &view);
@@ -64,11 +64,20 @@ mod tests {
         // A non-zero horizontal origin shifts x as well.
         let landscape = UiViewport {
             surface_px: [2532, 1170],
-            origin_pt: [47, 0],
-            size_pt: [763, 390],
+            origin_pt: [47., 0.],
+            size_pt: [763., 390.],
             ..view
         };
         assert!(to_safe_area([47. / 844., 0.5], &landscape)[0].abs() < 1e-6);
+        // A grid scene's exact safe area: x = 1078 of 1080 px is the centre of column 269 of 270.
+        let exact = UiViewport {
+            surface_px: [1080, 2400],
+            scale: 2.625,
+            origin_pt: [0., 132. / 2.625],
+            size_pt: [1080. / 2.625, 2205. / 2.625],
+        };
+        let column = to_safe_area([1078. / 1080., 0.5], &exact)[0] * 270.;
+        assert!((column - 269.5).abs() < 1e-3, "{column}");
         // A clipped point stays clipped.
         let mut projections = UiWorldProjections::new();
         projections.insert("clipped".into(), None);

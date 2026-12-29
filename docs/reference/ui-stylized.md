@@ -523,7 +523,9 @@ absent for non-grid scenes. The Wasm `ui_layout` request, `NativeUi` and
 
 Hosts pass `device` and keep sending pointer and touch positions in points;
 `NativeUi` and the browser adapter convert them to UI pixels as
-`(p × scale − o) / d` before hit testing, so the touch API is unchanged. Native
+`(p × scale − o) / d` before hit testing, so the touch API is unchanged. On the mobile hosts the UI area of a grid scene is the
+safe area's exact physical pixel rectangle, so a full-width panel leaves less than one
+UI pixel free at an edge; other scenes keep the safe area rounded inward to whole points. Native
 hosts paint the UI at the UI viewport size (one raster pixel per UI pixel) and draw
 it ×`d` at the UI area origin + `o` with nearest filtering. The browser places
 each node at `(o + x·d) / devicePixelRatio` CSS pixels with `image-rendering:

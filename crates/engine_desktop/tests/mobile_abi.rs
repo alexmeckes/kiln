@@ -134,10 +134,35 @@ fn hash(bytes: &[u8]) -> String {
 }
 /// A native content package for the engine-only fixture application (no authored audio asset).
 fn write_content(root: &Path) {
-    let player = root.join("player");
-    std::fs::create_dir_all(&player).unwrap();
     let mut scene = fixture::scene(&"a".repeat(64));
     scene.entities.remove(fixture::AUDIO);
+    write_scene(root, scene);
+}
+/// `write_content` with an `engine.ui_grid@1` entity and a button across all 270 columns.
+fn write_grid_content(root: &Path) {
+    let mut scene = fixture::scene(&"a".repeat(64));
+    scene.entities.remove(fixture::AUDIO);
+    for (id, entity) in [
+        (
+            "cb000000-0000-4000-8000-000000000060",
+            json!({"label":"Grid","parent":null,"components":{"engine.ui_grid@1":{"unit":"world"}}}),
+        ),
+        (
+            "cb000000-0000-4000-8000-000000000061",
+            json!({"label":"Full width","parent":null,"components":{"engine.ui@1":{
+                "kind":"button","text":"","rect":[0,350,270,16],
+                "background":[0.9,0.1,0.1,1.0],"action":"confirm"}}}),
+        ),
+    ] {
+        scene
+            .entities
+            .insert(id.into(), serde_json::from_value(entity).unwrap());
+    }
+    write_scene(root, scene);
+}
+fn write_scene(root: &Path, scene: engine_model::Scene) {
+    let player = root.join("player");
+    std::fs::create_dir_all(&player).unwrap();
     let simulation =
         engine_runtime::Simulation::from_builder(fixture::application().unwrap(), scene.clone(), 1)
             .unwrap();
@@ -557,6 +582,70 @@ fn resume_uploads_the_ui_in_full() {
     assert_eq!(ui["last_dirty"], json!([0, 0, 780, 1688]), "{ui}");
     // The attach and the resume are not device losses or memory warnings.
     assert_eq!(ui["invalidations"], 0, "{ui}");
+    unsafe { engine_host_destroy(host) };
+}
+
+/// A 1080 px wide safe area at 2.625 is 411.43 points: a grid scene still gets all 270 columns at
+/// `d` = 4, and a tap on the last one hits its panel. Other scenes keep whole points.
+#[test]
+fn a_grid_ui_reaches_the_last_column_and_takes_its_taps() {
+    let _serial = serial();
+    let attach = |harness: &Harness| {
+        let (status, host, error) = harness.prepare();
+        assert_eq!(status, EH_OK, "{error}");
+        let safe = [0f32, 132., 0., 63.];
+        let gesture = [0f32; 4];
+        unsafe {
+            assert_eq!(engine_host_poll(host), EH_OK);
+            assert_eq!(
+                engine_host_attach_surface(
+                    host,
+                    EH_SURFACE_HEADLESS,
+                    ptr::null_mut(),
+                    1080,
+                    1920,
+                    2.625
+                ),
+                EH_OK
+            );
+            assert_eq!(
+                engine_host_insets(host, safe.as_ptr(), gesture.as_ptr()),
+                EH_OK
+            );
+            assert_eq!(
+                engine_host_lifecycle(host, EH_ACTIVE),
+                EH_OK,
+                "{}",
+                last_error(host)
+            );
+        }
+        host
+    };
+    let harness = Harness::with_content(write_grid_content);
+    let host = attach(&harness);
+    let t = frames(host, 10., 4, 0.02);
+    let live = report(host);
+    assert_eq!(live["ui"]["divisor"], 4, "{live}");
+    assert_eq!(live["ui"]["last_dirty"], json!([0, 0, 270, 431]), "{live}");
+    // The UI owns a touch on the last physical column, so the world pointer samples nothing.
+    unsafe { assert_eq!(engine_host_touch(host, 1, 0, 1079., 1564.), EH_OK) };
+    let t = frames(host, t, 3, 0.02);
+    assert_eq!(report(host)["action_samples"], 0, "{}", report(host));
+    unsafe { assert_eq!(engine_host_touch(host, 1, 2, 1079., 1564.), EH_OK) };
+    frames(host, t, 3, 0.02);
+    assert_eq!(report(host)["action_samples"], 1, "{}", report(host));
+    unsafe { engine_host_destroy(host) };
+    drop(harness);
+
+    let harness = Harness::new();
+    let host = attach(&harness);
+    frames(host, 10., 4, 0.02);
+    let live = report(host);
+    assert_eq!(
+        live["ui"]["last_dirty"],
+        json!([0, 0, 1079, 1722]),
+        "{live}"
+    );
     unsafe { engine_host_destroy(host) };
 }
 
