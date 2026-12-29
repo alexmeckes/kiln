@@ -315,7 +315,7 @@ pub fn validate_request(request: &ScenarioRequest) -> Result<(), CliError> {
         if request.assertions.is_empty() {
             error.details = json!({
                 "example_assertions":[{"path":"/state_hash","op":"exists"}],
-                "hint":"To observe values, choose response.paths in compact mode. To trace a saved scene tape without assertions, use kiln why --scenario FILE --pointer PATH."
+                "hint":"Use an exists assertion to read the actual value without predicting it. response.paths still needs an assertion. For a trace, use kiln why --scenario FILE --pointer PATH."
             });
         }
         error

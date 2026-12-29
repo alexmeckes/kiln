@@ -106,6 +106,132 @@ fn compact_preserves_failure_evidence_and_offers_a_replayable_trace() {
 }
 
 #[test]
+fn local_drafts_can_be_traced_branched_and_checked_without_exposing_hidden_files() {
+    use engine_cli::project::Project;
+    use engine_cli_core::fs::{InputScope, confined_path};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("game");
+    scaffold_scripted(&root, false).unwrap();
+    let project = Project::open(&root).unwrap();
+    let root = project.root();
+    fs::create_dir_all(root.join(".engine/scratch")).unwrap();
+    let draft = ".engine/scratch/try this.json";
+    let tape = json!({"path":"scenes/main.scene.json","ticks":20,"checkpoint_at":9,
+        "assertions":[{"op":"eq","path":STATUS,"value":"impossible"}]});
+    fs::write(root.join(draft), tape.to_string()).unwrap();
+    let args = [
+        "branch",
+        "--scenario",
+        draft,
+        "--at",
+        "9",
+        "--try",
+        "move_left",
+        "--compact",
+    ];
+    let comparison = run(root, &args, true);
+    assert_eq!(comparison["passed"], true);
+    assert!(comparison["scenario_revision"].is_string());
+    for command in ["scenario", "feedback"] {
+        let failed = run(root, &[command, "--request", draft, "--compact"], false);
+        let argv: Vec<_> = failed["next"]["why"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap())
+            .collect();
+        let trace = run(root, &argv[1..], true);
+        assert_eq!(trace["source"]["scenario"], draft);
+        assert_eq!(
+            trace["source"]["scenario_revision"],
+            comparison["scenario_revision"]
+        );
+    }
+    let script = ".engine/scratch/draft.kiln";
+    fs::write(root.join(script), "translate(1.0,0.0,0.0);").unwrap();
+    let args = [
+        "script-check",
+        "--project",
+        ".",
+        "--file",
+        script,
+        "--compact",
+    ];
+    assert_eq!(run(root, &args, true)["passed"], true);
+
+    // Neither the shared project service nor a path inside a request gets the CLI exception.
+    let why = json!({"scenario":draft,"pointer":STATUS});
+    let branch =
+        json!({"scenario":draft,"at":9,"candidates":[{"id":"left","actions":{"move_left":1}}]});
+    let denied = |result: Result<Value, engine_cli::CliError>| {
+        assert_eq!(result.unwrap_err().code, "reserved_path");
+    };
+    denied(project.why(serde_json::from_value(why).unwrap()));
+    denied(project.branch(serde_json::from_value(branch.clone()).unwrap()));
+    denied(engine_cli::script_check::check_project_script(
+        &project,
+        Some(script),
+        None,
+        None,
+        1,
+        None,
+        Default::default(),
+    ));
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .current_dir(root)
+        .args(["branch", "--request-json", &branch.to_string(), "--compact"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"]["code"],
+        "reserved_path"
+    );
+    for allow_missing in [false, true] {
+        assert_eq!(
+            confined_path(root, draft, allow_missing).unwrap_err().code,
+            "reserved_path"
+        );
+    }
+    let other = ".engine/other.json";
+    fs::write(root.join(other), tape.to_string()).unwrap();
+    assert!(
+        run(root, &["scenario", "--request", other, "--compact"], false)["next"]["why"].is_null()
+    );
+    let rejected = |name| {
+        InputScope::LocalArgument
+            .resolve(root, name)
+            .unwrap_err()
+            .code
+    };
+    for hidden in [other, ".engine/scratch-old/file", ".engine/scratch/.hidden"] {
+        assert_eq!(rejected(hidden), "reserved_path");
+    }
+    assert_eq!(
+        rejected(".engine/scratch/../other.json"),
+        "path_outside_project"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn local_drafts_reject_symlinks_at_every_level() {
+    use engine_cli_core::fs::InputScope;
+    for link in [".engine", ".engine/scratch", ".engine/scratch/file"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join(link);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&root, path).unwrap();
+        let error = InputScope::LocalArgument
+            .resolve(&root, ".engine/scratch/file")
+            .unwrap_err();
+        assert_eq!(error.code, "path_outside_project", "{link}");
+    }
+}
+
+#[test]
 fn a_fault_invalidates_matching_values_without_suggesting_an_assertion_trace() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("game");

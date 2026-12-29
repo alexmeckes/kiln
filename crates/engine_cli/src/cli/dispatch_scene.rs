@@ -218,16 +218,21 @@ pub(super) fn execute_scene(command: Command) -> Result<Value, CliError> {
             let project = project::Project::open(&args.project)?;
             playtest::run_cli(&project, &args)
         }
-        Command::Why(args) => project::Project::open(&args.project)?.why(why::WhyRequest {
-            scene: args.scene,
-            scenario: args.scenario,
-            tick: args.tick,
-            pointer: args.pointer,
-            seed: args.seed,
-            lookback: args.lookback,
-            depth: args.depth,
-            timeout_ms: args.timeout_ms,
-        }),
+        Command::Why(args) => why::explain(
+            &project::Project::open(&args.project)?,
+            why::WhyRequest {
+                scene: args.scene,
+                scenario: args.scenario,
+                tick: args.tick,
+                pointer: args.pointer,
+                seed: args.seed,
+                lookback: args.lookback,
+                depth: args.depth,
+                timeout_ms: args.timeout_ms,
+            },
+            None,
+            engine_cli_core::fs::InputScope::LocalArgument,
+        ),
         Command::Apply {
             scene,
             project,

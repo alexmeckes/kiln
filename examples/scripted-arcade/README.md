@@ -16,7 +16,11 @@ kiln test --project examples/scripted-arcade --compact
 kiln play --project examples/scripted-arcade --target web
 ```
 
-To inspect health at the end of a run, include
-`"response":{"mode":"compact","paths":["/resources/engine.script_state@1/globals/hp"]}`
-alongside the scenario's assertions. To trace when health changed, run
-`kiln why --project examples/scripted-arcade --scenario tests/hazard_loss.scenario.json --pointer /resources/engine.script_state@1/globals/hp --compact`.
+To inspect health without predicting it, use an `exists` assertion and read
+`result.scenario.assertions[0].actual`. Every feedback scenario needs at least
+one assertion, even when selecting extra fields with `response.paths`.
+
+```bash
+kiln feedback --project examples/scripted-arcade --compact --request-json '{"path":"scenes/main.scene.json","ticks":60,"assertions":[{"op":"exists","path":"/resources/engine.script_state@1/globals/hp"}]}'
+kiln why --project examples/scripted-arcade --scenario tests/hazard_loss.scenario.json --pointer /resources/engine.script_state@1/globals/hp --compact
+```

@@ -5,7 +5,8 @@ use crate::CliError;
 use crate::project::confined_path;
 use engine_features::script_vm::{
     DEFAULT_SCRIPT_FUEL, MAX_DRY_RUN_TICKS, MAX_SCRIPT_FUEL, MAX_SCRIPT_SOURCE_BYTES,
-    MIN_SCRIPT_FUEL, SCRIPT, ScriptComponent, ScriptDryRunReport, ScriptValue, dry_run_script,
+    MIN_SCRIPT_FUEL, SCRIPT, ScriptComponent, ScriptDryRunReport, ScriptValue,
+    dry_run_scene_script, dry_run_script,
 };
 use engine_model::{MAX_JSON_BYTES, Scene, parse_unique_json};
 use serde::Serialize;
@@ -120,7 +121,7 @@ fn resolve_input_path(project: Option<&Path>, raw: &Path) -> Result<PathBuf, Cli
                 json!({}),
             )
         })?;
-        confined_path(root, rel, false)
+        engine_cli_core::fs::InputScope::LocalArgument.resolve(root, rel)
     } else {
         Ok(raw.to_path_buf())
     }
@@ -154,21 +155,19 @@ fn check_scene_source(
             continue;
         };
         match serde_json::from_value::<ScriptComponent>(raw_script.clone()) {
-            Ok(component) => {
-                let effective_fuel = fuel_override.unwrap_or(component.fuel_limit);
-                let report = dry_run_script(
-                    &component.source,
-                    component.params,
-                    effective_fuel,
-                    dry_run_ticks,
-                );
+            Ok(mut component) => {
+                let enabled = component.enabled;
+                if let Some(limit) = fuel_override {
+                    component.fuel_limit = limit;
+                }
+                let report = dry_run_scene_script(&scene, entity_id, component, dry_run_ticks);
                 if !report.valid {
                     failed_count += 1;
                 }
                 entries.push(SceneScriptEntry {
                     entity_id: entity_id.clone(),
                     label: entity.label.clone(),
-                    enabled: component.enabled,
+                    enabled,
                     report,
                 });
             }
@@ -525,6 +524,79 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("script_fuel_exhausted")
+        );
+    }
+
+    #[test]
+    fn scene_checks_resolve_the_authored_hud_and_keep_scripts_isolated() {
+        let player = "d3100000-0000-4000-8000-000000000001";
+        let hud = "d3100000-0000-4000-8000-000000000002";
+        let script = r#"let h = find_entity_by_label("Score");
+            set_var("wrote", set_ui_text(h, "42"));
+            set_var("source", h);
+            translate(1.0, 0.0, 0.0);"#;
+        let mut scene = json!({
+            "schema_version":1, "id":"d3100000-0000-4000-8000-000000000010", "label":"Game",
+            "entities":{
+                (player):{"label":"Player","parent":null,"components":{
+                    (engine_model::TRANSFORM): Transform { translation:[2.0,0.0,0.0], ..Transform::default() },
+                    (SCRIPT):{"source":script}
+                }},
+                (hud):{"label":"Score","parent":null,"components":{
+                    (engine_model::TRANSFORM): Transform::default(),
+                    "engine.ui@1":{"kind":"text","text":"0"},
+                    (SCRIPT):{"source":"while true {}","fuel_limit":256}
+                }}
+            }
+        });
+        let check = |scene: &Value, ticks| {
+            check_scene_source(&scene.to_string(), "game.scene.json", ticks, Some(512)).unwrap()
+        };
+        let result = check(&scene, 3);
+        assert_eq!(result["failed_count"], 1, "{result}");
+        let report = &result["scripts"][0]["report"];
+        assert_eq!(report["valid"], true, "{report}");
+        assert_eq!(report["vars"]["wrote"], true);
+        assert_eq!(report["vars"]["source"], hud);
+        assert_eq!(report["final_pos"], json!([5.0, 0.0, 0.0]));
+        assert_eq!(report["fuel_limit"], 512);
+        assert!(report["total_fuel_used"].as_u64().unwrap() > 0);
+        assert!(
+            result["scripts"][1]["report"]["diagnostics"][0]
+                .as_str()
+                .unwrap()
+                .contains("script_fuel_exhausted")
+        );
+
+        // Neither query writes a HUD. Both still need their neighbors.
+        // entity_count counts only entities with a transform.
+        for (source, expected) in [
+            (
+                r#"fn population() { return entity_count(); } set_var("seen", population());"#,
+                json!(2),
+            ),
+            (
+                r#"let id = find_entity_by_label("Score"); set_var("seen", id);"#,
+                json!(hud),
+            ),
+        ] {
+            scene["entities"][player]["components"][SCRIPT]["source"] = json!(source);
+            let report = check(&scene, 1);
+            assert_eq!(
+                report["scripts"][0]["report"]["vars"]["seen"], expected,
+                "{report}"
+            );
+        }
+        scene["entities"][player]["components"][SCRIPT]["source"] = json!(script);
+        scene["entities"].as_object_mut().unwrap().remove(hud);
+        assert_eq!(check(&scene, 0)["passed"], true);
+        let missing = check(&scene, 1);
+        assert_eq!(missing["passed"], false);
+        assert!(
+            missing["scripts"][0]["report"]["diagnostics"][0]
+                .as_str()
+                .unwrap()
+                .contains("set_ui_text")
         );
     }
 

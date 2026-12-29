@@ -451,6 +451,12 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             expected_state_hash,
             ..
         } => {
+            use engine_cli_core::fs::InputScope;
+            let inputs = if request.is_some() {
+                InputScope::Project
+            } else {
+                InputScope::LocalArgument
+            };
             let request = if let Some(path) = request {
                 crate::branch::decode(&read_request_bytes_for_project(
                     &project,
@@ -480,7 +486,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     expected_state_hash,
                 }
             };
-            project::Project::open(&project)?.branch(request)
+            project::Project::open(&project)?.branch_with_inputs(request, inputs)
         }
         Command::Scenario {
             project,

@@ -123,6 +123,12 @@ execution remain bit-for-bit identical:
 
 ### Engine host builtins
 
+In a scripted project, give each control a logical name in an `engine.input_map@1`
+binding. Use the same name in your script and scenario actions. For example, a
+[keyboard binding for `flare`](controller-input.md#naming-an-action-in-a-scripted-game)
+lets a script call `input_pressed("flare")`. Run `kiln discover --kind action` to
+check the current scene's names.
+
 | Builtin | Purpose |
 | --- | --- |
 | `tick()` / `dt()` | Current fixed tick index and fixed step delta in seconds. |
@@ -130,7 +136,9 @@ execution remain bit-for-bit identical:
 | `get_var(key, default)` / `set_var(key, value)` | Per-entity persistent variables stored in `engine.script_state@1`. |
 | `get_global(key, default)` / `set_global(key, value)` | Scene-wide shared variables in `engine.script_state@1`. |
 | `get_param(key, default)` | Read authored parameter from `engine.script@1.params`. |
-| `action_pressed(name)` / `action_value(name)` | Sample logical input actions admitted on the current tick (`action_pressed` checks `>= 0.5`). |
+| `input_pressed(name)` | True on the first tick of a new press. A held button stays held across checkpoint restore. |
+| `input_down(name)` / `action_pressed(name)` | True on every tick where the action value is at least 0.5. |
+| `action_value(name)` | Read the logical action value for the current tick. |
 | `is_pressed(action)` / `get_input_axis(neg_action, pos_action)` | Ergonomic input helpers: `is_pressed` tests `action_value(action) > 0.5`; `get_input_axis` returns `(action_value(pos) - action_value(neg)).clamp(-1.0, 1.0)`. |
 | `emit_signal(name)` / `has_signal(name)` | Broadcast and inspect next-tick signals without ordering cycles. |
 | `emit_event(name, value)` | Append a structured script event receipt for telemetry or tests. |
@@ -166,10 +174,16 @@ execution remain bit-for-bit identical:
 
 Before launching a full game or committing scene edits, use `kiln script-check`,
 MCP `engine_script_check`, or the live `kiln serve` HTTP route
-`POST /api/script-check` (implemented in `crates/engine_cli/src/script_check.rs`
-and the project HTTP service backed by `engine_features::script_vm::dry_run_script`)
-to validate syntax, parameter bounds, and fuel consumption with zero
-game-startup overhead:
+`POST /api/script-check` to validate syntax, parameter bounds, and fuel consumption
+without starting the game. These entry points share
+[`script_check.rs`](../../crates/engine_cli_inspect/src/script_check.rs).
+
+Inline source and file checks use an isolated entity at the origin. Scene
+checks and `kiln health` run each script independently with authored entity
+IDs, labels, parents, transforms and HUD text components. The script can look
+up a neighbor and change text in its private copy. Other scripts and game
+systems stay idle. Use a scenario to test shared state, input and interactions.
+Set `--dry-run-ticks 0` to check syntax and bounds only.
 
 - CLI/MCP accepts `--file <PATH>`, `--source <CODE>`, `--scene <SCENE_JSON>`
   (validating every `engine.script@1` component in one scene), or

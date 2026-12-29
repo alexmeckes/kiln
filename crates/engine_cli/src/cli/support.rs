@@ -114,11 +114,11 @@ pub(super) fn suggest_why(report: &mut Value, project: &Path, request: Option<&P
 }
 
 fn why_args(report: &Value, project: &Path, request: Option<&Path>) -> Option<Value> {
+    let root = project.canonicalize().ok()?;
     let (file, result) = if let Some(path) = request {
         if path == Path::new("-") || path.to_str()?.trim_start().starts_with(['{', '[']) {
             return None;
         }
-        let root = project.canonicalize().ok()?;
         let file = request_path(project, path).canonicalize().ok()?;
         (
             crate::project::relative_string(&root, &file).ok()?,
@@ -146,6 +146,11 @@ fn why_args(report: &Value, project: &Path, request: Option<&Path>) -> Option<Va
     {
         return None;
     }
+    // A local request may have been read from a hidden file which 'why'
+    // cannot replay. Offer only paths accepted by that command.
+    engine_cli_core::fs::InputScope::LocalArgument
+        .resolve(&root, &file)
+        .ok()?;
     let pointer = result["assertions"]
         .as_array()?
         .iter()

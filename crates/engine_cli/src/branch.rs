@@ -168,6 +168,14 @@ impl BranchRequest {
 
 impl Project {
     pub fn branch(&self, request: BranchRequest) -> Result<Value, CliError> {
+        self.branch_with_inputs(request, engine_cli_core::fs::InputScope::Project)
+    }
+
+    pub(crate) fn branch_with_inputs(
+        &self,
+        request: BranchRequest,
+        inputs: engine_cli_core::fs::InputScope,
+    ) -> Result<Value, CliError> {
         request.validate(100_000)?;
         if let Some(result) = crate::toolchain::dispatch_read_only(
             self.root(),
@@ -177,7 +185,7 @@ impl Project {
             return result;
         }
         let read_tape_locked = || {
-            let path = crate::project::confined_path(self.root(), &request.scenario, false)?;
+            let path = inputs.resolve(self.root(), &request.scenario)?;
             read_bounded(&path, MAX_DOCUMENT_BYTES)
         };
         let bytes = {

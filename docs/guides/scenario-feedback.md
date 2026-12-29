@@ -14,6 +14,18 @@ or after the command. Explicit `response` settings take precedence. Use
 The optional batch setting `compact_passing` further collapses successful cases.
 MCP and HTTP clients can select the same compact format in the request.
 
+For an exact save, use the full response and preserve the original JSON
+text of `continuation.save`. A JavaScript parse and stringify round trip can
+turn a floating-point script parameter such as `0.0` into `0`. When replaying
+in the web player, pass the save text directly to `saved_candidate`.
+
+Each scenario needs 1–128 assertions, even when selecting extra fields with
+`response.paths`. To read a value without predicting it, use
+`{"op":"exists","path":"/resources/engine.script_state@1/globals/hp"}`
+in the `assertions` array. Read `actual` on the returned assertion. An
+existence check establishes that the field is present. Check its value with
+`eq` or a comparison when writing a regression.
+
 `kiln test --compact` selects bounded results for **every** declared test,
 including failures and cases that normally return a full snapshot. It keeps
 authored compact paths. Scripted projects return the evidence under
@@ -98,6 +110,12 @@ On a compact CLI failure, `result.next.why` may contain an argument array
 for the first failed assertion in a project-local scenario. Pass the array
 directly to a process runner. Inline requests, stdin, external files,
 batch IDs and world sessions do not identify a replayable single-scene file.
+
+In a scripted project you can keep a draft in `.engine/scratch/` and pass
+its project-relative path directly to `why --scenario` or `branch --scenario`.
+Local `script-check --file` and `--scene` also accept drafts. Use ordinary
+project files for nested requests, MCP, HTTP and compiled game workers.
+Symlinks and other hidden paths remain unavailable to these replay commands.
 
 Response selection never changes stepping,
 assertion evaluation, save restoration, full-state continuation comparison or the
