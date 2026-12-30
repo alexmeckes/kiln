@@ -11,11 +11,13 @@ export function planReplayBatches(request, tape, mode = 'batched') {
         ? 'live_device_mapping'
         : request.mode === 'session'
           ? 'world_transition_admission'
-          : request.playtest?.hashes
-            ? 'per_frame_hashes'
-            : request.playtest?.checkpoint
-              ? 'checkpoint_tick_budget'
-              : null;
+          : request.invariants?.length
+            ? 'per_boundary_invariants'
+            : request.playtest?.hashes
+              ? 'per_frame_hashes'
+              : request.playtest?.checkpoint
+                ? 'checkpoint_tick_budget'
+                : null;
   // A checkpoint can start near MAX_TICK. Multi-tick admission reserves its
   // whole tick budget even if pause suppresses ticks; retain one-frame semantics.
   const boundaries = new Set([

@@ -378,6 +378,11 @@ pub(crate) fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
                 "fault": scenario["fault"],
             }));
         }
+        if let Some(first) = scenario["invariants"]["first_failure"].as_object()
+            && rows.len() < MAX_FAILURE_SUMMARY_ROWS
+        {
+            rows.push(json!({"case_id":case_id,"kind":"invariant","failure":first}));
+        }
         // A fault forces every final assertion to fail, even when the values
         // seen at the last good tick agree. Report the fault once.
         if scenario["fault"].is_null()
@@ -414,7 +419,8 @@ pub(crate) fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
             // The same failed assertion on an identical restored run is already
             // explained above. Keep faults, mismatches and older worker evidence.
             && (save["state_matches"] != true || !save["fault"].is_null()
-                || save["ui_observations_match"] == false || scenario["assertions"]
+                || save["ui_observations_match"] == false || save["invariant_states_match"] == false
+                || scenario["assertions"]
                     .as_array().is_none_or(|rows| rows.iter().all(|a| a["passed"] == true)))
             && rows.len() < MAX_FAILURE_SUMMARY_ROWS
         {

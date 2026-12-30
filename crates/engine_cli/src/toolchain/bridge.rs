@@ -156,7 +156,16 @@ pub(super) fn dispatch_operation(
         if !matches!(operation, "test_scenarios" | "export")
             && let Some(build_id) = build["build_id"].as_str()
             && let Some(outcome) = operation_session::invoke_active(
-                root, build_id, &native, operation, &args, read_only,
+                // Background checks require an existing build. A verified
+                // repair may publish through that same selected build, so
+                // never retry it implicitly after a lost worker response.
+                root,
+                build_id,
+                &native,
+                operation,
+                &args,
+                read_only
+                    && !(operation == "gameplay_loop" && args["request"]["publish"].is_object()),
             )
         {
             return outcome.map(Some);
@@ -266,6 +275,9 @@ pub(crate) fn execute_bridge_bytes(
         | "scenario"
         | "branch"
         | "playtest"
+        | "explore"
+        | "test_changed"
+        | "gameplay_loop"
         | "asset_pipeline"
         | "progress"
         | "platform"
@@ -318,6 +330,18 @@ pub(crate) fn execute_bridge_bytes(
                 "branch" => project.branch(serde_json::from_slice(bytes).map_err(decode_typed)?),
                 "scenario" => {
                     project.scenario(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "test_changed" => crate::verification::incremental::selected(&project),
+                "gameplay_loop" => crate::verification::gameplay::selected(
+                    &project,
+                    serde_json::from_slice(bytes).map_err(decode_typed)?,
+                ),
+                "explore" => {
+                    let request = serde_json::from_slice(bytes).map_err(decode_typed)?;
+                    crate::scenario::explore::validate(&request)?;
+                    crate::playtest::with_selected(&project, |build| {
+                        project.explore_local(request, Some(build))
+                    })
                 }
                 "playtest" => crate::playtest::run_selected(
                     &project,

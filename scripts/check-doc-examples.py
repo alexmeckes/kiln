@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Executable documentation test runner for Kiln CLI examples.
 
-Extracts fenced shell examples (`sh`, `bash`, `shell`) from `README.md` and
-`docs/guides/agent-quickstart.md`, classifies runnable offline `kiln` commands
+Extracts fenced shell examples (`sh`, `bash`, `shell`) from the README and
+quickstart and gameplay loop guides, classifies runnable offline `kiln` commands
 (skipping interactive players, servers, network/build-heavy commands), runs
 them against isolated temporary sandboxes using the real `kiln` binary, and
-verifies exit code 0 + valid JSON `{"ok": true, ...}` output.
+verifies successful JSON responses, including bounded watch streams.
 
 Zero external dependencies (Python 3 stdlib only). Supports:
   --kiln <PATH>     Path to built `kiln` binary (auto-detected if omitted)
-  --docs <FILE>...  Markdown files to check (default: README.md docs/guides/agent-quickstart.md)
+  --docs <FILE>...  Markdown files to check (defaults to README and the two guides)
   --json            Emit structured JSON report
   --self-test       Fast unit self-test (<0.1s, no subprocesses)
 """
@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DOCS = ("README.md", "docs/guides/agent-quickstart.md")
+DEFAULT_DOCS = ("README.md", "docs/guides/agent-quickstart.md", "docs/guides/gameplay-loop.md")
 
 # Subcommands that start servers, interactive windows, networked sessions, or heavy Cargo/Wasm builds.
 SKIPPED_SUBCOMMANDS = frozenset(
@@ -224,6 +224,19 @@ def project_is_scripted(tokens, repo_root):
     return False
 
 
+def offline_loop_example(tokens):
+    """Only run read-only inline examples with a finite lifetime."""
+    try:
+        request = json.loads(tokens[tokens.index("--request-json") + 1])
+        if not isinstance(request, dict):
+            return False
+        if request.get("operation") == "watch":
+            return int(tokens[tokens.index("--polls") + 1]) > 0
+        return request.get("operation") in ("suggest", "check")
+    except (IndexError, ValueError):
+        return False
+
+
 def extract_runnable_examples(doc_path, markdown_text, repo_root):
     """Extract and classify all commands from fenced shell blocks in one doc file."""
     variables = {"PWD": str(repo_root)}
@@ -305,9 +318,12 @@ def extract_runnable_examples(doc_path, markdown_text, repo_root):
                 )
                 continue
 
-            if subcommand in SKIPPED_SUBCOMMANDS and not (
-                subcommand == "feedback" and project_is_scripted(tokens, repo_root)
-            ):
+            skip = subcommand in SKIPPED_SUBCOMMANDS
+            if subcommand == "feedback":
+                skip = not project_is_scripted(tokens, repo_root)
+            elif subcommand == "loop":
+                skip = not offline_loop_example(tokens)
+            if skip:
                 skipped.append(
                     {
                         "doc": doc_path,
@@ -403,7 +419,23 @@ def evaluate_execution(example, returncode, stdout_text, stderr_text, elapsed_ms
     has_doctor_findings = False
     parse_error = None
     try:
-        parsed = json.loads(stdout_text or "")
+        if example["subcommand"] == "loop" and "--polls" in example["args"]:
+            events = [json.loads(line) for line in stdout_text.splitlines()]
+            if len(events) < 2:
+                raise ValueError("incomplete watch stream")
+            for index, event in enumerate(events):
+                expected = "stopped" if index == len(events) - 1 else "verification"
+                result = event.get("result") if isinstance(event, dict) else None
+                if not (
+                    isinstance(result, dict)
+                    and event.get("ok") is True
+                    and result.get("event") == expected
+                    and result.get("passed") is True
+                ):
+                    raise ValueError(f"expected successful {expected} event on line {index + 1}")
+            parsed = events[-1]
+        else:
+            parsed = json.loads(stdout_text or "")
         json_valid = isinstance(parsed, dict)
         envelope_ok = bool(json_valid and parsed.get("ok") is True)
         if envelope_ok and isinstance(parsed.get("result"), dict):
@@ -426,6 +458,10 @@ def evaluate_execution(example, returncode, stdout_text, stderr_text, elapsed_ms
             failures.append(f"invalid_json={parse_error or 'not a JSON object'}")
         elif not envelope_ok:
             failures.append("envelope.ok != true")
+        elif example["subcommand"] == "loop" and (
+            not isinstance(parsed.get("result"), dict) or parsed["result"].get("passed") is not True
+        ):
+            failures.append("result.passed != true")
 
     return {
         "doc": example["doc"],
@@ -515,6 +551,8 @@ printf '%s\\n' '{"operation":"list","kind":"component"}' | \\
   "$KILN" --compact discover --project "$PROJECT" --request -
 target/debug/kiln new ../my-game --template 3d-action # comment
 target/debug/kiln play --project ../my-game --hot-reload
+target/debug/kiln loop --request-json '{"operation":"watch"}'
+target/debug/kiln loop --request-json '{"operation":"repair","publish":{}}'
 target/debug/kiln collab status --url http://127.0.0.1:4242
 /absolute/kiln/target/debug/kiln mcp --project /absolute/my-game
 git clone https://example.com/repo.git
@@ -544,6 +582,24 @@ git clone https://example.com/repo.git
     invalid_json_res = evaluate_execution(runnable[0], 0, "not-json", "", 1.0)
     assert invalid_json_res["passed"] is False
     assert any(f.startswith("invalid_json=") for f in invalid_json_res["failures"])
+
+    assert sum(s["reason"] == "skipped_subcommand:loop" for s in skipped) == 2
+    watch = dict(runnable[0], subcommand="loop", args=["loop", "--polls", "2"])
+    verification = '{"ok":true,"result":{"event":"verification","passed":true}}\n'
+    stopped = '{"ok":true,"result":{"event":"stopped","passed":true}}\n'
+    stream = verification + stopped
+    assert evaluate_execution(watch, 0, stream, "", 5)["passed"]
+    assert not evaluate_execution(runnable[0], 0, stream, "", 5)["passed"]
+    check = dict(runnable[0], subcommand="loop", args=["loop"])
+    assert not evaluate_execution(check, 0, '{"ok":true,"result":{"passed":false}}', "", 5)["passed"]
+    for broken in (
+        verification,
+        stopped,
+        verification + "oops\n" + stopped,
+        stream.replace('"passed":true', '"passed":false', 1),
+        stream + verification,
+    ):
+        assert not evaluate_execution(watch, 0, broken, "", 5)["passed"]
 
     # Verify default repo docs actually yield runnable examples.
     total_repo_runnable = 0

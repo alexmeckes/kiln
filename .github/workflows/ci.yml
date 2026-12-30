@@ -138,6 +138,7 @@ jobs:
           replay_paths = (
               'crates/engine_cli_playtest/', 'crates/engine_cli/src/playtest.rs',
               'crates/engine_cli/src/why.rs', 'crates/engine_cli_sim/src/why.rs',
+              'crates/engine_cli/src/verification/incremental.rs',
               'crates/engine_cli/src/toolchain/bridge.rs', 'crates/engine_cli_sim/src/scenario/',
               'web/app/replay.js', 'scripts/verify/check-playtest-replay.mjs',
           )
@@ -477,6 +478,8 @@ jobs:
           node scripts/verify/check-conformance.mjs
           node scripts/verify/check-physics-conformance.mjs
           node scripts/verify/check-ui-conformance.mjs
+      - name: Check typed contracts, invariant traces and counterexamples across native and Wasm
+        run: node scripts/verify/check-gameplay-contracts.mjs
       - name: Browser rendering, UI, Studio, and audio suites
         env:
           FULL_BROWSER: ${{ needs.changes.outputs.full_ci == 'true' || needs.changes.outputs.run_heavy_browser == 'true' }}
@@ -584,7 +587,7 @@ jobs:
               if args[0] == 'test':
                   assert result['result']['passed'], result
           PY
-      - name: Verify bot replay and native save continuation in Wasm
+      - name: Verify bot replay, exploration and native save continuation in Wasm
         if: matrix.game == 'sky-citadel'
         run: node scripts/verify/check-playtest-replay.mjs
       - name: Non-browser native and Wasm game conformance suites (parallel)

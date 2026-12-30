@@ -68,6 +68,19 @@ fn recorded_controls_restore_divergence_and_fresh_regressions() {
         assert_eq!(result["passed"], true, "{result}");
         assert_eq!(result["continuation"]["passed"], true);
         compare_paused_recording(&project, request.clone());
+        let mut guarded = request.clone();
+        guarded["invariants"] = json!([{"name":"unpaused","from":2,
+            "check":{"path":"/tick","op":"gte","value":2}}]);
+        let failed = run(guarded.clone()).unwrap();
+        assert_eq!(failed["invariants"]["first_failure"]["input_boundary"],2);
+        assert_eq!(failed["invariants"]["first_failure"]["tick"],1);
+        assert_eq!(failed["continuation"]["invariant_states_match"],true);
+        let exploration = project.explore(serde_json::from_value(json!({"scenario":guarded})).unwrap()).unwrap();
+        let witness = &exploration["counterexample"];
+        assert_eq!(witness["input_boundary"],2);
+        assert_eq!(witness["replay"]["playtest"]["checkpoint"],request["playtest"]["checkpoint"]);
+        assert_eq!(run(witness["replay"].clone()).unwrap()["passed"],true);
+        assert_eq!(run(witness["regression"].clone()).unwrap()["passed"],false);
         let mut compact_request = request.clone();
         compact_request["response"] = json!({"mode":"compact","paths":["/tick","/fault"]});
         let compact = run(compact_request).unwrap();

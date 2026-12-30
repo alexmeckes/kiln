@@ -107,8 +107,10 @@ match. Check `fault` first. Kiln suppresses the redundant assertion diagnostics
 in `failure_summary` and skips the trace suggestion for the interrupted run.
 
 On a compact CLI failure, `result.next.why` may contain an argument array
-for the first failed assertion in a project-local scenario. Pass the array
-directly to a process runner. Inline requests, stdin, external files,
+for a project-local scenario. A failed invariant takes priority over final
+assertions. Its `--tick` argument selects the input boundary of the first
+violation, even if the value recovered later. Pass the array directly to
+a process runner. Inline requests, stdin, external files,
 batch IDs and world sessions do not identify a replayable single-scene file.
 
 In a scripted project you can keep a draft in `.engine/scratch/` and pass

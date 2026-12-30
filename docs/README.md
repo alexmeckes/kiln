@@ -1,6 +1,6 @@
 # Kiln Documentation Index
 
-This index organizes all **195** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
+This index organizes all **197** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
 
 - Engineering map & crate layers: [`ARCHITECTURE.md`](../ARCHITECTURE.md) · machine-readable policy: [`architecture.json`](architecture.json)
 - Project mission & non-negotiables: [`CONSTITUTION.md`](../CONSTITUTION.md) · contributor guide: [`AGENTS.md`](../AGENTS.md)
@@ -8,7 +8,7 @@ This index organizes all **195** active documentation guides under `docs/` into 
 
 ## Contents
 
-- [Guides](#guides) (40) — `guides/`: Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verification, and shipping guides.
+- [Guides](#guides) (42) — `guides/`: Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verification, and shipping guides.
 - [Architecture & Contracts](#architecture--contracts) (35) — `architecture/`: Engine layering, determinism, ECS scheduling, persistence, multiplayer, rendering architecture, mobile ABI, and platform contracts.
 - [Subsystem & Feature Reference](#subsystem--feature-reference) (120) — `reference/`: Component schemas, benchmarks, scripting, physics, navigation, animation, UI, audio, materials, lighting, and VFX references.
 
@@ -27,6 +27,8 @@ Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verif
 - [Isolated runtime debugging](guides/debugger.md) — `guides/debugger.md`
 - [Windows, macOS and Linux game exports](guides/desktop-exports.md) — `guides/desktop-exports.md`
 - [Focused application discovery](guides/discovery.md) — `guides/discovery.md`
+- [Gameplay contracts and bounded exploration](guides/gameplay-contracts.md) — `guides/gameplay-contracts.md`
+- [Find rules, watch edits and verify repairs](guides/gameplay-loop.md) — `guides/gameplay-loop.md`
 - [Verify a game from source to its target player](guides/game-verification.md) — `guides/game-verification.md`
 - [Local interaction recipe](guides/interaction-recipe.md) — `guides/interaction-recipe.md`
 - [Wire an interactive game panel](guides/interactive-ui.md) — `guides/interactive-ui.md`

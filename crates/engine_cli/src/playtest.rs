@@ -56,6 +56,10 @@ pub fn run_project_playtest(
 /// from the worker, including when the selected publication changes mid-batch.
 pub(crate) fn run_selected(project: &Project, request: PlaytestRequest) -> Result<Value, CliError> {
     validate_request(&request)?;
+    with_selected(project, |build| run_local(project, request, Some(build)))
+}
+
+pub(crate) fn selected_native_build(project: &Project) -> Result<Value, CliError> {
     let build = toolchain::observe_current_native_build(project.root())?;
     let executable = std::env::current_exe()
         .and_then(std::fs::canonicalize)
@@ -73,7 +77,15 @@ pub(crate) fn run_selected(project: &Project, request: PlaytestRequest) -> Resul
             json!({"build_id":build["build_id"]}),
         ));
     }
-    let report = run_local(project, request, Some(&build))?;
+    Ok(build)
+}
+
+pub(crate) fn with_selected<T>(
+    project: &Project,
+    run: impl FnOnce(&Value) -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    let build = selected_native_build(project)?;
+    let report = run(&build)?;
     let current = toolchain::observe_current_native_build(project.root())?;
     if current["build_id"] != build["build_id"] {
         return Err(CliError::new(
@@ -110,19 +122,12 @@ impl SourceRevisions {
 
 pub(crate) struct BatchSource {
     revisions: SourceRevisions,
-    assets: BTreeSet<String>,
+    pub(crate) assets: BTreeSet<String>,
     scripted: bool,
 }
 
 impl BatchSource {
-    fn observe(
-        project: &Project,
-        request: &PlaytestRequest,
-    ) -> Result<(Self, LoadedSceneModel), CliError> {
-        Self::observe_scene(project, request.scene.as_deref())
-    }
-
-    pub(crate) fn observe_scene(
+    pub(crate) fn observe(
         project: &Project,
         scene: Option<&str>,
     ) -> Result<(Self, LoadedSceneModel), CliError> {
@@ -164,6 +169,34 @@ impl BatchSource {
         ))
     }
 
+    pub(crate) fn metadata(&self, build: Option<&Value>) -> Result<Value, CliError> {
+        let factory = engine_runtime::installed_application();
+        let identities = serde_json::to_value(
+            engine_runtime::application_identities().map_err(crate::runtime_error)?,
+        )
+        .map_err(crate::serialization_error)?;
+        if let Some(build) = build
+            && (identities["simulation"] != build["identities"]["simulation"]
+                || identities["authoring"] != build["identities"]["authoring"])
+        {
+            return Err(CliError::new(
+                "application_identity_mismatch",
+                "The registered application does not match the selected build",
+                json!({"actual":identities,"build_id":build["build_id"]}),
+            ));
+        }
+        Ok(json!({
+            "scene": self.revisions.scene,
+            "document_revision": self.revisions.document_revision,
+            "manifest_revision": self.revisions.manifest_revision,
+            "assets_digest": json_digest(&self.assets)?,
+            "runtime": if factory.is_some() { "rust" } else if self.scripted { "scripted" } else { "bundled" },
+            "execution": if build.is_some() { "project_build" } else if factory.is_some() { "embedded" } else { "in_process" },
+            "build_id": build.map(|value| &value["build_id"]),
+            "identities": identities,
+        }))
+    }
+
     pub(crate) fn verify(&self, project: &Project) -> Result<(), CliError> {
         let _guard = project.observation_guard()?;
         self.revisions.verify_locked(project)?;
@@ -179,40 +212,36 @@ fn run_local(
     request: PlaytestRequest,
     build: Option<&Value>,
 ) -> Result<Value, CliError> {
-    let (source, loaded) = BatchSource::observe(project, &request)?;
-    let factory = engine_runtime::installed_application();
-    let identities = serde_json::to_value(
-        engine_runtime::application_identities().map_err(crate::runtime_error)?,
-    )
-    .map_err(crate::serialization_error)?;
-    if let Some(build) = build
-        && (identities["simulation"] != build["identities"]["simulation"]
-            || identities["authoring"] != build["identities"]["authoring"])
-    {
-        return Err(CliError::new(
-            "application_identity_mismatch",
-            "The registered application does not match the selected build",
-            json!({"actual":identities,"build_id":build["build_id"]}),
-        ));
-    }
-    let mut report =
-        run_scene_playtest_with_factory(&source.revisions.scene, &loaded.model, request, factory)?;
-    if let Some(replay) = report.get_mut("replay")
-        && replay.get("scenario").is_some()
-    {
-        verify_replay(project, loaded, replay)?;
-    }
+    let path = request.scene.clone();
+    with_observed_scene(project, path.as_deref(), build, |path, loaded| {
+        let mut report = run_scene_playtest_with_factory(
+            path,
+            &loaded.model,
+            request,
+            engine_runtime::installed_application(),
+        )?;
+        if let Some(replay) = report.get_mut("replay")
+            && replay.get("scenario").is_some()
+        {
+            verify_replay(project, loaded, replay)?;
+        }
+        Ok(report)
+    })
+}
+
+/// Capture source bytes under observation, then release the guard before any
+/// application callbacks. Recheck source, build identities and asset IDs.
+pub(crate) fn with_observed_scene(
+    project: &Project,
+    path: Option<&str>,
+    build: Option<&Value>,
+    run: impl FnOnce(&str, LoadedSceneModel) -> Result<Value, CliError>,
+) -> Result<Value, CliError> {
+    let (source, loaded) = BatchSource::observe(project, path)?;
+    let metadata = source.metadata(build)?;
+    let mut report = run(&source.revisions.scene, loaded)?;
     source.verify(project)?;
-    report["source"] = json!({
-        "scene": source.revisions.scene,
-        "document_revision": source.revisions.document_revision,
-        "manifest_revision": source.revisions.manifest_revision,
-        "assets_digest": json_digest(&source.assets)?,
-        "runtime": if factory.is_some() { "rust" } else if source.scripted { "scripted" } else { "bundled" },
-        "execution": if build.is_some() { "project_build" } else if factory.is_some() { "embedded" } else { "in_process" },
-        "build_id": build.map(|value| &value["build_id"]),
-        "identities": identities,
-    });
+    report["source"] = metadata;
     Ok(report)
 }
 
@@ -698,7 +727,7 @@ mod integration_tests {
             max_ticks: 1,
             ..Default::default()
         };
-        let (source, _loaded) = BatchSource::observe(&project, &req).unwrap();
+        let (source, _loaded) = BatchSource::observe(&project, req.scene.as_deref()).unwrap();
         assert!(source.assets.contains(asset["asset_id"].as_str().unwrap()));
         source.verify(&project).unwrap();
         // A second connection must be able to take both locks before the
@@ -725,7 +754,7 @@ mod integration_tests {
             source.verify(&project).unwrap_err().code,
             "playtest_source_conflict"
         );
-        let (source, _) = BatchSource::observe(&project, &req).unwrap();
+        let (source, _) = BatchSource::observe(&project, req.scene.as_deref()).unwrap();
         let asset_path = dir.path().join(asset["path"].as_str().unwrap());
         let mut changed = texture.to_vec();
         changed[0] ^= 1;
@@ -823,7 +852,7 @@ mod integration_tests {
             replay: Some(ReplaySelector::First),
             ..Default::default()
         };
-        let (source, loaded) = BatchSource::observe(&project, &request).unwrap();
+        let (source, loaded) = BatchSource::observe(&project, request.scene.as_deref()).unwrap();
         let mut report =
             run_scene_playtest_with_factory(&source.revisions.scene, &loaded.model, request, None)
                 .unwrap();

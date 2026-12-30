@@ -416,6 +416,95 @@ fn entity(label: &str, parent: Value) -> Value {
 }
 
 #[test]
+fn exploration_shares_counterexample_and_failure_status_across_transports() {
+    let fixture = Fixture::new();
+    let request = json!({"scenario":{"path":"scenes/test.scene.json","ticks":3,
+        "invariants":[{"name":"early","check":{"path":"/tick","op":"ne","value":1}}],
+        "assertions":[{"path":"/tick","op":"eq","value":3}]},
+        "search":{"kind":"exhaustive","choices":[{"actions":{}}]}});
+    let expected = fixture
+        .project
+        .explore(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(expected["verdict"], "counterexample");
+    let server = HttpServer::new(&fixture);
+    let (status, http) = server.json("POST", "/api/explore", request.clone());
+    assert_eq!(status, 200);
+    assert_eq!(http["result"], expected);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["explore", "--project"])
+        .arg(&fixture.root)
+        .args(["--compact", "--request-json", &request.to_string()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(cli["result"], expected);
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    for name in ["kiln_explore", "engine_explore"] {
+        let reply=mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{"request":request}}})).unwrap();
+        assert_eq!(
+            reply["result"]["structuredContent"]["result"], expected,
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn changed_scenarios_share_the_service_and_recheck_when_the_binary_changes() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.join("engine.toml"),
+        r#"format_version = 1
+name = "Changing project"
+runtime = "scripted"
+entry_scene = "scenes/test.scene.json"
+tests = ["case.json"]
+"#,
+    )
+    .unwrap();
+    let mut case = json!({"path":"scenes/test.scene.json","ticks":2,
+        "assertions":[{"path":"/tick","op":"eq","value":2}]});
+    let path = fixture.root.join("case.json");
+    fs::write(&path, case.to_string()).unwrap();
+    let server = HttpServer::new(&fixture);
+    let (status, first) = server.json("POST", "/api/test-changed", json!({}));
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["result"]["executed"], 1, "{first}");
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    for name in ["kiln_test_changed", "engine_test_changed"] {
+        let reply = mcp
+            .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":name,"arguments":{}}}))
+            .unwrap();
+        let result = &reply["result"]["structuredContent"]["result"];
+        assert_eq!(result["skipped"], 1, "{reply}");
+        assert_eq!(result["full_acceptance"], false);
+    }
+    let cli = |passed: bool| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args(["test", "--changed", "--compact", "--project"])
+            .arg(&fixture.root)
+            .output()
+            .unwrap();
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), passed, "{value}");
+        assert_eq!(value["result"]["passed"], passed, "{value}");
+        value["result"].clone()
+    };
+    let fresh = cli(true);
+    assert_eq!(fresh["cases"][0]["reasons"], json!(["runtime"]), "{fresh}");
+    assert_eq!(cli(true)["skipped"], 1);
+    case["assertions"][0]["value"] = json!(99);
+    fs::write(path, case.to_string()).unwrap();
+    assert_eq!(cli(false)["executed"], 1);
+}
+
+#[test]
 fn compact_scenario_selection_is_shared_by_cli_http_and_mcp() {
     let fixture = Fixture::new();
     let request = json!({"path":"scenes/test.scene.json","ticks":2,"checkpoint_at":1,

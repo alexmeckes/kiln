@@ -48,6 +48,12 @@ target/debug/kiln see --project examples/scripted-arcade --tick 30 --software --
 target/debug/kiln feedback --project examples/scripted-arcade --request tests/playthrough.scenario.json --compact
 ```
 
+[Gameplay contracts and bounded exploration](docs/guides/gameplay-contracts.md)
+walks through a six-input counterexample in Prism Dash. Use `kiln explore`
+to find and reduce a failure, open the report in Studio to trace the writer,
+and run `kiln test --changed` during iteration. Use the [gameplay loop](docs/guides/gameplay-loop.md)
+to suggest invariants, watch agent edits and verify a repair before publishing.
+
 ### Create an independent game
 
 Need custom Rust ECS systems, components, or third-party Rust crates? Scaffold a standalone Rust project (`game`, `3d-action`, `2d-horde`, or `2d-tactics`):

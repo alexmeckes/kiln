@@ -59,6 +59,46 @@ const native = {
 };
 assert(replayCase(Simulation, '{}', request, native, () => {}).passed);
 
+// A transient divergence can disappear before the final snapshot. Check the
+// complete original trace and compare both restored candidates independently.
+{
+  const rules = [{ name: 'bounded', check: { path: '/tick', op: 'lte', value: 4 } }];
+  const tape = { ...request, invariants: rules };
+  const hash = (tick, n) =>
+    createHash('sha256')
+      .update(JSON.stringify([tick, n]))
+      .digest('hex');
+  const trace = createHash('sha256');
+  for (const [tick, n] of [0, 1, 3, 6, 10].entries()) trace.update(hash(tick, n));
+  const report = {
+    ...native,
+    invariants: { rules: 1, passed: true, boundaries: 5, state_trace_sha256: trace.digest('hex') },
+    continuation: { ...native.continuation, invariant_states_match: true },
+  };
+  class Traced extends Simulation {
+    state_hash() {
+      return hash(this.tick, this.n);
+    }
+  }
+  class WrongFrame extends Traced {
+    state_hash() {
+      return this.tick === 1 ? hash(1, 99) : super.state_hash();
+    }
+  }
+  class WrongRestore extends Traced {
+    saved_candidate(json) {
+      const copy = super.saved_candidate(json);
+      copy.state_hash = () => (copy.tick === 3 ? hash(3, 99) : hash(copy.tick, copy.n));
+      return copy;
+    }
+  }
+  const run = (type, evidence) => replayCase(type, '{}', tape, evidence, () => {});
+  assert.equal(run(Traced, report).invariant_boundaries, 5);
+  assert.throws(() => run(Traced, native), /invariant evidence/);
+  assert.throws(() => run(WrongFrame, report), /invariant state history/);
+  assert.throws(() => run(WrongRestore, report), /Invariant continuation at input 3/);
+}
+
 // A copied status or prior native receipt cannot stand in for the current
 // release. The ordinary coordinator still requires its own dev build + suite.
 {

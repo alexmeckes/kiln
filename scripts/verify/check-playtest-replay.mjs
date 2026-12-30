@@ -50,6 +50,15 @@ assert.deepEqual(run('playtest', ...options, '--serial').replay, report.replay);
 
 // A successful transport alone cannot detect a fallback to a different game.
 // Exercise both public tool names in one stock CLI session against the same build.
+const search = {
+  scenario: {
+    path: 'scenes/citadel.scene.json',
+    ticks: 3,
+    assertions: [{ path: '/fault', op: 'eq', value: null }],
+    invariants: [{ name: 'telemetry', from: 1, check: { path: scorePointer, op: 'lt', value: 2 } }],
+  },
+  search: { kind: 'exhaustive', choices: [{ actions: {} }, { actions: { boost: 1 } }] },
+};
 const calls = [
   {
     id: 1,
@@ -76,6 +85,16 @@ const calls = [
       },
     },
   })),
+  {
+    id: 4,
+    method: 'tools/call',
+    params: { name: 'kiln_explore', arguments: { request: search } },
+  },
+  ...[5, 6].map((id) => ({
+    id,
+    method: 'tools/call',
+    params: { name: 'kiln_test_changed', arguments: {} },
+  })),
 ];
 const replies = execFileSync(cli, ['mcp', '--project', project, '--web', join(root, 'web')], {
   input: calls.map((request) => JSON.stringify({ jsonrpc: '2.0', ...request }) + '\n').join(''),
@@ -92,11 +111,36 @@ for (const id of [2, 3]) {
   assert.deepEqual(reply.result.source, report.source);
   assert.deepEqual(reply.result.replay, report.replay);
 }
+const exploration = replies.find((r) => r.id === 4)?.result?.structuredContent?.result;
+assert.equal(
+  exploration?.verdict,
+  'counterexample',
+  JSON.stringify(replies.find((r) => r.id === 4)?.error),
+);
+assert.equal(exploration.source.build_id, build.build_id);
+assert.equal(exploration.source.execution, 'project_build');
+assert.equal(exploration.counterexample.detail.input_boundary, 2);
+assert.equal(exploration.counterexample.why.writer.system, 'sky_citadel.telemetry');
+for (const id of [5, 6]) {
+  const changed = replies.find((r) => r.id === id)?.result?.structuredContent?.result;
+  assert.equal(changed?.passed, true);
+  assert.equal(changed.full_acceptance, false);
+  assert.equal(changed.case_count, 2);
+  if (id === 6) assert.equal(changed.skipped, changed.case_count);
+}
 const { scenario } = readReplay(report, {
   path: 'scenes/citadel.scene.json',
   buildId: build.build_id,
 });
 const scene = JSON.parse(await readFile(join(project, scenario.path), 'utf8'));
+const witness = readReplay(exploration, { path: scenario.path, buildId: build.build_id });
+assert.equal(witness.watch, scorePointer);
+const reduced = await replayTo(WasmSimulation, scene, witness.scenario, witness.scenario.ticks);
+assert(reduced.frame, 'Wasm counterexample differed at input ' + reduced.at);
+assert.equal(
+  reduced.frame.snapshot.state_hash,
+  exploration.counterexample.verified.final_state_hash,
+);
 const full = await replayTo(WasmSimulation, scene, scenario, scenario.ticks);
 assert(full.frame, 'Wasm first differed at input ' + full.at);
 assert.equal(full.frame.snapshot.state_hash, report.replay.final_state_hash);
@@ -156,6 +200,7 @@ console.log(
     score: report.replay.score,
     input_digest: report.replay.input_digest,
     verified_boundaries: scenario.ticks + 1,
+    counterexample_boundaries: witness.scenario.ticks + 1,
     resumed_at: scenario.checkpoint_at,
   }),
 );

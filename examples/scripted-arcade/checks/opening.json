@@ -1,0 +1,28 @@
+{
+  "scenario": {
+    "path": "scenes/main.scene.json",
+    "seed": 7,
+    "ticks": 3,
+    "invariants": [
+      {
+        "name": "valid_health",
+        "from": 1,
+        "check": { "path": "/resources/engine.script_state@1/globals/hp", "op": "gte", "value": 0 }
+      },
+      {
+        "name": "script_ok",
+        "from": 1,
+        "check": { "path": "/resources/engine.script_state@1/last_errors", "op": "eq", "value": [] }
+      }
+    ],
+    "assertions": [{ "path": "/fault", "op": "eq", "value": null }]
+  },
+  "search": {
+    "kind": "exhaustive",
+    "choices": [
+      { "actions": {} },
+      { "actions": { "move_up": 1.0 } },
+      { "actions": { "move_right": 1.0 } }
+    ]
+  }
+}

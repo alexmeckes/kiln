@@ -770,7 +770,9 @@ impl Engine {
         }
         Ok(())
     }
-    fn validate_input_actions(&self, input: &InputState) -> Result<(), String> {
+    /// Validate action names, ranges and input envelope without stepping.
+    /// Message handlers can still reject an otherwise valid envelope at runtime.
+    pub fn validate_input_actions(&self, input: &InputState) -> Result<(), String> {
         input.validate()?;
         for (name, value) in &input.actions {
             let action = self

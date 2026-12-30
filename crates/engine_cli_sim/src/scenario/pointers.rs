@@ -483,6 +483,7 @@ pub fn request_schema() -> Value {
         }
     });
     let mut assertions = schema["properties"]["assertions"].clone();
+    schema["properties"]["invariants"] = invariants::schema(&assertions["items"]);
     assertions["items"]["properties"]["path"]["description"] = json!(
         "JSON pointer into the complete live UI layout report, e.g. /elements/<uuid>/text/plain_text, /elements/<uuid>/visible, /elements/<uuid>/clip or /elements/<uuid>/interactive"
     );

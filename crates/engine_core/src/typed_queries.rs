@@ -269,7 +269,25 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
     pub(crate) fn order_rebuilds(&self) -> u64 {
         self.order_rebuilds
     }
+    /// Resolve the query to stable registered names, including optional terms
+    /// and exclusions. This shares the runtime query's admission checks.
+    pub fn effects(&self, builder: &EngineBuilder) -> Result<effects::Effects, String> {
+        self.validate_registry(&builder.registry)?;
+        let mut result = effects::Effects::default();
+        for access in &self.access {
+            let name = &builder.registry.component_names_by_type[&access.ty];
+            if access.write {
+                result.write(name);
+            } else {
+                result.read(name);
+            }
+        }
+        Ok(result)
+    }
     fn validate(&self, world: &EngineWorld) -> Result<(), String> {
+        self.validate_registry(&world.registry)
+    }
+    fn validate_registry(&self, registry: &Registry) -> Result<(), String> {
         // Read aliases are safe, but any duplicate involving a write would alias
         // Bevy data. Exclusions overlap safely and do not enter borrowed data.
         if self.access.len() > 16 {
@@ -285,7 +303,7 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
             }
         }
         for a in &self.access {
-            if !world.registry.component_names_by_type.contains_key(&a.ty) {
+            if !registry.component_names_by_type.contains_key(&a.ty) {
                 return Err("Typed query references an unregistered component Rust type".into());
             }
         }

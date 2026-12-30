@@ -1,5 +1,7 @@
 //! CLI entry to the SDK's sequential acceptance workflow. This coordinator
 //! deliberately runs outside application dispatch and does not install a game.
+pub mod gameplay;
+pub(crate) mod incremental;
 use crate::CliError;
 pub use engine_cli_toolchain::verification::*;
 use serde_json::{Value, json};

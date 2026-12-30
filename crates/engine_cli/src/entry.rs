@@ -291,6 +291,9 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                         | Command::Schema { compact: true, .. }
                         | Command::ValidateScenes { compact: true, .. }
                         | Command::Feedback { compact: true, .. }
+                        | Command::Loop { compact: true, .. }
+                        | Command::Loop { polls: Some(_), .. }
+                        | Command::Explore { compact: true, .. }
                         | Command::Scenario { compact: true, .. }
                         | Command::Test { compact: true, .. }
                         | Command::Branch { compact: true, .. }
@@ -311,6 +314,8 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                     | Command::Test { .. }
                     | Command::Playtest(_)
                     | Command::Branch { .. }
+                    | Command::Loop { .. }
+                    | Command::Explore { .. }
                     | Command::Scenario { .. }
                     | Command::Feedback { .. }
                     | Command::Profile { .. }

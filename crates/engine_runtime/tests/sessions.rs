@@ -1195,3 +1195,42 @@ fn wall_clock_does_not_step_back_across_legacy_travel() {
     );
     assert_eq!(api::elapsed_since(world, &stamp).unwrap().backwards_ms, 0);
 }
+
+#[test]
+fn scripted_destination_registers_one_catalog_before_travel_and_restore() {
+    let mut world = bundle();
+    world.scenes.get_mut(LEVEL).unwrap().entities.insert(ALTERNATE.into(),
+        serde_json::from_value(json!({
+            "label":"Charge","parent":null,
+            "components":{
+                "engine.transform3d@1":engine_core::Transform::default(),
+                "engine.input_map@1":{"bindings":[{"action":"charge","kind":"keyboard","code":"KeyW","value":1.0}]},
+                "engine.script@1":{"enabled":true,"params":{},"fuel_limit":2000,
+                    "source":r#"if input_down("charge") { game_set("charged", true); }"#}
+            }
+        })).unwrap());
+    let mut game = WorldSession::new(world.clone(), 17).unwrap();
+    let catalog = game.active().catalog();
+    let input = InputState {
+        actions: BTreeMap::from([("charge".to_string(), 1.0)]),
+        ..InputState::default()
+    };
+    game.step(input.clone()).unwrap();
+    let save = game.save_game("before travel").unwrap();
+    let mut restored = WorldSession::from_save(world.clone(), save).unwrap();
+    for session in [&mut game, &mut restored] {
+        session
+            .prepare_transition(OUT, session.status().epoch)
+            .unwrap();
+        session.activate_pending().unwrap();
+        assert_eq!(session.active().catalog(), catalog);
+        session.step(input.clone()).unwrap();
+        assert_eq!(
+            session.snapshot().unwrap().active.resources["engine.script_state@1"]["globals"]["charged"],
+            true
+        );
+    }
+    assert_eq!(game.snapshot().unwrap(), restored.snapshot().unwrap());
+    let loaded = WorldSession::from_save(world, game.save_game("after travel").unwrap()).unwrap();
+    assert_eq!(loaded.snapshot().unwrap(), game.snapshot().unwrap());
+}

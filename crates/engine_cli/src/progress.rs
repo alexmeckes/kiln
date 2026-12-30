@@ -395,6 +395,7 @@ impl Project {
                 actions: vec![],
                 device_inputs: None,
                 ui_observations: vec![],
+                invariants: vec![],
                 assertions: vec![Assertion {
                     path: "/state_hash".into(),
                     op: Operator::Exists,

@@ -46,9 +46,11 @@ pub mod collision_exceptions;
 pub mod contact_observations;
 #[doc(hidden)]
 pub mod contact_separation;
+pub mod contracts;
 pub mod damping;
 pub mod deferred_commands;
 pub mod dormancy;
+pub mod effects;
 mod engine;
 mod entity_lifecycle;
 pub mod entity_pools;

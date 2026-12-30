@@ -23,8 +23,9 @@ for each candidate. The checkpoint stays in memory. Supply its
 changed starting state. Repeat `--observe /pointer` to choose fields. With no
 selection, Kiln uses up to eight distinct assertion paths from the source.
 Check `result.passed` for execution faults and compare the fields to judge
-the moves. End assertions from the original route are not applied to the
-alternatives.
+the moves. The comparison and its verified replay leave out the original
+end assertions and invariants. `ignored_invariants` counts any rules left out.
+Use [explore](gameplay-contracts.md) to search for inputs that violate a rule.
 
 Use `--try idle` to wait or `--ticks N` to hold each move. For simultaneous
 actions and sequences, pass a request to `kiln branch --request -`, MCP

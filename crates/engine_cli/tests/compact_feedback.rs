@@ -106,6 +106,80 @@ fn compact_preserves_failure_evidence_and_offers_a_replayable_trace() {
 }
 
 #[test]
+fn failed_rule_traces_its_boundary_and_does_not_block_alternative_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("game");
+    scaffold_scripted(&root, false).unwrap();
+    let mut request: Value = serde_json::from_slice(&fs::read(root.join(FILE)).unwrap()).unwrap();
+    request["checkpoint_at"] = json!(1);
+    // This route wins at 18. Its final assertions pass even though the
+    // requirement to have won by input two was violated.
+    request["invariants"] = json!([{"name":"early_win","from":2,
+        "check":{"op":"eq","path":STATUS,"value":"won"}}]);
+    let source = request.to_string();
+    fs::write(root.join(FILE), &source).unwrap();
+    for (args, pointer) in [
+        (vec!["scenario", "--request", FILE, "--compact"], ""),
+        (
+            vec!["feedback", "--request", FILE, "--compact"],
+            "/scenario",
+        ),
+        (vec!["test", "--compact"], "/cases/0/result"),
+    ] {
+        let result = run(&root, &args, false);
+        let case = result.pointer(pointer).unwrap();
+        assert_eq!(case["invariants"]["first_failure"]["input_boundary"], 2);
+        assert_eq!(case["assertion_summary"]["failed"], 0);
+        for key in [
+            "passed",
+            "state_matches",
+            "restored_passed",
+            "invariant_states_match",
+        ] {
+            assert_eq!(case["continuation"][key], true, "{key}");
+        }
+        if !pointer.is_empty() {
+            assert_eq!(result["failure_summary"].as_array().unwrap().len(), 1);
+            assert_eq!(result["failure_summary"][0]["kind"], "invariant");
+        }
+        let argv: Vec<_> = result["next"]["why"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .map(|s| s.as_str().unwrap())
+            .collect();
+        let trace = run(&root, &argv, true);
+        assert_eq!(trace["requested_boundary"], 2);
+        assert_eq!(trace["target_pointer"], STATUS);
+    }
+
+    // Check a replay ending before the rule starts and a fork after it failed.
+    for at in ["0", "17"] {
+        let result = run(
+            &root,
+            &[
+                "branch",
+                "--scenario",
+                FILE,
+                "--at",
+                at,
+                "--try",
+                "move_right",
+                "--replay",
+                "move_right",
+                "--compact",
+            ],
+            true,
+        );
+        assert_eq!(result["ignored_invariants"], 1);
+        assert_eq!(result["replay"]["verified"], true);
+        assert!(result["replay"]["scenario"].get("invariants").is_none());
+    }
+    assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), source);
+}
+
+#[test]
 fn local_drafts_can_be_traced_branched_and_checked_without_exposing_hidden_files() {
     use engine_cli::project::Project;
     use engine_cli_core::fs::{InputScope, confined_path};

@@ -222,6 +222,7 @@ pub fn working_example_for_tool(canonical_name: &str, input_schema: &Value) -> V
                 }]
             }
         }),
+        "loop" => json!({"request":{"operation":"suggest"}}),
         "scenario" => json!({
             "request": {
                 "path": "scenes/main.scene.json",
@@ -311,6 +312,9 @@ pub fn cli_example_for_command(command: &str) -> Option<&'static str> {
         }
         "feedback" => {
             "kiln feedback --project examples/workshop-game --request tests/launch.scenario.json --compact"
+        }
+        "loop" => {
+            "kiln loop --project examples/scripted-arcade --request-json '{\"operation\":\"suggest\"}' --compact"
         }
         "scenario" => "kiln scenario --project . --request examples/physics.scenario.json",
         "simulate" => {

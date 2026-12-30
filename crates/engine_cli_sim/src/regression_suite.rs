@@ -41,6 +41,10 @@ pub struct PinnedScenario {
 }
 
 impl PinnedScenario {
+    pub fn revision(&self) -> &str {
+        &self.document.revision
+    }
+
     pub fn path(&self) -> &str {
         &self.document.path
     }
@@ -81,6 +85,7 @@ impl SuitePin {
                 "action_frames": case.request.actions.len(),
                 "device_frames": case.request.device_inputs.as_ref().map_or(0, Vec::len),
                 "assertion_count": case.request.assertions.len(),
+                "invariant_count": case.request.invariants.len(),
             })).collect::<Vec<_>>(),
         })
     }
