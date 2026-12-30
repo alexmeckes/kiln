@@ -251,6 +251,9 @@ pub fn compact_result_with_fields(
         }
     }
     result["fault"] = compact_fault(&full["fault"])?;
+    if !full["fault"].is_null() {
+        result["assertion_summary"]["blocked_by_fault"] = json!(true);
+    }
     if result["fault"].get("details_omitted").is_some() || result["fault"].get("omitted").is_some()
     {
         result["response"]["truncated"] = json!(true);
@@ -259,6 +262,11 @@ pub fn compact_result_with_fields(
         result["continuation"] = json!({"passed":continuation["passed"],
             "checkpoint_at":continuation["checkpoint_at"],"continued_input_frames":continuation["continued_input_frames"],
             "fault":compact_fault(&continuation["fault"])?});
+        for key in ["state_matches", "restored_passed"] {
+            if let Some(value) = continuation.get(key) {
+                result["continuation"][key] = value.clone();
+            }
+        }
         if result["continuation"]["fault"]
             .get("details_omitted")
             .is_some()

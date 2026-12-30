@@ -697,6 +697,8 @@ pub(crate) struct ScriptPurity {
     pub(crate) uses_spatial_index: bool,
     /// True iff the script invokes `find_entity_by_label`.
     pub(crate) uses_label_index: bool,
+    /// Queries of IDs, counts, hierarchy or components may need peer entities in a dry run.
+    pub(crate) reads_entity_metadata: bool,
     /// True iff the script may read from `DenseGlobalsStore` (globals or cooldowns).
     pub(crate) reads_globals: bool,
     /// True iff the script writes its own visual components (`set_emissive`, `set_color`, `set_sprite_tint`).

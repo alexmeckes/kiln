@@ -30,15 +30,15 @@ fn classify_entity_builtin(purity: &mut ScriptPurity, builtin: EntityBuiltin, ar
         | EntityBuiltin::Dt
         | EntityBuiltin::GetPos
         | EntityBuiltin::Distance
-        | EntityBuiltin::EntityCount
+        | EntityBuiltin::GetRotation
+        | EntityBuiltin::GetScale => {}
+        EntityBuiltin::EntityCount
         | EntityBuiltin::GetLabel
         | EntityBuiltin::GetParent
         | EntityBuiltin::GetChildrenCount
         | EntityBuiltin::HasComponent
         | EntityBuiltin::CountEntitiesWithComponent
-        | EntityBuiltin::IsActive
-        | EntityBuiltin::GetRotation
-        | EntityBuiltin::GetScale => {}
+        | EntityBuiltin::IsActive => purity.reads_entity_metadata = true,
         EntityBuiltin::GetPosX | EntityBuiltin::GetPosY | EntityBuiltin::GetPosZ => {
             if argc > 0 {
                 purity.reads_other_transform = true;

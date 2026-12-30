@@ -16,7 +16,7 @@ outputs and cleanup responsibilities; it is not a suite to run in full.
 - **`scripts/host/` (66 files):** Mock-host, Studio, UI, audio, network, and persistence harnesses executed by `node scripts/check-host.mjs` (`npm run test:host`).
 - **`scripts/browser/` (34 files):** Real Playwright Chromium, Studio, player, WebGL/WebGPU, and capture verification scripts.
 - **`scripts/verify/` (46 files):** Conformance, workflow, desktop, mobile/device, and subsystem verification scripts.
-- **`scripts/dev/` (55 files):** Shared Python/MJS support libraries, content authoring/preparation utilities, benchmarks, and agent evaluation harnesses.
+- **`scripts/dev/`** includes shared Python/MJS libraries, content preparation utilities, benchmarks and the opt-in [fresh-agent gameplay benchmark](dev/agent_bench/README.md).
 - **Specialized kits:** `scripts/campaign-evaluation/`, `scripts/device-lab/`, `scripts/mobile/`, `scripts/pixel-presentation/`, `scripts/blender/`, `scripts/fixtures/`, `scripts/tests/`.
 
 ## Choose the right entrypoint

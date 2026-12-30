@@ -126,6 +126,32 @@ fn starters_compare_and_replay_the_same_inputs_on_all_transports() {
 }
 
 #[test]
+fn scripted_suite_and_declared_wire_name_are_discoverable_without_a_build() {
+    let (_dir, project) = fixture(false);
+    let suite = cli(&project, &["test-suite", "--compact"]);
+    assert_eq!(suite["case_count"], 1);
+    assert_eq!(suite["cases"][0]["path"], SMOKE);
+    // Read-only discovery must not admit a scripted project to native change plans.
+    assert!(engine_cli::regression_suite::observe_sources(project.root()).is_err());
+    let apply = cli(&project, &["discover", "--name", "apply"]);
+    assert_eq!(
+        cli(&project, &["discover", "--name", "project.apply"]),
+        apply
+    );
+    let discover = |request| project.discover(serde_json::from_value(request).unwrap());
+    let item =
+        json!({"kind":"operation","name":"project.apply","pointer":"/properties/method/const"});
+    let batch = discover(json!({"operation":"get_many","items":[item],
+        "catalog_revision":apply["catalog_revision"]}))
+    .unwrap();
+    assert_eq!(batch["items"][0]["name"], "apply");
+    assert_eq!(batch["items"][0]["value"], "project.apply");
+    for (kind, name) in [("operation", "project.why"), ("component", "project.apply")] {
+        assert!(discover(json!({"operation":"get","kind":kind,"name":name})).is_err());
+    }
+}
+
+#[test]
 fn candidate_order_faults_and_old_hashes_cannot_contaminate_other_trials() {
     let (_dir, project) = fixture(false);
     let mut request = moves();

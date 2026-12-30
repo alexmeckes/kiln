@@ -4,7 +4,7 @@ use crate::{
 };
 use engine_runtime::Simulation;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) fn relative_scene_text(scene: &Path) -> Result<&str, CliError> {
     scene.to_str().ok_or_else(|| {
@@ -76,6 +76,10 @@ pub(crate) fn read_request_bytes_for_project(
     path: &Path,
     max_bytes: u64,
 ) -> Result<Vec<u8>, CliError> {
+    read_request_bytes(&request_path(project, path), max_bytes)
+}
+
+fn request_path(project: &Path, path: &Path) -> PathBuf {
     if path.is_relative()
         && path != Path::new("-")
         && !path.exists()
@@ -85,10 +89,90 @@ pub(crate) fn read_request_bytes_for_project(
     {
         let candidate = project.join(path);
         if candidate.is_file() {
-            return read_bounded(&candidate, max_bytes);
+            return candidate;
         }
     }
-    read_request_bytes(path, max_bytes)
+    path.to_owned()
+}
+
+/// Offer a trace for the first failed assertion with a replayable project file.
+/// An argument array keeps paths and JSON pointers out of shell syntax.
+pub(super) fn suggest_why(report: &mut Value, project: &Path, request: Option<&Path>) {
+    if report["passed"] != false {
+        return;
+    }
+    let Some(args) = why_args(report, project, request) else {
+        return;
+    };
+    report["next"] = json!({"why": args});
+    if report["response"]["mode"] == "compact"
+        && !engine_cli_core::json_byte_len(report)
+            .is_ok_and(|len| len <= crate::scenario::response::MAX_COMPACT_BYTES)
+    {
+        report.as_object_mut().unwrap().remove("next");
+    }
+}
+
+fn why_args(report: &Value, project: &Path, request: Option<&Path>) -> Option<Value> {
+    let root = project.canonicalize().ok()?;
+    let (file, result) = if let Some(path) = request {
+        if path == Path::new("-") || path.to_str()?.trim_start().starts_with(['{', '[']) {
+            return None;
+        }
+        let file = request_path(project, path).canonicalize().ok()?;
+        (
+            crate::project::relative_string(&root, &file).ok()?,
+            report.get("scenario").unwrap_or(report),
+        )
+    } else {
+        let case = report
+            .get("cases")
+            .or_else(|| report.get("tests"))?
+            .as_array()?
+            .iter()
+            .find(|case| case["outcome"] == "failed")?;
+        (
+            case.get("path")
+                .or_else(|| case.get("id"))?
+                .as_str()?
+                .to_owned(),
+            &case["result"],
+        )
+    };
+    if result["response"]["mode"] != "compact"
+        || !result["fault"].is_null()
+        || result["mode"] == "session"
+        || result["requested_ticks"].as_u64()? > crate::debug::types::MAX_TICKS as u64
+    {
+        return None;
+    }
+    // A local request may have been read from a hidden file which 'why'
+    // cannot replay. Offer only paths accepted by that command.
+    engine_cli_core::fs::InputScope::LocalArgument
+        .resolve(&root, &file)
+        .ok()?;
+    let pointer = result["assertions"]
+        .as_array()?
+        .iter()
+        .find(|a| a["passed"] == false)?["path"]
+        .as_str()?;
+    crate::why::validate_explain_params(
+        pointer,
+        crate::why::DEFAULT_LOOKBACK,
+        crate::why::DEFAULT_DEPTH,
+    )
+    .ok()?;
+    Some(json!([
+        "kiln",
+        "why",
+        "--project",
+        project.to_str()?,
+        "--scenario",
+        file,
+        "--pointer",
+        pointer,
+        "--compact"
+    ]))
 }
 
 pub(super) fn read_request_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, CliError> {

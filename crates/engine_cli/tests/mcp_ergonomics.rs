@@ -315,6 +315,30 @@ fn inspect_summary_and_entity_ids_preserve_guards_across_cli_and_mcp() {
         full["document_revision"]
     );
     assert_eq!(cli_json["result"]["entities"][0]["id"], E2);
+
+    // A summary should stay small even when startup runs. Full inspection
+    // remains the opt-in route to the runtime catalog and scheduler.
+    let runtime = project.inspect("scenes/main.scene.json").unwrap();
+    let summarized = adapter
+        .handle(json!({
+            "jsonrpc":"2.0", "id":3, "method":"tools/call",
+            "params":{"name":"kiln_inspect","arguments":{"path":"scenes/main.scene.json","summary":true}}
+        }))
+        .unwrap();
+    let result = &summarized["result"]["structuredContent"]["result"];
+    assert_eq!(result["entities"], summary["entities"]);
+    for key in ["document_revision", "scene_revision", "validation_catalog"] {
+        assert_eq!(result[key], runtime[key]);
+    }
+    assert_eq!(
+        result["omitted_runtime"],
+        json!(["runtime_catalog", "schedule_plan"])
+    );
+    for key in ["runtime_catalog", "schedule_plan"] {
+        assert!(runtime[key].is_object());
+        assert!(result.get(key).is_none());
+    }
+    assert!(serde_json::to_vec(result).unwrap().len() < 4096);
 }
 
 #[test]
@@ -651,7 +675,7 @@ fn project_summary_http_scene_filter_test_suite_and_prefab_404() {
         )
     };
     let handle = std::thread::spawn(move || {
-        for _ in 0..4 {
+        for _ in 0..5 {
             assert!(service.serve_one(Duration::from_secs(5)).unwrap());
         }
     });
@@ -676,6 +700,18 @@ fn project_summary_http_scene_filter_test_suite_and_prefab_404() {
     assert_eq!(scene_json["result"]["summary"], true);
     assert_eq!(scene_json["result"]["matched_entity_count"], 1);
     assert_eq!(scene_json["result"]["entities"][0]["id"], E1);
+    let (status, runtime) = http_call(
+        "GET",
+        "/api/scene?path=scenes/main.scene.json&summary=true",
+        None,
+    );
+    assert!(status.contains("200"), "{status}");
+    assert_eq!(
+        runtime["result"]["document_revision"],
+        scene_json["result"]["document_revision"]
+    );
+    assert!(runtime["result"].get("schedule_plan").is_none());
+    assert!(runtime["result"].get("runtime_catalog").is_none());
 
     let (status, prefab_err) = http_call("POST", "/api/prefabs/no_such_op", Some("{}"));
     assert!(status.contains("404"), "{status}");

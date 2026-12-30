@@ -279,7 +279,22 @@ fn resolve_entry<'a>(
     name: &str,
     pointer: &str,
 ) -> Result<(&'a Entry, &'a Value), CliError> {
-    let Some(entry) = catalog.entries.get(&(kind, name.to_owned())) else {
+    // Exact names win. Accept a wire method only when the operation's own
+    // request contract declares it (e.g. project.apply), never by prefix alone.
+    let entry = catalog.entries.get(&(kind, name.to_owned())).or_else(|| {
+        if kind != DiscoveryKind::Operation {
+            return None;
+        }
+        let command = name.strip_prefix("project.")?;
+        let entry = catalog.entries.get(&(kind, command.to_owned()))?;
+        (entry
+            .descriptor
+            .pointer("/properties/method/const")?
+            .as_str()?
+            == name)
+            .then_some(entry)
+    });
+    let Some(entry) = entry else {
         let suggestions = suggest_names(
             name,
             catalog
@@ -347,7 +362,7 @@ pub(super) fn get_with_metadata(
     let (entry, value) = resolve_entry(catalog, kind, name, pointer)?;
     let mut result = envelope_with_metadata(catalog, include_metadata);
     result["kind"] = json!(kind);
-    result["name"] = json!(name);
+    result["name"] = json!(entry.name);
     result["pointer"] = json!(pointer);
     result["descriptor_revision"] = json!(entry.descriptor_revision);
     if let Some(index) = entry.declaration_index {
@@ -389,7 +404,7 @@ pub(super) fn get_many(
         }
         let mut row = json!({
             "kind": item.kind,
-            "name": item.name,
+            "name": entry.name,
             "pointer": item.pointer,
             "descriptor_revision": entry.descriptor_revision,
             "value": value.clone()

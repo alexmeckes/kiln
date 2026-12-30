@@ -9,7 +9,7 @@ impl crate::project::Project {
     /// worker budgets. No selected application, compilation or callback is needed.
     pub fn verification_suite(&self) -> Result<Value, CliError> {
         let _guard = self.observation_guard()?;
-        let pin = crate::regression_suite::observe(self.root())?;
+        let pin = crate::regression_suite::observe_declared(self.root())?;
         for case in &pin.scenarios {
             validate_suite_request(&case.request).map_err(|cause| {
                 crate::regression_suite::bound_diagnostic(CliError::new(

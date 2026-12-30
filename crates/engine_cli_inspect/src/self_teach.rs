@@ -70,7 +70,9 @@ Core workflow commands (listed first):
   new [--scripted] | context | health | discover | schema | find | scene-tree | inspect | see
   set | apply | scene-diff | image-diff | script-check | feedback | playtest | branch | why | play | dev | export | mcp
 
-Advanced & domain commands follow below (all remain 100% supported).
+Trace the last change to a value, including its input and writer:
+  kiln why --project examples/scripted-arcade --scenario tests/hazard_loss.scenario.json --pointer /resources/engine.script_state@1/globals/hp --compact
+
 For MCP, `kiln mcp` exposes the 19-tool Core surface (<12 KiB) by default; pass `--all-tools` for all 70+ tools.";
 
 /// Apply Core-first `display_order` dynamically without expanding Clap's derived subcommand stack frame.

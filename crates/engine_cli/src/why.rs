@@ -1,6 +1,7 @@
 //! Backwards-compatible re-export facade over [`engine_cli_sim::why`] plus the
 //! `Project`-scoped [`execute_project`] entrypoint.
 
+use engine_cli_core::fs::InputScope;
 pub use engine_cli_sim::why::*;
 
 use crate::{
@@ -71,6 +72,7 @@ impl Project {
             self,
             request,
             Some((query.scenario, query.document_revision)),
+            InputScope::Project,
         )
     }
 
@@ -83,13 +85,14 @@ impl Project {
 /// Execute `kiln why` against a project (using a built game executable when available,
 /// or running directly in-process for stock/scripted scenes).
 pub fn execute_project(project: &Project, request: WhyRequest) -> Result<Value, CliError> {
-    explain(project, request, None)
+    explain(project, request, None, InputScope::Project)
 }
 
-fn explain(
+pub(crate) fn explain(
     project: &Project,
     request: WhyRequest,
     recording: Option<(ScenarioRequest, String)>,
+    inputs: InputScope,
 ) -> Result<Value, CliError> {
     validate_explain_params(&request.pointer, request.lookback, request.depth)?;
     if !(100..=30_000).contains(&request.timeout_ms) {
@@ -118,7 +121,7 @@ fn explain(
         expected_document = Some(revision);
         (scenario, None)
     } else if let Some(relative) = &request.scenario {
-        let full = crate::project::confined_path(project.root(), relative, false)?;
+        let full = inputs.resolve(project.root(), relative)?;
         let bytes = read_bounded(&full, MAX_DOCUMENT_BYTES)?;
         let scenario: ScenarioRequest =
             serde_json::from_slice(&bytes).map_err(crate::serialization_error)?;
@@ -324,7 +327,7 @@ fn explain(
     let mut changed =
         current != loaded.document_revision || project.manifest_revision()? != manifest_revision;
     if let (Some(relative), Some(revision)) = (&request.scenario, &scenario_revision) {
-        let path = crate::project::confined_path(project.root(), relative, false)?;
+        let path = inputs.resolve(project.root(), relative)?;
         changed |= crate::store::bounded_file_digest(&path, MAX_DOCUMENT_BYTES)?.0 != *revision;
     }
     if changed {

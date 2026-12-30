@@ -8,11 +8,11 @@
 use crate::{
     CliError,
     project::Project,
-    scenario::{PreparedScenario, ScenarioRequest},
+    scenario::{PreparedScenario, ScenarioRequest, ScenarioResponse},
     store::{bounded_file_digest, digest, read_bounded},
     toolchain::{
         MAX_SOURCE_BYTES, ManifestRuntime, TestOptions,
-        feedback::{FeedbackCapture, FeedbackCase, compact_passing_cases},
+        feedback::{FeedbackCapture, FeedbackCase, collect_failure_summary, compact_passing_cases},
     },
 };
 use engine_core::ValidationPolicy;
@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
 
 pub use engine_cli_toolchain::scripted_scaffold::{ScriptedNewArgs, scaffold_scripted};
-const MAX_FAILURE_SUMMARY_ROWS: usize = 16;
 
 pub use engine_cli_core::is_scripted_project;
 
@@ -250,7 +249,19 @@ impl TestSources {
 pub fn run_test_suite(root: &Path, options: TestOptions) -> Result<Value, CliError> {
     let started = Instant::now();
     let project = Project::open(root)?;
-    let (sources, cases) = TestSources::observe(&project)?;
+    let (sources, mut cases) = TestSources::observe(&project)?;
+    if options.compact {
+        // Like native tests, project *every* outcome, preserving authored paths.
+        // compact_passing is a distinct batch option that drops passing evidence.
+        for case in &mut cases {
+            if !matches!(
+                case.scenario.response,
+                Some(ScenarioResponse::Compact { .. })
+            ) {
+                case.scenario.response = Some(ScenarioResponse::Compact { paths: vec![] });
+            }
+        }
+    }
     let mut report = if cases.is_empty() {
         json!({
             "passed": true,
@@ -264,12 +275,22 @@ pub fn run_test_suite(root: &Path, options: TestOptions) -> Result<Value, CliErr
             &project,
             cases,
             true,
-            options.compact,
+            false,
             Vec::new(),
             ValidationPolicy::Full,
         )?
     };
     sources.verify(&project)?;
+    if options.compact
+        && let Some(cases) = report["cases"].as_array_mut()
+    {
+        for case in cases {
+            case["passed"] = json!(case["outcome"] == "passed");
+            if let Some(tick) = case["result"].get("tick") {
+                case["tick"] = tick.clone();
+            }
+        }
+    }
     report["scope"] = json!("scripted_tests");
     report["rust_tests"] = json!("skipped_scripted");
     report["test_timings_seconds"] = json!({
@@ -277,66 +298,6 @@ pub fn run_test_suite(root: &Path, options: TestOptions) -> Result<Value, CliErr
         "scenarios": started.elapsed().as_secs_f64(),
     });
     Ok(report)
-}
-
-fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
-    let mut rows = Vec::new();
-    for case in cases {
-        if rows.len() >= MAX_FAILURE_SUMMARY_ROWS {
-            break;
-        }
-        let case_id = case["id"].as_str().unwrap_or("scenario");
-        if case["outcome"] == "error" {
-            rows.push(json!({
-                "case_id": case_id,
-                "kind": "error",
-                "code": case["error"]["code"],
-                "message": case["error"]["message"],
-            }));
-            continue;
-        }
-        let scenario = &case["result"];
-        if scenario["passed"] == true {
-            continue;
-        }
-        if !scenario["fault"].is_null() && rows.len() < MAX_FAILURE_SUMMARY_ROWS {
-            rows.push(json!({
-                "case_id": case_id,
-                "kind": "fault",
-                "fault": scenario["fault"],
-            }));
-        }
-        if let Some(assertions) = scenario["assertions"].as_array() {
-            for assertion in assertions {
-                if rows.len() >= MAX_FAILURE_SUMMARY_ROWS {
-                    break;
-                }
-                if assertion["passed"] != true {
-                    rows.push(json!({
-                        "case_id": case_id,
-                        "kind": "assertion",
-                        "path": assertion["path"],
-                        "op": assertion["op"],
-                        "expected": assertion["expected"],
-                        "actual": assertion["actual"],
-                    }));
-                }
-            }
-        }
-        if let Some(save) = scenario
-            .get("continuation")
-            .or_else(|| scenario.get("save_continuation"))
-            && save["passed"] == false
-            && rows.len() < MAX_FAILURE_SUMMARY_ROWS
-        {
-            rows.push(json!({
-                "case_id": case_id,
-                "kind": "save_continuation",
-                "save_continuation": save,
-            }));
-        }
-    }
-    rows
 }
 
 #[cfg(test)]

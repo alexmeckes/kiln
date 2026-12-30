@@ -5,6 +5,21 @@ Native desktop uses gilrs; the browser observes the Gamepad API. Device identity
 connection generations, player claims, UI focus and physical output are host
 state. Accepted logical input remains recordable and replayable.
 
+## Naming an action in a scripted game
+
+`kiln discover --kind action` shows the actions in the current scene. You can
+introduce a new name in an `engine.input_map@1` binding. For example, this
+entry in `bindings` registers `flare` in a scripted game.
+
+```json
+{"kind":"keyboard","code":"KeyF","action":"flare","value":1}
+```
+
+Scripts can read `input_pressed("flare")`. Logical replays send
+`{"actions":{"flare":1}}`. To check the binding itself, use a separate scenario
+with `"device_inputs":[{"sample":{"keys":["KeyF"]}}]` in place of `actions`.
+Keep the action name stable across scripts, bindings and replay files.
+
 ## Explicit player bindings
 
 Use `gamepad_player_button` and `gamepad_player_axis` in `engine.input_map@1`

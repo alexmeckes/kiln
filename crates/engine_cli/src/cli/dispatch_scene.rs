@@ -89,18 +89,13 @@ pub(super) fn execute_scene(command: Command) -> Result<Value, CliError> {
             entity_ids,
             compact: _,
         } => {
-            if entity_ids.len() > 256 {
-                return Err(CliError::new(
-                    "invalid_arguments",
-                    "entity-id may list at most 256 entities",
-                    json!({"maximum": 256, "actual": entity_ids.len()}),
-                ));
-            }
             let project = project::Project::open(&root)?;
-            let path = scene.to_str().ok_or_else(|| {
-                CliError::new("invalid_path", "Scene path must be UTF-8", Value::Null)
-            })?;
-            project.inspect_filtered(path, source_only, summary, &entity_ids)
+            project.inspect_filtered(
+                relative_scene_text(&scene)?,
+                source_only,
+                summary,
+                &entity_ids,
+            )
         }
         Command::Inspect {
             scene,
@@ -110,13 +105,6 @@ pub(super) fn execute_scene(command: Command) -> Result<Value, CliError> {
             entity_ids,
             compact: _,
         } => {
-            if entity_ids.len() > 256 {
-                return Err(CliError::new(
-                    "invalid_arguments",
-                    "entity-id may list at most 256 entities",
-                    json!({"maximum": 256, "actual": entity_ids.len()}),
-                ));
-            }
             let report = inspect_scene(&scene, !source_only)?;
             Ok(project::project_inspection(report, summary, &entity_ids))
         }
@@ -230,16 +218,21 @@ pub(super) fn execute_scene(command: Command) -> Result<Value, CliError> {
             let project = project::Project::open(&args.project)?;
             playtest::run_cli(&project, &args)
         }
-        Command::Why(args) => project::Project::open(&args.project)?.why(why::WhyRequest {
-            scene: args.scene,
-            scenario: args.scenario,
-            tick: args.tick,
-            pointer: args.pointer,
-            seed: args.seed,
-            lookback: args.lookback,
-            depth: args.depth,
-            timeout_ms: args.timeout_ms,
-        }),
+        Command::Why(args) => why::explain(
+            &project::Project::open(&args.project)?,
+            why::WhyRequest {
+                scene: args.scene,
+                scenario: args.scenario,
+                tick: args.tick,
+                pointer: args.pointer,
+                seed: args.seed,
+                lookback: args.lookback,
+                depth: args.depth,
+                timeout_ms: args.timeout_ms,
+            },
+            None,
+            engine_cli_core::fs::InputScope::LocalArgument,
+        ),
         Command::Apply {
             scene,
             project,

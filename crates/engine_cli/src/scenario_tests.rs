@@ -3,6 +3,21 @@ use crate::wire_value;
 use engine_core::{InputState, ValidationPolicy};
 use engine_runtime::Simulation;
 use serde::{Deserialize, Serialize};
+
+#[test]
+fn empty_assertions_suggest_a_valid_probe_without_relaxing_admission() {
+    let mut request: ScenarioRequest = serde_json::from_value(json!({
+        "path":"scene.json", "ticks":1, "assertions":[]
+    }))
+    .unwrap();
+    let error = validate_request(&request).unwrap_err();
+    assert_eq!(error.code, "assertion_limit");
+    assert!(error.details["hint"].as_str().unwrap().contains("kiln why"));
+    request.assertions =
+        serde_json::from_value(error.details["example_assertions"].clone()).unwrap();
+    validate_request(&request).unwrap();
+}
+
 #[test]
 fn compact_holds_expand_actions_but_not_ordered_messages() {
     let authored = json!({

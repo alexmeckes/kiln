@@ -245,7 +245,7 @@ pub enum Command {
     /// One online Gradle build of the Android template that fills `~/.gradle` for
     /// offline `kiln export --package aab`.
     AndroidGradleWarmup,
-    /// Observe every declared regression scenario without building or running gameplay.
+    /// List declared scenarios without running them. Use `kiln test` to execute them.
     TestSuite {
         #[arg(long, default_value = ".")]
         project: PathBuf,
@@ -276,7 +276,7 @@ pub enum Command {
         /// Case-insensitive substring of a name or description.
         #[arg(long, conflicts_with = "name")]
         search: Option<String>,
-        /// Get one exact contract, e.g. --name branch.
+        /// Get an exact contract, e.g. --name branch, --name apply or --name project.apply.
         #[arg(long)]
         name: Option<String>,
         /// Emit single-line compact JSON output.
@@ -756,7 +756,7 @@ pub enum Command {
         #[arg(long, default_value_t = 4180)]
         port: u16,
     },
-    /// Run the manifest's scenario assertion suite using its compiled application.
+    /// Run declared tests (scripted games run in process without compilation). Use `test-suite` to list them.
     Test {
         #[arg(long, default_value = ".")]
         project: PathBuf,
@@ -766,7 +766,7 @@ pub enum Command {
         /// Run one named Cargo integration test target with the selected game configuration.
         #[arg(long, value_name = "NAME")]
         rust_target: Option<String>,
-        /// Return bounded evidence per scenario, preserving authored projection paths.
+        /// Return single-line bounded evidence for passes and failures, preserving selected paths.
         #[arg(long)]
         compact: bool,
     },
@@ -791,9 +791,10 @@ pub enum Command {
         scene: PathBuf,
         #[arg(long)]
         project: Option<PathBuf>,
+        /// Observe authored source without starting the game.
         #[arg(long)]
         source_only: bool,
-        /// Omit full component payloads and return guards plus a compact entity directory.
+        /// Return guards, a compact entity directory and any startup error. Omit runtime catalog and schedule.
         #[arg(long)]
         summary: bool,
         /// Return only the specified entity UUIDs (repeatable or comma-separated).
@@ -859,21 +860,23 @@ pub enum Command {
         #[arg(long)]
         compact: bool,
     },
-    /// Run named actions and evaluate assertions against generic engine state.
+    /// Replay one scenario and check assertions. Trace a value with `kiln why --scenario FILE --pointer PATH`.
     Scenario {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long, alias = "request-json")]
+        /// Scenario file, stdin (-) or inline JSON with path, ticks and 1–128 assertions.
+        #[arg(long, visible_alias = "request-json")]
         request: PathBuf,
-        /// Emit single-line compact JSON output.
+        /// Bounded assertions, state hash and save verdict on one line. Explicit response settings win.
         #[arg(long)]
         compact: bool,
     },
-    /// Run a scenario against a scripted project (zero-compile) or native dev build; never publishes a paired build.
+    /// Check gameplay assertions. Use --compact for probes and `kiln why --scenario FILE --pointer PATH` for a trace.
     Feedback {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long, alias = "request-json")]
+        /// File, stdin (-) or inline JSON. Each scenario needs path, ticks and 1–128 assertions.
+        #[arg(long, visible_alias = "request-json")]
         request: PathBuf,
         /// Interpret --request as a batch of named scenarios.
         #[arg(long)]
@@ -890,7 +893,7 @@ pub enum Command {
         /// Validation policy of every case: full (default) or periodic:N (scene scenarios; N in 1..=600).
         #[arg(long)]
         validation: Option<String>,
-        /// Emit single-line compact JSON output.
+        /// Bounded evidence per scenario on one line. Explicit response settings win.
         #[arg(long)]
         compact: bool,
     },

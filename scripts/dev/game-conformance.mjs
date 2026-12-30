@@ -103,7 +103,7 @@ export function captureNativeInput({
   writeFileSync(path, JSON.stringify(request, null, 2) + '\n', { flag: 'wx' });
   const { result, evidence } = runProofCommand(
     build.native,
-    ['--compact', 'scenario', '--project', project, '--request', path],
+    ['--compact-json', 'scenario', '--project', project, '--request', path],
     { label, record: (reply) => snapshots.write(resolve(output, `${label}.native.json`), reply) },
   );
   assertNativeSnapshot(build, result, expected, label);

@@ -442,6 +442,30 @@ pub fn confined_path(
     relative: &str,
     allow_missing: bool,
 ) -> Result<PathBuf, CliError> {
+    resolve_path(root, relative, allow_missing, false)
+}
+
+/// Only an explicit local CLI argument may name a draft. Never deserialize
+/// this choice from project files, nested requests, MCP or HTTP.
+#[derive(Clone, Copy)]
+pub enum InputScope {
+    Project,
+    LocalArgument,
+}
+
+impl InputScope {
+    pub fn resolve(self, root: &Path, relative: &str) -> Result<PathBuf, CliError> {
+        let draft = matches!(self, Self::LocalArgument) && relative.starts_with(".engine/scratch/");
+        resolve_path(root, relative, false, draft)
+    }
+}
+
+fn resolve_path(
+    root: &Path,
+    relative: &str,
+    allow_missing: bool,
+    draft: bool,
+) -> Result<PathBuf, CliError> {
     let path = Path::new(relative);
     if relative.is_empty()
         || relative.contains('\\')
@@ -460,7 +484,9 @@ pub fn confined_path(
         let Component::Normal(name) = part else {
             unreachable!()
         };
-        if name.to_string_lossy().starts_with('.') {
+        // Even for drafts, inspect both directory entries for symlinks. The
+        // exception applies only to the initial .engine component.
+        if name.to_string_lossy().starts_with('.') && !(draft && full == root) {
             return Err(CliError::new(
                 "reserved_path",
                 "Hidden project paths are not exposed",

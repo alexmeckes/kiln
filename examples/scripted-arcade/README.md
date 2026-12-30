@@ -11,7 +11,16 @@ A complete, deterministic, playable 3D arcade collector-dodger authored with **z
 
 ```bash
 kiln health --project examples/scripted-arcade
-kiln feedback --project examples/scripted-arcade --request examples/scripted-arcade/tests/playthrough.scenario.json
-kiln test --project examples/scripted-arcade
-kiln play --project examples/scripted-arcade
+kiln feedback --project examples/scripted-arcade --request tests/playthrough.scenario.json --compact
+kiln test --project examples/scripted-arcade --compact
+kiln play --project examples/scripted-arcade --target web
+```
+
+To inspect health without predicting it, use an `exists` assertion and read
+`result.scenario.assertions[0].actual`. Every feedback scenario needs at least
+one assertion, even when selecting extra fields with `response.paths`.
+
+```bash
+kiln feedback --project examples/scripted-arcade --compact --request-json '{"path":"scenes/main.scene.json","ticks":60,"assertions":[{"op":"exists","path":"/resources/engine.script_state@1/globals/hp"}]}'
+kiln why --project examples/scripted-arcade --scenario tests/hazard_loss.scenario.json --pointer /resources/engine.script_state@1/globals/hp --compact
 ```

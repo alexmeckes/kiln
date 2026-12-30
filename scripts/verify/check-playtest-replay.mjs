@@ -18,7 +18,7 @@ const project = resolve(process.argv[2] ?? join(root, 'examples/sky-citadel'));
 const { build, WasmSimulation } = await loadGamePublication(project);
 const cli = join(root, 'target/debug/kiln');
 const run = (command, ...args) =>
-  runProofCommand(cli, ['--compact', command, '--project', project, ...args], {
+  runProofCommand(cli, ['--compact-json', command, '--project', project, ...args], {
     label: command,
   }).result;
 const scorePointer = '/resources/sky_citadel.state@1/tick';

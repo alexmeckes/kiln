@@ -28,7 +28,7 @@ use super::{
     is_valid_script_name, is_valid_script_string, validate_script_value,
 };
 use engine_core::{
-    EngineBuilder, EngineWorld, InputState, Plugin, SystemDescriptor, Transform,
+    Engine, EngineBuilder, EngineWorld, InputState, Plugin, SystemDescriptor, Transform,
     activation::{ACTIVATION, ActivationPlugin},
 };
 use engine_model::{EntityDef, Scene};
@@ -474,44 +474,12 @@ pub fn dry_run_script(
     const DRY_RUN_SCENE_ID: &str = "d2000000-0000-4000-8000-000000000000";
     const DRY_RUN_ENTITY_ID: &str = "d2000000-0000-4000-8000-000000000001";
 
-    let source_bytes = source.len();
-    let mut report = ScriptDryRunReport {
-        valid: false,
-        diagnostics: Vec::new(),
-        source_bytes,
-        fuel_limit,
-        ticks_run: 0,
-        total_fuel_used: 0,
-        max_tick_fuel: 0,
-        events: Vec::new(),
-        signals: Vec::new(),
-        cues: Vec::new(),
-        vars: BTreeMap::new(),
-        final_pos: [0.0, 0.0, 0.0],
-    };
-
-    if ticks > MAX_DRY_RUN_TICKS {
-        report.diagnostics.push(format!(
-            "dry_run_ticks {ticks} exceeds maximum of {MAX_DRY_RUN_TICKS}"
-        ));
-        return report;
-    }
-
     let component = ScriptComponent {
         enabled: true,
         source: source.to_owned(),
         fuel_limit,
         params,
     };
-    if let Err(err) = validate_script_component(&component) {
-        report.diagnostics.push(err);
-        return report;
-    }
-    if ticks == 0 {
-        report.valid = true;
-        return report;
-    }
-
     let scene = Scene {
         schema_version: 1,
         id: DRY_RUN_SCENE_ID.into(),
@@ -521,41 +489,119 @@ pub fn dry_run_script(
             EntityDef {
                 label: "DryRunScript".into(),
                 parent: None,
-                components: BTreeMap::from([
-                    (engine_model::TRANSFORM.into(), json!(Transform::default())),
-                    (SCRIPT.into(), json!(component)),
-                ]),
+                components: BTreeMap::from([(
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform::default()),
+                )]),
             },
         )]),
     };
 
-    let mut builder = EngineBuilder::new();
-    if let Err(err) = builder.add_plugin(ScriptPlugin) {
-        report.diagnostics.push(err);
-        return report;
+    SceneScriptChecker::new(&scene).check(DRY_RUN_ENTITY_ID, component, ticks)
+}
+
+/// Independent script checks for one immutable scene. The shared template has no
+/// scripts. Each check installs only its target in a private, validated world.
+pub struct SceneScriptChecker<'a> {
+    scene: &'a Scene,
+    template: Option<Result<Engine, String>>,
+}
+
+impl<'a> SceneScriptChecker<'a> {
+    pub fn new(scene: &'a Scene) -> Self {
+        Self {
+            scene,
+            template: None,
+        }
     }
-    let mut engine = match builder.build(scene, 1) {
-        Ok(engine) => engine,
-        Err(err) => {
+
+    fn isolated_engine(&mut self, id: &str, script: ScriptComponent) -> Result<Engine, String> {
+        // Compiled access includes indirect calls and fused label lookups.
+        // A local script need not clone a large level just to move itself.
+        let (_, program) = cache::get_or_compile_script_global(id, &script.source)?;
+        let access = program.bytecode.purity;
+        if access.self_only
+            && !access.reads_other_transform
+            && !access.reads_entity_metadata
+            && !access.uses_label_index
+        {
+            return build_script_scene(self.scene, Some((id, &script)));
+        }
+        let template = self
+            .template
+            .get_or_insert_with(|| build_script_scene(self.scene, None));
+        template
+            .as_ref()
+            .map_err(Clone::clone)?
+            .edited_candidate(|world| world.insert(id, script))
+    }
+
+    /// Validate even disabled scripts. A zero tick budget skips world construction.
+    pub fn check(
+        &mut self,
+        entity_id: &str,
+        mut component: ScriptComponent,
+        ticks: u32,
+    ) -> ScriptDryRunReport {
+        component.enabled = true;
+        let mut report = ScriptDryRunReport {
+            valid: false,
+            diagnostics: Vec::new(),
+            source_bytes: component.source.len(),
+            fuel_limit: component.fuel_limit,
+            ticks_run: 0,
+            total_fuel_used: 0,
+            max_tick_fuel: 0,
+            events: Vec::new(),
+            signals: Vec::new(),
+            cues: Vec::new(),
+            vars: BTreeMap::new(),
+            final_pos: [0.0, 0.0, 0.0],
+        };
+
+        if ticks > MAX_DRY_RUN_TICKS {
+            report.diagnostics.push(format!(
+                "dry_run_ticks {ticks} exceeds maximum of {MAX_DRY_RUN_TICKS}"
+            ));
+            return report;
+        }
+
+        if let Err(err) = validate_script_component(&component) {
             report.diagnostics.push(err);
             return report;
         }
-    };
+        if ticks == 0 {
+            report.valid = true;
+            return report;
+        }
 
-    let mut had_runtime_error = false;
+        let mut engine = match self.isolated_engine(entity_id, component) {
+            Ok(engine) => engine,
+            Err(err) => {
+                report.diagnostics.push(err);
+                return report;
+            }
+        };
+
+        profile_script(&mut engine, entity_id, ticks, &mut report);
+        report
+    }
+}
+
+fn profile_script(
+    engine: &mut Engine,
+    entity_id: &str,
+    ticks: u32,
+    report: &mut ScriptDryRunReport,
+) {
     for _ in 0..ticks {
         if let Err(err) = engine.step(InputState::default()) {
             report.diagnostics.push(err);
-            had_runtime_error = true;
             break;
         }
         report.ticks_run += 1;
         if let Some(state) = engine.world().resource::<ScriptState>() {
-            let tick_fuel = state
-                .last_fuel_used
-                .get(DRY_RUN_ENTITY_ID)
-                .copied()
-                .unwrap_or(0);
+            let tick_fuel = state.last_fuel_used.get(entity_id).copied().unwrap_or(0);
             report.total_fuel_used += u64::from(tick_fuel);
             report.max_tick_fuel = report.max_tick_fuel.max(tick_fuel);
             for event in &state.last_events {
@@ -574,7 +620,6 @@ pub fn dry_run_script(
                 }
             }
             if !state.last_errors.is_empty() {
-                had_runtime_error = true;
                 for err in &state.last_errors {
                     report
                         .diagnostics
@@ -586,17 +631,74 @@ pub fn dry_run_script(
     }
 
     if let Some(state) = engine.world().resource::<ScriptState>()
-        && let Some(vars) = state.entity_vars.get(DRY_RUN_ENTITY_ID)
+        && let Some(vars) = state.entity_vars.get(entity_id)
     {
         report.vars = vars.clone();
     }
-    if let Some(t) = engine.world().get::<Transform>(DRY_RUN_ENTITY_ID) {
+    if let Some(t) = engine.world().get::<Transform>(entity_id) {
         report.final_pos = [
             canonical_f64(f64::from(t.translation[0])),
             canonical_f64(f64::from(t.translation[1])),
             canonical_f64(f64::from(t.translation[2])),
         ];
     }
-    report.valid = !had_runtime_error && report.diagnostics.is_empty();
-    report
+    report.valid = report.diagnostics.is_empty();
+}
+
+fn build_script_scene(
+    scene: &Scene,
+    local: Option<(&str, &ScriptComponent)>,
+) -> Result<Engine, String> {
+    use engine_ui::{
+        UI,
+        ui::{UiElement, validate_ui},
+        ui_text::{UI_TEXT, UiText, validate_ui_text},
+    };
+
+    let mut view = Scene {
+        schema_version: scene.schema_version,
+        id: scene.id.clone(),
+        label: scene.label.clone(),
+        entities: BTreeMap::new(),
+    };
+    let mut include = |id: &str, entity: &EntityDef| {
+        let mut components = BTreeMap::new();
+        for kind in [engine_model::TRANSFORM, UI, UI_TEXT] {
+            if let Some(value) = entity.components.get(kind) {
+                components.insert(kind.into(), value.clone());
+            }
+        }
+        if let Some((_, script)) = local {
+            components.insert(SCRIPT.into(), json!(script));
+        }
+        view.entities.insert(
+            id.to_owned(),
+            EntityDef {
+                label: entity.label.clone(),
+                parent: if local.is_some() {
+                    None
+                } else {
+                    entity.parent.clone()
+                },
+                components,
+            },
+        );
+    };
+    if let Some((id, _)) = local {
+        let target = scene
+            .entities
+            .get(id)
+            .ok_or_else(|| format!("missing script entity {id}"))?;
+        include(id, target);
+    } else {
+        for (id, entity) in &scene.entities {
+            include(id, entity);
+        }
+    }
+
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(ScriptPlugin)?;
+    builder.register_component::<UiElement>(UI, json!({}), validate_ui)?;
+    builder.register_component::<UiText>(UI_TEXT, json!({}), validate_ui_text)?;
+    builder.build(view, 1)
 }

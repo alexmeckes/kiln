@@ -1,0 +1,23 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 5400,
+  "seed": 42,
+  "actions": [],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/globals/status",
+      "value": "lost"
+    },
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/globals/delivered",
+      "value": 0
+    },
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/last_errors",
+      "value": []
+    }
+  ]
+}

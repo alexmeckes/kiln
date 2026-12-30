@@ -184,7 +184,7 @@ def main():
             request.write_bytes(payload)
             with result_path.open('wb') as output, watch_cases(
                     group, paths, args.engine, args.project, args.timeout, announced) as env:
-                completed = desktop.run_owned([args.engine, '--compact', 'feedback', '--project', args.project,
+                completed = desktop.run_owned([args.engine, '--compact-json', 'feedback', '--project', args.project,
                                                '--batch', '--request', request], args.timeout, stdout=output, env=env)
             envelope = json.loads(result_path.read_text(encoding='utf-8'))
             if split_on_output_limit(envelope, group):
