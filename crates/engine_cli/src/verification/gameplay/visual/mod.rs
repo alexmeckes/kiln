@@ -397,6 +397,10 @@ pub(super) fn verify_cached(project: &Project, row: &Value) -> Result<(), CliErr
     check(&result["counterexample"]["visual"])?;
     if let Some(id) = result["repair"]["visual_review"]["evidence_id"].as_str() {
         let report = evidence::review(root, id)?;
+        if let Some(failure) = report["comparison"]["failure_evidence_id"].as_str() {
+            evidence::Record::load(root, failure)?;
+            heatmaps(&result["repair"]["original_visual"]["baseline"])?;
+        }
         check(&report["original"])?;
         check(&report["candidate"])?;
         heatmaps(&report["original"]["baseline"])?;
@@ -418,11 +422,11 @@ pub(super) fn save_review(project: &Project, report: &Value) -> Result<String, C
     evidence::store(project.root(), &bytes, "review.json")
 }
 
-/// For other authored routes, show what the unedited game looked like at
+/// For authored routes, show what the unedited game looked like at
 /// the candidate's exact inputs. An event may have moved or become reachable
 /// only after the fix. Do not claim it happened in the unedited game, or
 /// change the separate comparison against the author's pinned baseline.
-pub(super) fn compare_at_candidate_inputs(
+pub(super) fn original_at_candidate_inputs(
     source: Source<'_>,
     plan: &VisualPlan,
     case: &VisualCase,
@@ -441,14 +445,9 @@ pub(super) fn compare_at_candidate_inputs(
         point.when = None;
         point.rules.clear();
     }
-    let original = run(source, plan, &aligned, before, None)?;
-    if !original["evidence_id"].is_string() {
-        return Ok(json!({"comparable":false, "reason":"missing_original_frames"}));
-    }
-    let mut diff = compare(source.project, &original, candidate)?;
-    diff["basis"] = json!("candidate_input_boundaries");
-    diff["evidence_id"] = original["evidence_id"].clone();
-    Ok(diff)
+    let mut original = run(source, plan, &aligned, before, None)?;
+    original["context"] = json!("candidate_input_boundaries");
+    Ok(original)
 }
 
 pub(super) fn compare(
@@ -456,17 +455,21 @@ pub(super) fn compare(
     original: &Value,
     candidate: &Value,
 ) -> Result<Value, CliError> {
-    let load = |v: &Value| {
-        evidence::Record::load(
-            project.root(),
-            v["evidence_id"]
-                .as_str()
-                .ok_or_else(|| invalid("Visual proof requires a complete frame set"))?,
-        )
+    let Some(original_id) = original["evidence_id"].as_str() else {
+        return Ok(json!({"comparable":false, "reason":"missing_original_frames"}));
     };
-    load(candidate)?.compare(
-        project.root(),
-        &load(original)?,
+    let Some(candidate_id) = candidate["evidence_id"].as_str() else {
+        return Ok(json!({"comparable":false, "reason":"missing_candidate_frames"}));
+    };
+    let root = project.root();
+    let mut diff = evidence::Record::load(root, candidate_id)?.compare(
+        root,
+        &evidence::Record::load(root, original_id)?,
         &crate::image_diff::ImageDiffOptions::default(),
-    )
+    )?;
+    if original["context"] == "candidate_input_boundaries" {
+        diff["basis"] = original["context"].clone();
+        diff["evidence_id"] = original["evidence_id"].clone();
+    }
+    Ok(diff)
 }

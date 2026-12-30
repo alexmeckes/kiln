@@ -161,10 +161,13 @@ element or increase a small font. Gameplay checks still run.
 
 Player-facing proposals return `review_required`, `passed:false` and
 `published:false` until reviewed. Inspect `verification.visual.original`,
-`candidate`, `comparison` and the other cases. Each additional case's
-`comparison` pairs the unedited game and the proposal at the same inputs.
-The timing comes from the candidate. The original game may never have reached
-the event. An authored baseline still has to match its own event timing.
+`candidate`, `comparison` and the other cases. Each comparison pairs the
+unedited game and the proposal at the same inputs. If a repair moves the
+first hit from input 2 to input 6, `original_visual` keeps the failure at
+input 2. Studio shows both games at inputs 5, 6 and 7 and labels the pair
+**Aligned to candidate inputs**. The approval covers the original failure
+and the matched pair. An authored baseline still has to match its own event
+timing.
 
 Review every relevant boundary, including unexpected changes elsewhere in
 the image. In Studio, open the

@@ -297,6 +297,79 @@ mod renderer {
 
     #[test]
     #[ignore = "needs a native graphics adapter or software GPU"]
+    fn primary_event_repair_keeps_the_failure_and_reviews_matching_inputs() {
+        let (dir, p) = fixture();
+        let mut plan = policy();
+        let case = &mut plan["cases"][0];
+        case["checkpoints"].as_array_mut().unwrap().remove(0);
+        let runner = "60000000-0000-4000-8000-000000000010";
+        let scene: Value =
+            serde_json::from_slice(&fs::read(dir.path().join(SCENE)).unwrap()).unwrap();
+        let healthy = scene["entities"][runner]["components"]["engine.script@1"]["source"]
+            .as_str()
+            .unwrap();
+        // A temporary drop to 1 HP triggers first_hit at input 2. The final
+        // health assertion still passes. The real hit arrives at input 6.
+        let broken = format!(
+            "if tick() == 1 {{ game_set(\"hp\", 1); }}\nif tick() == 5 {{ game_set(\"hp\", 3); }}\n{healthy}"
+        );
+        p.set_field(SetRequest {
+            scene: Some(SCENE.into()),
+            entity: runner.into(),
+            component: "engine.script@1".into(),
+            pointer: Some("/source".into()),
+            value: json!(broken),
+            dry_run: false,
+        })
+        .unwrap();
+        let mut request = json!({
+            "operation":"repair", "max_attempts":1, "proposals":[healthy],
+            "check":{"scenario":case["scenario"]},
+            "target":{"entity":runner,"component":"engine.script@1","pointer":"/source"},
+            "visual":plan
+        });
+        let preview = run(&p, request.clone()).unwrap();
+        assert_eq!(preview["status"], "review_required", "{preview}");
+        let failure = &preview["original_visual"];
+        assert_eq!(failure["gameplay_passed"], true);
+        assert_eq!(failure["visual_counterexample"]["at"], 2);
+        let visual = &preview["verification"]["visual"];
+        let comparison = &visual["comparison"];
+        assert_eq!(comparison["basis"], "candidate_input_boundaries");
+        assert_eq!(comparison["failure_evidence_id"], failure["evidence_id"]);
+        assert_eq!(comparison["evidence_id"], visual["original"]["evidence_id"]);
+        assert_ne!(comparison["evidence_id"], failure["evidence_id"]);
+        assert_eq!(visual["candidate"]["checkpoints"][0]["at"], 6);
+        assert_eq!(comparison["frames"].as_array().unwrap().len(), 3);
+        for (i, at) in [5, 6, 7].into_iter().enumerate() {
+            let pair = &comparison["frames"][i];
+            let before = &visual["original"]["frames"][i];
+            let after = &visual["candidate"]["frames"][i];
+            assert_eq!(pair["at"], at);
+            assert_eq!(before["at"], at);
+            assert_eq!(after["at"], at);
+            assert_eq!(pair["baseline"], before["png_sha256"]);
+            assert_eq!(pair["current"], after["png_sha256"]);
+        }
+
+        // The repair comparison may align events. A pinned baseline cannot.
+        let mut pinned = request.clone();
+        pinned["visual"]["cases"][0]["baseline"] = json!({"id":failure["evidence_id"]});
+        let rejected = run(&p, pinned).unwrap();
+        assert_eq!(rejected["status"], "unresolved");
+        assert_eq!(
+            rejected["visual_failure"]["candidate"]["baseline"]["reason"],
+            "different_boundaries"
+        );
+        request["publish"] = json!({"request_id":"fix-first-hit","preview_id":preview["preview_id"],
+            "visual_review":{"approved":true,"reviewer":"test","notes":"Simulated review of the aligned HP counter.",
+                "evidence_id":preview["visual_review"]["evidence_id"]}});
+        let published = run(&p, request).unwrap();
+        assert_eq!(published["published"], true);
+    }
+
+    #[test]
+    #[ignore = "needs a native graphics adapter or software GPU"]
     fn replay_matches_reviewed_images_and_exposes_a_hidden_hud_even_when_gameplay_passes() {
         let (dir, p) = fixture();
         let root = dir.path();

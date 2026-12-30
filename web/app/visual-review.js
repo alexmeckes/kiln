@@ -46,7 +46,8 @@ function collect(rows, report, comparison = report.baseline, repair = false) {
     if (report.gameplay_passed === false) problem.push('Scenario failed');
     const failed =
       problem.length || points.some((p) => !p.passed) || (!repair && diff?.diff?.matched === false);
-    rows.push({ frame, report, title, problem, failed, points, diff, repair });
+    const aligned = comparison?.basis === 'candidate_input_boundaries';
+    rows.push({ frame, report, title, problem, failed, points, diff, repair, aligned });
   }
 }
 
@@ -90,7 +91,7 @@ export function mountVisualReview({ state, api, status, failed }) {
   }
   async function show(index, heatmap = false) {
     const current = ++version;
-    const { report, frame, points, diff, repair, problem } = rows[index];
+    const { report, frame, points, diff, repair, problem, aligned } = rows[index];
     selected = field('at').selectedIndex = index;
     field('previous').disabled = !index;
     field('next').disabled = index === rows.length - 1;
@@ -113,8 +114,7 @@ export function mountVisualReview({ state, api, status, failed }) {
           diff.diff.changed_percent.toFixed(2) +
           '%)',
       );
-    if (report.comparison?.basis === 'candidate_input_boundaries')
-      details.push('Aligned to candidate inputs');
+    if (aligned) details.push('Aligned to candidate inputs');
     if (report.context) details.push(report.context.replaceAll('_', ' '));
     field('details').textContent = details.join('  ·  ');
     for (const point of points) {
@@ -205,6 +205,8 @@ export function mountVisualReview({ state, api, status, failed }) {
   }
   field('close').onclick = () => dialog.close();
   dialog.onclose = () => {
+    // A queued close event can arrive after the next review has opened.
+    if (dialog.open) return;
     version++;
     field('images').replaceChildren();
     rows = [];

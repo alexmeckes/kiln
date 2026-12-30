@@ -513,6 +513,15 @@ async function checkVisualReview() {
   });
   await page.waitForSelector('#visual-signoff');
   await viewed(1);
+  // Deliver the old close event after reopening, even on fast hosts.
+  await page.locator('#visual-review').evaluate((dialog) => {
+    const closed = new Promise((done) =>
+      dialog.addEventListener('close', () => done(), { once: true }),
+    );
+    dialog.close();
+    dialog.showModal();
+    return closed;
+  });
   assert.equal(await page.locator('#visual-images img').count(), 2);
   assert.equal(
     await page.locator('#visual-images a').last().getAttribute('href'),

@@ -182,23 +182,42 @@ impl Candidate {
             return Ok(None);
         }
         let mut cases = vec![];
+        let mut primary = None;
         if let Some(plan) = &batch.policy.plan {
             for case in &plan.cases {
                 let tape = case.scenario(batch)?;
                 let prepared = self.prepare(batch.project, &tape)?;
                 let mut result = visual::run(batch.into(), plan, case, &prepared, None)?;
-                let primary = matches!(context.basis, Basis::Visual(original)
-                    if original["case"] == result["case"]);
-                if !primary && result["passed"] == true {
+                let failure = match context.basis {
+                    Basis::Visual(original) if original["case"] == result["case"] => Some(original),
+                    _ => None,
+                };
+                // Reuse the failure only when all events still occur at the
+                // same inputs. Keep a rejected candidate's diagnostics intact.
+                if let Some(original) = failure
+                    && (result["passed"] != true
+                        || (0..case.checkpoints.len()).all(|i| {
+                            original["checkpoints"][i]["at"] == result["checkpoints"][i]["at"]
+                        }))
+                {
+                    primary = Some((original.clone(), result));
+                    continue;
+                }
+                if result["passed"] == true {
                     let before =
                         self.prepare_documents(batch.project, &tape, &self.overlay.before)?;
-                    result["comparison"] = visual::compare_at_candidate_inputs(
+                    let aligned = visual::original_at_candidate_inputs(
                         batch.into(),
                         plan,
                         case,
                         &before,
                         &result,
                     )?;
+                    if failure.is_some() {
+                        primary = Some((aligned, result));
+                        continue;
+                    }
+                    result["comparison"] = visual::compare(batch.project, &aligned, &result)?;
                 }
                 cases.push(result);
             }
@@ -214,21 +233,20 @@ impl Candidate {
                 let prepared = self.prepare(batch.project, witness.tape())?;
                 (original, witness.capture(batch.into(), &prepared, false)?)
             }
-            Basis::Visual(original) => {
-                let index = cases
-                    .iter()
-                    .position(|r| r["case"] == original["case"])
-                    .ok_or_else(|| invalid("Visual case missing from the candidate policy"))?;
-                (original.clone(), cases.remove(index))
+            Basis::Visual(_) => {
+                primary.ok_or_else(|| invalid("Visual case missing from the candidate policy"))?
             }
         };
         // Equal and changed images both need review. Only the author's
         // separate baseline policy can require particular pixel tolerances.
-        let diff = if candidate["evidence_id"].is_string() {
-            visual::compare(batch.project, &original, &candidate)?
-        } else {
-            json!({"comparable":false, "reason":"missing_candidate_frames"})
-        };
+        let mut diff = visual::compare(batch.project, &original, &candidate)?;
+        if let Basis::Visual(failure) = context.basis
+            && diff["basis"] == "candidate_input_boundaries"
+        {
+            // The full failure remains in original_visual. Bind its actual
+            // event timing to the approval as well as the aligned frame pair.
+            diff["failure_evidence_id"] = failure["evidence_id"].clone();
+        }
         let passed = diff["comparable"] == true
             && candidate["passed"] == true
             && cases
