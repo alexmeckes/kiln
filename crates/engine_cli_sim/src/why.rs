@@ -423,6 +423,9 @@ fn explain_with_closures(
         inputs,
         pre_change_tick,
     )?;
+    // Event producers see the clock at step entry. Record it before stepping:
+    // pauses and checkpoint starts make subtraction from the final tick unsafe.
+    let step_start_tick = engine.tick();
     let input_at_change = inputs.at(&engine, pre_change_tick)?;
     let (step_res, trace) = engine.step_causal(input_at_change, pointer);
     step_res.map_err(crate::runtime_error)?;
@@ -484,6 +487,11 @@ fn explain_with_closures(
     );
     report["requested_boundary"] = json!(target_tick);
     report["changed_at_boundary"] = json!(t_changed);
+    report["before_input"] = json!({"boundary":pre_change_tick,"tick":step_start_tick});
+    report["summary"] = json!(format!(
+        "{}. This input starts at boundary {pre_change_tick} (tick {step_start_tick}) and ends at boundary {t_changed} (tick {changed_tick}).",
+        report["summary"].as_str().unwrap_or_default()
+    ));
     report["initial_tick"] = json!(initial_tick);
     Ok(report)
 }

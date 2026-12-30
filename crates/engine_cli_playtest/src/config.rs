@@ -267,15 +267,14 @@ pub(super) fn resolve_config(
             );
         }
     }
-    let mut input_map_actions: BTreeSet<String> = BTreeSet::new();
-    for entity in scene.entities.values() {
-        if let Some(imap) = entity.components.get("engine.input_map@1")
-            && let Some(bindings) = imap.get("bindings").and_then(Value::as_array)
-        {
-            for binding in bindings {
-                if let Some(name) = binding.get("action").and_then(Value::as_str) {
-                    input_map_actions.insert(name.to_owned());
-                    if catalog_action_names.is_empty() {
+    let references = engine_cli_sim::scripted::ScriptReferences::for_scene(scene);
+    if catalog_action_names.is_empty() {
+        for entity in scene.entities.values() {
+            if let Some(imap) = entity.components.get("engine.input_map@1")
+                && let Some(bindings) = imap.get("bindings").and_then(Value::as_array)
+            {
+                for binding in bindings {
+                    if let Some(name) = binding.get("action").and_then(Value::as_str) {
                         action_map.entry(name.to_owned()).or_insert_with(|| {
                             let scale = binding.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
                             let is_axis = scale < 0.0 || is_bipolar_axis_name(name);
@@ -292,7 +291,7 @@ pub(super) fn resolve_config(
         }
     }
 
-    let script_actions = collect_script_actions(scene);
+    let script_actions = references.reads;
 
     let has_custom_game_resources = catalog
         .get("resources")
@@ -315,13 +314,16 @@ pub(super) fn resolve_config(
             }
         }
         out
-    } else if !script_actions.is_empty() && !has_custom_game_resources {
+    } else if !has_custom_game_resources
+        && (!script_actions.is_empty()
+            || (matches!(source, EpisodeSource::Prepared(_)) && !references.bindings.is_empty()))
+    {
         // Scripted scene running on the bundled runtime: prefer admitted actions actually read
         // by scripts or bound in the scene's input map so unused default catalog actions don't
         // dilute random/explore policies, while never emitting unregistered actions that would
         // fail input admission.
         let mut preferred: BTreeSet<String> = script_actions;
-        preferred.extend(input_map_actions);
+        preferred.extend(references.bindings);
         let selected: Vec<ActionSpec> = preferred
             .into_iter()
             .filter(|name| !matches!(name.as_str(), "pause" | "restart" | "quit"))
@@ -375,7 +377,7 @@ pub(super) fn resolve_config(
     let reference_cell_count = compute_reference_cell_count(scene, plane, request.cell_size);
 
     // 4. Auto-detect outcome/score pointers when omitted (including scripted globals).
-    let (auto_win, auto_loss, auto_score) = detect_default_pointers(&mut probe, scene);
+    let (auto_win, auto_loss, auto_score) = detect_default_pointers(&mut probe, references.globals);
     let win_pointer = request.win_pointer.clone().or(auto_win);
     let loss_pointer = request.loss_pointer.clone().or(auto_loss);
     let score_pointer = request.score_pointer.clone().or(auto_score);
@@ -531,8 +533,11 @@ fn resolve_player_entity(
             continue;
         }
         let role = presentation_role(entity);
-        let score = if role == Some("player")
-            || label.contains("player")
+        let score = if role == Some("player") {
+            0
+        } else if role.is_some() {
+            continue;
+        } else if label.contains("player")
             || label.contains("hero")
             || label.contains("runner")
             || label.contains("marble")
@@ -542,9 +547,9 @@ fn resolve_player_entity(
                 .contains_key("engine.character_controller@1")
             || entity.components.contains_key("engine.character_motor2d@1")
         {
-            0
-        } else if label.contains("actor") || label.contains("character") || label.contains("ship") {
             1
+        } else if label.contains("actor") || label.contains("character") || label.contains("ship") {
+            2
         } else {
             continue;
         };
@@ -560,6 +565,7 @@ fn presentation_role(entity: &engine_model::EntityDef) -> Option<&str> {
         .get("engine.presentation@1")
         .and_then(|v| v.get("role"))
         .and_then(Value::as_str)
+        .filter(|role| !role.is_empty() && *role != "object")
 }
 
 fn is_goal_label(label: &str) -> bool {
@@ -629,8 +635,7 @@ fn resolve_goals_and_hazards(
             let role = presentation_role(entity);
             let lower = entity.label.to_ascii_lowercase();
             let role_goal = matches!(role, Some("collectible" | "goal" | "objective" | "exit"));
-            let role_hazard = matches!(role, Some("hazard" | "enemy"));
-            if !role_hazard && (role_goal || (is_goal_label(&lower) && !is_hazard_label(&lower))) {
+            if role_goal || (role.is_none() && is_goal_label(&lower) && !is_hazard_label(&lower)) {
                 goals.push(id.clone());
             }
         }
@@ -656,7 +661,9 @@ fn resolve_goals_and_hazards(
             }
             let role = presentation_role(entity);
             let lower = entity.label.to_ascii_lowercase();
-            if matches!(role, Some("hazard" | "enemy")) || is_hazard_label(&lower) {
+            if matches!(role, Some("hazard" | "enemy"))
+                || (role.is_none() && is_hazard_label(&lower))
+            {
                 hazards.push(id.clone());
             }
         }
@@ -824,102 +831,9 @@ fn is_bipolar_axis_name(name: &str) -> bool {
     ) || name.contains("axis")
 }
 
-fn collect_script_actions(scene: &Scene) -> BTreeSet<String> {
-    let mut actions = BTreeSet::new();
-    for entity in scene.entities.values() {
-        let Some(source) = entity
-            .components
-            .get("engine.script@1")
-            .and_then(|v| v.get("source"))
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        for fn_name in [
-            "action_pressed(",
-            "input_down(",
-            "input_pressed(",
-            "is_pressed(",
-            "action_value(",
-        ] {
-            let mut rest = source;
-            while let Some(idx) = rest.find(fn_name) {
-                rest = &rest[idx + fn_name.len()..];
-                if let Some((arg, after)) = parse_script_string_literal(rest.trim_start()) {
-                    actions.insert(arg.to_owned());
-                    rest = after;
-                }
-            }
-        }
-        for fn_name in ["input_axis(", "get_input_axis("] {
-            let mut rest = source;
-            while let Some(idx) = rest.find(fn_name) {
-                rest = &rest[idx + fn_name.len()..];
-                if let Some((neg, after_neg)) = parse_script_string_literal(rest.trim_start()) {
-                    actions.insert(neg.to_owned());
-                    let after_comma = after_neg
-                        .trim_start()
-                        .strip_prefix(',')
-                        .map(str::trim_start);
-                    if let Some(second) = after_comma
-                        && let Some((pos, after_pos)) = parse_script_string_literal(second)
-                    {
-                        actions.insert(pos.to_owned());
-                        rest = after_pos;
-                        continue;
-                    }
-                    rest = after_neg;
-                }
-            }
-        }
-    }
-    actions
-}
-
-fn parse_script_string_literal(input: &str) -> Option<(&str, &str)> {
-    let after_quote = input.strip_prefix('"')?;
-    let end_quote = after_quote.find('"')?;
-    let key = &after_quote[..end_quote];
-    if key.is_empty() || key.len() > 64 || key.contains('\\') {
-        return None;
-    }
-    Some((key, &after_quote[end_quote + 1..]))
-}
-
-fn collect_script_global_keys(scene: &Scene) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    for entity in scene.entities.values() {
-        let Some(source) = entity
-            .components
-            .get("engine.script@1")
-            .and_then(|v| v.get("source"))
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        for fn_name in ["game_set(", "game_add("] {
-            let mut rest = source;
-            while let Some(idx) = rest.find(fn_name) {
-                rest = &rest[idx + fn_name.len()..];
-                let trimmed = rest.trim_start();
-                if let Some(after_quote) = trimmed.strip_prefix('"')
-                    && let Some(end_quote) = after_quote.find('"')
-                {
-                    let key = &after_quote[..end_quote];
-                    if !key.is_empty() && key.len() <= 64 && !key.contains('\\') {
-                        keys.insert(key.to_owned());
-                    }
-                    rest = &after_quote[end_quote + 1..];
-                }
-            }
-        }
-    }
-    keys
-}
-
 fn detect_default_pointers(
     probe: &mut Simulation,
-    scene: &Scene,
+    mut script_keys: BTreeSet<String>,
 ) -> (Option<String>, Option<String>, Option<String>) {
     // Advance one empty tick on the throwaway probe so tick-0 script initializers
     // (e.g. `if tick() == 0 { game_set("score", 0); ... }`) populate `engine.script_state@1/globals`.
@@ -990,7 +904,6 @@ fn detect_default_pointers(
 
     // 2. Fallback to `engine.script_state@1/globals/*` (for `runtime = "scripted"` games).
     if win_ptr.is_none() || loss_ptr.is_none() || score_ptr.is_none() {
-        let mut script_keys = collect_script_global_keys(scene);
         let script_state_val = catalog_resources
             .contains_key("engine.script_state@1")
             .then(|| {

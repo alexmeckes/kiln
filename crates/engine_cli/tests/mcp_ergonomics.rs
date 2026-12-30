@@ -2672,7 +2672,7 @@ fn mcp_defaults_to_compact_schemas_with_kiln_names_and_engine_aliases() {
     let dir = tempfile::tempdir().unwrap();
     write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
 
-    // Default McpAdapter::new serves the tight Core 18-tool surface (<12 KiB) with canonical kiln_* names.
+    // Default McpAdapter::new serves the tight Core 19-tool surface (<12 KiB) with canonical kiln_* names.
     let mut default_adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
     let init = init_mcp(&mut default_adapter);
     assert!(
@@ -2686,7 +2686,7 @@ fn mcp_defaults_to_compact_schemas_with_kiln_names_and_engine_aliases() {
         .unwrap();
     let default_tools = default_list["result"]["tools"].as_array().unwrap();
     assert_eq!(default_tools.len(), core_tool_definitions().len());
-    assert_eq!(default_tools.len(), 18);
+    assert_eq!(default_tools.len(), 19);
     assert!(
         default_tools
             .iter()
@@ -2821,7 +2821,7 @@ fn mcp_defaults_to_compact_schemas_with_kiln_names_and_engine_aliases() {
     let (stdio_default_bytes, stdio_default_count) = run_mcp_list(&[]);
     let (stdio_all_bytes, stdio_all_count) = run_mcp_list(&["--all-tools"]);
     let (stdio_full_bytes, stdio_full_count) = run_mcp_list(&["--full-schemas"]);
-    assert_eq!(stdio_default_count, 18);
+    assert_eq!(stdio_default_count, 19);
     assert!(stdio_default_bytes < 12_288, "got {stdio_default_bytes} B");
     assert_eq!(stdio_all_count, all_compact_tools.len());
     assert!(stdio_all_bytes < 32_000, "got {stdio_all_bytes} B");

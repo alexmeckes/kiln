@@ -98,6 +98,21 @@ fn contracts() -> Vec<OperationContract> {
         legacy_field: None,
         schema: crate::toolchain::feedback::batch_schema,
     });
+    contracts.push(OperationContract {
+        name: "branch",
+        legacy_field: None,
+        schema: crate::branch::request_schema,
+    });
+    contracts.push(OperationContract {
+        name: "playtest",
+        legacy_field: None,
+        schema: crate::playtest::request_schema,
+    });
+    contracts.push(OperationContract {
+        name: "why",
+        legacy_field: None,
+        schema: crate::why::request_schema,
+    });
     type SchemaBuilder = fn() -> Value;
     let prefabs: [(&'static str, SchemaBuilder); 9] = [
         ("prefab.list", || {

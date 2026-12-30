@@ -1,5 +1,63 @@
 # Playtest recordings and regression cases
 
+## Compare moves from one checkpoint
+
+On a new `kiln new --scripted` game, run these commands from the game directory.
+
+```sh
+kiln discover --kind action
+kiln why --scenario tests/smoke.scenario.json --pointer /resources/engine.script_state@1/globals/status --compact
+kiln branch --scenario tests/smoke.scenario.json --at 17 --try move_right --try move_left --replay move_right --compact
+```
+
+The starter reaches its goal on input 18. `why` reports the state before that
+input in `before_input`. Its `boundary` is the value for `--at`. Its `tick` is
+the clock that a script reading `tick()` sees during that step. Checkpoint
+starts and pauses can make these numbers differ. At boundary 17 the player
+can still turn back. Moving right wins 100 points and moving left keeps the
+game in progress.
+
+Each call runs the first N inputs once and forks an independent simulation
+for each candidate. The checkpoint stays in memory. Supply its
+`checkpoint.state_hash` as `--expected-state-hash` on a later call to reject a
+changed starting state. Repeat `--observe /pointer` to choose fields. With no
+selection, Kiln uses up to eight distinct assertion paths from the source.
+Check `result.passed` for execution faults and compare the fields to judge
+the moves. End assertions from the original route are not applied to the
+alternatives.
+
+Use `--try idle` to wait or `--ticks N` to hold each move. For simultaneous
+actions and sequences, pass a request to `kiln branch --request -`, MCP
+`kiln_branch` under `request`, or HTTP `POST /api/branch`.
+
+```json
+{
+  "scenario": "tests/smoke.scenario.json",
+  "at": 17,
+  "candidates": [
+    {"id": "right", "actions": {"move_right": 1}, "ticks": 3},
+    {"id": "wait", "actions": {}, "ticks": 2, "then": [{"actions": {"move_left": 1}}]}
+  ],
+  "observe": ["/resources/engine.script_state@1/globals/status"],
+  "replay": "right"
+}
+```
+
+With `replay`, Kiln independently replays the selected route from the original
+start and checks a save continuation. Save `result.replay.scenario` as a
+`.scenario.json` file for `kiln scenario` or `kiln feedback`. It asserts the
+observed values that fit in the report and the final state hash. Review those
+assertions before adding the file to `engine.toml`. Remove the hash assertion
+if future changes should preserve just the gameplay expectations.
+
+Use a single scene and logical actions. Device and platform inputs must first
+be resolved to a logical tape. Source recording hashes are checked through
+the selected boundary. The old suffix and its pause controls are discarded.
+A comparison accepts up to 16 candidates and 3,600 input frames each. The
+prefix, alternatives and optional independent replay together may use up to
+100,000 frames (10,000 over HTTP). Requests and comparison results each fit
+in 64 KiB. An optional replay can add up to 1 MiB.
+
 ## From a bot loss to a regression
 
 From the SDK root, run the following commands with a current `target/debug/kiln`.

@@ -16,7 +16,7 @@ Most game engines force a choice between opaque GUI editors and frame-rate-depen
 
 1. **Bit-exact deterministic simulation (`1T == NT == Wasm`)** — Gameplay runs in fixed 60 Hz CPU ticks with **bit-for-bit identical** results across multi-core native desktop and single-threaded browser Wasm (`libm` math + `engine_parallel` deterministic waves, `0` Trusted barriers in `FeaturesPlugin`). Headless bot playthroughs (no GPU) give you exact failing input tapes, checkpoint seeking in Studio, causal `why` writer tracing, and one-click exported regression tests. In the [recorded flagship benchmarks](docs/guides/performance-benchmarks.md#live-release-baselines-main-9bd8e317) (`9bd8e317`, Apple M5 Pro, 18 cores), the median (P50) step across seven games is **`0.0087–0.2268 ms`**, at `3,926–111,307 ticks/sec`. For the five compiled Rust games, these results leave out custom game components. No results from a physical phone are recorded.
 2. **Zero-compile iteration OR full Rust power** — Start with a 4-file `runtime = "scripted"` project (`kiln new --scripted`, zero `Cargo.toml`) powered by a typed unboxed register Script VM with no compile step, or graduate to an independent Rust game crate with custom ECS components, systems, and native/Wasm parity.
-3. **One shared service for Agents & Humans** — CLI (`kiln`), MCP (`kiln mcp`, default 18-tool Core surface `<12 KiB`, `--all-tools` for 70+ tools), HTTP (`kiln serve`), and browser **Kiln Studio** share one Rust `Project` service and live schema registry. Single-pass validation reports all missing/unknown/invalid fields together with a copy-paste `working_example`.
+3. **One shared service for Agents & Humans** — CLI (`kiln`), MCP (`kiln mcp`, default 19-tool Core surface `<12 KiB`, `--all-tools` for 70+ tools), HTTP (`kiln serve`), and browser **Kiln Studio** share one Rust `Project` service and live schema registry. Single-pass validation reports all missing/unknown/invalid fields together with a copy-paste `working_example`.
 4. **Modern GPU-driven renderer & standalone exports** — `#![forbid(unsafe_code)]` across all simulation, asset, model, physics, render, and runtime crates (`unsafe` quarantined to 4 audited crates: `engine_parallel` and OS/FFI host boundaries). Shared `wgpu` rendering scales from GPU-driven desktop (persistent `ObjectTable` 4B `object_id` culling, 64-tri `MegaBuffer` meshlets, 2.5D Forward+, 1-pass LDS compute uber-post + 3D LUT, static shadow copy, GPU compute IBL, opt-in volumetric fog/water/SSR/grass, GPU auto-particles, packed `SkeletonPose` + Far-LOD VAT) down to full WebGL2 parity — shipping standalone on **Windows DX12, macOS Metal, Linux Vulkan, WebGPU/WebGL2, Android, and iOS** with **zero Studio, CLI, or AI runtime dependencies** (see [Benchmarks](docs/reference/benchmarks.md)).
 
 ### What the Closed Determinism Loop Unlocks
@@ -42,6 +42,8 @@ Scaffold a **zero-compile scripted game** (`runtime = "scripted"`, zero `.rs`, z
 ```sh
 target/debug/kiln new ../my-scripted-game --scripted
 target/debug/kiln health --project ../my-scripted-game --compact
+target/debug/kiln discover --project ../my-scripted-game --kind action
+target/debug/kiln branch --project ../my-scripted-game --scenario tests/smoke.scenario.json --at 17 --try move_right --try move_left --replay move_right --compact
 target/debug/kiln see --project examples/scripted-arcade --tick 30 --software --compact
 target/debug/kiln feedback --project examples/scripted-arcade --request tests/playthrough.scenario.json --compact
 ```
@@ -79,7 +81,7 @@ See [build settings](docs/architecture/build-identities.md#stable-project-build-
 
 ## Core Agent & Human Loop
 
-Launch Kiln's stdio MCP server (exposes the 18-tool Core MCP surface `<12 KiB` by default; pass `--all-tools` to list all 70+ compact tools or `--full-schemas` for full schemas; every `kiln_*` and legacy `engine_*` tool remains directly callable):
+Launch Kiln's stdio MCP server (exposes the 19-tool Core MCP surface `<12 KiB` by default; pass `--all-tools` to list all 70+ compact tools or `--full-schemas` for full schemas; every `kiln_*` and legacy `engine_*` tool remains directly callable):
 
 ```sh
 /absolute/kiln/target/debug/kiln mcp \
@@ -108,8 +110,9 @@ target/debug/kiln why --project examples/scripted-arcade --scenario tests/playth
 | `kiln see` / `kiln_see` | Structured 2D/3D framing report, HUD overlap warnings, `image_health` 4×4 grid & PNG capture (with automatic software `wgpu` fallback). |
 | `kiln set` / `kiln_set` | Guarded single-field edit via automatic revision inspect + atomic `apply` (supports `--dry-run`). |
 | `kiln playtest` / `kiln_playtest` | Compare bots and [record a selected run as a verified scenario](docs/guides/playtest-recording.md#from-a-bot-loss-to-a-regression). |
+| `kiln branch` / `kiln_branch` | [Try different moves from one checkpoint](docs/guides/playtest-recording.md#compare-moves-from-one-checkpoint) and get a verified scenario for a selected move. |
 | `kiln why` / `kiln_why` | [Trace the last writer](docs/guides/playtest-recording.md#inspect-a-recording-in-studio) of a watched value at an input boundary, including pauses and checkpoint starts. |
-| `kiln discover` / `kiln_discover` | On-demand lookup of all 70+ domain operations, components, and recipes ([agent quickstart](docs/guides/agent-quickstart.md)). |
+| `kiln discover` / `kiln_discover` | Look up project actions, operation contracts, components and recipes ([agent quickstart](docs/guides/agent-quickstart.md)). |
 
 ---
 

@@ -1145,3 +1145,40 @@ fn custom_application_registration_is_fresh_for_probe_and_each_seed() {
     assert_eq!(report["passed"], true);
     assert_eq!(CALLS.get(), 5);
 }
+
+#[test]
+fn authored_roles_override_label_guesses_but_explicit_lists_still_win() {
+    let mut scene = mini_arena_scene();
+    // Both this untagged hero and the heron sort before the tagged player.
+    scene.entities.insert(
+        "10000000-0000-4000-8000-000000000000".into(),
+        make_entity("Hero", [0.0; 3]),
+    );
+    for (id, label, role) in [
+        (GOAL_ID, "Firefly", "collectible"),
+        (HAZARD_ID, "Heron Goal", "hazard"),
+        (PLAYER_ID, "Fire pit", "decoration"),
+        (UNREACHABLE_ID, "Ferry", "player"),
+    ] {
+        let entity = scene.entities.get_mut(id).unwrap();
+        entity.label = label.into();
+        entity.components.insert(
+            "engine.presentation@1".into(),
+            json!({"active":true,"role":role}),
+        );
+    }
+    let source = super::config::EpisodeSource::new(&scene, Some(mini_arena_factory)).unwrap();
+    let resolve =
+        |request| super::config::resolve_config("scene.json", &scene, &request, &source).unwrap();
+    let inferred = resolve(PlaytestRequest::default());
+    assert_eq!(inferred.player_entity.as_deref(), Some(UNREACHABLE_ID));
+    assert_eq!(inferred.goal_entities, [GOAL_ID]);
+    assert_eq!(inferred.hazard_entities, [HAZARD_ID]);
+    let explicit = resolve(PlaytestRequest {
+        player_entity: Some(PLAYER_ID.into()),
+        hazard_entities: vec![GOAL_ID.into()],
+        ..Default::default()
+    });
+    assert_eq!(explicit.player_entity.as_deref(), Some(PLAYER_ID));
+    assert_eq!(explicit.hazard_entities, [GOAL_ID]);
+}

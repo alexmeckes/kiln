@@ -31,6 +31,8 @@ pub mod behavior;
 #[cfg(feature = "full-cli")]
 pub use engine_cli_inspect::budget;
 #[cfg(feature = "full-cli")]
+pub mod branch;
+#[cfg(feature = "full-cli")]
 pub mod changes;
 #[cfg(feature = "full-cli")]
 pub mod character;

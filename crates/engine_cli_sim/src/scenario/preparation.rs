@@ -23,7 +23,7 @@ impl PreparedScenario {
             let scenario = if let Some(index) = sources.get(&key) {
                 let original = &mut prepared[*index];
                 if request.mode == ScenarioMode::Scene {
-                    original.batch_scene.get_or_insert_default();
+                    original.enable_repeated_starts();
                 }
                 Self {
                     assets: original.assets.clone(),

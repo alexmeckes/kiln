@@ -123,14 +123,36 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::Discover {
             project,
             request,
-            compact: _,
-        } => project::Project::open(&project)?.discover(discovery::DiscoveryRequest::from_json(
-            &read_request_bytes_for_project(
-                &project,
-                &request,
-                discovery::MAX_REQUEST_BYTES as u64,
-            )?,
-        )?),
+            kind,
+            search,
+            name,
+            ..
+        } => {
+            let query = if let Some(file) = request {
+                discovery::DiscoveryRequest::from_json(&read_request_bytes_for_project(
+                    &project,
+                    &file,
+                    discovery::MAX_REQUEST_BYTES as u64,
+                )?)?
+            } else if let Some(name) = name {
+                discovery::DiscoveryRequest::Get {
+                    kind: kind.unwrap_or(discovery::DiscoveryKind::Operation),
+                    name,
+                    pointer: String::new(),
+                    catalog_revision: None,
+                    include_metadata: Some(false),
+                }
+            } else {
+                discovery::DiscoveryRequest::List {
+                    kind,
+                    search,
+                    limit: 25,
+                    cursor: None,
+                    include_metadata: Some(false),
+                }
+            };
+            project::Project::open(&project)?.discover(query)
+        }
         Command::NativeAuthoring { project, request } => project::Project::open(&project)?
             .native_authoring(
                 toolchain::native_authoring::NativeAuthoringRequest::from_json(
@@ -348,6 +370,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "feedback.native_captures",
                 "export",
                 "scenario",
+                "playtest",
+                "why",
+                "branch",
                 "profile",
                 "build",
                 "build.status",
@@ -394,6 +419,49 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     json!("asset_pipeline.apply"),
                 ]);
             Ok(value)
+        }
+        Command::Branch {
+            project,
+            request,
+            scenario,
+            at,
+            moves,
+            ticks,
+            observe,
+            replay,
+            expected_state_hash,
+            ..
+        } => {
+            let request = if let Some(path) = request {
+                crate::branch::decode(&read_request_bytes_for_project(
+                    &project,
+                    &path,
+                    crate::branch::MAX_REQUEST_BYTES,
+                )?)?
+            } else {
+                let candidates = moves
+                    .into_iter()
+                    .map(|id| crate::branch::Candidate {
+                        actions: if id == "idle" {
+                            Default::default()
+                        } else {
+                            [(id.clone(), 1.0)].into()
+                        },
+                        id,
+                        ticks: ticks.unwrap_or(1),
+                        then: Vec::new(),
+                    })
+                    .collect();
+                crate::branch::BranchRequest {
+                    scenario: scenario.expect("required by clap"),
+                    at: at.expect("required by clap"),
+                    candidates,
+                    observe,
+                    replay,
+                    expected_state_hash,
+                }
+            };
+            project::Project::open(&project)?.branch(request)
         }
         Command::Scenario {
             project,

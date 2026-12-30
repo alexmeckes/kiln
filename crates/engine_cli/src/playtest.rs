@@ -9,6 +9,30 @@ use crate::toolchain;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+/// JSON file form of playtest. MCP groups the less frequent fields in config.
+pub fn request_schema() -> Value {
+    let mut properties = mcp_properties();
+    let extra = json!({
+        "seeds":{"type":"array","items":{"type":"integer","minimum":0},"maxItems":MAX_PLAYTEST_RUNS},
+        "cell_size":{"type":"number","exclusiveMinimum":0,"maximum":10000},
+        "plane":{"type":"string","enum":["auto","xy","xz"]},
+        "win_value":{},"loss_value":{},
+        "goal_entities":{"type":"array","items":{"type":"string"}},
+        "hazard_entities":{"type":"array","items":{"type":"string"}},
+        "target_points":{"type":"array","items":{"type":"object","required":["label","position"],"additionalProperties":false,"properties":{
+            "label":{"type":"string"},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"radius":{"type":"number"}
+        }}},
+        "reach_radius":{"type":"number","exclusiveMinimum":0},
+        "compare_policies":{"type":"array","items":properties["replay_policy"]},
+        "serial":{"type":"boolean"}
+    });
+    let fields = properties.as_object_mut().unwrap();
+    fields.remove("config");
+    fields.extend(extra.as_object().unwrap().clone());
+    json!({"type":"object","additionalProperties":false,"properties":properties,
+        "description":"Playtest deterministic bots over multiple seeds and replay a selected episode. Compare alternatives from a recorded scenario with branch."})
+}
+
 pub fn run_project_playtest(
     project: &Project,
     request: PlaytestRequest,
@@ -84,7 +108,7 @@ impl SourceRevisions {
     }
 }
 
-struct BatchSource {
+pub(crate) struct BatchSource {
     revisions: SourceRevisions,
     assets: BTreeSet<String>,
     scripted: bool,
@@ -94,6 +118,13 @@ impl BatchSource {
     fn observe(
         project: &Project,
         request: &PlaytestRequest,
+    ) -> Result<(Self, LoadedSceneModel), CliError> {
+        Self::observe_scene(project, request.scene.as_deref())
+    }
+
+    pub(crate) fn observe_scene(
+        project: &Project,
+        scene: Option<&str>,
     ) -> Result<(Self, LoadedSceneModel), CliError> {
         let guard = project.observation_guard()?;
         let manifest = project.manifest_revision()?;
@@ -105,7 +136,7 @@ impl BatchSource {
                 json!({}),
             ));
         }
-        let path = resolve_scene_path(project.root(), request.scene.as_deref())?;
+        let path = resolve_scene_path(project.root(), scene)?;
         let bytes = SceneStore::open_for_observation(&project.scene_path(&path)?)?
             .read_raw_bytes_bounded(crate::store::MAX_DOCUMENT_BYTES)?;
         drop(guard);
@@ -133,7 +164,7 @@ impl BatchSource {
         ))
     }
 
-    fn verify(&self, project: &Project) -> Result<(), CliError> {
+    pub(crate) fn verify(&self, project: &Project) -> Result<(), CliError> {
         let _guard = project.observation_guard()?;
         self.revisions.verify_locked(project)?;
         for id in &self.assets {
@@ -466,6 +497,22 @@ mod integration_tests {
         assert!(replay.get("scenario").is_none());
         let request: crate::scenario::ScenarioRequest = serde_json::from_slice(&bytes).unwrap();
         let project = Project::open(&root).unwrap();
+        let hash = &request.playtest.as_ref().unwrap().hashes.as_ref().unwrap()[1];
+        let fork = project
+            .branch(
+                serde_json::from_value(json!({
+                    "scenario":path, "at":1, "expected_state_hash":hash,
+                    "candidates":[{"id":"wait","actions":{},"ticks":2}], "replay":"wait"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(fork["replay"]["verified"], true);
+        assert_eq!(
+            fork["candidates"][0]["state_hash"],
+            replay["final_state_hash"]
+        );
+        assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
         let checked = project.scenario(request).unwrap();
         assert_eq!(checked["passed"], true);
         assert_eq!(checked["state_hash"], replay["final_state_hash"]);

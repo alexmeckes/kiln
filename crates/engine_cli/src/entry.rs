@@ -281,6 +281,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                         | Command::ValidateScenes { compact: true, .. }
                         | Command::Feedback { compact: true, .. }
                         | Command::Scenario { compact: true, .. }
+                        | Command::Branch { compact: true, .. }
                         | Command::Discover { compact: true, .. }
                         | Command::Project { compact: true, .. }
                         | Command::BuildStatus { compact: true, .. }
@@ -297,6 +298,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                 Command::Doctor { .. }
                     | Command::Test { .. }
                     | Command::Playtest(_)
+                    | Command::Branch { .. }
                     | Command::Scenario { .. }
                     | Command::Feedback { .. }
                     | Command::Profile { .. }
@@ -1188,7 +1190,11 @@ mod tests {
             r#"{"operation":"list"}"#,
         ])
         .unwrap();
-        let Command::Discover { request, .. } = parsed.command else {
+        let Command::Discover {
+            request: Some(request),
+            ..
+        } = parsed.command
+        else {
             panic!("expected discover");
         };
         assert_eq!(request.to_str().unwrap(), r#"{"operation":"list"}"#);

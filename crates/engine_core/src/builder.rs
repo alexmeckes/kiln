@@ -1759,6 +1759,13 @@ pub struct PreparedScene {
 }
 
 impl PreparedScene {
+    /// Restore into an independent world using the same validated registration.
+    /// This checks the entire checkpoint and skips startup, just like
+    /// [`EngineBuilder::restore_checkpoint`].
+    pub fn restore_checkpoint(&self, checkpoint: Checkpoint) -> Result<Engine, String> {
+        self.template.restored_candidate(checkpoint)
+    }
+
     pub fn build(&self, seed: u64) -> Result<Engine, String> {
         check_seed(seed)?;
         let mut world = self.template.world.clone_live();

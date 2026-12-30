@@ -218,7 +218,16 @@ pub fn build_profile_with_verifier(
     let resolving = PhaseProgress::start("dependency_resolution");
     let mut metadata_command = cargo::project_metadata(&root);
     manifest.build.apply(&mut metadata_command);
-    physics_selection::metadata_features(&manifest, &mut metadata_command)?;
+    if native_only {
+        // Native-only starters have no app_web member to resolve engine_web/*.
+        physics_selection::build_features(
+            &manifest,
+            CargoPhase::NativeBuild,
+            &mut metadata_command,
+        )?;
+    } else {
+        physics_selection::metadata_features(&manifest, &mut metadata_command)?;
+    }
     if let Some(arg) = wasm_features
         .as_ref()
         .and_then(physics_selection::WasmFeatureSelection::cargo_feature_arg)

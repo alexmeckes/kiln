@@ -1,5 +1,6 @@
 use super::{DiscoveryKind, error};
 use crate::CliError;
+use engine_cli_sim::scripted::ScriptReferences;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -20,6 +21,7 @@ pub(super) struct Entry {
 }
 
 pub(super) struct Catalog {
+    pub scripted_entry: bool,
     pub entries: BTreeMap<(DiscoveryKind, String), Entry>,
     pub validation_catalog: String,
     pub runtime_catalog_revision: String,
@@ -69,6 +71,27 @@ fn static_operation_entries(
 }
 
 impl Catalog {
+    pub(super) fn for_scripted_entry(
+        scene: &engine_model::Scene,
+        operation_schemas: impl Fn() -> &'static BTreeMap<String, Value>,
+        operation_description: fn(&str) -> Option<&'static str>,
+    ) -> Result<Self, CliError> {
+        // The bundled catalog is process-wide, but a scripted game's registration
+        // depends on its scene. Never put this result in the global cache.
+        let runtime =
+            engine_runtime::Simulation::scene_catalog(scene).map_err(crate::runtime_error)?;
+        let runtime_revision =
+            engine_core::canonical_hash(&runtime).map_err(crate::runtime_error)?;
+        Self::from_runtime_and_static_operations(
+            crate::store::catalog_revision(),
+            runtime_revision,
+            runtime,
+            operation_schemas,
+            operation_description,
+            Some(ScriptReferences::for_scene(scene)),
+        )
+    }
+
     pub fn observe_with_operations(
         operation_schemas: impl Fn() -> &'static BTreeMap<String, Value>,
         operation_description: fn(&str) -> Option<&'static str>,
@@ -123,6 +146,7 @@ impl Catalog {
             (*runtime).clone(),
             operation_schemas,
             operation_description,
+            None,
         )?);
         CUSTOM.with(|slot| {
             *slot.borrow_mut() = Some(CustomCache {
@@ -147,6 +171,7 @@ impl Catalog {
             (*runtime).clone(),
             operation_schemas,
             operation_description,
+            None,
         )
     }
 
@@ -156,6 +181,7 @@ impl Catalog {
         runtime: Value,
         operation_schemas: impl Fn() -> &'static BTreeMap<String, Value>,
         operation_description: fn(&str) -> Option<&'static str>,
+        scripted: Option<ScriptReferences>,
     ) -> Result<Self, CliError> {
         let recipes = BTreeMap::from([
             (
@@ -181,6 +207,7 @@ impl Catalog {
             runtime,
             entries,
             recipes,
+            scripted,
         )
     }
 
@@ -211,6 +238,7 @@ impl Catalog {
             runtime,
             entries,
             recipes,
+            None,
         )
     }
 
@@ -220,6 +248,7 @@ impl Catalog {
         mut runtime: Value,
         mut entries: BTreeMap<(DiscoveryKind, String), Entry>,
         recipes: BTreeMap<String, Value>,
+        scripted: Option<ScriptReferences>,
     ) -> Result<Self, CliError> {
         for (kind, field) in [
             (DiscoveryKind::Component, "components"),
@@ -316,6 +345,24 @@ impl Catalog {
                 )?;
             }
         }
+        // Only list admitted controls that the game binds or references. Give
+        // search rows context while preserving exact descriptors and their hashes.
+        if let Some(refs) = &scripted {
+            entries.retain(|(kind, name), entry| {
+                if *kind != DiscoveryKind::Action {
+                    return true;
+                }
+                entry.description = match (refs.bindings.contains(name), refs.reads.contains(name))
+                {
+                    (true, true) => "Bound input referenced by a scene script",
+                    (true, false) => "Bound in the scene input map",
+                    (false, true) => "Referenced by a scene script",
+                    (false, false) => return false,
+                }
+                .into();
+                true
+            });
+        }
         // Schema changes can occur without changing the application's runtime
         // catalog. Include operation contracts and the discovery protocol itself
         // so pagination cannot silently cross either boundary.
@@ -328,6 +375,7 @@ impl Catalog {
         })
         .map_err(crate::runtime_error)?;
         Ok(Self {
+            scripted_entry: scripted.is_some(),
             entries,
             validation_catalog,
             runtime_catalog_revision,

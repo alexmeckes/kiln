@@ -54,8 +54,9 @@ pub fn scaffold_scripted(path: &Path, is_3d: bool) -> Result<Value, CliError> {
         starter_scene_2d(&name)
     };
     let scenario_json = starter_smoke_scenario(is_3d);
+    let fork = "branch --scenario tests/smoke.scenario.json --at 17 --try move_right --try move_left --replay move_right --compact";
     let readme = format!(
-        "# {name}\n\nZero-compile Kiln scripted {dimension} project (`runtime = \"scripted\"`). No Rust toolchain or `Cargo.toml` required.\n\n## Instant Workflow\n\n```bash\nkiln health --project .\nkiln feedback --project . --request tests/smoke.scenario.json\nkiln test --project .\nkiln play --project .\n```\n"
+        "# {name}\n\nZero-compile Kiln scripted {dimension} project (`runtime = \"scripted\"`). No Rust toolchain or `Cargo.toml` required.\n\n## Instant Workflow\n\n```bash\nkiln health --project .\nkiln feedback --project . --request tests/smoke.scenario.json\nkiln test --project .\nkiln play --project .\n```\n\n## Compare moves\n\nFind the current controls and try two moves just before the starter reaches the goal. The verified input tape is in `result.replay.scenario`.\n\n```bash\nkiln discover --kind action\nkiln {fork}\n```\n"
     );
 
     let files = [
@@ -88,6 +89,8 @@ pub fn scaffold_scripted(path: &Path, is_3d: bool) -> Result<Value, CliError> {
         "files": files.iter().map(|(rel, _)| *rel).collect::<Vec<_>>(),
         "next_commands": {
             "health": format!("kiln health --project {project_display}"),
+            "context": format!("kiln context --project {project_display} --compact"),
+            "branch": format!("kiln {fork} --project {project_display}"),
             "feedback": format!("kiln feedback --project {project_display} --request tests/smoke.scenario.json"),
             "test": format!("kiln test --project {project_display}"),
             "play": format!("kiln play --project {project_display}"),

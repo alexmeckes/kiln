@@ -44,6 +44,7 @@ pub(super) fn discover_operation_name(tool_name: &str) -> Option<&'static str> {
         "character" => "character",
         "debug" => "debug",
         "apply" | "collab_apply" => "apply",
+        "branch" => "branch",
         "scenario" => "scenario",
         "feedback" => "feedback",
         "feedback_batch" => "feedback-batch",
@@ -486,6 +487,13 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
             false,
         ),
         (
+            "kiln_branch",
+            "Compare alternative moves from one scenario checkpoint and verify a selected replay. Start with kiln_discover for branch and the scene's actions.",
+            json!({"request":crate::branch::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
             "kiln_playtest",
             "Run deterministic bots and replay one episode. Compare pacing, reachability, entropy and skill across policies. Set replay_policy when recording a comparison.",
             crate::playtest::mcp_properties(),
@@ -494,17 +502,8 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "kiln_why",
-            "Trace a snapshot value to its last writer. With a scenario, tick selects an input boundary, including pauses. Returns triggers and a causal chain.",
-            json!({
-                "scene": {"type": "string"},
-                "scenario": {"type": "string"},
-                "tick": {"type": "integer", "minimum": 0, "maximum": 10000},
-                "pointer": {"type": "string"},
-                "seed": {"type": "integer", "minimum": 0},
-                "lookback": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 120},
-                "depth": {"type": "integer", "minimum": 1, "maximum": 8, "default": 2},
-                "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 30000, "default": 5000}
-            }),
+            "Trace a value to its last writer. The tick option selects an input boundary. Use before_input.boundary for kiln_branch.",
+            crate::why::request_schema()["properties"].take(),
             vec!["pointer"],
             true,
         ),

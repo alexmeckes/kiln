@@ -137,6 +137,9 @@ pub fn build_project_context_with_options(
             "health": format!("kiln health --project {project_display} --compact"),
             "see": format!("kiln see --project {project_display} --compact"),
             "playtest": format!("kiln playtest --project {project_display} --runs 20 --policy compare --compact"),
+            "actions": format!("kiln discover --project {project_display} --kind action --compact"),
+            "branch": "kiln branch --help",
+            "why": "kiln why --help",
             "feedback": feedback_cmd,
             "play": format!("kiln play --project {project_display}"),
             "script_check": script_check_cmd,
@@ -434,6 +437,7 @@ fn summarize_scene_value(relative_path: &str, scene: &Value, max_entities: usize
 
     let entity_count = entity_entries.len();
     let mut script_entity_count = 0usize;
+    let mut references = engine_cli_sim::scripted::ScriptReferences::default();
     let mut summarized = Vec::with_capacity(entity_count.min(max_entities));
 
     for (idx, (id, entity)) in entity_entries.into_iter().enumerate() {
@@ -446,16 +450,32 @@ fn summarize_scene_value(relative_path: &str, scene: &Value, max_entities: usize
         if components.contains(&SCRIPT_COMPONENT) {
             script_entity_count += 1;
         }
+        // Read all authored maps even when the entity list is truncated. These
+        // are bindings, not a claim that every action changes the game state.
+        if let Some(map) = entity.get("components") {
+            references.observe(
+                map.get(engine_features::INPUT_MAP),
+                map.get(SCRIPT_COMPONENT),
+            );
+        }
         if idx < max_entities {
             let label = entity
                 .get("label")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            summarized.push(json!({
+            let mut summary = json!({
                 "id": id,
                 "label": label,
                 "components": components,
-            }));
+            });
+            if let Some(role) = entity
+                .pointer("/components/engine.presentation@1/role")
+                .and_then(Value::as_str)
+                .filter(|r| r.len() <= 96)
+            {
+                summary["role"] = json!(role);
+            }
+            summarized.push(summary);
         }
     }
 
@@ -463,6 +483,14 @@ fn summarize_scene_value(relative_path: &str, scene: &Value, max_entities: usize
         "path": relative_path,
         "entity_count": entity_count,
         "script_entity_count": script_entity_count,
+        "input_actions_truncated": references.bindings.len() > 128,
+        "input_actions": references.bindings.into_iter().take(128).collect::<Vec<_>>(),
+        "script_action_reads": references.reads.iter().take(128).collect::<Vec<_>>(),
+        "script_action_reads_truncated": references.reads.len() > 128,
+        "script_state_paths": references.globals.iter().take(32).map(|name|
+            format!("/resources/engine.script_state@1/globals/{}", name.replace('~', "~0").replace('/', "~1"))
+        ).collect::<Vec<_>>(),
+        "script_state_paths_truncated": references.globals.len() > 32,
         "truncated": entity_count > max_entities,
         "entities": summarized,
     })

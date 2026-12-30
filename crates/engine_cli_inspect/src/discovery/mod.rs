@@ -41,6 +41,25 @@ pub fn discover_with_operations(
     operation_description: fn(&str) -> Option<&'static str>,
 ) -> Result<Value, CliError> {
     let catalog = catalog::observe_with_operations(operation_schemas, operation_description)?;
+    project_request(request, &catalog)
+}
+
+/// Use the exact scene registration, including the project's authored logical actions.
+pub fn discover_scripted_entry(
+    request: &DiscoveryRequest,
+    scene: &engine_model::Scene,
+    operation_schemas: impl Fn() -> &'static BTreeMap<String, Value>,
+    operation_description: fn(&str) -> Option<&'static str>,
+) -> Result<Value, CliError> {
+    let catalog =
+        catalog::Catalog::for_scripted_entry(scene, operation_schemas, operation_description)?;
+    project_request(request, &catalog)
+}
+
+fn project_request(
+    request: &DiscoveryRequest,
+    catalog: &catalog::Catalog,
+) -> Result<Value, CliError> {
     match request {
         DiscoveryRequest::List {
             kind,
@@ -49,7 +68,7 @@ pub fn discover_with_operations(
             cursor,
             include_metadata,
         } => projection::list_with_metadata(
-            &catalog,
+            catalog,
             *kind,
             search.as_deref(),
             *limit,
@@ -64,7 +83,7 @@ pub fn discover_with_operations(
             catalog_revision,
             include_metadata,
         } => projection::get_with_metadata(
-            &catalog,
+            catalog,
             *kind,
             name,
             pointer,
@@ -76,7 +95,7 @@ pub fn discover_with_operations(
             catalog_revision,
             include_metadata,
         } => projection::get_many(
-            &catalog,
+            catalog,
             items,
             catalog_revision.as_deref(),
             include_metadata.unwrap_or(true),

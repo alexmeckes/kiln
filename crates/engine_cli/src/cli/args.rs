@@ -24,7 +24,7 @@ pub struct McpArgs {
     pub project: PathBuf,
     #[arg(long, default_value = "web")]
     pub web: PathBuf,
-    /// List every MCP tool (70+ tools) on `tools/list` instead of the default 18-tool Core surface.
+    /// List every MCP tool (70+ tools) on `tools/list` instead of the default 19-tool Core surface.
     #[arg(long)]
     pub all_tools: bool,
     /// Serve compact tool schemas (default behavior; kept for backwards compatibility).
@@ -263,12 +263,22 @@ pub enum Command {
         #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
-    /// Discover compact capability summaries or exact selected contracts without building.
+    /// Find project controls (--kind action), capabilities (--search) or exact contracts (--name).
     Discover {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long, alias = "request-json")]
-        request: PathBuf,
+        /// Advanced discovery JSON, including pagination and get_many.
+        #[arg(long, alias = "request-json", conflicts_with_all = ["kind", "search", "name"])]
+        request: Option<PathBuf>,
+        /// Filter by declaration kind. With --name the default is operation.
+        #[arg(long, value_enum)]
+        kind: Option<crate::discovery::DiscoveryKind>,
+        /// Case-insensitive substring of a name or description.
+        #[arg(long, conflicts_with = "name")]
+        search: Option<String>,
+        /// Get one exact contract, e.g. --name branch.
+        #[arg(long)]
+        name: Option<String>,
         /// Emit single-line compact JSON output.
         #[arg(long)]
         compact: bool,
@@ -463,7 +473,7 @@ pub enum Command {
     },
     /// List the capabilities implemented by this local CLI.
     Capabilities,
-    /// Expose project tools through MCP 2025-11-25 stdio (Core 18-tool surface <12 KiB by default).
+    /// Expose project tools through MCP 2025-11-25 stdio (Core 19-tool surface <12 KiB by default).
     Mcp(Box<McpArgs>),
     /// Discover scenes, imported assets, and supported project operations.
     Project {
@@ -810,6 +820,44 @@ pub enum Command {
         /// Omit the serialized checkpoint payload from the reply.
         #[arg(long)]
         no_checkpoint: bool,
+    },
+    /// Compare alternative moves from one scenario checkpoint and optionally verify a replay.
+    #[command(
+        after_help = "Example on a scripted starter:\n  kiln branch --scenario tests/smoke.scenario.json --at 17 --try move_right --try move_left --replay move_right\nUse kiln discover --kind action for controls, or kiln discover --name branch for timed sequences."
+    )]
+    Branch {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// JSON request file, inline JSON, or - for stdin. Supports simultaneous actions and timed sequences.
+        #[arg(long, alias = "request-json", conflicts_with_all = ["scenario", "at", "moves", "ticks", "observe", "replay", "expected_state_hash"])]
+        request: Option<PathBuf>,
+        /// Project-relative single-scene scenario. Use --at N to keep its first N inputs.
+        #[arg(long, required_unless_present = "request")]
+        scenario: Option<String>,
+        /// Input boundary to fork from (0 = initial state). Use 'kiln why' to find a change.
+        #[arg(long, required_unless_present = "request")]
+        at: Option<u32>,
+        /// One named action at value 1, or idle. Repeat to compare alternatives.
+        #[arg(
+            long = "try",
+            value_name = "ACTION",
+            required_unless_present = "request"
+        )]
+        moves: Vec<String>,
+        /// Number of input frames to hold each action (default 1).
+        #[arg(long)]
+        ticks: Option<u32>,
+        /// Snapshot JSON pointer to read before and after each move. Repeatable. Defaults to scenario assertion paths.
+        #[arg(long)]
+        observe: Vec<String>,
+        /// Include a verified regression scenario for this candidate ID (the action name for --try).
+        #[arg(long)]
+        replay: Option<String>,
+        /// Refuse to compare if the checkpoint state hash differs from a previous result.
+        #[arg(long)]
+        expected_state_hash: Option<String>,
+        #[arg(long)]
+        compact: bool,
     },
     /// Run named actions and evaluate assertions against generic engine state.
     Scenario {

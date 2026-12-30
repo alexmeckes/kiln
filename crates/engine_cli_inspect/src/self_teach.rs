@@ -5,7 +5,7 @@
 //!   schema type/enum/range violations in a single pass instead of failing one field per retry.
 //! - Every MCP/CLI validation error attaches a minimal, copy-paste-ready `working_example`
 //!   (and `cli_example` where applicable).
-//! - `CORE_MCP_TOOLS` defines the tight 18-tool default MCP surface (`<12 KiB`) while keeping
+//! - `CORE_MCP_TOOLS` defines the tight 19-tool default MCP surface (`<12 KiB`) while keeping
 //!   every `kiln_*` and legacy `engine_*` tool 100% directly callable.
 
 use crate::CliError;
@@ -33,6 +33,7 @@ pub const CORE_MCP_TOOLS: &[&str] = &[
     "kiln_script_check",
     "kiln_feedback",
     "kiln_playtest",
+    "kiln_branch",
     "kiln_why",
     "kiln_scenario",
     "kiln_export",
@@ -56,6 +57,7 @@ pub const CORE_CLI_COMMANDS: &[&str] = &[
     "script-check",
     "feedback",
     "playtest",
+    "branch",
     "why",
     "play",
     "dev",
@@ -66,10 +68,10 @@ pub const CORE_CLI_COMMANDS: &[&str] = &[
 pub const CORE_HELP_FOOTER: &str = "\
 Core workflow commands (listed first):
   new [--scripted] | context | health | discover | schema | find | scene-tree | inspect | see
-  set | apply | scene-diff | image-diff | script-check | feedback | playtest | why | play | dev | export | mcp
+  set | apply | scene-diff | image-diff | script-check | feedback | playtest | branch | why | play | dev | export | mcp
 
 Advanced & domain commands follow below (all remain 100% supported).
-For MCP, `kiln mcp` exposes the 18-tool Core surface (<12 KiB) by default; pass `--all-tools` for all 70+ tools.";
+For MCP, `kiln mcp` exposes the 19-tool Core surface (<12 KiB) by default; pass `--all-tools` for all 70+ tools.";
 
 /// Apply Core-first `display_order` dynamically without expanding Clap's derived subcommand stack frame.
 pub fn apply_core_command_order(cmd: clap::Command) -> clap::Command {
@@ -136,6 +138,11 @@ pub fn working_example_for_tool(canonical_name: &str, input_schema: &Value) -> V
             "tick": 30,
             "software": true
         }),
+        "branch" => json!({"request":{
+            "scenario":"tests/smoke.scenario.json", "at":17,
+            "candidates":[{"id":"right","actions":{"move_right":1}},{"id":"left","actions":{"move_left":1}}],
+            "observe":["/resources/engine.script_state@1/globals/status"]
+        }}),
         "playtest" => json!({
             "runs": 20,
             "max_ticks": 300,
@@ -275,6 +282,9 @@ pub fn cli_example_for_command(command: &str) -> Option<&'static str> {
         "scene-tree" => "kiln scene-tree --project examples/sky-citadel --compact",
         "inspect" => "kiln --compact inspect examples/physics.scene.json --summary",
         "see" => "kiln see --project examples/scripted-arcade --tick 30 --software --compact",
+        "branch" => {
+            "kiln branch --project . --scenario tests/smoke.scenario.json --at 17 --try move_right --try move_left --compact"
+        }
         "playtest" => {
             "kiln playtest --project examples/scripted-arcade --runs 20 --max-ticks 300 --policy compare --compact"
         }
