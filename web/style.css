@@ -1152,6 +1152,113 @@ dialog form label {
 dialog form button {
   align-self: flex-end;
 }
+#visual-review {
+  width: min(1320px, 95vw);
+  max-width: 95vw;
+  max-height: 94vh;
+}
+.visual-toolbar,
+#visual-rules {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 0;
+}
+#visual-at {
+  font-weight: 500;
+  min-width: 0;
+  flex: 1;
+}
+#visual-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(410px, 100%), 1fr));
+  gap: 12px;
+}
+#visual-images a {
+  display: flex;
+  flex-direction: column;
+  color: inherit;
+  text-decoration: none;
+  background: var(--bg);
+  border: 1px solid #36445b;
+  border-radius: 6px;
+  overflow: hidden;
+}
+#visual-images strong {
+  padding: 6px 12px;
+  background: #222d3d;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+#visual-images img {
+  display: block;
+  width: 100%;
+  max-height: 51vh;
+  object-fit: contain;
+  cursor: zoom-in;
+}
+#visual-details,
+#visual-count,
+#visual-signoff small {
+  color: #a4b5d0;
+  font-size: 11px;
+}
+#visual-details,
+#visual-issue,
+#visual-rules li {
+  overflow-wrap: anywhere;
+}
+#visual-rules li {
+  list-style: none;
+  border-radius: 4px;
+  padding: 4px 8px;
+  background: #13232a;
+  color: var(--green);
+}
+#visual-rules li.failed {
+  background: #392329;
+}
+#visual-rules li.failed,
+#visual-issue {
+  color: var(--red);
+}
+#visual-signoff[hidden] {
+  display: none;
+}
+#visual-signoff {
+  border-top: 1px solid #36445b;
+  padding-top: 12px;
+  margin-top: 14px;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(220px, 3fr) auto auto;
+  align-items: end;
+  gap: 10px;
+}
+#visual-signoff input {
+  min-width: 0;
+}
+#visual-confirm {
+  flex-direction: row;
+  align-items: center;
+  padding-bottom: 6px;
+}
+#visual-signoff small {
+  grid-column: 1/-1;
+}
+@media (max-width: 880px) {
+  #visual-signoff {
+    grid-template-columns: 1fr;
+  }
+  #visual-review {
+    padding: 14px;
+  }
+  #visual-at {
+    flex-basis: calc(100% - 100px);
+  }
+}
 .game-hud {
   position: absolute;
   left: 50%;

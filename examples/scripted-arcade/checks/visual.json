@@ -1,0 +1,73 @@
+{
+  "viewport": [800, 450],
+  "cases": [
+    {
+      "name": "health_display",
+      "scenario": {
+        "path": "scenes/main.scene.json",
+        "ticks": 7,
+        "seed": 7,
+        "actions": [
+          { "actions": { "dash": 1 } },
+          { "actions": {} },
+          { "actions": { "move_up": 1 } },
+          { "actions": {} },
+          { "actions": { "move_up": 1 }, "hold": 2 }
+        ],
+        "assertions": [
+          { "path": "/resources/engine.script_state@1/globals/hp", "op": "eq", "value": 2 }
+        ]
+      },
+      "rules": [
+        {
+          "kind": "visible",
+          "entity": "60000000-0000-4000-8000-000000000010",
+          "min_pixels": 12,
+          "fully_in_frame": true
+        },
+        {
+          "kind": "unobstructed",
+          "entity": "60000000-0000-4000-8000-000000000040"
+        },
+        {
+          "kind": "inside",
+          "entity": "60000000-0000-4000-8000-000000000040",
+          "rect": [0, 0, 1, 0.2]
+        },
+        {
+          "kind": "no_overlap",
+          "entity": "60000000-0000-4000-8000-000000000040",
+          "other": "60000000-0000-4000-8000-000000000010"
+        }
+      ],
+      "checkpoints": [
+        {
+          "name": "opening",
+          "at": 1,
+          "rules": [
+            {
+              "kind": "readable",
+              "entity": "60000000-0000-4000-8000-000000000040",
+              "contains": "HP: 3",
+              "min_font_px": 16,
+              "min_contrast": 4.5
+            }
+          ]
+        },
+        {
+          "name": "first_hit",
+          "when": { "path": "/resources/engine.script_state@1/globals/hp", "op": "lt", "value": 3 },
+          "rules": [
+            {
+              "kind": "readable",
+              "entity": "60000000-0000-4000-8000-000000000040",
+              "contains": "HP: 2",
+              "min_font_px": 16,
+              "min_contrast": 4.5
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -100,7 +100,7 @@ fn fresh_path(path: &std::path::Path) -> Result<PathBuf, CliError> {
     Ok(output)
 }
 
-pub(super) fn validate(requests: &[FeedbackCapture], ticks: u32) -> Result<(), CliError> {
+pub(crate) fn validate(requests: &[FeedbackCapture], ticks: u32) -> Result<(), CliError> {
     if requests.len() > 16 {
         return Err(invalid(
             "Native feedback permits at most 16 captures",
@@ -143,7 +143,7 @@ pub(super) fn schema() -> Value {
         "width":{"type":"integer","minimum":1,"maximum":2048},"height":{"type":"integer","minimum":1,"maximum":2048}}}})
 }
 
-pub(super) struct Observer {
+pub(crate) struct Observer {
     requests: Vec<FeedbackCapture>,
     receipts: Vec<Option<Value>>,
     #[cfg(feature = "native-capture")]
@@ -153,7 +153,7 @@ pub(super) struct Observer {
 }
 
 impl Observer {
-    pub(super) fn new(project: &Project, requests: &[FeedbackCapture]) -> Result<Self, CliError> {
+    pub(crate) fn new(project: &Project, requests: &[FeedbackCapture]) -> Result<Self, CliError> {
         if requests.is_empty() {
             return Ok(Self::new_disabled());
         }
@@ -172,11 +172,7 @@ impl Observer {
             for request in &mut requests {
                 request.output = fresh_path(&request.output)?;
             }
-            let provider = Provider {
-                project: project.clone(),
-                assets: project.assets()?,
-                consumed: std::cell::RefCell::new(BTreeSet::new()),
-            };
+            let provider = Provider::new(project)?;
             Ok(Self {
                 receipts: vec![None; requests.len()],
                 requests,
@@ -198,7 +194,7 @@ impl Observer {
     pub(super) fn is_disabled(&self) -> bool {
         self.requests.is_empty()
     }
-    pub(super) fn observe(&mut self, at: u32, runtime: &ScenarioRuntime) -> Result<(), CliError> {
+    pub(crate) fn observe(&mut self, at: u32, runtime: &ScenarioRuntime) -> Result<(), CliError> {
         #[cfg(not(feature = "native-capture"))]
         {
             let _ = (at, runtime);
@@ -277,14 +273,14 @@ impl Observer {
             Ok(())
         }
     }
-    pub(super) fn capabilities(&self) -> Result<Value, CliError> {
+    pub(crate) fn capabilities(&self) -> Result<Value, CliError> {
         #[cfg(feature = "native-capture")]
         if let Some(renderer) = &self.renderer {
             return renderer.capabilities().map_err(capture_error);
         }
         Ok(Value::Null)
     }
-    pub(super) fn finish(&self) -> Result<Vec<Value>, CliError> {
+    pub(crate) fn finish(&self) -> Result<Vec<Value>, CliError> {
         self.receipts
             .iter()
             .enumerate()
@@ -299,7 +295,7 @@ impl Observer {
             })
             .collect()
     }
-    pub(super) fn verify_sources(&self) -> Result<(), CliError> {
+    pub(crate) fn verify_sources(&self) -> Result<(), CliError> {
         #[cfg(feature = "native-capture")]
         if let Some(provider) = &self.provider {
             provider.verify()?;
@@ -314,7 +310,7 @@ fn capture_error(error: impl std::fmt::Display) -> CliError {
 }
 
 #[cfg(feature = "native-capture")]
-fn state_evidence(runtime: &ScenarioRuntime) -> Result<Value, CliError> {
+pub(crate) fn state_evidence(runtime: &ScenarioRuntime) -> Result<Value, CliError> {
     let (snapshot, checkpoint) = match runtime {
         ScenarioRuntime::Scene(simulation) => (
             crate::wire_value(
@@ -345,14 +341,21 @@ fn state_evidence(runtime: &ScenarioRuntime) -> Result<Value, CliError> {
 }
 
 #[cfg(feature = "native-capture")]
-struct Provider {
+pub(crate) struct Provider {
     project: Project,
     assets: Vec<Value>,
     consumed: std::cell::RefCell<BTreeSet<String>>,
 }
 #[cfg(feature = "native-capture")]
 impl Provider {
-    fn verify(&self) -> Result<(), CliError> {
+    pub(crate) fn new(project: &Project) -> Result<Self, CliError> {
+        Ok(Self {
+            project: project.clone(),
+            assets: project.assets()?,
+            consumed: std::cell::RefCell::new(BTreeSet::new()),
+        })
+    }
+    pub(crate) fn verify(&self) -> Result<(), CliError> {
         if self.assets != self.project.assets()? {
             return Err(CliError::new(
                 "feedback_source_changed",

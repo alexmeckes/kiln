@@ -48,7 +48,7 @@ full-cli = [
 physics3d = ["dep:engine_physics", "engine_runtime/physics3d", "engine_desktop?/physics3d", "engine_cli_authoring?/physics3d"]
 physics2d = ["dep:engine_physics2d", "engine_runtime/physics2d", "engine_desktop?/physics2d", "engine_cli_authoring?/physics2d"]
 bundled-arena = ["engine_runtime/bundled-arena", "engine_legacy?/arena-schema"]
-default = ["full-cli", "physics3d", "physics2d", "bundled-arena"]
+default = ["full-cli", "physics3d", "physics2d", "bundled-arena", "native-capture"]
 native-capture = ["full-cli", "engine_desktop/capture"]
 
 [dependencies]

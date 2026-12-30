@@ -2,7 +2,7 @@
 // against a private copy of Prism Dash. No fixture project is edited.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -155,8 +155,20 @@ try {
   assert(result.ok && result.result.verdict === 'counterexample');
   const proof = result.result.counterexample;
   assert.equal(proof.input_boundary, 6);
+  assert.deepEqual(
+    proof.visual.frames.map((f) => f.at),
+    [5, 6, 7],
+  );
+  assert.equal(proof.visual.frames[1].state_hash, proof.verified.final_state_hash);
   assert.match(await open(result), /Hashes match through input 6/);
   assert.match(await page.textContent('#replay-title'), /avoid_first_hit/);
+  await page.click('#visual-replay');
+  await page.waitForSelector('#visual-images img');
+  assert.match(await page.textContent('#visual-details'), /Tick 6/);
+  await page.keyboard.press('ArrowRight');
+  assert.match(await page.textContent('#visual-details'), /Tick 7/);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#visual-review', { state: 'hidden' });
   assert.equal(
     await page.inputValue('#replay-pointer'),
     '/resources/engine.script_state@1/globals/hp',
@@ -179,6 +191,28 @@ try {
   });
   assert.equal(rerun.status, 1, rerun.stderr);
   assert.deepEqual(JSON.parse(rerun.stdout).result.invariants.first_failure, proof.detail);
+  assert.equal(await live(), original);
+
+  // Independently exercise the live WebGL preview and its DOM HUD at
+  // the very same verified input. Never infer browser pixels from a PNG.
+  await page.click('#replay-preview');
+  await page.waitForFunction(
+    (hash) =>
+      window.engineStudio.progress().exact_preview &&
+      window.engineStudio.state().state_hash === hash,
+    proof.visual.frames[1].state_hash,
+  );
+  const health = page.locator('#game-ui [data-entity-id="60000000-0000-4000-8000-000000000040"]');
+  await health.waitFor({ state: 'visible' });
+  assert.match(await health.textContent(), /HP: 2/);
+  const beforeImage = await page.evaluate(() => window.engineStudio.checkpoint());
+  const browserFrame = await page.locator('#viewport').screenshot({
+    path: process.env.KILN_WEBGL_SCREENSHOT,
+  });
+  assert(browserFrame.length > 0);
+  assert.equal(await live(), proof.verified.final_state_hash);
+  assert.equal(await page.evaluate(() => window.engineStudio.checkpoint()), beforeImage);
+  await page.evaluate(() => window.engineStudio.stop());
   assert.equal(await live(), original);
 
   const { capture, resumedHashes, midway } = await page.evaluate(
@@ -386,6 +420,7 @@ try {
     (hash) => window.engineStudio.state().state_hash === hash,
     scenario.playtest.hashes[3],
   );
+  await checkVisualReview();
   assert.deepEqual(await readFile(join(project, 'scene.json')), source);
   assert.deepEqual(errors, []);
   console.log(
@@ -408,4 +443,148 @@ try {
     await withTimeout(closed, 5000, 'Studio shutdown').catch(() => service.kill('SIGKILL'));
   }
   await rm(project, { recursive: true, force: true });
+}
+
+// Exercise the same capture, evidence service, measured checks and review
+// protocol used on a real project, with an unpublished HUD move in our copy.
+async function checkVisualReview() {
+  const policy = JSON.parse(
+    await readFile(join(root, 'examples/scripted-arcade/checks/visual.json')),
+  );
+  policy.cases[0].scenario.path = 'scene.json';
+  await mkdir(join(project, 'checks'));
+  await writeFile(join(project, 'checks/visual.json'), JSON.stringify(policy));
+  const viewed = (n) =>
+    page.waitForFunction(
+      (n) => document.querySelector('#visual-count').textContent.startsWith(n + ' of '),
+      n,
+    );
+  await page.click('#visual-check');
+  await page.waitForSelector('#visual-review[open]');
+  await viewed(1);
+  assert.equal(await page.locator('#visual-at option').count(), 6);
+  assert.match(await page.textContent('#visual-rules'), /HP: 3/);
+  await page.selectOption('#visual-at', { index: 4 });
+  await viewed(2);
+  assert.match(await page.textContent('#visual-rules'), /HP: 2.*contrast/);
+  assert(await page.isHidden('#visual-signoff'));
+  await page.click('#visual-close');
+
+  const entity = '60000000-0000-4000-8000-000000000040';
+  const component = 'engine.ui@1';
+  const pointer = '/rect/1';
+  const request = {
+    operation: 'repair',
+    target: { entity, component, pointer },
+    proposals: [36],
+    check: {
+      scenario: {
+        path: 'scene.json',
+        ticks: 1,
+        assertions: [
+          {
+            path: '/scene/entities/' + entity + '/components/' + component + pointer,
+            op: 'eq',
+            value: 36,
+          },
+        ],
+      },
+    },
+  };
+  const response = spawnSync(
+    engine,
+    ['loop', '--project', project, '--request', '-', '--compact'],
+    {
+      input: JSON.stringify(request),
+      encoding: 'utf8',
+      timeout: 120000,
+    },
+  );
+  const { result, error } = JSON.parse(response.stdout);
+  assert.equal(result?.status, 'review_required', JSON.stringify(error ?? result?.attempts));
+  const review = result.verification.visual;
+  // An imported report cannot choose which PNGs an approval will cover.
+  const expected = review.candidate.frames[1].png_sha256;
+  review.candidate.frames[1].png_sha256 = '0'.repeat(64);
+  await page.locator('#visual-file').setInputFiles({
+    name: 'preview.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(result)),
+  });
+  await page.waitForSelector('#visual-signoff');
+  await viewed(1);
+  assert.equal(await page.locator('#visual-images img').count(), 2);
+  assert.equal(
+    await page.locator('#visual-images a').last().getAttribute('href'),
+    '/api/visual/' + expected,
+  );
+  assert(await page.isDisabled('#visual-export'));
+  await page.click('#visual-diff');
+  assert.equal(
+    await page.locator('#visual-images img').last().getAttribute('alt'),
+    'Changed pixels',
+  );
+  await page.click('#visual-diff');
+  await page.fill('#visual-reviewer', 'test fixture');
+  await page.fill('#visual-notes', 'Simulated inspection of the HUD move.');
+  await page.check('#visual-approved');
+  assert(await page.isDisabled('#visual-export'));
+  const count = await page.locator('#visual-at option').count();
+  assert.equal(count, 9);
+  let seen = 1;
+  for (let index = 0; index < count; index++) {
+    if (index === 1) continue;
+    await page.selectOption('#visual-at', { index });
+    await viewed(++seen);
+    assert.equal(await page.locator('#visual-images img').count(), 2);
+    if (index >= 3) {
+      const pair = review.cases[0].comparison.frames[index - 3];
+      assert.equal(
+        await page.locator('#visual-images a').first().getAttribute('href'),
+        '/api/visual/' + pair.baseline,
+      );
+      assert.match(await page.textContent('#visual-details'), /Aligned to candidate inputs/);
+    }
+  }
+  await page.uncheck('#visual-approved');
+  assert(await page.isDisabled('#visual-export'));
+  await page.check('#visual-approved');
+  const [approval] = await Promise.all([
+    page.waitForEvent('download'),
+    page.click('#visual-export'),
+  ]);
+  const path = join(project, 'review.json');
+  await approval.saveAs(path);
+  assert.deepEqual(JSON.parse(await readFile(path)), {
+    approved: true,
+    reviewer: 'test fixture',
+    notes: 'Simulated inspection of the HUD move.',
+    evidence_id: review.evidence_id,
+  });
+  await page.selectOption('#visual-at', { index: 1 });
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('#visual-images img')].every((img) => img.naturalWidth > 0),
+  );
+  if (process.env.KILN_REVIEW_SCREENSHOT) {
+    await page.locator('#visual-review').screenshot({ path: process.env.KILN_REVIEW_SCREENSHOT });
+  }
+  await page.setViewportSize({ width: 480, height: 800 });
+  assert(await page.locator('#visual-review').evaluate((d) => d.scrollWidth <= d.clientWidth + 1));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click('#visual-close');
+  // Missing bytes must never count as having inspected a frame.
+  await rm(join(project, '.engine/evidence/visual/' + expected + '.png'));
+  await page.locator('#visual-file').setInputFiles({
+    name: 'preview.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(result)),
+  });
+  await page.waitForSelector('#visual-signoff');
+  await page.waitForFunction(
+    () => /Missing or damaged/.test(document.querySelector('#visual-issue').textContent),
+    null,
+    { timeout: 10000 },
+  );
+  assert(await page.isDisabled('#visual-export'));
+  await page.click('#visual-close');
 }

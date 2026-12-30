@@ -193,6 +193,33 @@ Locally, installing `cargo-nextest` (on `PATH` or in `.tools/bin/cargo-nextest`)
 automatically accelerates `python3 scripts/check-fast.py` without changing any
 commands.
 
+### Native visual checks
+
+The CLI shard runs [visual verification](visual-verification.md) with
+software Vulkan on Linux. Run the real image tests on a local adapter with
+the command below. The tests use private copies of the scripted project.
+
+```sh
+cargo test --locked -p engine_cli --test it -- visual_verification:: --include-ignored --test-threads=1
+```
+
+To verify that gameplay alone cannot certify a frame, run the same target
+with capture disabled. Keep both physics features for the shared integration
+fixtures. Run the two Cargo configurations in sequence because the tests
+launch the executables in `target/debug`.
+
+```sh
+cargo test --locked -p engine_cli --no-default-features --features full-cli,physics3d,physics2d,bundled-arena --test it -- visual_verification::
+```
+
+After building matching default CLI and web bindings, run
+`node scripts/browser/check-studio-replay.mjs` for the Studio comparison
+and approval workflow. This also restores a failure in Studio's WebGL2
+preview, checks the live HUD text and captures the viewport while guarding
+the state hash and save. To keep both screenshots, pass output paths in
+`KILN_REVIEW_SCREENSHOT` and `KILN_WEBGL_SCREENSHOT`. Use an existing
+directory under `test-results/`. Packaged player tests remain separate.
+
 ## Browser, verify, and conformance runners
 
 ### Shared-browser Playwright runner

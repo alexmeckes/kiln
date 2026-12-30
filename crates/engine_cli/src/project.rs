@@ -226,7 +226,19 @@ impl Project {
         let path = request.scenario.path.clone();
         crate::playtest::with_observed_scene(self, Some(&path), build, |resolved, loaded| {
             request.scenario.path = resolved.to_owned();
-            crate::scenario::explore::run(self, request, loaded)
+            let prepared = crate::scenario::PreparedScenario::from_observed_scene(
+                self,
+                request.scenario.clone(),
+                loaded,
+            )?;
+            let mut report = crate::scenario::explore::run_prepared(prepared.clone(), request)?;
+            crate::verification::gameplay::visual::exploration(
+                self,
+                build,
+                &prepared,
+                &mut report,
+            )?;
+            Ok(report)
         })
     }
 

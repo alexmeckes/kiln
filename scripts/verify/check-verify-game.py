@@ -189,6 +189,49 @@ class WorkflowTests(unittest.TestCase):
                 (self.project / 'test.json').write_text(raw)
                 self.assertNotIn('reruns', runner.failure_remediation(evidence))
 
+    def test_visual_policy_requires_current_evidence_for_both_modes(self):
+        (self.project / "checks").mkdir()
+        (self.project / "checks/visual.json").write_text('{"cases":[]}')
+        for mode in ['iteration', 'full']:
+            self.args.mode = mode
+            self.args.output = self.output / mode
+            self.args.output.mkdir()
+            runner = FakeRunner(self.args)
+            with self.assertRaises(workflow.Failure) as error:
+                runner.run()
+            self.assertEqual(error.exception.evidence["code"], "visual_evidence_invalid")
+            self.assertIn("visual", runner.calls)
+            self.assertNotIn("export", runner.calls)
+            self.assertFalse(runner.summary()["full_acceptance"])
+
+    def test_visual_evidence_is_retained_even_on_rule_failure(self):
+        import hashlib
+        root = self.project / ".engine/evidence/visual"
+        root.mkdir(parents=True)
+        def artifact(data, extension):
+            identifier = hashlib.sha256(data).hexdigest()
+            (root / (identifier + extension)).write_bytes(data)
+            return identifier
+        record = artifact(b"{}", ".json")
+        image = workflow.ROOT / "test-assets/particles/atlas.png"
+        frame = artifact(image.read_bytes(), ".png")
+        case = {"schema":"kiln.visual.check@1", "passed":False,
+                "evidence_id":record, "frames":[{"png_sha256":frame,"state_unchanged":True}]}
+        report = {"schema":"kiln.loop.check@1", "suite_id":"suite", "passed":False,
+                  "visual":{"cases":1,"status":"failed"}, "cases":[{"id":"visual/test","result":case}]}
+        with self.assertRaises(workflow.Failure) as error:
+            workflow.retain_frames(self.project, self.output, report, "suite")
+        self.assertEqual(error.exception.evidence["code"], "visual_check_failed")
+        self.assertTrue((self.output / "visual" / (frame + ".png")).is_file())
+        report["passed"] = case["passed"] = True
+        report["visual"]["status"] = "passed"
+        result = workflow.retain_frames(self.project, self.output / "visual", report, "suite")
+        self.assertEqual(result["frames"], 1)
+        (root / (frame + ".png")).write_bytes(b"changed")
+        with self.assertRaises(workflow.Failure) as error:
+            workflow.retain_frames(self.project, Path(result["directory"]), report, "suite")
+        self.assertEqual(error.exception.evidence["code"], "visual_evidence_invalid")
+
     def test_success_orders_commands_and_preserves_dev_selection(self):
         runner = FakeRunner(self.args)
         runner.run()

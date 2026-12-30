@@ -15,7 +15,7 @@ Traditional game engines trap project state inside opaque GUI editors, mix rende
 
 ---
 
-## The Nine Constitutional Articles
+## The Ten Constitutional Articles
 
 ### Article I — Deterministic, Pure Simulation
 - **Fixed-tick authority**: All gameplay simulation advances in fixed ticks (`TICK_HZ`) on the CPU.
@@ -67,7 +67,17 @@ Traditional game engines trap project state inside opaque GUI editors, mix rende
 - **Discoverable invariants** — Suggest candidate rules from schemas, tests, and play histories. Show the evidence and its limits. Only an explicit authoring decision can turn a suggestion into a requirement.
 - **Continuous verification** — Automatically recheck affected mechanics after edits. Reuse results only while inputs, dependencies, and runtime still match. State the bounds of each search. If the budget runs out before a verdict, report the result as inconclusive.
 - **Counterexamples as first-class artifacts** — Preserve the source revision, runtime identity, starting state, seed, and inputs for exact replay. Identify the first violation and trace the responsible write where possible. Verify that a shorter input sequence reproduces the same failure before using it as a regression test.
-- **Verified repair** — Keep the rule intact. Test the proposed edit against the regression, repeat the original search with the same bounds, and run the declared suite. Require explicit authorization and matching source revisions to publish the exact edit that passed.
+- **Verified repair** — Keep the rule intact. Test the proposed edit against the regression, repeat the original search with the same bounds, and run the declared suite. Require explicit authorization and matching source revisions to publish the exact edit that passed. For any repair that affects what a player sees, apply [Article X](#article-x--verify-what-players-see) before publication.
+
+### Article X — Verify What Players See
+
+**When gameplay changes, ask what the player can see at the moment they need to act.** A simulation can record a hit while the screen hides the hazard or the remaining health. Keep gameplay correctness, rendered evidence and human judgment distinct.
+
+- **Visual checkpoints** — Capture real game frames, including the HUD, at meaningful input boundaries and events. Record the source, runtime, seed, controls, camera, viewport and renderer. Observing a frame must leave the simulation and save state unchanged.
+- **Visual invariants** — Give authors executable checks for visibility, readable text, contrast, occlusion and placement. Test the rendered result. Label estimates and gaps in coverage. Missing evidence cannot satisfy a required check.
+- **Visual counterexamples** — Keep the frames before, at and after a failure with the replay. Mark a missing frame, a fault or an extra input used for context explicitly.
+- **Visual regression testing** — Compare matched inputs, timing, viewports and rendering conditions against a deliberately reviewed baseline. Preserve the original images, tolerances and differences. A changed image is a reason to investigate. Never silently replace the baseline.
+- **Visual review of repairs** — Show the original and proposed frames together. Require a human or agent to inspect them and record a decision tied to the exact evidence before publishing a player-facing repair. A pixel comparison alone cannot establish clarity or fun. State which devices and backends were actually tested.
 
 ---
 
@@ -85,7 +95,7 @@ Staying sharp requires saying **no** clearly. Kiln is **not**:
 
 ## The Alignment Gate (Decision Rubric for Every Feature, Wave & PR)
 
-Before building a feature, subsystem, or optimization, every contributor should answer these seven questions.
+Before building a feature, subsystem, or optimization, every contributor should answer these eight questions.
 
 1. **Purpose**: Does this concretely advance **game-making capability**, **runtime/desktop/web performance**, or the **agent + human edit-to-verify loop**?
 2. **Layering**: Is it placed in the **lowest reusable crate** ([`docs/architecture/architecture.md`](docs/architecture/architecture.md)) with zero game-policy leakage?
@@ -94,6 +104,7 @@ Before building a feature, subsystem, or optimization, every contributor should 
 5. **Performance Budget**: Does it keep steady-state hot paths **zero-alloc / scratch-reusing** and pass `scripts/verify/check-perf-smoke.py` without regression?
 6. **Proof**: What exact test, GPU/audio check, parity test, or benchmark proves it works—and did we actually run it?
 7. **[Gameplay correctness](#article-ix--verifiable-gameplay-and-continuous-correctness)** — If this change affects gameplay, which rules could it break, when are they checked, and how can a reviewer replay a violation?
+8. **[Visual verification](#article-x--verify-what-players-see)** — What must the player see, which actual game frames demonstrate it, and who reviewed the visual changes?
 
 If a proposal fails one of these checks, redesign it before shipping rather than accumulating silent debt.
 

@@ -20,6 +20,7 @@ flowchart LR
     C --> E["Read-Only Presentation Snapshot<br/>(Dirty-Row & Interpolated Buffers)"]
     E --> F["engine_render (wgpu)<br/>DX12 · Metal · Vulkan · WebGPU · WebGL2"]
     E --> G["Headless & Verification<br/>kiln feedback · see · playtest · why"]
+    F --> I["Native frame + HUD<br/>kiln loop · visual checks and review"]
     F --> H["Hosts<br/>engine_desktop · engine_web · engine_android · engine_ios"]
 ```
 
@@ -124,6 +125,7 @@ Every PR is gated by automated offline policy checks in CI:
 | Understand project mission & non-negotiables | [`CONSTITUTION.md`](CONSTITUTION.md) · [`AGENTS.md`](AGENTS.md) |
 | Design and verify a gameplay rule | [Article IX](CONSTITUTION.md#article-ix--verifiable-gameplay-and-continuous-correctness) · [Checked system access](docs/architecture/system-access.md) · [Scenario inputs](docs/guides/scenario-inputs.md) |
 | Build or edit a game (zero-compile or Rust) | [`README.md`](README.md) · [`docs/guides/agent-quickstart.md`](docs/guides/agent-quickstart.md) |
+| Verify a player-facing change | [Article X](CONSTITUTION.md#article-x--verify-what-players-see) · [Visual verification](docs/guides/visual-verification.md) · `crates/engine_cli/src/verification/gameplay/visual/` |
 | Add or inspect a CLI command / MCP tool | `crates/engine_cli/src/{lib.rs, entry.rs, mcp.rs, self_teach.rs}` |
 | Work on ECS scheduling, checkpoints, or `kiln why` | `crates/engine_core/src/` · [`docs/architecture/system-access.md`](docs/architecture/system-access.md) |
 | Work on `engine.script@1` or `runtime = "scripted"` | `crates/engine_script/src/script_vm/` · `crates/engine_cli/src/scripted_runtime.rs` · [`docs/reference/scripting.md`](docs/reference/scripting.md) |

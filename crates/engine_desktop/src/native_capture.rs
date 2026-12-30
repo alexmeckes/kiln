@@ -2,13 +2,15 @@
 //!
 //! This module owns rendering and bounded render-asset admission only. Callers
 //! retain complete runtime/session state guards, output paths and build provenance.
+mod inspection;
 use crate::{Result, native_ui::NativeUi};
 use engine_core::{ComponentValuesStamp, Engine};
+pub use engine_render::CapturedFrame;
 use engine_render::{
-    CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE, PreparedMesh, PreparedTexture,
-    SceneRenderer,
+    MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE, PreparedMesh, PreparedTexture, SceneRenderer,
 };
 use engine_runtime::presentation::PresentationHistory;
+pub use inspection::{CaptureProbe, InspectedFrame};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -157,6 +159,17 @@ impl NativeCapture {
         request: &CaptureRequest,
         history: &PresentationHistory,
     ) -> Result<CaptureResult> {
+        self.capture_inner(engine, provider, request, history, None)
+    }
+
+    fn capture_inner(
+        &mut self,
+        engine: &Engine,
+        provider: &impl CaptureAssetProvider,
+        request: &CaptureRequest,
+        history: &PresentationHistory,
+        inspection: Option<inspection::Targets<'_>>,
+    ) -> Result<CaptureResult> {
         request.validate()?;
         if engine_features::needs_chunk_pages(engine.world())? {
             return Err("Offscreen capture requires admitted terrain/tile pages".into());
@@ -168,7 +181,7 @@ impl NativeCapture {
         renderer.set_logical_size([width as f32, height as f32])?;
         let alpha = request.alpha as f32;
         let sample = history.sample(engine, alpha, true)?;
-        let entities = sample.entities;
+        let mut entities = sample.entities;
         renderer.frame_scene(&entities, history.camera(engine, alpha)?);
         if let Some(camera) = request.normalized_camera()? {
             renderer.set_camera(&serde_json::to_string(&camera).map_err(|e| e.to_string())?)?;
@@ -181,7 +194,16 @@ impl NativeCapture {
             pixel_k: None,
             align: [0; 2],
         }));
-        let frame = if ui_scale == 1. {
+        let frame = if inspection.is_some() {
+            self.ui.render_frame(
+                engine.world(),
+                width,
+                height,
+                &images,
+                &projections,
+                engine.tick().saturating_mul(1000) / u64::from(engine_core::TICK_HZ),
+            )?
+        } else if ui_scale == 1. {
             self.ui.render_with_projected_images(
                 engine.world(),
                 width,
@@ -232,13 +254,19 @@ impl NativeCapture {
                 .view_surfaces(if plain { 1. } else { ui_scale })?,
         )?;
         renderer.set_ui_overlay_nearest(frame.bitmap_text);
-        if plain {
-            renderer.set_ui_overlay(width, height, &frame.surface_rgba([width, height])?)?;
+        let overlay = if plain {
+            let pixels = frame.surface_rgba([width, height])?;
+            renderer.set_ui_overlay(width, height, &pixels)?;
+            inspection
+                .as_ref()
+                .is_some_and(|targets| !targets.ids.is_empty())
+                .then_some(pixels)
         } else {
             // The raster can be a pixel larger than the surface; the placement clips it.
             renderer.set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
             renderer.set_ui_overlay_placement([0, 0], 1);
-        }
+            None
+        };
         let tick = engine.tick();
         renderer
             .set_presentation_tick(tick.saturating_sub(1), if tick == 0 { 0. } else { alpha })?;
@@ -258,6 +286,9 @@ impl NativeCapture {
         let camera =
             serde_json::from_str::<Value>(&renderer.camera_json()).map_err(|e| e.to_string())?;
         let receipt = json!({"width":width,"height":height,"tick":tick,"alpha":alpha,"requested_alpha":request.alpha,"adapter_kind":renderer.adapter_kind(),"camera":camera,"pixel_sha256":frame.pixel_sha256(),"observations":observations,"ui":"shared_native_ui","window_created":false,"surface_created":false});
+        if let (Some(targets), Some(overlay)) = (inspection, overlay) {
+            targets.inspect(self, engine, &images, &mut entities, &frame, &overlay)?;
+        }
         Ok(CaptureResult { frame, receipt })
     }
 }

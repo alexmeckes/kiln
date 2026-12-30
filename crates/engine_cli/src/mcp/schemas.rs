@@ -716,14 +716,14 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "kiln_loop",
-            "Suggest or watch rules and preview repairs before explicit publication. Only repair with publish can edit a scene.",
+            "Check or watch gameplay and screens. Use frame with png_sha256 for images. Inspect review_required evidence before repair publication.",
             json!({"request":crate::verification::gameplay::request_schema()}),
             vec!["request"],
             false,
         ),
         (
             "kiln_explore",
-            "Find rule violations and replay a reduced failure. Check verdict and passed. A counterexample includes a verified replay and a regression.",
+            "Find and replay a reduced failure. Check verdict, passed, counterexample.visual frames and the verified replay and regression.",
             json!({"request":crate::scenario::explore::request_schema()}),
             vec!["request"],
             true,

@@ -2,6 +2,7 @@
 // input validation, execution and hashing. No editor runtime or save slot is used.
 import { PLAYTEST_LIMITS, playtestScenario, playtestStateHash } from '../playtest-recorder.js';
 import { $, download } from './state.js';
+import { mountVisualReview } from './visual-review.js';
 
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
@@ -474,6 +475,7 @@ export function mountReplay({
   function failed(error) {
     status(error?.message ?? error, true);
   }
+  const visual = mountVisualReview({ state, api, status, failed });
   function checkSource() {
     if (
       !currentRun ||
@@ -570,6 +572,7 @@ export function mountReplay({
     const version = ++generation;
     releaseCursor();
     currentRun = frame = null;
+    visual.setReplay(null);
     field('controls').hidden = true;
     field('title').textContent = '';
     field('expected').value = '';
@@ -588,6 +591,7 @@ export function mountReplay({
       await hydrate(scene);
       if (version !== generation) return;
       currentRun = { ...recording, path, revision, authored, scene };
+      visual.setReplay(data);
       checkSource();
       const { scenario, label } = recording;
       field('title').textContent = label + ' · seed ' + scenario.seed;

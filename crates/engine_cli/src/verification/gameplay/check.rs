@@ -15,6 +15,8 @@ pub struct Plan {
     pub checks: Vec<ExploreRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_repair: Option<Target>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visual: Option<visual::VisualPlan>,
 }
 
 impl Default for Plan {
@@ -24,13 +26,17 @@ impl Default for Plan {
             probes: 4,
             checks: vec![],
             preview_repair: None,
+            visual: None,
         }
     }
 }
 
 impl Plan {
     pub(super) fn validate(&self) -> Result<(), CliError> {
-        if self.probes > 8 || self.checks.len() > 16 || (!self.declared && self.checks.is_empty()) {
+        if let Some(plan) = &self.visual {
+            plan.validate()?;
+        }
+        if self.probes > 8 || self.checks.len() > 16 {
             return Err(invalid(
                 "Use 0..8 probes, up to 16 searches, and at least one test source",
             ));
@@ -104,13 +110,42 @@ impl Plan {
                 self.preview_repair.as_ref(),
             )?;
         }
+        if let Some(plan) = batch.policy.plan.clone() {
+            for visual in &plan.cases {
+                let case = visual.scenario(batch)?;
+                let prepared = batch.prepare(&case)?;
+                let (digest, reusable) = batch.stamp(&case, &(visual, &batch.suite.suite_id))?;
+                rows.push(
+                    prior,
+                    format!("visual/{}", visual.name),
+                    &case,
+                    digest,
+                    reusable,
+                    || {
+                        if let Some(report) = batch.preview_frames.remove(&visual.name) {
+                            return Ok(report);
+                        }
+                        visual::run(
+                            visual::Source::from(&*batch),
+                            &plan,
+                            visual,
+                            &prepared,
+                            None,
+                        )
+                    },
+                )?;
+            }
+        }
         if rows.cases.is_empty() {
-            return Err(invalid(
-                "Declare tests in engine.toml or supply explicit checks",
-            ));
+            return Err(invalid(if self.declared {
+                "Declare tests in engine.toml or supply gameplay or visual checks"
+            } else {
+                "No checks selected. Add checkpoints to checks/visual.json or supply explicit checks."
+            }));
         }
         let mut result = json!({
             "schema":"kiln.loop.check@1","full_acceptance":false,
+            "visual_policy_id":batch.policy.id,
             "suite_id":batch.suite.suite_id,"runtime":batch.runtime,
             "executed":rows.executed,"unchanged":rows.cases.len()-rows.executed,
             "cases":rows.cases,
@@ -158,6 +193,20 @@ pub(super) fn summarize(report: &mut Value) {
     };
     let summary = json!({"declared":declared,"declared_failed":declared_failed,
         "failures":failed,"probe_findings":findings,"inconclusive":incomplete});
+    let visual: Vec<_> = cases
+        .iter()
+        .filter(|r| r["id"].as_str().is_some_and(|s| s.starts_with("visual/")))
+        .collect();
+    let visual_status = if visual.is_empty() {
+        "unchecked"
+    } else if visual.iter().all(|r| r["result"]["passed"] == true) {
+        "passed"
+    } else {
+        "failed"
+    };
+    let coverage = json!({"status":visual_status,"cases":visual.len(),
+        "counterexamples":cases.iter().filter(|r|r["result"]["counterexample"]["visual"]["evidence_id"].is_string()).count()});
+    report["visual"] = coverage;
     report["summary"] = summary;
     report["status"] = json!(status);
     report["passed"] = json!(status == "passed");
@@ -198,15 +247,25 @@ impl Rows {
         let (digest, reusable) = batch.stamp(&case, &(&request, revision, basis))?;
         self.push(prior, id, &case, digest, reusable, || {
             let mut result = batch.explore(prepared.clone(), request.clone())?;
-            if result["verdict"] == "counterexample"
-                && let Some(target) = preview
+            if let Some(target) = preview
+                && (result["verdict"] == "counterexample"
+                    || (result["passed"] == true
+                        && batch
+                            .policy
+                            .plan
+                            .as_ref()
+                            .is_some_and(|p| !p.cases.is_empty())))
             {
-                let repair = Repair::automatic(request.clone(), target.clone());
+                let mut repair = Repair::automatic(request.clone(), target.clone());
+                repair.visual = batch.policy.inline.clone();
                 let mut report = repair.evaluate_search(batch, &prepared, &result)?;
-                report.as_object_mut().unwrap().remove("original");
-                result["repair"] = report;
+                if report["status"] != "no_failure" {
+                    report.as_object_mut().unwrap().remove("original");
+                    result["repair"] = report;
+                }
             }
-            if result["passed"] == false {
+            visual::attach((&*batch).into(), &prepared, &mut result)?;
+            if result["passed"] == false || result["repair"].is_object() {
                 result["check"] = wire_value(&request)?;
             }
             Ok(result)
@@ -260,7 +319,8 @@ fn declared(
             limits: Limits::default(),
         };
         if explore::validate(&check).is_ok() {
-            let mut evidence = batch.explore(case, check.clone())?;
+            let mut evidence = batch.explore(case.clone(), check.clone())?;
+            visual::attach(batch.into(), &case, &mut evidence)?;
             if evidence.get("counterexample").is_some() {
                 evidence["failure"] = row["failure"].take();
                 evidence["check"] = wire_value(&check)?;

@@ -58,23 +58,30 @@ impl Candidate {
         project: &Project,
         case: &ScenarioRequest,
     ) -> Result<PreparedScenario, CliError> {
+        self.prepare_documents(project, case, &self.overlay.after)
+    }
+
+    fn prepare_documents(
+        &self,
+        project: &Project,
+        case: &ScenarioRequest,
+        documents: &BTreeMap<String, Option<Vec<u8>>>,
+    ) -> Result<PreparedScenario, CliError> {
         let source = match case.mode {
             ScenarioMode::Scene => {
-                let mut scene = transaction::pinned_scene(&self.overlay.after, &case.path)?;
+                let mut scene = transaction::pinned_scene(documents, &case.path)?;
                 self.hydrate(project, &mut scene)?;
                 ScenarioSource::Scene(scene)
             }
             ScenarioMode::Session => {
-                let mut world = transaction::pinned_world(&self.overlay.after, &case.path)?;
+                let mut world = transaction::pinned_world(documents, &case.path)?;
                 for scene in world.scenes.values_mut() {
                     self.hydrate(project, scene)?;
                 }
                 ScenarioSource::Session(world)
             }
         };
-        let bytes = self.overlay.after[&case.path]
-            .as_ref()
-            .ok_or_else(missing_target)?;
+        let bytes = documents[&case.path].as_ref().ok_or_else(missing_target)?;
         let reader = project.clone();
         let seen = self.assets.clone();
         let loader: AssetBytesLoader = Arc::new(move |id| {
@@ -150,10 +157,87 @@ impl Candidate {
             cases.push(json!({"path":item.path(),"state_hash":result["state_hash"],
                 "continuation":result["continuation"]["passed"]}));
         }
-        Ok(
-            json!({"passed":true, "regression_passed":true,"verdict":proof["verdict"],
-            "stats":proof["stats"],"declared":cases,"suite_id":context.batch.suite.suite_id}),
-        )
+        let mut verified = json!({"passed":true, "regression_passed":true,"verdict":proof["verdict"],
+            "stats":proof["stats"],"declared":cases,"suite_id":context.batch.suite.suite_id});
+        if let Some(visual) = self.inspect(context)? {
+            if visual["passed"] != true {
+                return Ok(
+                    json!({"passed":false,"stage":"visual","failure":{"reason":"visual_check_failed"},"visual":visual}),
+                );
+            }
+            verified["visual"] = visual;
+        }
+        Ok(verified)
+    }
+
+    fn inspect(&self, context: &Context) -> Result<Option<Value>, CliError> {
+        let batch = context.batch;
+        let path = &context.repair.check.scenario.path;
+        if batch.policy.plan.is_none()
+            && !visual::player_facing(&context.graph.scenes[path])
+            && !self.writes[path]
+                .as_ref()
+                .is_some_and(visual::player_facing)
+        {
+            return Ok(None);
+        }
+        let mut cases = vec![];
+        if let Some(plan) = &batch.policy.plan {
+            for case in &plan.cases {
+                let tape = case.scenario(batch)?;
+                let prepared = self.prepare(batch.project, &tape)?;
+                let mut result = visual::run(batch.into(), plan, case, &prepared, None)?;
+                let primary = matches!(context.basis, Basis::Visual(original)
+                    if original["case"] == result["case"]);
+                if !primary && result["passed"] == true {
+                    let before =
+                        self.prepare_documents(batch.project, &tape, &self.overlay.before)?;
+                    result["comparison"] = visual::compare_at_candidate_inputs(
+                        batch.into(),
+                        plan,
+                        case,
+                        &before,
+                        &result,
+                    )?;
+                }
+                cases.push(result);
+            }
+        }
+        let (original, candidate) = match context.basis {
+            Basis::Gameplay(proof) => {
+                let witness = visual::Witness::new(proof)?;
+                let original = if proof["visual"]["evidence_id"].is_string() {
+                    proof["visual"].clone()
+                } else {
+                    witness.capture(batch.into(), context.case, true)?
+                };
+                let prepared = self.prepare(batch.project, witness.tape())?;
+                (original, witness.capture(batch.into(), &prepared, false)?)
+            }
+            Basis::Visual(original) => {
+                let index = cases
+                    .iter()
+                    .position(|r| r["case"] == original["case"])
+                    .ok_or_else(|| invalid("Visual case missing from the candidate policy"))?;
+                (original.clone(), cases.remove(index))
+            }
+        };
+        // Equal and changed images both need review. Only the author's
+        // separate baseline policy can require particular pixel tolerances.
+        let diff = if candidate["evidence_id"].is_string() {
+            visual::compare(batch.project, &original, &candidate)?
+        } else {
+            json!({"comparable":false, "reason":"missing_candidate_frames"})
+        };
+        let passed = diff["comparable"] == true
+            && candidate["passed"] == true
+            && cases
+                .iter()
+                .all(|r| r["passed"] == true && r["comparison"]["comparable"] == true);
+        let mut report = json!({"passed":passed,"original":original,"candidate":candidate,
+            "comparison":diff,"cases":cases,"policy_id":batch.policy.id});
+        report["evidence_id"] = json!(visual::save_review(batch.project, &report)?);
+        Ok(Some(report))
     }
 }
 

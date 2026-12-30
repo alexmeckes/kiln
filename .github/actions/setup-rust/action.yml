@@ -17,6 +17,10 @@ inputs:
     description: Optional space-separated extra rustup targets to install
     required: false
     default: ''
+  with-visual-checks:
+    description: Provide software Vulkan for offscreen native image tests on Linux
+    required: false
+    default: 'false'
   with-nextest:
     description: Install cached prebuilt cargo-nextest (graceful fallback on failure)
     required: false
@@ -89,6 +93,15 @@ runs:
     - name: Configure sccache
       if: inputs.with-sccache == 'true'
       uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+    - name: Provide software Vulkan for native evidence
+      if: runner.os == 'Linux' && inputs.with-visual-checks == 'true'
+      shell: bash
+      run: |
+        if ! compgen -G '/usr/share/vulkan/icd.d/lvp_icd*.json' >/dev/null; then
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1
+        fi
 
     - name: Configure fast Linux linker (lld)
       if: runner.os == 'Linux'

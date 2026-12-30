@@ -53,6 +53,9 @@ walks through a six-input counterexample in Prism Dash. Use `kiln explore`
 to find and reduce a failure, open the report in Studio to trace the writer,
 and run `kiln test --changed` during iteration. Use the [gameplay loop](docs/guides/gameplay-loop.md)
 to suggest invariants, watch agent edits and verify a repair before publishing.
+[Visual verification](docs/guides/visual-verification.md) checks actual game
+frames before, at and after the first hit. Open **Tests → Check visuals** in
+Studio to inspect the player and health display at the same inputs.
 
 ### Create an independent game
 

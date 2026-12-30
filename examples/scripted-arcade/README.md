@@ -35,3 +35,14 @@ kiln test --project examples/scripted-arcade --changed --compact
 The [gameplay contracts guide](../../docs/guides/gameplay-contracts.md) also
 uses `checks/first-hit.json` to demonstrate an intentional failure, its
 six-input replay and a regression download in Studio.
+## Check the health display
+
+```sh
+kiln loop --project examples/scripted-arcade --request-json '{"operation":"check","probes":0}' --compact
+```
+
+[The visual policy](checks/visual.json) runs alongside the two gameplay tests.
+Open **Tests → Check visuals** in Studio. Inspect the first hit at input 6
+and the frames on either side. The HUD should drop from three health points
+to two without obscuring the player. See [visual verification](../../docs/guides/visual-verification.md)
+for the renderer requirements and how to pin reviewed images.

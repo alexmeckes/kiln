@@ -27,7 +27,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DOCS = ("README.md", "docs/guides/agent-quickstart.md", "docs/guides/gameplay-loop.md")
+DEFAULT_DOCS = ("README.md", "docs/guides/agent-quickstart.md", "docs/guides/gameplay-loop.md",
+                "docs/guides/visual-verification.md")
 
 # Subcommands that start servers, interactive windows, networked sessions, or heavy Cargo/Wasm builds.
 SKIPPED_SUBCOMMANDS = frozenset(
