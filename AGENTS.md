@@ -40,6 +40,8 @@ CLI (`kiln`), MCP (`kiln mcp`), HTTP (`kiln serve`), and Kiln Studio share one R
 
 ## Gameplay and verification
 
+For gameplay changes, follow [Article IX](CONSTITUTION.md#article-ix--verifiable-gameplay-and-continuous-correctness). Name the rule and when it applies. For a regression, preserve the failing inputs, replay them against the fix, and run the declared suite. If a search exposed the bug, repeat it with the same bounds.
+
 Run the smallest focused crate/test target first (`--test it -- module_name::` for `tests/it.rs` suites; pass `-- --test-threads=4` for `engine_render --features native` GPU tests on macOS Metal to avoid simultaneous device contention), then run the one-command local fast pre-PR gate before committing ([testing & CI guide](docs/guides/testing-and-ci.md)):
 
 ```sh

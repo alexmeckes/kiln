@@ -122,6 +122,7 @@ Every PR is gated by automated offline policy checks in CI:
 | Task | Start Here |
 | --- | --- |
 | Understand project mission & non-negotiables | [`CONSTITUTION.md`](CONSTITUTION.md) · [`AGENTS.md`](AGENTS.md) |
+| Design and verify a gameplay rule | [Article IX](CONSTITUTION.md#article-ix--verifiable-gameplay-and-continuous-correctness) · [Checked system access](docs/architecture/system-access.md) · [Scenario inputs](docs/guides/scenario-inputs.md) |
 | Build or edit a game (zero-compile or Rust) | [`README.md`](README.md) · [`docs/guides/agent-quickstart.md`](docs/guides/agent-quickstart.md) |
 | Add or inspect a CLI command / MCP tool | `crates/engine_cli/src/{lib.rs, entry.rs, mcp.rs, self_teach.rs}` |
 | Work on ECS scheduling, checkpoints, or `kiln why` | `crates/engine_core/src/` · [`docs/architecture/system-access.md`](docs/architecture/system-access.md) |
