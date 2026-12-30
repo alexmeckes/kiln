@@ -170,6 +170,7 @@ jobs:
         with:
           with-cargo-deny: 'true'
           with-node: 'true'
+          with-visual-checks: 'true'
       - name: Record fresh runner disk budget
         if: needs.changes.outputs.code == 'true'
         run: df -h . "$RUNNER_TEMP"
@@ -294,6 +295,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           with-nextest: 'true'
+          with-visual-checks: 'true'
       - name: CLI crate tests
         run: |
           ARGS=(
@@ -317,6 +319,9 @@ jobs:
             cargo test --tests "${ARGS[@]}"
           fi
           cargo test --doc "${ARGS[@]}"
+      - name: Verify HUD failures, image baselines, watch recovery and reviewed repairs
+        run: |
+          cargo test --locked -p engine_cli --test it -- visual_verification::renderer:: --ignored --test-threads=1
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
@@ -455,6 +460,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           with-wasm-bindgen: 'true'
+          with-visual-checks: 'true'
       - uses: ./.github/actions/setup-web
       - name: Record fresh runner disk budget
         run: df -h . "$RUNNER_TEMP"

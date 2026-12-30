@@ -32,7 +32,11 @@ target/debug/engine feedback --project /absolute/game \
   --captures /absolute/game/.engine/scratch/captures.json --timeout-ms 120000
 ```
 
-This route requires an independent game with `engine.toml`. For a manifest-free
+This route accepts independent Rust games and scripted projects with
+`engine.toml`. With the default SDK, a scripted project renders during its
+in-process feedback run without a Cargo build. For named events, comparison
+and approval use [visual verification](visual-verification.md).
+For a manifest-free
 engine-only fixture, use [guarded scene capture](scene-capture.md); it reuses the
 current SDK browser runtime without compiling or exporting.
 
@@ -96,13 +100,13 @@ Outputs use create-new writes; existing images are never overwritten. Earlier
 images can remain if a later capture, source recheck or worker deadline fails.
 Such files are incomplete evidence, not a successful feedback result.
 
-By default, the first capture compiles the GPU dependencies into the project's
+For an independent Rust game, the first capture normally compiles GPU dependencies into the project's
 private native dev worker. Subsequent captures reuse the project's Cargo cache.
 Ordinary feedback only needs the CPU worker.
 
 For a project that frequently needs screenshots after compiler-cache cleanup,
-add `"native-capture"` to the existing `engine_cli` dependency's `features` in
-`app_native/Cargo.toml`. Keep its existing path and other feature settings. Then run
+enable capture in the [native wrapper](visual-verification.md#scope-of-the-evidence).
+Keep its existing path and other feature settings. Then run
 `engine build --project ROOT --profile dev` once. The paired build now pays the
 GPU compilation cost up front and retains one capture-capable native executable
 in the normal publication. Its receipt has `provenance.native_capture: true`.

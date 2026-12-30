@@ -26,6 +26,8 @@ pub struct Repair {
     #[serde(default = "default_attempts")]
     pub max_attempts: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<visual::VisualPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publish: Option<Publish>,
 }
 
@@ -61,6 +63,8 @@ impl Target {
 pub struct Publish {
     pub preview_id: String,
     pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_review: Option<visual::Review>,
 }
 
 fn missing_target() -> CliError {
@@ -86,12 +90,16 @@ impl Repair {
             target,
             proposals: vec![],
             max_attempts: default_attempts(),
+            visual: None,
             publish: None,
         }
     }
 
     pub(super) fn validate(&self) -> Result<(), CliError> {
         explore::validate(&self.check)?;
+        if let Some(policy) = &self.visual {
+            policy.validate()?;
+        }
         let target = &self.target;
         if !engine_model::is_canonical_uuid(&target.entity)
             || target.component.is_empty()
@@ -120,6 +128,9 @@ impl Repair {
         }
         if let Some(publish) = &self.publish {
             crate::store::check_request_id(&publish.request_id)?;
+            if let Some(review) = &publish.visual_review {
+                review.validate()?;
+            }
             if publish.preview_id.len() != 64
                 || !publish
                     .preview_id
@@ -148,6 +159,7 @@ impl Repair {
             json!({
                 "schema":"kiln.loop.repair@1","status":"published","published":true,
                 "replayed":true,"passed":true,"preview_id":publish.preview_id,"receipt":receipt,
+                "full_acceptance":false,"visual_review":publish.visual_review,
             })
         }))
     }
@@ -157,7 +169,8 @@ impl Repair {
             return Ok(result);
         }
         let case = batch.prepare(&self.check.scenario)?;
-        let original = batch.explore(case.clone(), self.check.clone())?;
+        let mut original = batch.explore(case.clone(), self.check.clone())?;
+        visual::attach(visual::Source::from(&*batch), &case, &mut original)?;
         self.evaluate_search(batch, &case, &original)
     }
 
@@ -165,13 +178,19 @@ impl Repair {
     /// without trusting a caller-supplied failure or repeating the search.
     pub(super) fn evaluate_search(
         &self,
-        batch: &Batch,
+        batch: &mut Batch,
         case: &scenario::PreparedScenario,
         original: &Value,
     ) -> Result<Value, CliError> {
         let mut report = json!({"schema":"kiln.loop.repair@1","passed":false,"published":false,
             "full_acceptance":false,"target":self.target,"original":original,"attempts":[]});
-        if original["verdict"] != "counterexample" {
+        let visuals = if original["passed"] == true {
+            visual::check_original(batch)?
+        } else {
+            Value::Null
+        };
+        let failure = &visuals["failure"];
+        if original["verdict"] != "counterexample" && !failure.is_object() {
             if self.publish.is_some() {
                 return Err(stale());
             }
@@ -182,7 +201,21 @@ impl Repair {
                 "inconclusive"
             });
             report["passed"] = original["passed"].clone();
+            report["visual"] = visuals;
             return bound_report(report);
+        }
+        if failure.is_object() {
+            report["original_visual"] = failure.clone();
+            if failure["path"] != self.check.scenario.path || !failure["evidence_id"].is_string() {
+                if self.publish.is_some() {
+                    return Err(stale());
+                }
+                batch.verify()?;
+                report["status"] = json!("visual_failure");
+                report["hint"] =
+                    json!("Use a check on the failing scene with a reachable visual checkpoint.");
+                return bound_report(report);
+            }
         }
         let graph = graph::observe(batch.project)?;
         let observation = query::observe_identity(batch.project, &graph)?;
@@ -206,12 +239,24 @@ impl Repair {
         report["before"] = current.clone();
         report["document_revision"] = json!(guard.revision);
         let witness = &original["counterexample"];
-        let regression = serde_json::from_value(witness["regression"].clone())
-            .map_err(crate::serialization_error)?;
+        let (basis, regression) = if failure.is_object() {
+            (Basis::Visual(failure), self.check.scenario.clone())
+        } else {
+            (
+                Basis::Gameplay(witness),
+                serde_json::from_value(witness["regression"].clone())
+                    .map_err(crate::serialization_error)?,
+            )
+        };
         let mut agent = agent::Agent::new(self, &current, &witness["detail"])?;
+        if let Basis::Visual(frame) = basis {
+            agent.screen(&current, frame)?;
+        }
         let context = Context {
             batch,
             repair: self,
+            case,
+            basis,
             graph,
             observation,
         };
@@ -236,11 +281,20 @@ impl Repair {
                     agent.learn(&value, &result["failure"])?;
                     attempt["passed"] = json!(false);
                     attempt["stage"] = result["stage"].clone();
+                    if result["stage"] == "visual" {
+                        report["visual_failure"] = result["visual"].clone();
+                    }
                     if json_byte_len(&result)? <= 16 * 1024 {
                         attempt["evidence"] = result;
                     } else {
                         attempt["evidence"] = json!({"truncated":true,"case":result["case"],"verdict":result["verdict"]});
                     }
+                }
+                Err(error)
+                    if error.code.starts_with("visual_")
+                        || error.code == "native_capture_unavailable" =>
+                {
+                    return Err(error);
                 }
                 Err(error) => {
                     attempt["passed"] = json!(false);
@@ -262,15 +316,23 @@ impl Repair {
         )?;
         report["status"] = json!("unresolved");
         report["hint"] = json!(
-            "Inspect original.counterexample and attempts. Supply new scalar proposals for the scoped target."
+            "Inspect original.counterexample or original_visual and attempts. Supply new scalar proposals for the scoped target."
         );
         bound_report(report)
     }
 }
 
+#[derive(Clone, Copy)]
+enum Basis<'a> {
+    Gameplay(&'a Value),
+    Visual(&'a Value),
+}
+
 struct Context<'a, 'b> {
     batch: &'a Batch<'b>,
     repair: &'a Repair,
+    case: &'a scenario::PreparedScenario,
+    basis: Basis<'a>,
     graph: AssetGraph,
     observation: ProjectObservation,
 }
@@ -304,6 +366,7 @@ impl Context<'_, '_> {
             &self.graph.read_set,
             &self.batch.runtime,
             &self.batch.suite.suite_id,
+            &self.batch.policy.id,
             digest(bytes),
             &report["verification"],
             &report["original"]["counterexample"]["verified"],
@@ -311,9 +374,38 @@ impl Context<'_, '_> {
         if publish.as_ref().is_some_and(|p| p.preview_id != preview_id) {
             return Err(stale());
         }
-        report["passed"] = json!(true);
+        let evidence = report["verification"]["visual"]["evidence_id"]
+            .as_str()
+            .map(str::to_owned);
+        let review = publish.as_ref().and_then(|p| p.visual_review.as_ref());
+        if publish.is_some() && evidence.is_some() && review.is_none() {
+            return Err(CliError::new(
+                "visual_review_required",
+                "Inspect the matching original and proposed frames, then supply publish.visual_review",
+                json!({"preview_id":preview_id,"evidence_id":evidence}),
+            ));
+        }
+        if let Some(review) = review
+            && Some(&review.evidence_id) != evidence.as_ref()
+        {
+            return Err(stale());
+        }
+        let pending = evidence.is_some() && review.is_none();
+        report["passed"] = json!(!pending);
         report["preview_id"] = json!(preview_id);
-        report["status"] = json!("verified_preview");
+        report["status"] = json!(if pending {
+            "review_required"
+        } else {
+            "verified_preview"
+        });
+        report["visual_review"] = if pending {
+            json!({"status":"required","evidence_id":evidence,
+                "hint":"Inspect verification.visual.original and candidate at matching inputs, plus any case evidence. Supply reviewer, notes, approved=true and this evidence_id in publish.visual_review."})
+        } else if let Some(review) = review {
+            wire_value(review)?
+        } else {
+            json!({"status":"unchecked","scope":"gameplay_only"})
+        };
         // Reserve room for the full receipt before the durable decision.
         if json_byte_len(&report)? > MAX_REPORT - transaction::MAX_RECEIPT_BYTES - 4096 {
             return Err(invalid(

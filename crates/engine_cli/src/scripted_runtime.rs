@@ -33,15 +33,16 @@ pub fn run_feedback(
     captures: Vec<FeedbackCapture>,
     validation: ValidationPolicy,
 ) -> Result<Value, CliError> {
+    use crate::toolchain::feedback::capture;
     if !captures.is_empty() {
-        return Err(CliError::new(
-            "scripted_capture_unsupported",
-            "GPU frame captures in scripted feedback are not enabled; run `kiln see` or `kiln play` for visual inspection, or omit --captures for instant CPU feedback.",
-            json!({
-                "runtime": "scripted",
-                "captures_requested": captures.len(),
-            }),
-        ));
+        if batch || cases.len() != 1 {
+            return Err(CliError::new(
+                "invalid_feedback_capture",
+                "Capture one scenario at a time",
+                json!({}),
+            ));
+        }
+        capture::validate(&captures, cases[0].scenario.ticks)?;
     }
     let started = Instant::now();
     let prep_started = Instant::now();
@@ -90,7 +91,14 @@ pub fn run_feedback(
     } else {
         1
     };
-    let case_reports: Vec<Value> = if workers <= 1 {
+    let mut observed = capture::Observer::new(project, &captures)?;
+    let case_reports: Vec<Value> = if !captures.is_empty() {
+        let result = prepared[0]
+            .execute_selected_observed(&mut |at, runtime| observed.observe(at, runtime))?;
+        observed.verify_sources()?;
+        vec![json!({"id":case_ids[0],"result":result,
+            "outcome":if result["passed"] == true {"passed"} else {"failed"}})]
+    } else if workers <= 1 {
         case_ids
             .iter()
             .zip(prepared.iter())
@@ -166,6 +174,10 @@ pub fn run_feedback(
             "total": total_ms,
         },
     });
+    if !captures.is_empty() {
+        response["captures"] = Value::Array(observed.finish()?);
+        response["renderer_capabilities"] = observed.capabilities()?;
+    }
     if let Some(summary) = failure_summary {
         response["failure_summary"] = Value::Array(summary);
     }

@@ -20,6 +20,7 @@ import time
 import pathlib as _kiln_pathlib, sys as _kiln_sys
 if str((_kiln_pathlib.Path(__file__).resolve().parent / 'dev')) not in _kiln_sys.path: _kiln_sys.path.insert(0, str(_kiln_pathlib.Path(__file__).resolve().parent / 'dev'))
 from verify_resume import Receipts, ResumeError, atomic_json, run_lock
+from verification_visual import retain_frames
 from verification_sources import EXCLUDED, Failure, inventory, require_same
 from verification_diagnostics import checked_preview, checked_scenario_cause, MAX_CAUSES, scenario_rerun
 
@@ -249,6 +250,7 @@ class Runner:
                 "first_native_case_seconds": self.report.get("first_native_case_seconds"),
                 "first_native_failure_seconds": self.report.get("first_native_failure_seconds"),
                 "native_feedback_report": self.report.get("native_feedback_report"),
+                "visual_report": self.report.get("visual_report"),
                 "export": self.report.get("export"), "error": self.report.get("error")}
 
     def initialize_receipts(self):
@@ -376,6 +378,12 @@ class Runner:
             raise Failure("invalid_response", "Command did not return a JSON envelope", stage=name) from error
         if not isinstance(value, dict):
             raise Failure("invalid_response", "Command JSON is not an envelope", stage=name)
+        # A failed visual rule is a valid report with exit 1. Preserve its
+        # matched frames before failing verification in visual_checks().
+        if (name == "visual" and row["exit_code"] == 1 and value.get("ok") is True
+                and isinstance(value.get("result"), dict) and value["result"].get("passed") is False):
+            row["transport_ok"] = True
+            return value["result"]
         if row["exit_code"] or value.get("ok") is not True:
             raise Failure("command_failed", "Engine command failed", causes=error_summary(value.get("error", {})),
                           diagnostic_report=value.get("result") if name == "doctor" else None)
@@ -384,6 +392,19 @@ class Runner:
 
     def engine(self, stage, *command):
         return self.command(stage, [self.args.engine, *command, "--project", self.args.project])
+
+    def visual_checks(self, sources, suite_id):
+        if "checks/visual.json" not in sources:
+            return
+        self.report["coverage"]["native_visual_checkpoints"] = "not_completed"
+        self.report["visual_report"] = str(self.args.output / "visual.json")
+        # Always rerender on resume. Renderer availability and adapter
+        # selection are independent of the saved gameplay receipt.
+        request = '{"operation":"check","declared":false,"probes":0}'
+        report = self.engine("visual", "loop", "--request-json", request, "--compact")
+        self.report["visual"] = retain_frames(self.args.project, self.args.output, report, suite_id)
+        require_same(sources, inventory(self.args.project))
+        self.report["coverage"]["native_visual_checkpoints"] = "passed"
 
     def stable(self, stage, build, sources):
         self.stage = stage
@@ -542,6 +563,7 @@ class Runner:
         if self.engine("suite-after-build", "test-suite")["suite_id"] != suite["suite_id"]:
             raise Failure("suite_changed", "Declared tests changed while building; rerun after edits finish")
         self.report["development_build_id"] = build["build_id"]
+        self.visual_checks(sources, suite["suite_id"])
         (args.output / "source-guard.json").write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
         self.command("test", [args.node, ROOT / "scripts/verify/verify-tests.mjs", "--project", args.project,
                      "--engine", args.engine, "--build", args.output / "build.json",

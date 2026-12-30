@@ -344,6 +344,16 @@ pub(super) struct PaintSurface<'a> {
     pub(super) dirty_clip: Option<[u32; 4]>,
 }
 
+/// The ordinary path always paints every layer. Isolated offscreen passes
+/// reuse exactly the same drawing order, clips, fonts and image admission.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Layer {
+    All,
+    Skip,
+    WithoutText,
+    TextOnly,
+}
+
 impl NativeUi {
     pub(super) fn paint_frame_pixels(
         &self,
@@ -351,6 +361,17 @@ impl NativeUi {
         images: &NativeUiImages,
         [width, height]: [u32; 2],
         surface: PaintSurface<'_>,
+    ) -> Result<(), String> {
+        self.paint_layers(world, images, [width, height], surface, |_, _| Layer::All)
+    }
+
+    pub(super) fn paint_layers(
+        &self,
+        world: &EngineWorld,
+        images: &NativeUiImages,
+        [width, height]: [u32; 2],
+        surface: PaintSurface<'_>,
+        select: impl Fn(&str, i32) -> Layer,
     ) -> Result<(), String> {
         let PaintSurface {
             size: [raster_width, raster_height],
@@ -398,7 +419,8 @@ impl NativeUi {
         };
         for (id, node) in ordered {
             canvas.masks = &node.resolved.clip_masks;
-            if !node.resolved.visible {
+            let layer = select(id, node.resolved.z_index);
+            if !node.resolved.visible || layer == Layer::Skip {
                 continue;
             }
             if let Some(dirty) = dirty_clip {
@@ -420,6 +442,23 @@ impl NativeUi {
             let base_rect = stylized::face_rect(node.resolved.rect, None, inherited);
             let face_rect = stylized::face_rect(node.resolved.rect, node.paint.as_ref(), inherited);
             let paint_clip = node.resolved.paint_clip.unwrap_or(node.resolved.clip);
+            let own_offset = node
+                .paint
+                .as_ref()
+                .and_then(|p| p.face_offset)
+                .unwrap_or([0.; 2]);
+            let origin = [base_rect[0] + own_offset[0], base_rect[1] + own_offset[1]];
+            if layer == Layer::TextOnly {
+                canvas.styled_text(
+                    &node.text,
+                    (world, id),
+                    images,
+                    origin,
+                    paint_clip,
+                    node.paint.as_ref(),
+                )?;
+                continue;
+            }
             // Opting into any face field creates the new stationary base.
             // Legacy images retain their existing background/image blend order.
             let face_layers = node.resolved.visual.as_ref().is_some_and(|v| {
@@ -471,12 +510,6 @@ impl NativeUi {
                     paint_clip,
                 );
             }
-            let own_offset = node
-                .paint
-                .as_ref()
-                .and_then(|p| p.face_offset)
-                .unwrap_or([0.; 2]);
-            let origin = [base_rect[0] + own_offset[0], base_rect[1] + own_offset[1]];
             for (cell, text) in &node.collection_cells {
                 let r = [
                     origin[0] + cell.rect[0],
@@ -621,14 +654,16 @@ impl NativeUi {
                     );
                 }
             }
-            canvas.styled_text(
-                &node.text,
-                (world, id),
-                images,
-                origin,
-                paint_clip,
-                node.paint.as_ref(),
-            )?;
+            if layer != Layer::WithoutText {
+                canvas.styled_text(
+                    &node.text,
+                    (world, id),
+                    images,
+                    origin,
+                    paint_clip,
+                    node.paint.as_ref(),
+                )?;
+            }
             if let Some(engine_features::UiValue::Number(value)) = self.widgets.value(id)
                 && let Some(UiWidget {
                     control: engine_features::UiWidgetKind::Slider { min, max, .. },

@@ -11,7 +11,10 @@ new binary. The watcher never invokes Cargo.
 
 ## Try it on Prism Dash
 
-From the SDK root, build the CLI once. These commands only read the game.
+From the SDK root, build the CLI once. These commands leave authored files
+unchanged. Prism Dash has [visual checkpoints](visual-verification.md).
+Checks use an offscreen graphics adapter and write evidence under
+`.engine/evidence/visual/`.
 
 ```sh
 cargo build --locked -p engine_cli --bin kiln
@@ -173,29 +176,41 @@ edited script at each boundary, including in world sessions. A new failure can
 guide the next proposal. An exhausted search cannot
 authorize publication.
 
-For a watched failure, read `cases[].result.repair`. The game is still broken
-while `repair.status` is `verified_preview`. Inspect `before`, `after` and
-`verification`. To publish, send a fresh repair operation using the returned
+For a watched failure, read `cases[].result.repair`. No preview edits the
+game. Inspect `before`, `after` and `verification`. A data-only repair can
+return `verified_preview`. Player-facing changes require
+[visual review](visual-verification.md#review-a-repair). A `review_required`
+result remains unpublished until someone inspects the frames and supplies
+a matching approval. A manual repair can also target a visual failure when
+the gameplay check already passes.
+
+To publish, send a fresh repair operation using the returned
 `check` and `repair.target`. For a manual preview, keep the original proposals
 and attempt budget too. Add `publish` with that `preview_id` and a new
 `request_id`. The following JavaScript builds a request from a watch report.
 
 ```js
 const failure = latest.cases.find((row) => row.id === 'check/1').result;
-if (failure.repair?.status !== 'verified_preview') throw new Error('No verified repair');
+const preview = failure.repair;
+if (!['verified_preview', 'review_required'].includes(preview?.status))
+  throw new Error('No verified repair');
 const request = {
   operation: 'repair',
   check: failure.check,
   target: failure.repair.target,
-  publish: { preview_id: failure.repair.preview_id, request_id: crypto.randomUUID() },
+  publish: { preview_id: preview.preview_id, request_id: crypto.randomUUID() },
 };
+if (preview.status === 'review_required') {
+  // Read the approval downloaded after inspecting this preview in Studio.
+  request.publish.visual_review = JSON.parse(await approvalFile.text());
+}
 ```
 
 Publication recomputes the proof, checks the original inventory, test suite,
 runtime, validation catalog and complete read set, and commits the exact
 tested scene through Kiln's journal. Retry an uncertain write with the same
 request and ID. A stale preview requires fresh inspection. `unresolved`,
-`inconclusive` and `no_failure` never publish.
+`inconclusive`, `visual_failure` and `no_failure` never publish.
 
 These results cover local scenario execution and the requested search bounds.
 Use [full verification](game-verification.md) for Rust tests, platform parity

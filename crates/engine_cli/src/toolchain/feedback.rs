@@ -1,7 +1,7 @@
 //! Native development feedback never publishes or selects a native/Wasm bundle.
 //! Cargo still owns dependency reuse. Each invocation observes fresh sources and
 //! executes the reported artifact under the ordinary scenario/save contract.
-mod capture;
+pub(crate) mod capture;
 mod case_progress;
 #[cfg(all(feature = "full-cli", target_os = "macos"))]
 mod launch;

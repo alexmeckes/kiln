@@ -335,16 +335,27 @@ impl McpAdapter {
                         json!({"tool": name, "expected": "object"}),
                     ));
                 }
-                let (content, is_error) = match self
+                let (mut content, is_error) = match self
                     .session
                     .with_active(|| self.call(&name, tool_index, arguments))
                 {
                     Ok(result) => (json!({"ok":true,"result":result}), false),
                     Err(error) => (json!({"ok":false,"error":error}), true),
                 };
-                Ok(
-                    json!({"content":[{"type":"text","text":serde_json::to_string(&content).expect("tool JSON")}],"structuredContent":content,"isError":is_error}),
-                )
+                let mut parts = vec![];
+                if !is_error
+                    && matches!(name.as_str(), "engine_loop" | "kiln_loop")
+                    && content["result"]["schema"] == "kiln.visual.png@1"
+                {
+                    let data = content["result"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("data")
+                        .unwrap();
+                    parts.push(json!({"type":"image","mimeType":"image/png","data":data}));
+                }
+                parts.push(json!({"type":"text","text":serde_json::to_string(&content).expect("tool JSON")}));
+                Ok(json!({"content":parts,"structuredContent":content,"isError":is_error}))
             }
             _ => {
                 return Some(rpc_error_with_data(
@@ -400,6 +411,23 @@ impl McpAdapter {
         mut message: Value,
         out: &mut impl Write,
     ) -> Result<bool, CliError> {
+        // Images use MCP's native image part. Keep the ordinary double-encoding
+        // fast path below restricted to text so it never duplicates a large PNG.
+        if message["method"] == "tools/call"
+            && matches!(
+                message["params"]["name"].as_str(),
+                Some("kiln_loop" | "engine_loop")
+            )
+            && message
+                .pointer("/params/arguments/request/operation")
+                .is_some_and(|op| op == "frame")
+        {
+            let Some(reply) = self.handle(message) else {
+                return Ok(false);
+            };
+            serde_json::to_writer(out, &reply).map_err(crate::serialization_error)?;
+            return Ok(true);
+        }
         #[derive(Serialize)]
         struct RpcOk<'a, T: Serialize> {
             id: &'a Value,

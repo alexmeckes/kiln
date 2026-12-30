@@ -36,6 +36,15 @@ measure verified completion, intervention, failures and edit-to-evidence cost.
    validate, simulate and publish with recorded evidence. Static admission,
    successful simulation, actual browser rendering and subjective play review are
    different claims. No operation may silently strengthen one into another.
+   [Article IX](../../CONSTITUTION.md#article-ix--verifiable-gameplay-and-continuous-correctness)
+   applies this distinction to gameplay. A damage-free playthrough shows what
+   happened with one seed and input sequence. The game author decides whether
+   taking damage on another route is a bug.
+   [Article X](../../CONSTITUTION.md#article-x--verify-what-players-see)
+   asks what was visible at that input. Keep the gameplay witness, the rendered
+   frames and the recorded review together. A verified health change can still
+   leave the player looking at an empty HUD. [Visual verification](../guides/visual-verification.md)
+   makes that difference testable.
 5. **Failures support deliberate repair.** Unknown references, stale revisions,
    ambiguous node identities and competing edits should return actionable paths
    and expected/actual data. A conflict does not authorize silently selecting a

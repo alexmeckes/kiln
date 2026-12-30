@@ -13,7 +13,8 @@ pub fn request_schema() -> Value {
         "probes":{"type":"integer","minimum":0,"maximum":8,"default":4,
             "description":"Extra fixed-seed tapes for eligible declared invariants. Zero disables sampling."},
         "checks":{"type":"array","maxItems":16,"items":search},
-        "preview_repair":target
+        "preview_repair":target,
+        "visual":super::visual::schema()
     }});
     plan["properties"]["preview_repair"]["description"] = json!(
         "Only with one explicit check. Automatically verify a repair for its counterexample. Never publish."
@@ -31,6 +32,9 @@ pub fn request_schema() -> Value {
                 "limit":{"type":"integer","minimum":1,"maximum":32,"default":24}
             }},
             check,
+            {"type":"object","additionalProperties":false,"required":["operation","png_sha256"],"properties":{
+                "operation":{"const":"frame"},"png_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}
+            }},
             {"type":"object","additionalProperties":false,"required":["operation"],"properties":{
                 "operation":{"const":"watch"},"interval_ms":{"type":"integer","minimum":100,"maximum":60000,"default":1000},
                 "plan":plan
@@ -40,12 +44,20 @@ pub fn request_schema() -> Value {
             {"type":"object","additionalProperties":false,"required":["operation","check","target"],"properties":{
                 "operation":{"const":"repair"},"check":search,
                 "target":target,
+                "visual":super::visual::schema(),
                 "proposals":{"type":"array","maxItems":16,"items":{"type":["number","string","boolean"]},
                     "description":"Optional replacement values tried before automatic proposals. Each must fit in 64 KiB."},
                 "max_attempts":{"type":"integer","minimum":1,"maximum":16,"default":8},
                 "publish":{"type":"object","additionalProperties":false,"required":["preview_id","request_id"],"properties":{
                     "preview_id":{"type":"string","pattern":"^[a-f0-9]{64}$"},
-                    "request_id":{"type":"string","minLength":1,"maxLength":256}
+                    "request_id":{"type":"string","minLength":1,"maxLength":256},
+                    "visual_review":{"type":"object","additionalProperties":false,
+                        "required":["evidence_id","reviewer","notes","approved"],"properties":{
+                            "evidence_id":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                            "reviewer":{"type":"string","minLength":1,"maxLength":128},
+                            "notes":{"type":"string","minLength":1,"maxLength":1024},
+                            "approved":{"const":true}
+                        }}
                 }}
             }}
         ]

@@ -5,6 +5,7 @@ mod check;
 mod repair;
 mod schema;
 mod suggest;
+pub mod visual;
 mod watch;
 
 use crate::{CliError, project::Project, scenario::explore::ExploreRequest, toolchain, wire_value};
@@ -28,6 +29,7 @@ const MAX_REPORT: usize = 3 * 1024 * 1024;
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Suggest(Suggest),
+    Frame { png_sha256: String },
     Check(Plan),
     Repair(Box<Repair>),
     Watch(Watch),
@@ -83,6 +85,7 @@ impl Request {
         }
         match self {
             Self::Suggest(options) => options.validate(),
+            Self::Frame { .. } => Ok(()),
             Self::Check(plan) => plan.validate(),
             Self::Repair(repair) => repair.validate(),
             Self::Watch(watch) => watch.validate(),
@@ -106,6 +109,14 @@ impl Project {
     pub fn gameplay_loop(&self, request: Request) -> Result<Value, CliError> {
         request.validate()?;
         match request {
+            Request::Frame { png_sha256 } => {
+                let bytes = self.visual_frame(&png_sha256)?;
+                let data = engine_cli_network::collab::relay::base64_encode(&bytes);
+                Ok(
+                    json!({"schema":"kiln.visual.png@1","passed":true,"scope":"frame_retrieval",
+                        "png_sha256":png_sha256,"mime_type":"image/png","data":data}),
+                )
+            }
             Request::Watch(watch) => self.gameplay_watch.start(self, watch),
             Request::Status {} => self.gameplay_watch.status(),
             Request::Stop {} => self.gameplay_watch.stop(),
@@ -144,7 +155,8 @@ pub(crate) fn selected(project: &Project, job: Evaluation) -> Result<Value, CliE
 }
 
 fn run(project: &Project, job: Evaluation, build: Option<&Value>) -> Result<Value, CliError> {
-    let mut batch = Batch::observe(project, build)?;
+    let policy = visual::Policy::observe(project, &job.request)?;
+    let mut batch = Batch::observe(project, build, policy)?;
     let result = match job.request {
         Request::Suggest(options) => options.run(&mut batch)?,
         Request::Check(plan) => plan.run(&mut batch, &job.prior)?,

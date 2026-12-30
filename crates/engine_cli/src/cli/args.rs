@@ -825,7 +825,10 @@ pub enum Command {
         #[arg(long)]
         no_checkpoint: bool,
     },
-    /// Suggest invariants, check or watch gameplay, or preview a guarded repair.
+    /// Check gameplay and visual checkpoints, retrieve frames or preview a guarded repair.
+    #[command(
+        after_help = "Use operation check to run checks/visual.json with the gameplay suite. Use operation frame with png_sha256 to read a saved screenshot. Inspect the matched frames for review_required before publishing a player-facing fix."
+    )]
     Loop {
         #[arg(long, default_value = ".")]
         project: PathBuf,

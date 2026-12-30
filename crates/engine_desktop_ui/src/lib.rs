@@ -9,6 +9,8 @@ mod collection_touch;
 mod drag;
 mod gpu_ui;
 mod input;
+mod inspection;
+pub use inspection::UiInspection;
 mod nodes;
 mod paint;
 mod raster;
@@ -720,9 +722,8 @@ impl NativeUi {
 
     // Presentation time deliberately follows a monotonic device clock, never
     // simulation ticks: a paused runtime can still reveal a delayed tooltip.
-    // Explicit elapsed time keeps the adapter's observation/painting tests exact.
-    #[cfg(test)]
-    fn render_frame(
+    /// Explicit elapsed time for repeatable offscreen probes and tests.
+    pub fn render_frame(
         &mut self,
         world: &EngineWorld,
         width: u32,

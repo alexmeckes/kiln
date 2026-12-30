@@ -165,6 +165,11 @@ completed prefix can be replayed exactly. The attempted input is separate
 and retained by the regression. Studio permits inspection of this prefix
 and disables promotion of the faulted run.
 
+For a player-facing scene, inspect `counterexample.visual` alongside the
+input tape. Studio's **View failure frames** displays the original frames
+around the verified boundary. The [visual verification guide](visual-verification.md)
+covers event checkpoints, screenshot baselines and review of proposed repairs.
+
 ## Declare Rust components and systems
 
 The [charge meter](../../crates/engine_core/examples/support/gameplay_contracts.rs)

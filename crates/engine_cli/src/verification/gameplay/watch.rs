@@ -51,11 +51,16 @@ impl Cursor {
             .previous
             .iter()
             .filter_map(|(id, row)| {
+                visual::verify_cached(project, row).ok()?;
                 Some((id.clone(), row["dependency_digest"].as_str()?.to_string()))
             })
             .collect();
         let mut report = evaluate(project, Request::Check(plan.clone()), prior)?;
-        let identity = json_digest(&(&report["suite_id"], &report["runtime"]))?;
+        let identity = json_digest(&(
+            &report["suite_id"],
+            &report["runtime"],
+            &report["visual_policy_id"],
+        ))?;
         // An idle poll should not clone or re-encode all retained witnesses.
         if report["executed"] == 0 && self.identity.as_ref() == Some(&identity) {
             return Ok(None);

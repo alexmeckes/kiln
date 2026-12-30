@@ -28,6 +28,7 @@ For the development loop, use an explicit iteration run:
 | Early native scenario and save checks | Required first | Required first |
 | Matching development native/Wasm build | Required | Required |
 | Target-aware doctor diagnostics | Required | Required |
+| [Native visual checkpoints](visual-verification.md) | Required with `checks/visual.json` | Required with `checks/visual.json` |
 | Rust tests and declared scenarios | Required | Required |
 | Authored UI at configured viewports | Required | Required |
 | Exact native/Wasm parity and JSON save continuation | Required | Required |
@@ -84,6 +85,15 @@ level and on the failed case, alongside complete `*-expected.json` and
 `*-actual.json` snapshots. This identifies a mismatch at a checked boundary,
 not necessarily the first frame where the runtimes diverged. It does not rerun
 gameplay, weaken equality or replace the full evidence.
+
+When a project installs `checks/visual.json`, include at least one named
+checkpoint and enable native capture in the selected application. The
+verification command runs these cases after the development build and
+repeats them on resume. Inspect `visual.json` and the digest-named images in
+`visual/` under the output directory. To restore the frames for Studio, copy
+the reviewed files to `checks/visual/` in the matching project. Verification
+retains the evidence on a rule failure and stops before export. This stage
+covers the native offscreen renderer. Target-specific tests still apply.
 
 The early native gameplay gate exposes up to eight structured causes from its
 failed batch through the same `findings[].details.causes` field. An endpoint

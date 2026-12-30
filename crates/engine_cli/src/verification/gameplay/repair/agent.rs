@@ -87,6 +87,36 @@ impl<'a> Agent<'a> {
         Ok(())
     }
 
+    /// A renderer check may justify restoring a hidden label or a minimum
+    /// size. Leave aesthetic choices and arbitrary script changes to proposals.
+    pub fn screen(&mut self, current: &Value, failure: &Value) -> Result<(), CliError> {
+        if self.target.component != "engine.ui@1" {
+            return Ok(());
+        }
+        for point in failure["checkpoints"].as_array().into_iter().flatten() {
+            for check in point["checks"].as_array().into_iter().flatten() {
+                let rule = &check["rule"];
+                if check["passed"] == true || rule["entity"] != self.target.entity {
+                    continue;
+                }
+                match self.target.pointer.as_str() {
+                    "/visible" if current == false && check["visible_pixels"] == 0 => {
+                        self.offer("visibility", json!(true))?;
+                    }
+                    "/font_size"
+                        if rule["kind"] == "readable"
+                            && current.is_number()
+                            && current.as_f64() < rule["min_font_px"].as_f64() =>
+                    {
+                        self.offer("font_size", rule["min_font_px"].clone())?;
+                    }
+                    _ => (),
+                }
+            }
+        }
+        Ok(())
+    }
+
     // Only consider standalone calls with a literal global and a numeric
     // literal operand. Do not try to parse arbitrary expressions or comments.
     fn script(

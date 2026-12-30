@@ -14,6 +14,10 @@ pub(super) struct Batch<'a> {
     pub build: Option<&'a Value>,
     pub suite: SuitePin,
     pub runtime: String,
+    pub policy: visual::Policy,
+    /// Original frames collected by an optional preview in this exact batch.
+    /// Never carry them across watch polls or into the next publication.
+    pub preview_frames: BTreeMap<String, Value>,
     manifest: Option<String>,
     sources: BTreeMap<(String, bool), Source>,
 }
@@ -26,7 +30,11 @@ struct Source {
 }
 
 impl<'a> Batch<'a> {
-    pub fn observe(project: &'a Project, build: Option<&'a Value>) -> Result<Self, CliError> {
+    pub fn observe(
+        project: &'a Project,
+        build: Option<&'a Value>,
+        policy: visual::Policy,
+    ) -> Result<Self, CliError> {
         let (suite, manifest) = {
             let _guard = project.observation_guard()?;
             (
@@ -54,6 +62,8 @@ impl<'a> Batch<'a> {
             build,
             suite,
             manifest,
+            policy,
+            preview_frames: BTreeMap::new(),
             runtime,
             sources: BTreeMap::new(),
         })
@@ -136,6 +146,7 @@ impl<'a> Batch<'a> {
         let digest = json_digest(&(
             &self.runtime,
             &self.manifest,
+            &self.policy.id,
             task,
             source.prepared.identity(),
             &source.assets,
@@ -162,6 +173,7 @@ impl<'a> Batch<'a> {
     }
 
     pub fn verify_sources(&self) -> Result<(), CliError> {
+        self.policy.verify(self.project)?;
         let _guard = self.project.observation_guard()?;
         if regression_suite::observe_declared(self.project.root())?.suite_id != self.suite.suite_id
             || self.project.manifest_revision()? != self.manifest

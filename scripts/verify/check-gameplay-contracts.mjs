@@ -93,7 +93,29 @@ function verifyRepair(tape, originalHash) {
   const exact = cli('scenario', ['--request', '-'], { input: scenario });
   const damagedSource = readFileSync(join(project, tape.path), 'utf8');
   replayCase(WasmSimulation, damagedSource, scenario, exact, () => {});
-  assert.equal(found.repair.status, 'verified_preview');
+  assert.equal(found.repair.status, 'review_required');
+  assert.equal(found.repair.passed, false);
+  const visual = found.repair.verification.visual;
+  assert.equal(visual.passed, true);
+  assert.equal(visual.original.evidence_id, found.counterexample.visual.evidence_id);
+  assert.equal(visual.comparison.comparable, true);
+  assert(visual.comparison.frames.some(({ diff }) => diff.changed_pixels > 0));
+  assert.equal(visual.evidence_id, found.repair.visual_review.evidence_id);
+  // The original starts at 4 HP and never triggers hp < 3 on this tape.
+  // Compare the old image at the proposed event's exact input anyway.
+  const paired = visual.cases[0].comparison;
+  assert.equal(paired.basis, 'candidate_input_boundaries');
+  assert.equal(paired.comparable, true);
+  assert.deepEqual(
+    paired.frames.map((frame) => frame.at),
+    [0, 1, 2, 5, 6, 7],
+  );
+  assert(paired.frames.find((frame) => frame.at === 6).diff.changed_pixels > 0);
+  const [opening, hit] = visual.cases[0].checkpoints;
+  assert.equal(opening.at, 1);
+  assert.equal(hit.at, 6);
+  assert.match(opening.checks.find(({ rule }) => rule.kind === 'readable').text, /HP: 3/);
+  assert.match(hit.checks.find(({ rule }) => rule.kind === 'readable').text, /HP: 2/);
   assert.equal(found.repair.published, false);
   assert.equal(found.repair.after, script);
   assert.equal(found.repair.verification.declared.length, 2);
@@ -101,7 +123,17 @@ function verifyRepair(tape, originalHash) {
     operation: 'repair',
     target,
     check: found.check,
-    publish: { preview_id: found.repair.preview_id, request_id: 'repair-health' },
+    publish: {
+      preview_id: found.repair.preview_id,
+      request_id: 'repair-health',
+      // Synthetic approval exercises the protocol on the disposable fixture only.
+      visual_review: {
+        evidence_id: visual.evidence_id,
+        reviewer: 'test fixture',
+        notes: 'Simulated review of HP at opening and first hit.',
+        approved: true,
+      },
+    },
   };
   const receipt = loop(apply);
   assert(receipt.published);

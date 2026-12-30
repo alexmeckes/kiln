@@ -1344,6 +1344,14 @@ Click Check &amp; Dry-Run to validate syntax and estimate fuel budget.
                 <input type="file" hidden id="replay-file" accept=".json,application/json" />
                 <button id="replay-load" class="accent-outline">Open replay…</button>
                 <button id="replay-latest">Latest recording</button>
+                <button id="visual-check" title="Run the saved checkpoints in checks/visual.json">
+                  Check visuals
+                </button>
+                <input type="file" hidden id="visual-file" accept=".json,application/json" />
+                <button id="visual-load" title="Open a check, counterexample or repair report">
+                  Open visual report…
+                </button>
+                <button id="visual-replay" hidden>View failure frames</button>
                 <span id="replay-title">Inspect a recorded scenario or playtest report.</span>
               </div>
               <div id="replay-controls" hidden>
@@ -1438,6 +1446,44 @@ Click Check &amp; Dry-Run to validate syntax and estimate fuel budget.
       </div>
     </footer>
     <div id="toast" class="toast" hidden role="status"></div>
+    <dialog id="visual-review" aria-labelledby="visual-heading">
+      <div class="dialog-header">
+        <h2 id="visual-heading">Visual review</h2>
+        <button id="visual-close" aria-label="Close visual review">×</button>
+      </div>
+      <div class="visual-toolbar">
+        <button id="visual-previous" aria-label="Previous frame">←</button>
+        <select id="visual-at" aria-label="Captured frame"></select>
+        <button id="visual-next" aria-label="Next frame">→</button>
+        <span id="visual-count" role="status"></span>
+        <button id="visual-diff" aria-pressed="false">Heatmap</button>
+      </div>
+      <div id="visual-images"></div>
+      <div id="visual-details" class="visual-toolbar"></div>
+      <ul id="visual-rules"></ul>
+      <div id="visual-issue" role="alert"></div>
+      <form id="visual-signoff" hidden>
+        <label
+          >Reviewer<input id="visual-reviewer" required maxlength="128" autocomplete="off"
+        /></label>
+        <label
+          >Inspection notes<input
+            id="visual-notes"
+            required
+            maxlength="1024"
+            placeholder="What changed and what did you verify?"
+            autocomplete="off"
+        /></label>
+        <label id="visual-confirm"
+          ><input type="checkbox" id="visual-approved" required />I approve these frames</label
+        >
+        <button id="visual-export" class="primary" type="submit" disabled>Download approval</button>
+        <small
+          >Attach the downloaded JSON to publish.visual_review. This does not change the
+          project.</small
+        >
+      </form>
+    </dialog>
     <dialog id="contract-dialog">
       <div class="dialog-header">
         <h2>Agent contract</h2>

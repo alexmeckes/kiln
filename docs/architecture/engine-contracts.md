@@ -292,6 +292,14 @@ Keep the base pose separate from solved poses when changing playback or crossfad
 
 ## Movement, animation and rendering
 
+Follow [Article X](../../CONSTITUTION.md#article-x--verify-what-players-see)
+and the [visual verification guide](../guides/visual-verification.md).
+A visual observer renders a completed state without changing its snapshot
+or save. Keep pixels out of deterministic simulation hashes. Compare only
+matching input boundaries and renderer conditions. Treat missing images,
+mismatched tapes and unreviewed player-facing repairs as incomplete proof.
+Always distinguish offscreen results from the target player's own output.
+
 `docs/reference/damping.md` defines pure scalar/vector critical damping, wrapped angle and
 quaternion response, and opt-in position/rotation constraint adapters. Preserve
 world velocity and captured duration

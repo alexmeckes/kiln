@@ -779,6 +779,14 @@ impl ProjectService {
                 let bytes = read_body(request, MAX_ASSET_BYTES)?;
                 Ok(Reply::Json(self.project.import_asset(&bytes)?))
             }
+            _ if method == Method::Get && path.starts_with("/api/visual-review/") => {
+                let id = path.strip_prefix("/api/visual-review/").unwrap_or_default();
+                Ok(Reply::Json(self.project.visual_review(id)?))
+            }
+            _ if method == Method::Get && path.starts_with("/api/visual/") => {
+                let id = path.strip_prefix("/api/visual/").unwrap_or_default();
+                Ok(Reply::Bytes("image/png", self.project.visual_frame(id)?))
+            }
             _ if method == Method::Get && path.starts_with("/assets/") => {
                 let name = path.strip_prefix("/assets/").unwrap_or("");
                 let id = name.split_once('.').map(|(id, _)| id).unwrap_or(name);

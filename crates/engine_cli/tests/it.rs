@@ -126,6 +126,8 @@ pub mod ui_widgets;
 pub mod validation_policy_fixtures;
 #[path = "verification_loop.rs"]
 pub mod verification_loop;
+#[path = "visual_verification.rs"]
+pub mod visual_verification;
 #[path = "workflows.rs"]
 pub mod workflows;
 #[path = "worlds.rs"]
