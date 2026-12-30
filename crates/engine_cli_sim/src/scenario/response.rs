@@ -245,6 +245,7 @@ pub fn compact_result_with_fields(
         "world_revision",
         "platform_summary",
         "resolved_request_sha256",
+        "invariants",
     ] {
         if let Some(value) = full.get(name) {
             result[name] = value.clone();
@@ -262,7 +263,7 @@ pub fn compact_result_with_fields(
         result["continuation"] = json!({"passed":continuation["passed"],
             "checkpoint_at":continuation["checkpoint_at"],"continued_input_frames":continuation["continued_input_frames"],
             "fault":compact_fault(&continuation["fault"])?});
-        for key in ["state_matches", "restored_passed"] {
+        for key in ["state_matches", "restored_passed", "invariant_states_match"] {
             if let Some(value) = continuation.get(key) {
                 result["continuation"][key] = value.clone();
             }

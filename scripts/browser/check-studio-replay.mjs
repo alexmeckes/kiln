@@ -1,7 +1,7 @@
 // Drive the real CLI, project service, Studio Wasm and downloaded regression
 // against a private copy of Prism Dash. No fixture project is edited.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -136,6 +136,50 @@ try {
   const checked = run('scenario', '--request', candidate);
   assert(checked.passed && checked.continuation.passed);
   assert.equal(checked.state_hash, report.replay.final_state_hash);
+
+  const search = JSON.parse(
+    await readFile(join(root, 'examples/scripted-arcade/checks/first-hit.json'), 'utf8'),
+  );
+  search.scenario.path = 'scene.json';
+  const failed = spawnSync(
+    engine,
+    ['explore', '--project', project, '--request', '-', '--compact'],
+    {
+      input: JSON.stringify(search),
+      encoding: 'utf8',
+      timeout: 60000,
+    },
+  );
+  assert.equal(failed.status, 1, failed.stderr);
+  const result = JSON.parse(failed.stdout);
+  assert(result.ok && result.result.verdict === 'counterexample');
+  const proof = result.result.counterexample;
+  assert.equal(proof.input_boundary, 6);
+  assert.match(await open(result), /Hashes match through input 6/);
+  assert.match(await page.textContent('#replay-title'), /avoid_first_hit/);
+  assert.equal(
+    await page.inputValue('#replay-pointer'),
+    '/resources/engine.script_state@1/globals/hp',
+  );
+  assert.equal(await page.textContent('#replay-value'), '2');
+  await page.click('#replay-explain');
+  await page.waitForFunction(() => !document.querySelector('#replay-explain').disabled);
+  assert.match(await page.textContent('#replay-writer'), /Input 6 · .*Runner/);
+  await page.click('#replay-review summary');
+  const [test] = await Promise.all([
+    page.waitForEvent('download'),
+    page.click('#replay-regression'),
+  ]);
+  const out = join(project, 'counterexample.scenario.json');
+  await test.saveAs(out);
+  assert.deepEqual(JSON.parse(await readFile(out, 'utf8')), proof.regression);
+  const rerun = spawnSync(engine, ['scenario', '--project', project, '--request', out], {
+    encoding: 'utf8',
+    timeout: 60000,
+  });
+  assert.equal(rerun.status, 1, rerun.stderr);
+  assert.deepEqual(JSON.parse(rerun.stdout).result.invariants.first_failure, proof.detail);
+  assert.equal(await live(), original);
 
   const { capture, resumedHashes, midway } = await page.evaluate(
     async ({ source, scenario, save }) => {

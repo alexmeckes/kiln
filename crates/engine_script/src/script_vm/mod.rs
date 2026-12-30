@@ -10,6 +10,8 @@ mod bytecode;
 mod causal;
 mod compiler;
 mod dense_vars;
+mod effects;
+pub use parser::analyze_effects;
 pub mod eval;
 pub mod host;
 pub mod parser;
@@ -292,6 +294,9 @@ pub struct ScriptErrorReceipt {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptDryRunReport {
+    /// Static may-effects, including branches not reached during the dry run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<engine_core::effects::Effects>,
     pub valid: bool,
     pub diagnostics: Vec<String>,
     pub source_bytes: usize,

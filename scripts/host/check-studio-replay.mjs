@@ -69,6 +69,58 @@ const replay = {
 };
 const report = { ok: true, result: { source: { document_revision: 'v1', build_id: 'a' }, replay } };
 assert.equal(readReplay(report, context).watch, '/tick');
+{
+  const verification = {
+    regression_failed: true,
+    replay_passed: true,
+    continuation_passed: true,
+    replayed_inputs: 3,
+    final_state_hash: hash(6),
+  };
+  const { hashes, ...controls } = scenario.playtest;
+  const regression = {
+    ...scenario,
+    playtest: controls,
+    assertions: [{ path: '/tick', op: 'gt', value: 6 }],
+  };
+  const proof = {
+    schema: 'kiln.exploration@1',
+    passed: false,
+    verdict: 'counterexample',
+    source: report.result.source,
+    counterexample: {
+      kind: 'assertion',
+      input_boundary: 3,
+      replay: scenario,
+      verified: verification,
+      regression,
+      detail: { assertion: { path: '/resources/charge' } },
+    },
+  };
+  const loaded = readReplay({ ok: true, result: proof }, context);
+  assert.equal(loaded.watch, '/resources/charge');
+  assert.deepEqual(loaded.regression, regression);
+  assert.deepEqual(loaded.scenario, scenario);
+  assert.throws(() => readReplay(proof, { ...context, revision: 'changed' }), /revision/);
+  assert.throws(() => readReplay({ ...proof, passed: true }, context), /verified/);
+  const altered = structuredClone(proof);
+  altered.counterexample.regression.actions = [];
+  assert.throws(() => readReplay(altered, context), /inputs differ/);
+  const failed = readReplay(
+    {
+      ...proof,
+      counterexample: {
+        ...proof.counterexample,
+        kind: 'fault',
+        input_boundary: 4,
+        faulting_input: { actions: { a: 1 } },
+      },
+    },
+    context,
+  );
+  assert.equal(failed.failure.boundary, 3);
+  assert.equal(failed.regression, null);
+}
 assert.equal(
   readReplay(
     {

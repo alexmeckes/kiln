@@ -529,3 +529,117 @@ fn term_bound_is_explicit_and_checked_invalid_aliases_latch() {
             .contains("access violation")
     );
 }
+
+#[test]
+fn derived_permissions_match_explicit_checked_system_and_save_bytes() {
+    use engine_core::{effects::Effects, typed_system};
+    type Data = (Write<Position>, OptionalRead<Velocity>);
+    let mut inferred = builder(4096);
+    typed_system!(
+        inferred,
+        SystemDescriptor::new("game.move"),
+        Data,
+        Exclude<Hidden>,
+        |tick, _, (pos, speed)| {
+            pos.0 += tick.tick as u32 + speed.map_or(0, |v| v.0);
+            Ok(())
+        }
+    )
+    .unwrap();
+    let mut explicit = builder(4096);
+    explicit
+        .add_checked_system(
+            SystemDescriptor::new("game.move")
+                .reads(B)
+                .reads(C)
+                .writes(A),
+            |w, tick| {
+                w.for_each_cached_typed::<Data, Exclude<Hidden>>(|_, (pos, speed)| {
+                    pos.0 += tick.tick as u32 + speed.map_or(0, |v| v.0);
+                    Ok(())
+                })?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let effects = inferred.tick_effects().unwrap();
+    assert_eq!(effects, explicit.tick_effects().unwrap());
+    let movement = &effects["game.move"];
+    assert!(!movement.opaque);
+    assert_eq!(
+        movement.reads,
+        BTreeSet::from([B.to_string(), C.to_string()])
+    );
+    assert_eq!(movement.writes, BTreeSet::from([A.to_string()]));
+    let mut allowed = Effects::default();
+    allowed.read(A);
+    allowed.write(B);
+    allowed.write(C);
+    assert_eq!(movement.violations(&allowed).writes, movement.writes);
+    allowed.write(A);
+    assert!(movement.violations(&allowed).is_empty());
+    assert_eq!(inferred.catalog(), explicit.catalog());
+    let mut a = inferred.build(scene(), 8).unwrap();
+    assert_eq!(a.tick_effects(), effects);
+    let mut b = explicit.build(scene(), 8).unwrap();
+    for _ in 0..4 {
+        a.step(InputState::default()).unwrap();
+        b.step(InputState::default()).unwrap();
+        assert_eq!(a.state_hash().unwrap(), b.state_hash().unwrap());
+        assert_eq!(
+            serde_json::to_vec(&a.checkpoint().unwrap()).unwrap(),
+            serde_json::to_vec(&b.checkpoint().unwrap()).unwrap()
+        );
+    }
+    assert_eq!(a.world().get::<Position>(&id(0)).unwrap().0, 0);
+    assert_eq!(a.world().get::<Position>(&id(8)).unwrap().0, 22);
+}
+
+#[test]
+fn derived_system_rejects_extra_or_unknown_access_before_startup() {
+    use engine_core::typed_system;
+    let mut b = builder(64);
+    assert!(
+        typed_system!(
+            b,
+            SystemDescriptor::new("game.invalid").writes(B),
+            Read<Position>,
+            (),
+            |_, _, _| Ok(())
+        )
+        .is_err()
+    );
+    assert!(
+        typed_system!(
+            b,
+            SystemDescriptor::new("game.invalid"),
+            OptionalRead<Unregistered>,
+            (),
+            |_, _, _| Ok(())
+        )
+        .is_err()
+    );
+    assert!(
+        typed_system!(
+            b,
+            SystemDescriptor::new("game.invalid"),
+            (Write<Position>, Read<Position>),
+            (),
+            |_, _, _| Ok(())
+        )
+        .is_err()
+    );
+    assert!(!b.has_tick_system("game.invalid"));
+    b.add_system(SystemDescriptor::new("trusted"), |_, _| Ok(()))
+        .unwrap();
+    assert!(b.tick_effects().unwrap()["trusted"].opaque);
+    b.add_parallel_system(SystemDescriptor::new("buffered"), |_, _, _| Ok(()))
+        .unwrap();
+    let buffered = &b.tick_effects().unwrap()["buffered"];
+    assert!(
+        buffered
+            .writes
+            .contains(engine_core::system_access::COMMANDS)
+    );
+    assert!(buffered.emits.contains("event"));
+}

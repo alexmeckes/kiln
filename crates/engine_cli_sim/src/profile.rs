@@ -809,9 +809,11 @@ fn evidence(result: &Value) -> Result<Value, CliError> {
         Some(existing) => existing.to_owned(),
         None => hash(&result["snapshot"])?,
     };
-    Ok(
-        json!({"passed":result["passed"],"tick":result["tick"],"state_hash":result["state_hash"],"snapshot_digest":snapshot_digest,"fault":fault,"assertions":assertions}),
-    )
+    let mut evidence = json!({"passed":result["passed"],"tick":result["tick"],"state_hash":result["state_hash"],"snapshot_digest":snapshot_digest,"fault":fault,"assertions":assertions});
+    if let Some(summary) = result.get("invariants") {
+        evidence["invariants"] = summary.clone();
+    }
+    Ok(evidence)
 }
 
 /// Small assertion values remain directly actionable; larger values retain exact
@@ -975,9 +977,19 @@ fn measure_run(
             .set_presentation_mode(request.presentation);
     }
     measurements.add("outside_tick.initialization", elapsed(initialization))?;
+    let mut monitor = (!prepared.request.invariants.is_empty())
+        .then(crate::scenario::invariants::Monitor::default);
     let clock_start = Instant::now();
     let mut clock = || elapsed(clock_start);
-    for input_index in 0..prepared.request.ticks as usize {
+    for input_index in 0..=prepared.request.ticks as usize {
+        if let Some(monitor) = &mut monitor {
+            let observing = Instant::now();
+            monitor.sample(&prepared.request, input_index as u32, &run, None)?;
+            measurements.add("outside_tick.invariants", elapsed(observing))?;
+        }
+        if input_index == prepared.request.ticks as usize {
+            break;
+        }
         let mapping = Instant::now();
         let input = run.runtime.input_at(&prepared.request, input_index)?;
         measurements.add("outside_tick.input_mapping", elapsed(mapping))?;
@@ -1024,6 +1036,9 @@ fn measure_run(
         }
     }
     let observation = Instant::now();
+    if let Some(monitor) = monitor {
+        monitor.finish(&prepared.request, &mut run);
+    }
     let result = run.finish_for_profile(
         &prepared.request,
         reference.result,

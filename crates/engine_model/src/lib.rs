@@ -13,6 +13,7 @@ use std::fmt;
 mod asset_references;
 mod entity_references;
 pub use entity_references::EntityReference;
+pub mod contracts;
 mod convex2d;
 mod tile_collision;
 pub use asset_references::{

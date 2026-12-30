@@ -159,6 +159,7 @@ impl McpAdapter {
                     self.project.describe()
                 }
             }
+            "kiln_test_changed" => self.project.test_changed(),
             "kiln_test_suite" => self.project.verification_suite(),
             "kiln_schema" => self.project.schema(),
             "kiln_build" => {
@@ -467,6 +468,14 @@ impl McpAdapter {
             "kiln_branch" => self.project.branch(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("invalid_arguments", "branch", e))?,
+            ),
+            "kiln_loop" => self.project.gameplay_loop(
+                serde_json::from_value(take_request(&mut args))
+                    .map_err(|e| req_err("invalid_arguments", "loop", e))?,
+            ),
+            "kiln_explore" => self.project.explore(
+                serde_json::from_value(take_request(&mut args))
+                    .map_err(|e| req_err("invalid_arguments", "explore", e))?,
             ),
             "kiln_scenario" => self.project.scenario(
                 serde_json::from_value(take_request(&mut args))

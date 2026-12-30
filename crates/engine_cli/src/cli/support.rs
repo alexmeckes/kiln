@@ -95,7 +95,7 @@ fn request_path(project: &Path, path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-/// Offer a trace for the first failed assertion with a replayable project file.
+/// Offer a trace for the first failed invariant or assertion in a replayable project file.
 /// An argument array keeps paths and JSON pointers out of shell syntax.
 pub(super) fn suggest_why(report: &mut Value, project: &Path, request: Option<&Path>) {
     if report["passed"] != false {
@@ -151,28 +151,41 @@ fn why_args(report: &Value, project: &Path, request: Option<&Path>) -> Option<Va
     engine_cli_core::fs::InputScope::LocalArgument
         .resolve(&root, &file)
         .ok()?;
-    let pointer = result["assertions"]
-        .as_array()?
-        .iter()
-        .find(|a| a["passed"] == false)?["path"]
-        .as_str()?;
+    // A rule may recover before the final state. Pause controls also mean
+    // that the simulation tick can differ from the input boundary used by why.
+    let failure = &result["invariants"]["first_failure"];
+    let boundary = failure["input_boundary"].as_u64();
+    let assertion = if boundary.is_some() {
+        &failure["assertion"]
+    } else {
+        result["assertions"]
+            .as_array()?
+            .iter()
+            .find(|a| a["passed"] == false)?
+    };
+    let pointer = assertion["path"].as_str()?;
     crate::why::validate_explain_params(
         pointer,
         crate::why::DEFAULT_LOOKBACK,
         crate::why::DEFAULT_DEPTH,
     )
     .ok()?;
-    Some(json!([
+    let mut args = vec![
         "kiln",
         "why",
         "--project",
         project.to_str()?,
         "--scenario",
-        file,
+        &file,
         "--pointer",
         pointer,
-        "--compact"
-    ]))
+        "--compact",
+    ];
+    let boundary = boundary.map(|at| at.to_string());
+    if let Some(at) = boundary.as_deref() {
+        args.extend(["--tick", at]);
+    }
+    Some(json!(args))
 }
 
 pub(super) fn read_request_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, CliError> {

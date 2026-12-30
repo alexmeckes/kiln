@@ -196,6 +196,11 @@ impl ProjectService {
                     | "unknown_component_schema"
                     | "perf_fix_missing_cargo_toml" => 404,
                     "revision_conflict"
+                    | "stale_repair"
+                    | "watch_active"
+                    | "loop_runtime_conflict"
+                    | "test_suite_conflict"
+                    | "playtest_source_conflict"
                     | "stale_query_observation"
                     | "stale_query_cursor"
                     | "stale_discovery_cursor"
@@ -623,6 +628,17 @@ impl ProjectService {
                 body.validate(10_000)?;
                 Ok(Reply::Json(self.project.branch(body)?))
             }
+            ("POST", "/api/test-changed") => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Empty {}
+                let _: Empty = read_json(request)?;
+                Ok(Reply::Json(self.project.test_changed()?))
+            }
+            ("POST", "/api/loop") => Ok(Reply::Json(
+                self.project.gameplay_loop(read_json(request)?)?,
+            )),
+            ("POST", "/api/explore") => Ok(Reply::Json(self.project.explore(read_json(request)?)?)),
             ("POST", "/api/scenario") => {
                 let body: crate::scenario::ScenarioRequest = read_json(request)?;
                 if body.ticks > 10000 {

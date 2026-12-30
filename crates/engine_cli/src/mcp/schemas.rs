@@ -46,6 +46,8 @@ pub(super) fn discover_operation_name(tool_name: &str) -> Option<&'static str> {
         "apply" | "collab_apply" => "apply",
         "branch" => "branch",
         "scenario" => "scenario",
+        "loop" => "loop",
+        "explore" => "explore",
         "feedback" => "feedback",
         "feedback_batch" => "feedback-batch",
         "profile" => "profile",
@@ -151,7 +153,9 @@ pub(super) fn compact_tool_definition(tool: &Value) -> Value {
                 "type": "object",
                 "required": [key],
                 "properties": {
-                    key: {"type": "string", "enum": values}
+                    // extract_discriminators only collects strings. The enum
+                    // therefore already restricts the type in compact schemas.
+                    key: {"enum": values}
                 },
                 "description": hint
             })
@@ -262,6 +266,13 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
             false,
         ),
         (
+            "kiln_test_changed",
+            "Run affected scenarios only, skipping Rust tests and Wasm. Update local passing hints for iteration.",
+            json!({}),
+            vec![],
+            false,
+        ),
+        (
             "kiln_test_suite",
             "Observe every declared regression scenario without building or running gameplay",
             json!({}),
@@ -291,21 +302,21 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "kiln_native_authoring",
-            "Compile only the native dev application, then discover contracts, inspect source scenes, resolve guarded UI layout batches or apply guarded single-scene edits in a supervised worker. Never selects a paired publication or runs game startup. Preserve the original native context and document/catalog guards for apply and UI batches. Writes Cargo artifacts; apply writes scenes. Native authoring is not acceptance evidence.",
+            "Build a native dev worker to inspect or edit one scene. Discover contracts, inspect source scenes, resolve guarded UI layout batches or apply guarded edits. Never selects a paired publication or runs game startup. Preserve the original native context and document/catalog guards for apply and UI batches. Writes Cargo artifacts and apply writes scenes. Use verification for acceptance.",
             json!({"request":crate::toolchain::native_authoring::request_schema()}),
             vec!["request"],
             false,
         ),
         (
             "kiln_change",
-            "Prepare immutable guarded scene changes and evaluate fixed baseline/candidate scenarios in isolated pinned workers. prepare_prefab_rebase derives all linked scene instances from one observed prefab source, preserves explicit overrides and rejects the whole preparation on conflicts. Use job_start for durable background work, job_status for current progress, and generation-guarded job_cancel/job_resume controls; progress does not advance the control generation. Inspect evidence and publish exactly the passing tested candidate. New preparation/publication require a current selected application; retained evaluation/jobs/status/bundles and exact retries remain available after source changes. Never builds. Original observations and complete guards reject stale publication. Writes candidate/evaluation/job records; publish writes scenes.",
+            "Compare guarded scene edits and publish a tested candidate. Evaluate fixed baseline and candidate scenarios in isolated pinned workers. prepare_prefab_rebase derives all linked scene instances from one observed prefab source, preserves explicit overrides and rejects the whole preparation on conflicts. Use job_start for durable background work, job_status for current progress, and generation-guarded job_cancel/job_resume controls; progress does not advance the control generation. Inspect evidence and publish exactly the passing tested candidate. New preparation/publication require a current selected application; retained evaluation/jobs/status/bundles and exact retries remain available after source changes. Never builds. Original observations and complete guards reject stale publication. Writes candidate/evaluation/job records; publish writes scenes.",
             json!({"request":crate::changes::request_schema()}),
             vec!["request"],
             false,
         ),
         (
             "kiln_query",
-            "Query bounded authored entities or declared asset consumers across scenes and prefab sources, or verify a pinned project observation. Current application required for manifest projects; never builds, writes, recovers or runs startup. Entity predicates and fields use entity-relative JSON pointers.",
+            "Find entities or asset users, or verify a pinned observation. Search scenes and prefab sources in the current application. Reads only, without build, recovery or startup. Use entity-relative JSON pointers for predicates and fields.",
             json!({"request":crate::query::request_schema()}),
             vec!["request"],
             true,
@@ -488,7 +499,7 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "kiln_branch",
-            "Compare alternative moves from one scenario checkpoint and verify a selected replay. Start with kiln_discover for branch and the scene's actions.",
+            "Compare moves at a checkpoint and verify a replay. Use kiln_discover for controls. Use explore to check invariants.",
             json!({"request":crate::branch::request_schema()}),
             vec!["request"],
             true,
@@ -649,7 +660,7 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "kiln_ui_layout",
-            "Resolve authored UI at a viewport without executing startup: rectangles, clipping, scroll limits, focus order and bounded diagnostics. Pass entity_ids (<=256) or diagnostics_only:true to scope payloads while keeping revisions, diagnostics and input; does not write scenes or advance simulation.",
+            "Inspect UI layout, clipping, scrolling and focus at a viewport. This read-only query skips startup. Use entity_ids (up to 256) or diagnostics_only:true to reduce output while keeping revisions, diagnostics and input.",
             json!({"request":crate::ui::request_schema()}),
             vec!["request"],
             true,
@@ -663,7 +674,7 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "kiln_transact",
-            "Apply or undo a guarded group of scene/world/prefab-instance edits with one durable decision, recover interrupted publication, or inspect a retry receipt. Supply observed read-set revisions; uncertain retries reuse the exact request ID and payload.",
+            "Apply, undo or recover a guarded multi-document edit. Scene, world and prefab instance edits share one durable decision. Inspect the receipt before retrying. Supply observed read-set revisions and reuse the exact request ID and payload on uncertain retries.",
             json!({"request":crate::transaction::request_schema()}),
             vec!["request"],
             false,
@@ -691,17 +702,31 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "kiln_feedback_batch",
-            "Compile native dev once, pin 1–50 named scenarios and run each in a fresh runtime under one worker deadline. Rechecks all sources before returning. Native feedback only; not full verification or device evidence.",
+            "Run 1–50 named scenarios in fresh runtimes. Scripted games run in process. Rust games compile once and share one worker deadline. Rechecks all sources before returning. Use full verification for release evidence.",
             json!({"request":crate::toolchain::feedback::batch_schema()}),
             vec!["request"],
             false,
         ),
         (
             "kiln_feedback",
-            "Compile only the native dev application and run a deadline-supervised scenario with save continuation and optional native GPU captures at input boundaries. Never selects or publishes a native/Wasm bundle. Check passed; this is not full verification.",
+            "Run a scenario with assertions and optional save checks. Scripted games run in process. Rust games use a supervised native dev build with a deadline and optional GPU captures at input boundaries. No paired bundle is selected or published. Check passed before using the result.",
             json!({"request":crate::toolchain::feedback::request_schema()}),
             vec!["request"],
             false,
+        ),
+        (
+            "kiln_loop",
+            "Suggest or watch rules and preview repairs before explicit publication. Only repair with publish can edit a scene.",
+            json!({"request":crate::verification::gameplay::request_schema()}),
+            vec!["request"],
+            false,
+        ),
+        (
+            "kiln_explore",
+            "Find rule violations and replay a reduced failure. Check verdict and passed. A counterexample includes a verified replay and a regression.",
+            json!({"request":crate::scenario::explore::request_schema()}),
+            vec!["request"],
+            true,
         ),
         (
             "kiln_scenario",

@@ -485,6 +485,9 @@ impl WorldSession {
                         .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
                 }
                 crate::compatibility::install_for_scenes(&mut builder, &bundle.scenes)
+                    .and_then(|()| {
+                        crate::install_scene_scripts(&mut builder, bundle.scenes.values())
+                    })
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
                 builder
             }

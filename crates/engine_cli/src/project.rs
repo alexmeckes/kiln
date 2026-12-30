@@ -29,6 +29,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct Project {
     root: PathBuf,
+    pub(crate) gameplay_watch: std::sync::Arc<crate::verification::gameplay::WatchOwner>,
 }
 
 impl Project {
@@ -41,7 +42,10 @@ impl Project {
                 json!({"path":path}),
             ));
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            gameplay_watch: Default::default(),
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -194,6 +198,36 @@ impl Project {
             return result;
         }
         crate::scenario::run(self, request)
+    }
+
+    /// Search a pinned scene and independently verify any generated regression.
+    pub fn explore(
+        &self,
+        request: crate::scenario::explore::ExploreRequest,
+    ) -> Result<Value, CliError> {
+        crate::scenario::explore::validate(&request)?;
+        if !engine_runtime::has_application()
+            && let Some(result) = crate::toolchain::dispatch_read_only(
+                &self.root,
+                "explore",
+                crate::wire_value(&request)?,
+            )
+        {
+            return result;
+        }
+        self.explore_local(request, None)
+    }
+
+    pub(crate) fn explore_local(
+        &self,
+        mut request: crate::scenario::explore::ExploreRequest,
+        build: Option<&Value>,
+    ) -> Result<Value, CliError> {
+        let path = request.scenario.path.clone();
+        crate::playtest::with_observed_scene(self, Some(&path), build, |resolved, loaded| {
+            request.scenario.path = resolved.to_owned();
+            crate::scenario::explore::run(self, request, loaded)
+        })
     }
 
     pub fn profile(&self, request: crate::profile::ProfileRequest) -> Result<Value, CliError> {

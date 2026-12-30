@@ -48,6 +48,8 @@ pub mod effects;
 pub mod environment;
 #[path = "game_flow_recipe.rs"]
 pub mod game_flow_recipe;
+#[path = "gameplay_contracts.rs"]
+pub mod gameplay_contracts;
 #[path = "http_workers.rs"]
 pub mod http_workers;
 #[path = "interaction_recipe.rs"]
@@ -122,6 +124,8 @@ pub mod ui_observation;
 pub mod ui_widgets;
 #[path = "validation_policy_fixtures.rs"]
 pub mod validation_policy_fixtures;
+#[path = "verification_loop.rs"]
+pub mod verification_loop;
 #[path = "workflows.rs"]
 pub mod workflows;
 #[path = "worlds.rs"]

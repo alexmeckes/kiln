@@ -760,6 +760,9 @@ pub enum Command {
     Test {
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        /// Run only changed declared scenarios using a local passing baseline. Skips Rust tests and Wasm.
+        #[arg(long, conflicts_with_all = ["rust_only", "rust_target"])]
+        changed: bool,
         /// Run Rust tests only; scenario evidence is not produced by this scope.
         #[arg(long)]
         rust_only: bool,
@@ -821,6 +824,29 @@ pub enum Command {
         /// Omit the serialized checkpoint payload from the reply.
         #[arg(long)]
         no_checkpoint: bool,
+    },
+    /// Suggest invariants, check or watch gameplay, or preview a guarded repair.
+    Loop {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// JSON file, inline JSON or '-' for stdin. Watch streams compact JSON lines.
+        #[arg(long, alias = "request-json")]
+        request: PathBuf,
+        /// End a foreground watch after this many polls. The default watches until interrupted.
+        #[arg(long)]
+        polls: Option<u32>,
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Search a scene for gameplay failures and return a verified, reduced regression.
+    Explore {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long, alias = "request-json")]
+        request: PathBuf,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
     /// Compare alternative moves from one scenario checkpoint and optionally verify a replay.
     #[command(

@@ -545,6 +545,7 @@ impl<'a> SceneScriptChecker<'a> {
     ) -> ScriptDryRunReport {
         component.enabled = true;
         let mut report = ScriptDryRunReport {
+            effects: None,
             valid: false,
             diagnostics: Vec::new(),
             source_bytes: component.source.len(),
@@ -566,9 +567,14 @@ impl<'a> SceneScriptChecker<'a> {
             return report;
         }
 
-        if let Err(err) = validate_script_component(&component) {
-            report.diagnostics.push(err);
-            return report;
+        match validate_script_component_metadata(&component)
+            .and_then(|()| super::analyze_effects(&component.source).map_err(|err| err.to_string()))
+        {
+            Ok(effects) => report.effects = Some(effects),
+            Err(err) => {
+                report.diagnostics.push(err);
+                return report;
+            }
         }
         if ticks == 0 {
             report.valid = true;

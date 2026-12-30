@@ -1,0 +1,19 @@
+{
+  "scenario": {
+    "path": "scenes/main.scene.json",
+    "seed": 7,
+    "ticks": 120,
+    "actions": [
+      { "actions": {}, "hold": 8 },
+      { "actions": { "move_up": 1.0, "move_right": 1.0, "dash": 1.0 }, "hold": 6 }
+    ],
+    "invariants": [
+      {
+        "name": "avoid_first_hit",
+        "from": 1,
+        "check": { "path": "/resources/engine.script_state@1/globals/hp", "op": "gte", "value": 3 }
+      }
+    ],
+    "assertions": [{ "path": "/fault", "op": "eq", "value": null }]
+  }
+}

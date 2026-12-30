@@ -334,6 +334,42 @@ impl SaveGame {
     }
 }
 
+// Use one deterministic action catalog across all scenes in a scripted world,
+// including a script first encountered after a transition or save restore.
+// A custom application's factory remains solely responsible for its plugins.
+fn install_scene_scripts<'a>(
+    builder: &mut EngineBuilder,
+    scenes: impl Iterator<Item = &'a Scene> + Clone,
+) -> Result<(), String> {
+    let entities = scenes.flat_map(|scene| scene.entities.values());
+    if !entities
+        .clone()
+        .any(|entity| entity.components.contains_key(engine_features::SCRIPT))
+    {
+        return Ok(());
+    }
+    engine_features::ScriptPlugin.build(builder)?;
+    let existing: std::collections::BTreeSet<String> =
+        builder.action_names().map(str::to_owned).collect();
+    let mut declared = std::collections::BTreeSet::new();
+    for entity in entities {
+        if let Some(value) = entity.components.get(engine_features::INPUT_MAP)
+            && let Ok(map) = serde_json::from_value::<engine_features::InputMap>(value.clone())
+        {
+            for binding in map.bindings {
+                let action = binding.action();
+                if !existing.contains(action) {
+                    declared.insert(action.to_owned());
+                }
+            }
+        }
+    }
+    for action in declared {
+        builder.register_action(&action, "Scripted scene input action", -1.0, 1.0)?;
+    }
+    Ok(())
+}
+
 pub struct Simulation {
     engine: Engine,
 }
@@ -483,35 +519,7 @@ impl Simulation {
         }) {
             engine_physics2d::PhysicsPlatformerNavigation2dPlugin.build(&mut builder)?;
         }
-        // Data-driven scripted scenes without a custom Rust application register actions
-        // declared in `engine.input_map@1` in deterministic sorted order so scripts and
-        // interactive hosts can consume authored inputs with zero Rust code.
-        if scene
-            .entities
-            .values()
-            .any(|entity| entity.components.contains_key(engine_features::SCRIPT))
-        {
-            engine_features::ScriptPlugin.build(&mut builder)?;
-            let existing: std::collections::BTreeSet<String> =
-                builder.action_names().map(str::to_owned).collect();
-            let mut declared = std::collections::BTreeSet::new();
-            for entity in scene.entities.values() {
-                if let Some(value) = entity.components.get(engine_features::INPUT_MAP)
-                    && let Ok(map) =
-                        serde_json::from_value::<engine_features::InputMap>(value.clone())
-                {
-                    for binding in map.bindings {
-                        let action = binding.action();
-                        if !existing.contains(action) {
-                            declared.insert(action.to_owned());
-                        }
-                    }
-                }
-            }
-            for action in declared {
-                builder.register_action(&action, "Scripted scene input action", -1.0, 1.0)?;
-            }
-        }
+        install_scene_scripts(&mut builder, std::iter::once(scene))?;
         Ok(builder)
     }
     /// Static editing composition: schema-aware rendering without gameplay systems.

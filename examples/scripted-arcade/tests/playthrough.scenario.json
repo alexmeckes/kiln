@@ -10,6 +10,18 @@
     { "actions": { "move_up": 1.0, "dash": 1.0 }, "hold": 2 },
     { "actions": { "move_up": 1.0 }, "hold": 19 }
   ],
+  "invariants": [
+    {
+      "name": "no_damage",
+      "from": 1,
+      "check": { "path": "/resources/engine.script_state@1/globals/hp", "op": "eq", "value": 3 }
+    },
+    {
+      "name": "script_ok",
+      "from": 1,
+      "check": { "path": "/resources/engine.script_state@1/last_errors", "op": "eq", "value": [] }
+    }
+  ],
   "assertions": [
     {
       "op": "gte",

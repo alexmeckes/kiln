@@ -392,6 +392,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "playtest",
                 "why",
                 "branch",
+                "loop",
+                "explore",
+                "test.changed",
                 "profile",
                 "build",
                 "build.status",
@@ -487,6 +490,48 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 }
             };
             project::Project::open(&project)?.branch_with_inputs(request, inputs)
+        }
+        Command::Loop {
+            project,
+            request,
+            polls,
+            ..
+        } => {
+            use verification::gameplay::{self, Request};
+            let bytes = read_request_bytes_for_project(&project, &request, MAX_DOCUMENT_BYTES)?;
+            let source = std::str::from_utf8(&bytes)
+                .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))?;
+            let value = engine_model::parse_unique_json(source, MAX_DOCUMENT_BYTES as usize)
+                .map_err(|e| CliError::new("invalid_request", e, json!({})))?;
+            let request: Request = serde_json::from_value(value)
+                .map_err(|e| request_deserialization_error("invalid_request", "loop", e))?;
+            let project = project::Project::open(&project)?;
+            request.validate()?;
+            match request {
+                Request::Watch(options) => gameplay::foreground(&project, options, polls),
+                _ if polls.is_some() => Err(CliError::new(
+                    "invalid_arguments",
+                    "--polls requires watch",
+                    json!({}),
+                )),
+                Request::Status {} | Request::Stop {} => Err(CliError::new(
+                    "invalid_arguments",
+                    "Status and stop address a live MCP or HTTP session. A CLI watch runs in the foreground.",
+                    json!({}),
+                )),
+                _ => project.gameplay_loop(request),
+            }
+        }
+        Command::Explore {
+            project, request, ..
+        } => {
+            let request = serde_json::from_slice(&read_request_bytes_for_project(
+                &project,
+                &request,
+                MAX_DOCUMENT_BYTES,
+            )?)
+            .map_err(|e| request_deserialization_error("invalid_request", "explore", e))?;
+            project::Project::open(&project)?.explore(request)
         }
         Command::Scenario {
             project,
@@ -939,11 +984,14 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::Play(options) => play::run(options),
         Command::Test {
             project,
+            changed,
             rust_only,
             rust_target,
             compact,
         } => {
-            if let Some(target) = rust_target {
+            if changed {
+                project::Project::open(&project)?.test_changed()
+            } else if let Some(target) = rust_target {
                 toolchain::test_rust_target(&project, &target)
             } else if rust_only {
                 toolchain::test_rust_project(&project)

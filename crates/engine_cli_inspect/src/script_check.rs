@@ -179,6 +179,7 @@ fn check_scene_source(
                     label: entity.label.clone(),
                     enabled: false,
                     report: ScriptDryRunReport {
+                        effects: None,
                         valid: false,
                         diagnostics: vec![format!("invalid {SCRIPT} component: {err}")],
                         source_bytes: 0,
@@ -561,6 +562,12 @@ mod tests {
         assert_eq!(report["valid"], true, "{report}");
         assert_eq!(report["vars"]["wrote"], true);
         assert_eq!(report["vars"]["source"], hud);
+        let effects = &report["effects"];
+        assert!(effects["writes"].as_array().unwrap().contains(&json!("ui")));
+        assert_eq!(
+            &check(&scene, 0)["scripts"][0]["report"]["effects"],
+            effects
+        );
         assert_eq!(report["final_pos"], json!([5.0, 0.0, 0.0]));
         assert_eq!(report["fuel_limit"], 512);
         assert!(report["total_fuel_used"].as_u64().unwrap() > 0);

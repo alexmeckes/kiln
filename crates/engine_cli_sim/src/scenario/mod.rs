@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 
 pub mod device;
+#[cfg(feature = "full")]
+pub mod explore;
+pub mod invariants;
+pub use invariants::Invariant;
 mod numeric;
 pub mod platform;
 mod preparation;
@@ -52,6 +56,9 @@ pub struct ScenarioRequest {
     )]
     pub device_inputs: Option<Vec<engine_features::InputSample>>,
     pub assertions: Vec<Assertion>,
+    /// Named expectations sampled after controls at every input boundary.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invariants: Vec<Invariant>,
     /// Immutable live layout queries at input-frame boundaries, after controls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ui_observations: Vec<UiObservation>,
@@ -320,6 +327,7 @@ pub fn validate_request(request: &ScenarioRequest) -> Result<(), CliError> {
         }
         error
     })?;
+    invariants::validate(&request.invariants, request.ticks)?;
     ui::validate(request)
 }
 
@@ -443,6 +451,33 @@ impl PreparedScenario {
             source: Arc::new(ScenarioSource::Scene(loaded.model)),
             batch_scene: None,
             metadata,
+            validation: ValidationPolicy::Full,
+        })
+    }
+
+    /// A transaction validator has already pinned and hydrated this candidate.
+    /// The source may not exist on disk. Never fall through to a live scene.
+    #[cfg(feature = "full")]
+    pub fn from_pinned_source(
+        request: ScenarioRequest,
+        source: ScenarioSource,
+        document_revision: String,
+        assets: AssetBytesLoader,
+    ) -> Result<Self, CliError> {
+        validate_request(&request)?;
+        if matches!(source, ScenarioSource::Scene(_)) != (request.mode == ScenarioMode::Scene) {
+            return Err(CliError::new(
+                "scenario_source_mismatch",
+                "Pinned scenario mode differs",
+                json!({}),
+            ));
+        }
+        Ok(Self {
+            assets,
+            request,
+            source: Arc::new(source),
+            batch_scene: None,
+            metadata: json!({"document_revision":document_revision}),
             validation: ValidationPolicy::Full,
         })
     }
@@ -639,6 +674,7 @@ impl PreparedScenario {
     ) -> Result<(Value, bool), CliError> {
         if self.request.platform.is_some()
             || self.request.checkpoint_at.is_some()
+            || !self.request.invariants.is_empty()
             || !self.request.ui_observations.is_empty()
             || self.request.playtest.is_some()
             || reference_presentation_hash.is_none()
@@ -646,7 +682,8 @@ impl PreparedScenario {
         {
             let result = self.execute()?;
             let matches = result["snapshot"] == reference["snapshot"]
-                && result["fault"] == reference["fault"];
+                && result["fault"] == reference["fault"]
+                && result["invariants"] == reference["invariants"];
             return Ok((result, matches));
         }
         let mut run = self.start()?;
@@ -707,6 +744,7 @@ impl PreparedScenario {
         // One budget covers both retained executions, including assertion evidence.
         // Reserve framing and bounded summaries as well as the encoded rows.
         let mut ui_bytes = 4096usize;
+        let mut monitor = (!self.request.invariants.is_empty()).then(invariants::Monitor::default);
         for boundary in 0..=self.request.ticks {
             if let Some(tape) = &self.request.playtest {
                 let ScenarioRuntime::Scene(simulation) = &mut run.runtime else {
@@ -752,6 +790,9 @@ impl PreparedScenario {
                     restored.observe_ui(&self.request, boundary, &mut ui_bytes)?;
                 }
             }
+            if let Some(monitor) = &mut monitor {
+                monitor.sample(&self.request, boundary, &run, continuation.as_ref())?;
+            }
             observer(boundary, &run.runtime)?;
             if boundary == self.request.ticks {
                 break;
@@ -774,6 +815,9 @@ impl PreparedScenario {
             if let Some(restored) = &mut continuation {
                 restored.close_validation();
             }
+        }
+        if let Some(monitor) = monitor {
+            monitor.finish(&self.request, &mut run);
         }
         Ok((run, continuation, save))
     }
@@ -813,6 +857,12 @@ impl PreparedScenario {
                     restored["ui_observation_summary"].take();
                 evidence["ui_observations_match"] = Value::Bool(matches);
                 passed &= matches;
+            }
+            if !self.request.invariants.is_empty() {
+                let matched = result["invariants"]["restore_divergence"].is_null()
+                    && result["invariants"]["boundaries"] == self.request.ticks + 1;
+                evidence["invariant_states_match"] = json!(matched);
+                passed &= matched;
             }
             evidence["passed"] = Value::Bool(passed);
             result["continuation"] = evidence;
@@ -1047,7 +1097,11 @@ impl ScenarioRun {
             ScenarioRuntime::Scene(simulation) => simulation.catalog(),
             ScenarioRuntime::Session(session) => session.active().catalog(),
         };
-        self.finish_state(request)
+        let mut result = self.finish_state(request)?;
+        if !request.invariants.is_empty() && result["invariants"]["passed"] != true {
+            result["passed"] = Value::Bool(false);
+        }
+        Ok(result)
     }
 
     /// Fast-path compact finish using streaming `state_hash()` + targeted live pointer reads.
@@ -1060,7 +1114,10 @@ impl ScenarioRun {
         continuation: Option<&mut ScenarioRun>,
         only_if_passing: bool,
     ) -> Result<Option<Value>, CliError> {
-        if self.fault.is_some() || (only_if_passing && !request.ui_observations.is_empty()) {
+        if !request.invariants.is_empty()
+            || self.fault.is_some()
+            || (only_if_passing && !request.ui_observations.is_empty())
+        {
             return Ok(None);
         }
         let Ok(state_hash) = self.runtime.state_hash() else {
@@ -1198,6 +1255,7 @@ impl ScenarioRun {
         if self.fault.is_none()
             && reference["fault"].is_null()
             && request.ui_observations.is_empty()
+            && request.invariants.is_empty()
             && let Some(ref_pres) = reference_presentation_hash
             && let Some(ref_state_hash) = reference["state_hash"].as_str()
             && let Ok(state_hash) = self.runtime.state_hash()
@@ -1233,8 +1291,9 @@ impl ScenarioRun {
             }
         }
         let result = self.finish(request)?;
-        let matches =
-            result["snapshot"] == reference["snapshot"] && result["fault"] == reference["fault"];
+        let matches = result["snapshot"] == reference["snapshot"]
+            && result["fault"] == reference["fault"]
+            && result["invariants"] == reference["invariants"];
         Ok((result, matches))
     }
 

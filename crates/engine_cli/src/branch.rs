@@ -207,7 +207,7 @@ impl Project {
                 tape.ticks
             )));
         }
-        let (source, scene) = BatchSource::observe_scene(self, Some(&tape.path))?;
+        let (source, scene) = BatchSource::observe(self, Some(&tape.path))?;
         let prepared = PreparedScenario::from_observed_scene(self, tape, scene)?;
         let mut report = compare(prepared, &request)?;
         // Verify the scenario, scene, manifest and assets in the same observation.
@@ -225,8 +225,7 @@ impl Project {
     }
 }
 
-/// A branch checks execution, not the original scenario's end assertions.
-/// Observations from those assertions are useful defaults for comparing outcomes.
+/// A branch checks execution. The original assertions supply default observations.
 fn compare(mut prepared: PreparedScenario, request: &BranchRequest) -> Result<Value, CliError> {
     prepared.enable_repeated_starts();
     let tape = &mut prepared.request;
@@ -250,6 +249,10 @@ fn compare(mut prepared: PreparedScenario, request: &BranchRequest) -> Result<Va
     tape.actions.truncate(request.at as usize);
     tape.checkpoint_at = None;
     tape.ui_observations.clear();
+    // An authored invariant can already have failed at the fork, or start
+    // beyond the candidate's new horizon. Never retime it onto a suffix.
+    let ignored_invariants = tape.invariants.len();
+    tape.invariants.clear();
     if let Some(recording) = &mut tape.playtest {
         recording.pauses.retain(|p| p.at <= request.at);
         if let Some(hashes) = &mut recording.hashes {
@@ -288,6 +291,12 @@ fn compare(mut prepared: PreparedScenario, request: &BranchRequest) -> Result<Va
         "checkpoint":summary(&start), "candidates":[],
         "scope":"Execution only. Compare fields for gameplay outcomes. Original end assertions are not applied."
     });
+    if ignored_invariants != 0 {
+        report["ignored_invariants"] = json!(ignored_invariants);
+        report["scope"] = json!(
+            "Execution only. Original end assertions and invariants are excluded. Use explore to test alternative inputs against invariants."
+        );
+    }
     // Move the prefix out once. Only the chosen replay needs it again.
     let prefix = std::mem::take(&mut prepared.request.actions);
     let recording = prepared.request.playtest.replace(PlaytestScenario {

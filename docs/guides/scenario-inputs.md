@@ -1,5 +1,8 @@
 # Logical and device input scenarios
 
+Use [gameplay invariants](gameplay-contracts.md) to check a condition at
+each input boundary, including pauses, and reduce a failure to a replay.
+
 `engine scenario`, `engine profile`, declared verification suites and change
 cases share one scenario request. Use logical `actions` for gameplay tests, or
 `device_inputs` to test authored `InputMap` wiring. Both use input-boundary indexes

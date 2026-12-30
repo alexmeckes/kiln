@@ -24,3 +24,14 @@ one assertion, even when selecting extra fields with `response.paths`.
 kiln feedback --project examples/scripted-arcade --compact --request-json '{"path":"scenes/main.scene.json","ticks":60,"assertions":[{"op":"exists","path":"/resources/engine.script_state@1/globals/hp"}]}'
 kiln why --project examples/scripted-arcade --scenario tests/hazard_loss.scenario.json --pointer /resources/engine.script_state@1/globals/hp --compact
 ```
+
+## Explore the opening
+
+```sh
+kiln explore --project examples/scripted-arcade --request checks/opening.json --compact
+kiln test --project examples/scripted-arcade --changed --compact
+```
+
+The [gameplay contracts guide](../../docs/guides/gameplay-contracts.md) also
+uses `checks/first-hit.json` to demonstrate an intentional failure, its
+six-input replay and a regression download in Studio.

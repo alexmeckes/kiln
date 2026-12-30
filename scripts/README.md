@@ -969,9 +969,12 @@ See [combined effects](../docs/reference/effects-preview.md) for metric limits.
 `node scripts/host/check-studio-replay.mjs` checks import, pauses and scrubbing.
 `node scripts/browser/check-studio-replay.mjs` uses the debug CLI, bundled Wasm,
 pinned npm tools and Chromium to exercise the full Studio review on a temporary
-Prism Dash scene. Run `node scripts/verify/check-playtest-replay.mjs` after a
-paired Sky Citadel build for a custom native and Wasm replay including a native
-save restored in Wasm. `node scripts/browser/check-ship-recovery.mjs [chromium|firefox|webkit]`
+Prism Dash scene. With the CLI and web bundle built, `node scripts/verify/check-gameplay-contracts.mjs`
+compares typed Rust and scripted gameplay across native and Wasm, verifies
+counterexamples and checks incremental selection. Run `node scripts/verify/check-playtest-replay.mjs`
+after a paired Sky Citadel build for a custom native and Wasm replay, a
+native save restored in Wasm and a counterexample traced to the game's Rust
+system. See [gameplay contracts](../docs/guides/gameplay-contracts.md). `node scripts/browser/check-ship-recovery.mjs [chromium|firefox|webkit]`
 uses isolated IndexedDB connections to check recovery and interrupted saves.
 
 `node scripts/playtest-regression.mjs --project ROOT --recording FILE --assertions

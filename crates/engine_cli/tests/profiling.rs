@@ -23,6 +23,27 @@ fn profile(project: &Project, request: Value) -> Value {
 }
 
 #[test]
+fn profiling_keeps_invariant_failures_and_matches_the_unprofiled_trace() {
+    let (_dir, project) = fixture();
+    let mut body = request(4);
+    body["scenario"]["invariants"] =
+        json!([{"name":"transient","check":{"path":"/tick","op":"ne","value":2}}]);
+    let normal = project
+        .scenario(serde_json::from_value(body["scenario"].clone()).unwrap())
+        .unwrap();
+    let report = profile(&project, body);
+    assert_eq!(report["passed"], false);
+    assert_eq!(report["reference"]["invariants"], normal["invariants"]);
+    assert_eq!(
+        report["reference"]["invariants"]["first_failure"]["input_boundary"],
+        2
+    );
+    for run in report["runs"].as_array().unwrap() {
+        assert_eq!(run["matches_reference"], true);
+    }
+}
+
+#[test]
 fn restore_validator_details_are_opt_in_and_replay_the_same_snapshot() {
     // A selected game can install the tween invariant without the full feature bundle.
     engine_runtime::install_application(|| {

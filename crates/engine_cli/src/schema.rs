@@ -84,6 +84,16 @@ fn contracts() -> Vec<OperationContract> {
         })
         .collect();
     contracts.push(OperationContract {
+        name: "loop",
+        legacy_field: None,
+        schema: crate::verification::gameplay::request_schema,
+    });
+    contracts.push(OperationContract {
+        name: "explore",
+        legacy_field: None,
+        schema: scenario::explore::request_schema,
+    });
+    contracts.push(OperationContract {
         name: "discover",
         legacy_field: None,
         schema: discovery::request_schema,
@@ -186,6 +196,12 @@ fn static_full_schema_fields() -> &'static serde_json::Map<String, Value> {
 pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
     Some(match name {
         "apply" => "Publish guarded entity and component edits to one authored scene.",
+        "loop" => {
+            "Suggest gameplay invariants, check or watch affected tests, and verify guarded repairs."
+        }
+        "explore" => {
+            "Replay, sample or exhaustively check bounded gameplay and reduce a failure to a verified regression."
+        }
         "scenario" => "Run fixed-tick named actions and assert generic scene or campaign state.",
         "profile" => "Measure a pinned scenario using a current compiled application.",
         "debug" => "Control isolated runtime experiments, queries, traces, replay and evidence.",

@@ -10,6 +10,7 @@ use super::{
     MAX_AST_DEPTH, MAX_CALL_ARGS, MAX_EXPR_DEPTH, MAX_SAFE_INT, MAX_SCRIPT_SOURCE_BYTES,
     MAX_SCRIPT_STRING_BYTES,
 };
+use engine_core::effects::Effects;
 use std::fmt;
 
 /// 1-based source position recorded on AST nodes and syntax diagnostics.
@@ -230,7 +231,7 @@ struct Token {
     span: Span,
 }
 
-fn lex(source: &str) -> Result<Vec<Token>, ParseError> {
+fn lex(source: &str, policy: &mut Option<Effects>) -> Result<Vec<Token>, ParseError> {
     if source.len() > MAX_SCRIPT_SOURCE_BYTES {
         return Err(ParseError {
             line: 1,
@@ -257,11 +258,30 @@ fn lex(source: &str) -> Result<Vec<Token>, ParseError> {
                 col = 1;
             }
             b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                let start = i + 2;
+                let column = col;
                 i += 2;
                 col += 2;
                 while i < bytes.len() && bytes[i] != b'\n' {
                     i += 1;
                     col += 1;
+                }
+                if let Some(raw) = source[start..i].trim().strip_prefix("@kiln-effects") {
+                    if policy.is_some() {
+                        return Err(ParseError {
+                            line,
+                            col: column,
+                            message: "duplicate @kiln-effects declaration".into(),
+                        });
+                    }
+                    *policy =
+                        Some(
+                            serde_json::from_str(raw.trim()).map_err(|error| ParseError {
+                                line,
+                                col: column,
+                                message: format!("invalid @kiln-effects declaration: {error}"),
+                            })?,
+                        );
                 }
             }
             b'(' => {
@@ -802,7 +822,7 @@ impl Parser {
         Ok(())
     }
 
-    fn parse_program(&mut self) -> Result<Program, ParseError> {
+    fn parse_ir(&mut self) -> Result<(Vec<FnDef>, Vec<Stmt>), ParseError> {
         let mut functions = Vec::new();
         let mut statements = Vec::new();
         let mut seen_fns = std::collections::BTreeSet::new();
@@ -820,13 +840,7 @@ impl Parser {
                 statements.push(self.parse_stmt()?);
             }
         }
-        let compiled = compile_program(&functions, &statements);
-        let bytecode = compile_bytecode(&compiled);
-        Ok(Program {
-            functions,
-            statements,
-            bytecode,
-        })
+        Ok((functions, statements))
     }
 
     fn parse_fn_def(&mut self) -> Result<FnDef, ParseError> {
@@ -1290,7 +1304,25 @@ impl Parser {
 
 /// Lex and parse a complete `engine.script@1` program into a validated AST.
 pub fn parse_program(source: &str) -> Result<Program, ParseError> {
-    let tokens = lex(source)?;
-    let mut parser = Parser::new(tokens);
-    parser.parse_program()
+    let mut policy = None;
+    let tokens = lex(source, &mut policy)?;
+    let (functions, statements) = Parser::new(tokens).parse_ir()?;
+    let compiled = compile_program(&functions, &statements);
+    if policy.is_some() {
+        super::effects::analyze(&compiled, policy.as_ref())?;
+    }
+    let bytecode = compile_bytecode(&compiled);
+    Ok(Program {
+        functions,
+        statements,
+        bytecode,
+    })
+}
+
+/// Inspect resolved host calls without executing the program or allocating a world.
+pub fn analyze_effects(source: &str) -> Result<Effects, ParseError> {
+    let mut policy = None;
+    let tokens = lex(source, &mut policy)?;
+    let (functions, statements) = Parser::new(tokens).parse_ir()?;
+    super::effects::analyze(&compile_program(&functions, &statements), policy.as_ref())
 }

@@ -50,14 +50,68 @@ function botScenario(report, run) {
   };
 }
 
+// Load the exact replay, never the failing regression, into the preview.
+// An engine fault exposes only the verified prefix and cannot be promoted.
+function exploration(report) {
+  const witness = report.counterexample;
+  const proof = witness?.verified;
+  const replay = witness?.replay;
+  const test = witness?.regression;
+  const fault = witness?.kind === 'fault';
+  if (
+    report.verdict !== 'counterexample' ||
+    report.passed !== false ||
+    !['invariant', 'assertion', 'fault'].includes(witness?.kind) ||
+    proof?.regression_failed !== true ||
+    proof.replay_passed !== true ||
+    proof.continuation_passed !== true ||
+    !Array.isArray(replay?.playtest?.hashes) ||
+    proof.replayed_inputs !== replay.ticks ||
+    proof.final_state_hash !== replay.playtest.hashes.at(-1) ||
+    witness.input_boundary !== replay.ticks + Number(fault)
+  )
+    throw new Error('This exploration has no verified counterexample.');
+  if (
+    !fault &&
+    (!test ||
+      test.path !== replay.path ||
+      test.seed !== replay.seed ||
+      test.ticks !== replay.ticks ||
+      (test.mode ?? 'scene') !== 'scene' ||
+      test.platform ||
+      test.device_inputs ||
+      test.playtest?.hashes ||
+      !Array.isArray(test.assertions) ||
+      !test.assertions.length ||
+      JSON.stringify(test.actions) !== JSON.stringify(replay.actions) ||
+      JSON.stringify(test.playtest?.pauses ?? []) !==
+        JSON.stringify(replay.playtest.pauses ?? []) ||
+      JSON.stringify(test.playtest?.checkpoint) !== JSON.stringify(replay.playtest.checkpoint))
+  )
+    throw new Error('The regression inputs differ from the recorded counterexample.');
+  const pointer = witness.detail?.assertion?.path ?? witness.detail?.path;
+  return {
+    scenario: replay,
+    watch: typeof pointer === 'string' && pointer.startsWith('/') ? pointer : '/tick',
+    label: 'Counterexample · ' + (witness.detail?.name ?? witness.kind),
+    failure: fault
+      ? { boundary: replay.ticks, input: witness.faulting_input, error: witness.detail?.fault }
+      : null,
+    regression: fault ? null : test,
+  };
+}
+
 export function readReplay(data, { path, revision, buildId }) {
   const report = data?.ok === true ? data.result : data;
   const capture = data?.format === 'engine-playtest';
   const meta = (capture ? data.metadata : report?.source) ?? {};
   const run = report?.replay;
-  const scenario = capture
-    ? playtestScenario(data, { path: meta.path ?? path, exact: true })
-    : botScenario(report, run);
+  const found = report?.schema === 'kiln.exploration@1' ? exploration(report) : null;
+  const scenario =
+    found?.scenario ??
+    (capture
+      ? playtestScenario(data, { path: meta.path ?? path, exact: true })
+      : botScenario(report, run));
   if (!scenario?.playtest?.hashes)
     throw new Error('Open a recorded scenario, a verified playtest report or a browser recording.');
   if (scenario.path !== path || (meta.scene && meta.scene !== path))
@@ -113,6 +167,7 @@ export function readReplay(data, { path, revision, buildId }) {
     throw new Error(
       'Expected one resolved action frame per input, ordered pauses and a hash at every boundary.',
     );
+  if (found) return found;
   return {
     scenario,
     watch: suggestedWatch(report, run),
@@ -440,6 +495,8 @@ export function mountReplay({
     field('value').textContent = '';
     field('explain').disabled = field('save').disabled = true;
     field('preview').disabled = !frame;
+    field('regression').disabled =
+      !frame || !currentRun?.regression || frame.identity.generation !== currentRun.scenario.ticks;
     if (!frame) return;
     try {
       const value = watchedValue(frame.snapshot, pointer());
@@ -535,6 +592,7 @@ export function mountReplay({
       const { scenario, label } = recording;
       field('title').textContent = label + ' · seed ' + scenario.seed;
       field('pointer').value = recording.watch;
+      field('regression').hidden = !recording.regression;
       field('at').max = field('scrub').max = String(scenario.ticks);
       field('controls').hidden = false;
       move(scenario.ticks);
@@ -626,6 +684,21 @@ export function mountReplay({
       if (explanation === id) writer.textContent = String(error?.message ?? error);
     } finally {
       if (explanation === id) field('explain').disabled = false;
+    }
+  };
+  field('regression').onclick = () => {
+    try {
+      checkSource();
+      if (!currentRun.regression || frame?.identity.generation !== currentRun.scenario.ticks)
+        throw new Error('Replay the complete counterexample first.');
+      download(
+        'counterexample.scenario.json',
+        JSON.stringify(currentRun.regression) + '\n',
+        'application/json',
+      );
+      status('Downloaded the failing scenario. Run it with kiln scenario to check your fix.');
+    } catch (error) {
+      failed(error);
     }
   };
   field('save').onclick = () => {

@@ -60,6 +60,7 @@ export function resolvedReplayRequest(request, native) {
   // The host resolves input, but cannot drop or weaken a declared observation.
   // In particular a missing observation must still require its native evidence.
   if (request.ui_observations) replay.ui_observations = request.ui_observations;
+  if (request.invariants) replay.invariants = request.invariants;
   return replay;
 }
 function uiEvidence(request, native, retain) {
@@ -202,6 +203,15 @@ export function replayCase(
   assert.equal(native.continuation?.passed, true, 'Native continuation proof is missing or failed');
   assert.equal(native.continuation.checkpoint_at, request.checkpoint_at);
   const observations = uiEvidence(request, native, retain);
+  // Rust is the single expectation evaluator. Check its complete ordered
+  // authoritative state history, including paused boundaries, in Wasm.
+  const trace = request.invariants?.length ? createHash('sha256') : null;
+  if (trace) {
+    assert.equal(native.invariants?.passed, true, 'Missing or failed invariant evidence');
+    assert.equal(native.invariants.rules, request.invariants.length);
+    assert.equal(native.invariants.boundaries, request.ticks + 1);
+    assert.equal(native.continuation.invariant_states_match, true);
+  }
   const resumedObservationCount = observations.filter(
     (observation) => observation.at >= request.checkpoint_at,
   ).length;
@@ -258,6 +268,16 @@ export function replayCase(
             same(checkpointState, JSON.parse(candidateJson), `restore-${i}-frame-${frame}`, retain);
         }
       }
+      if (trace) {
+        const current = playtestStateHash(simulation);
+        trace.update(current);
+        for (const candidate of restored)
+          assert.equal(
+            playtestStateHash(candidate),
+            current,
+            `Invariant continuation at input ${frame}`,
+          );
+      }
       for (const [index, observation] of observations.entries()) {
         if (observation.at !== frame) continue;
         for (const [ownerIndex, owner] of [simulation, ...restored].entries())
@@ -287,6 +307,12 @@ export function replayCase(
       }
       frame += batch.ticks;
     }
+    if (trace)
+      assert.equal(
+        trace.digest('hex'),
+        native.invariants.state_trace_sha256,
+        'Native/Wasm invariant state history',
+      );
     const actualJson = simulation.state_json();
     const actual = JSON.parse(actualJson);
     same(native.snapshot, actual, 'native-wasm-final', retain);
@@ -307,6 +333,7 @@ export function replayCase(
       checkpoint_at: request.checkpoint_at,
       continued_input_frames: request.ticks - request.checkpoint_at,
       exact_native_wasm: true,
+      ...(trace ? { invariant_boundaries: request.ticks + 1 } : {}),
       native_save_continuation: true,
       wasm_save_continuation: true,
       native_save_loaded_in_wasm: true,
