@@ -320,7 +320,8 @@ jobs:
           fi
           cargo test --doc "${ARGS[@]}"
       - name: Verify HUD failures, image baselines, watch recovery and reviewed repairs
-        run: cargo test --locked -p engine_cli --test it -- visual_verification::renderer:: --ignored --test-threads=1
+        run: |
+          cargo test --locked -p engine_cli --test it -- visual_verification::renderer:: --ignored --test-threads=1
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
