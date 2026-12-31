@@ -120,7 +120,9 @@ impl Host {
             if saving {
                 self.saves.lifecycle(transition.to);
             }
-            self.write_report();
+            if self.diag.lab.full_report_wanted() {
+                self.write_report();
+            }
         }
         Ok(())
     }
@@ -409,7 +411,9 @@ impl Host {
             self.diag.breadcrumbs.push(&line);
             self.cb.log(1, &line);
             // No frame runs in BACKGROUND to write it.
-            self.write_report();
+            if self.diag.lab.full_report_wanted() {
+                self.write_report();
+            }
             return Ok(());
         }
         if let Some(devices) = self.devices.as_mut() {

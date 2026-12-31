@@ -66,6 +66,7 @@ pub mod jobs;
 pub mod kinematic_batches;
 pub mod kinematic_commands;
 mod lighting2d;
+mod live_checkpoint;
 mod material;
 pub mod messages;
 mod morph;
@@ -133,6 +134,7 @@ pub use fast_snapshot::{FastSnapshot, FastSnapshotRing};
 pub use gpu_particles::{GpuParticleEmitter, GpuParticleState};
 pub use hierarchy::HierarchyStats;
 pub use lighting2d::{Light2d, Light2dEnvironment, Light2dOccluder, Light2dReceiver};
+pub use live_checkpoint::LiveCheckpoint;
 pub use material::{AlphaMode, Light, LightKind, Material, RenderLight, RenderMaterialFeatures};
 pub use morph::{MAX_MORPH_TARGETS, MORPH_WEIGHTS, MorphWeights};
 pub use on_demand_presentation::{

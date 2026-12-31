@@ -73,7 +73,7 @@ How the rows are measured and why the numbers hold together:
 
 - A Cargo feature `lab` in the mobile hosts plus a host build flag. Store-channel builds compile it out; shipped binaries have no runtime switch.
 - The same input tape with the lab on and off must produce identical checkpoint hashes (a unit test, repeated as a device spot check). Lab data never enters checkpoints.
-- Today's development `mobile-report.json` (full state every 30 frames) becomes development-only; the lab report supersedes it for measurement.
+- Today's development `mobile-report.json` (full state every 30 frames) becomes development-only and is written only without a lab request; the lab report supersedes it for measurement.
 
 ## On-device profiler
 

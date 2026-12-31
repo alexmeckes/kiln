@@ -12,8 +12,8 @@
 //! so a test that needs the run to end keeps calling frames until `frames.bin` appears.
 use super::mobile_device_loss::{
     application, engine_host_attach_surface, engine_host_destroy, engine_host_detach_surface,
-    engine_host_environment, engine_host_frame, engine_host_lifecycle, engine_host_poll,
-    engine_host_prepare, engine_host_touch, fixture, serial,
+    engine_host_environment, engine_host_frame, engine_host_lifecycle, engine_host_memory_warning,
+    engine_host_poll, engine_host_prepare, engine_host_touch, fixture, serial,
 };
 use engine_desktop::native::mobile::ffi::{
     EH_ENV_LOW_POWER, EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_report,
@@ -427,4 +427,35 @@ fn suspend_and_resume_events_pair() {
     assert_eq!(events[2]["tick"], events[4]["tick"], "{events:?}");
     // The launch and the one return.
     assert_eq!(resumes, 2);
+}
+
+/// A full-state report costs tens of MB: during a lab run, leaving and returning and a memory
+/// warning write none, and the run's end writes the one the lab armed.
+#[test]
+fn lab_run_writes_only_the_armed_full_report() {
+    let _serial = serial();
+    let harness = Harness::new(CAP);
+    let mobile = harness.lab_dir.with_file_name("data/mobile-report.json");
+    let full = harness.lab_dir.join("full-report.json");
+    let host = harness.running();
+    let t = until_ticking(host, 10.);
+    unsafe {
+        assert_eq!(engine_host_lifecycle(host, EH_INACTIVE), EH_OK);
+        assert_eq!(engine_host_detach_surface(host), EH_OK);
+        assert_eq!(engine_host_lifecycle(host, EH_BACKGROUND), EH_OK);
+        assert_eq!(engine_host_memory_warning(host, 1), EH_OK);
+        assert_eq!(engine_host_lifecycle(host, EH_INACTIVE), EH_OK);
+        assert_eq!(
+            engine_host_attach_surface(host, EH_SURFACE_HEADLESS, ptr::null_mut(), 780, 1688, 2.,),
+            EH_OK
+        );
+        assert_eq!(engine_host_lifecycle(host, EH_ACTIVE), EH_OK);
+    }
+    assert!(!mobile.exists(), "a lifecycle change wrote the report");
+    assert!(!full.exists(), "the armed report was written early");
+    let t = harness.run_to_completion(host, t);
+    harness.final_report(host, t);
+    unsafe { engine_host_destroy(host) };
+    assert!(full.exists(), "no armed report at the end of the run");
+    assert!(!mobile.exists());
 }

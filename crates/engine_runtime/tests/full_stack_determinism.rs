@@ -1235,6 +1235,22 @@ fn full_stack_phase1_to_4_parallel_vs_serial_bit_exact_determinism() {
         serde_json::to_vec(&parallel.save_game("hub-64").unwrap()).unwrap()
     );
 
+    // The streamed save text and digest equal the ones built from a whole checkpoint.
+    let live = parallel.active();
+    assert_eq!(
+        live.save_game_json("Slot").unwrap(),
+        serde_json::to_string(&serde_json::to_value(live.save_game("Slot").unwrap()).unwrap())
+            .unwrap()
+    );
+    assert_eq!(
+        live.engine()
+            .live_checkpoint()
+            .unwrap()
+            .canonical_hash()
+            .unwrap(),
+        engine_core::canonical_hash(&live.engine().checkpoint().unwrap()).unwrap()
+    );
+
     // Transition both sessions to ARENA with persistent entities carried over and step 16 more ticks.
     let serial_epoch = serial.status().epoch;
     let parallel_epoch = parallel.status().epoch;
