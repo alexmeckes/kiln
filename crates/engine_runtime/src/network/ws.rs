@@ -1684,10 +1684,20 @@ mod tests {
 
         // Third connection exceeds max_peers=2 and gets 503 Service Unavailable.
         let mut c3 = TcpStream::connect(addr).expect("connect c3");
-        c3.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        let _ = server.poll().expect("poll third connection");
+        c3.set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
         let mut buf = [0u8; 256];
-        let n = c3.read(&mut buf).expect("read 503 response");
+        // One poll can come before the listener has seen the connection.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let n = loop {
+            let _ = server.poll().expect("poll third connection");
+            match c3.read(&mut buf) {
+                Err(e)
+                    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+                        && Instant::now() < deadline => {}
+                read => break read.expect("read 503 response"),
+            }
+        };
         let resp = std::str::from_utf8(&buf[..n]).unwrap();
         assert!(
             resp.starts_with("HTTP/1.1 503 "),
