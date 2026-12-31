@@ -751,7 +751,7 @@ impl SceneRenderer {
                     }
                     let (material, material_slot) = match (draw, material_index) {
                         (TransparentDraw::Mesh(index), _) => (
-                            &ctx.batches[*index].material,
+                            &*ctx.batches[*index].material,
                             ctx.batches[*index].material_slot,
                         ),
                         (_, Some(idx)) => {
@@ -944,7 +944,7 @@ impl SceneRenderer {
                 }
                 let (material, material_slot) = match (draw, material_index) {
                     (TransparentDraw::Mesh(index), _) => (
-                        &ctx.batches[*index].material,
+                        &*ctx.batches[*index].material,
                         ctx.batches[*index].material_slot,
                     ),
                     (_, Some(idx)) => (&ctx.sprite_materials[idx], ctx.sprite_material_slots[idx]),

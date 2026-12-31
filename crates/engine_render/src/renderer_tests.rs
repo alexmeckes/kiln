@@ -3352,3 +3352,117 @@ fn composed_shader_permutations_and_bindless_validate_with_naga_and_strip_dead_f
         }
     }
 }
+
+/// Draw scratch for thousands of groups stays allocated between frames.
+#[cfg(feature = "native")]
+#[test]
+fn many_group_scene_reuses_its_draw_scratch() {
+    use sha2::Digest;
+    const PRIMITIVES: usize = 70;
+    const OVERLAY: usize = 32;
+    const GROUPS: usize = PRIMITIVES * OVERLAY;
+
+    let (mut document, blob) = unpack(&fixture());
+    document["nodes"] = serde_json::json!([{"mesh":0}]);
+    let primitive = document["meshes"][0]["primitives"][0].clone();
+    document["meshes"][0]["primitives"] = vec![primitive; PRIMITIVES].into();
+    let bytes = pack(document, blob);
+    let mesh = format!("{:x}", sha2::Sha256::digest(&bytes));
+
+    let entity = |index: usize, kind: &str| -> engine_core::RenderEntity {
+        let x = (index % 8) as f32 * 1.2 - 4.5;
+        let y = (index / 8) as f32 * 1.2 - 2.;
+        serde_json::from_value(serde_json::json!({
+            "id":format!("e6100000-0000-4000-8000-{index:012}"),"label":"Grouped","kind":kind,
+            "translation":[x,y,0],"rotation":[0,0,0,1],"scale":[1,1,1],
+            "color":[0.8,0.6,0.4],"role":"decoration","active":true
+        }))
+        .unwrap()
+    };
+    let mut entities: Vec<_> = (0..OVERLAY)
+        .map(|index| {
+            let mut e = entity(index, "mesh");
+            e.mesh_id = Some(mesh.clone());
+            e.material_override = true;
+            e.material_features = Some(Box::new(engine_core::RenderMaterialFeatures {
+                shading: engine_model::MaterialShading::Toon,
+                toon: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "thresholds":[0,0.5],"bands":[[0.3,0.3,0.3],[1,1,1]]
+                    }))
+                    .unwrap(),
+                ),
+                emissive: [index as f32 / 64., 0., 0.],
+                ..Default::default()
+            }));
+            e
+        })
+        .collect();
+    entities.push(entity(OVERLAY, "box"));
+
+    for retained in [false, true] {
+        let Ok(mut renderer) =
+            pollster::block_on(super::SceneRenderer::create_native_offscreen([128, 128]))
+        else {
+            return;
+        };
+        renderer.set_retained_scene_enabled(retained);
+        renderer.import_glb(&mesh, &bytes).unwrap();
+        renderer
+            .set_camera(
+                &serde_json::json!({
+                    "projection":"orthographic","target":[0,0,0],"yaw":0,"pitch":0,
+                    "distance":20,"ortho_height":12,"fov_y":0.8,"near":0.05,"far":100
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let draw = |renderer: &mut super::SceneRenderer| {
+            renderer.draw_entities(&entities, &[]).unwrap();
+            sha2::Sha256::digest(&renderer.capture_rgba().unwrap().rgba)
+        };
+        let capacities = |renderer: &super::SceneRenderer| {
+            let c = &renderer.view_containers;
+            [
+                (
+                    c.group_map.capacity(),
+                    size_of::<(super::GroupKey, usize)>(),
+                ),
+                (c.group_keys.capacity(), size_of::<super::GroupKey>()),
+                (
+                    c.group_materials.capacity(),
+                    size_of::<std::sync::Arc<super::MaterialKey>>(),
+                ),
+                (c.batches.capacity(), size_of::<super::Batch>()),
+            ]
+        };
+
+        draw(&mut renderer);
+        if retained {
+            let stats = renderer.retained_scene_stats();
+            assert!(stats.active, "the hybrid path is covered");
+            assert_eq!(stats.overlay_entities, OVERLAY);
+        }
+        let pixels = draw(&mut renderer);
+        let steady = capacities(&renderer);
+        for (capacity, size) in steady {
+            assert!(
+                capacity >= GROUPS && capacity * size <= super::staging::PER_BUFFER_LIMIT,
+                "retained={retained}: {steady:?}"
+            );
+        }
+        for _ in 0..3 {
+            assert_eq!(draw(&mut renderer), pixels);
+            assert_eq!(capacities(&renderer), steady);
+            assert_eq!(renderer.mesh_batch_count, GROUPS + 1);
+            assert!(renderer.view_containers.materials.keys.len() <= OVERLAY + 1);
+        }
+        println!("retained={retained}: draw scratch (capacity, element bytes) {steady:?}");
+        println!(
+            "size_of Batch={} GroupKey={} MaterialKey={}",
+            size_of::<super::Batch>(),
+            size_of::<super::GroupKey>(),
+            size_of::<super::MaterialKey>()
+        );
+    }
+}

@@ -393,6 +393,7 @@ impl SceneRenderer {
         Ok(Some(chains))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn append_instance_sets(
         &mut self,
         entities: &[RenderEntity],
@@ -401,6 +402,7 @@ impl SceneRenderer {
         instance_world_bounds: &mut Vec<(Vec3, Vec3)>,
         batches: &mut Vec<Batch>,
         lod_bucket_indices: &mut [Vec<usize>; MAX_BATCH_LODS],
+        materials: &mut MaterialInterner,
     ) -> Result<usize, RenderError> {
         if !self.instance_sets.is_empty() {
             let prev_len = self.instance_sets.len();
@@ -699,33 +701,37 @@ impl SceneRenderer {
                     let world_bounds = (!has_vertex_program).then_some(cached.bounds);
                     let attached_material = self.attach_environment(material, e, selected_env)?;
                     let cull_back = part.cull_back && attached_material.parameters[4] == 0;
+                    let material = materials.share(&attached_material);
                     if let Some(chain) = part.lod_chain {
                         let can_gpu_lod = gpu_lod_enabled
                             && set.visible[1] >= gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES
                             && world_bounds.is_some()
                             && part.bounds_buffer.is_some();
                         if can_gpu_lod {
-                            batches.push(Batch {
-                                skin: None,
-                                morph: None,
-                                material: attached_material,
-                                material_slot: 0,
-                                bindless_material_slot: None,
-                                baked_bindless_slot: part.baked_bindless_slot,
-                                has_splatmap: part.has_splatmap,
-                                blended: false,
-                                cull_back,
-                                geometry: chain.geometries[0],
-                                start: set.visible[0],
-                                end,
-                                static_instances: Some(part.buffer.clone()),
-                                static_buffer_id: part.buffer_id,
-                                static_bounds: part.bounds_buffer.clone(),
-                                lod_chain: Some(chain),
-                                casts_shadow: set.shadows == InstanceShadows::Cast,
-                                is_dynamic: false,
-                                world_bounds,
-                            });
+                            staging::push_bounded(
+                                batches,
+                                Batch {
+                                    skin: None,
+                                    morph: None,
+                                    material: Arc::clone(&material),
+                                    material_slot: 0,
+                                    bindless_material_slot: None,
+                                    baked_bindless_slot: part.baked_bindless_slot,
+                                    has_splatmap: part.has_splatmap,
+                                    blended: false,
+                                    cull_back,
+                                    geometry: chain.geometries[0],
+                                    start: set.visible[0],
+                                    end,
+                                    static_instances: Some(part.buffer.clone()),
+                                    static_buffer_id: part.buffer_id,
+                                    static_bounds: part.bounds_buffer.clone(),
+                                    lod_chain: Some(chain),
+                                    casts_shadow: set.shadows == InstanceShadows::Cast,
+                                    is_dynamic: false,
+                                    world_bounds,
+                                },
+                            );
                         } else if let (Some(cpu_insts), Some(cpu_bnds)) = (
                             part.cpu_lod_instances.as_deref(),
                             part.cpu_lod_bounds.as_deref(),
@@ -768,51 +774,57 @@ impl SceneRenderer {
                                     bmax = bmax.max(imax);
                                 }
                                 let dst_end = instances.len() as u32;
-                                batches.push(Batch {
-                                    skin: None,
-                                    morph: None,
-                                    material: attached_material,
-                                    material_slot: 0,
-                                    bindless_material_slot: None,
-                                    baked_bindless_slot: None,
-                                    has_splatmap: part.has_splatmap,
-                                    blended: false,
-                                    cull_back,
-                                    geometry: chain.geometries[lod],
-                                    start: dst_start,
-                                    end: dst_end,
-                                    static_instances: None,
-                                    static_buffer_id: 0,
-                                    static_bounds: None,
-                                    lod_chain: None,
-                                    casts_shadow: set.shadows == InstanceShadows::Cast,
-                                    is_dynamic: true,
-                                    world_bounds: (!has_vertex_program).then_some((bmin, bmax)),
-                                });
+                                staging::push_bounded(
+                                    batches,
+                                    Batch {
+                                        skin: None,
+                                        morph: None,
+                                        material: Arc::clone(&material),
+                                        material_slot: 0,
+                                        bindless_material_slot: None,
+                                        baked_bindless_slot: None,
+                                        has_splatmap: part.has_splatmap,
+                                        blended: false,
+                                        cull_back,
+                                        geometry: chain.geometries[lod],
+                                        start: dst_start,
+                                        end: dst_end,
+                                        static_instances: None,
+                                        static_buffer_id: 0,
+                                        static_bounds: None,
+                                        lod_chain: None,
+                                        casts_shadow: set.shadows == InstanceShadows::Cast,
+                                        is_dynamic: true,
+                                        world_bounds: (!has_vertex_program).then_some((bmin, bmax)),
+                                    },
+                                );
                             }
                         }
                     } else {
-                        batches.push(Batch {
-                            skin: None,
-                            morph: None,
-                            material: attached_material,
-                            material_slot: 0,
-                            bindless_material_slot: None,
-                            baked_bindless_slot: part.baked_bindless_slot,
-                            has_splatmap: part.has_splatmap,
-                            blended: false,
-                            cull_back,
-                            geometry: part.geometry,
-                            start: set.visible[0],
-                            end,
-                            static_instances: Some(part.buffer.clone()),
-                            static_buffer_id: part.buffer_id,
-                            static_bounds: part.bounds_buffer.clone(),
-                            lod_chain: None,
-                            casts_shadow: set.shadows == InstanceShadows::Cast,
-                            is_dynamic: false,
-                            world_bounds,
-                        });
+                        staging::push_bounded(
+                            batches,
+                            Batch {
+                                skin: None,
+                                morph: None,
+                                material: Arc::clone(&material),
+                                material_slot: 0,
+                                bindless_material_slot: None,
+                                baked_bindless_slot: part.baked_bindless_slot,
+                                has_splatmap: part.has_splatmap,
+                                blended: false,
+                                cull_back,
+                                geometry: part.geometry,
+                                start: set.visible[0],
+                                end,
+                                static_instances: Some(part.buffer.clone()),
+                                static_buffer_id: part.buffer_id,
+                                static_bounds: part.bounds_buffer.clone(),
+                                lod_chain: None,
+                                casts_shadow: set.shadows == InstanceShadows::Cast,
+                                is_dynamic: false,
+                                world_bounds,
+                            },
+                        );
                     }
                 }
             }
@@ -1221,6 +1233,7 @@ mod tests {
                 &mut instance_world_bounds,
                 &mut batches,
                 &mut lod_buckets,
+                &mut MaterialInterner::default(),
             )
             .unwrap();
         assert_eq!(renderer.instance_set_receipts.len(), 1);

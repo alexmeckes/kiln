@@ -823,6 +823,7 @@ mod tests {
     use super::*;
     use crate::renderer::containers::{Geometry, MaterialKey, TextureKey};
     use glam::Mat4;
+    use std::sync::Arc;
 
     fn make_batch(start: u32, end: u32, bounds: Option<(Vec3, Vec3)>, casts_shadow: bool) -> Batch {
         Batch {
@@ -835,7 +836,7 @@ mod tests {
             world_bounds: bounds,
             skin: None,
             morph: None,
-            material: MaterialKey::new([TextureKey::White; 5], [0; 52]),
+            material: Arc::new(MaterialKey::new([TextureKey::White; 5], [0; 52])),
             material_slot: 0,
             bindless_material_slot: None,
             baked_bindless_slot: None,

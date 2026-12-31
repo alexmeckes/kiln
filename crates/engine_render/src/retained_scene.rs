@@ -456,7 +456,7 @@ mod gpu {
     #[derive(Clone)]
     pub(crate) struct RetainedBatchSpec {
         pub(crate) geometry: Geometry,
-        pub(crate) material: MaterialKey,
+        pub(crate) material: Arc<MaterialKey>,
         /// Local range inside `static_instances` or `dynamic_instances`.
         pub(crate) start: u32,
         pub(crate) end: u32,
@@ -1295,7 +1295,7 @@ mod gpu {
                     world_bounds: spec.world_bounds,
                     skin: None,
                     morph: None,
-                    material: spec.material,
+                    material: Arc::clone(&spec.material),
                     material_slot: spec.material_slot,
                     bindless_material_slot: spec.bindless_material_slot,
                     baked_bindless_slot: spec.baked_bindless_slot,
@@ -1327,7 +1327,7 @@ mod gpu {
                     world_bounds: spec.world_bounds,
                     skin: None,
                     morph: None,
-                    material: spec.material,
+                    material: Arc::clone(&spec.material),
                     material_slot: spec.material_slot,
                     bindless_material_slot: spec.bindless_material_slot,
                     baked_bindless_slot: spec.baked_bindless_slot,
@@ -1682,7 +1682,7 @@ mod gpu {
                 );
                 retained.static_batches.push(RetainedBatchSpec {
                     geometry,
-                    material,
+                    material: Arc::new(material),
                     start,
                     end,
                     world_bounds: visible_bounds(
@@ -2165,7 +2165,7 @@ mod gpu {
                 );
                 retained.dynamic_batches.push(RetainedBatchSpec {
                     geometry,
-                    material,
+                    material: Arc::new(material),
                     start,
                     end,
                     world_bounds: visible_bounds(
@@ -2511,7 +2511,7 @@ mod gpu {
                 );
                 retained.static_batches.push(RetainedBatchSpec {
                     geometry,
-                    material,
+                    material: Arc::new(material),
                     start,
                     end,
                     world_bounds: Some((bmin, bmax)),
@@ -2558,7 +2558,7 @@ mod gpu {
                 );
                 retained.dynamic_batches.push(RetainedBatchSpec {
                     geometry,
-                    material,
+                    material: Arc::new(material),
                     start,
                     end,
                     world_bounds: Some((bmin, bmax)),
@@ -2888,12 +2888,12 @@ mod gpu {
             material_keys.clear();
             for spec in &self.retained_scene.static_batches {
                 if spec.start < spec.end {
-                    material_keys.insert(spec.material);
+                    material_keys.insert(*spec.material);
                 }
             }
             for spec in &self.retained_scene.dynamic_batches {
                 if spec.start < spec.end {
-                    material_keys.insert(spec.material);
+                    material_keys.insert(*spec.material);
                 }
             }
             for entry in &self.retained_scene.transparent_entries {
@@ -2938,7 +2938,7 @@ mod gpu {
                     world_bounds: spec.world_bounds,
                     skin: None,
                     morph: None,
-                    material: spec.material,
+                    material: Arc::clone(&spec.material),
                     material_slot: spec.material_slot,
                     bindless_material_slot: None,
                     baked_bindless_slot: spec.baked_bindless_slot,
@@ -2996,7 +2996,7 @@ mod gpu {
                     world_bounds: spec.world_bounds,
                     skin: None,
                     morph: None,
-                    material: spec.material,
+                    material: Arc::clone(&spec.material),
                     material_slot: spec.material_slot,
                     bindless_material_slot: None,
                     baked_bindless_slot: spec.baked_bindless_slot,

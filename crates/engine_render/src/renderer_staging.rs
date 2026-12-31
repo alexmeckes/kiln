@@ -33,6 +33,14 @@ pub(super) fn reserve_bounded<T>(buffer: &mut Vec<T>, total_len: usize) {
     };
     buffer.reserve_exact(target.saturating_sub(buffer.len()));
 }
+/// `Vec::push` whose doubling stops at [`max_elements`], so a buffer that fits the limit is
+/// never grown past it and trimmed. Past the limit it grows like a plain `Vec`.
+pub(super) fn push_bounded<T>(buffer: &mut Vec<T>, value: T) {
+    if buffer.len() == buffer.capacity() && buffer.len() < max_elements::<T>() {
+        reserve_bounded(buffer, buffer.len() + 1);
+    }
+    buffer.push(value);
+}
 pub(super) struct Buffers<M, Q> {
     pub meshes: Vec<M>,
     pub sprites: Vec<Q>,
@@ -201,5 +209,30 @@ mod tests {
         pool.finish(bufs, true);
         assert_eq!(pool.trims, [0, 1, 0]);
         assert_eq!(pool.buffers.sprites.capacity(), 0);
+    }
+
+    #[test]
+    fn push_bounded_stops_doubling_at_the_limit() {
+        let max_quads = max_elements::<DummyQuad>();
+        let mut buffer = Vec::new();
+        buffer.reserve_exact((max_quads * 6) / 10);
+        buffer.resize(buffer.capacity(), DummyQuad([0.0; 40]));
+        push_bounded(&mut buffer, DummyQuad([0.0; 40]));
+        assert!(buffer.capacity() <= max_quads);
+
+        buffer.resize(max_quads, DummyQuad([0.0; 40]));
+        let mut capacity = buffer.capacity();
+        let mut growths = 0;
+        for _ in 0..max_quads {
+            push_bounded(&mut buffer, DummyQuad([0.0; 40]));
+            if buffer.capacity() != capacity {
+                capacity = buffer.capacity();
+                growths += 1;
+            }
+        }
+        assert!(
+            growths <= 2,
+            "past the limit growth is geometric: {growths}"
+        );
     }
 }

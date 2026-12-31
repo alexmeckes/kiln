@@ -1,4 +1,5 @@
 //! Internal draw, batch, geometry, material-key, and per-view scratch container types.
+use super::interner::Handle;
 use super::*;
 
 pub(super) const DEFAULT_VERTEX_COLOR: [u16; 4] = [u16::MAX; 4];
@@ -743,7 +744,7 @@ pub(crate) struct Batch {
     pub(super) world_bounds: Option<(Vec3, Vec3)>,
     pub(super) skin: Option<usize>,
     pub(super) morph: Option<crate::morph_gpu::GpuMorphBinding>,
-    pub(super) material: MaterialKey,
+    pub(super) material: Arc<MaterialKey>,
     pub(super) material_slot: usize,
     /// `Some(slot)` when this batch is eligible for the native bindless material table +
     /// texture-array path; `None` falls back to standard per-material bind groups.
@@ -806,9 +807,50 @@ pub(super) struct ScenePipelines {
     pub(super) additive_trails_xy: wgpu::RenderPipeline,
 }
 
+/// Distinct materials of recent views. Groups and batches share one key each instead of
+/// copying about 1 KiB per draw.
+#[derive(Default)]
+pub(super) struct MaterialInterner {
+    ids: FastMap<Arc<MaterialKey>, MaterialId>,
+    pub(super) keys: Vec<Arc<MaterialKey>>,
+}
+
+impl MaterialInterner {
+    pub(super) fn intern(&mut self, key: &MaterialKey) -> MaterialId {
+        if let Some(&id) = self.ids.get(key) {
+            return id;
+        }
+        let id = MaterialId::from_index(self.keys.len());
+        let key = Arc::new(*key);
+        self.keys.push(Arc::clone(&key));
+        self.ids.insert(key, id);
+        id
+    }
+    /// `MaterialKey` equality ignores a dormant toon block, but draw sorting and uniform
+    /// upload read it, so a caller whose block differs gets its own copy.
+    pub(super) fn handle(&self, id: MaterialId, key: &MaterialKey) -> Arc<MaterialKey> {
+        let shared = &self.keys[id.index()];
+        if shared.toon_parameters == key.toon_parameters {
+            Arc::clone(shared)
+        } else {
+            Arc::new(*key)
+        }
+    }
+    pub(super) fn share(&mut self, key: &MaterialKey) -> Arc<MaterialKey> {
+        let id = self.intern(key);
+        self.handle(id, key)
+    }
+    /// Drop every key once they exceed `limit` bytes. Ids from before this call are invalid.
+    pub(super) fn recycle(&mut self, limit: usize) {
+        if self.keys.len() * std::mem::size_of::<MaterialKey>() > limit {
+            *self = Self::default();
+        }
+    }
+}
+
 pub(super) type GroupKey = (
     Geometry,
-    MaterialKey,
+    MaterialId,
     Option<usize>,
     Option<crate::morph_gpu::GpuMorphBinding>,
 );
@@ -1461,6 +1503,9 @@ pub(super) struct ShadowFrustumWork {
 pub(super) struct ViewContainers {
     pub(super) group_map: FastMap<GroupKey, usize>,
     pub(super) group_keys: Vec<GroupKey>,
+    /// Material of each group, parallel to `group_keys`.
+    pub(super) group_materials: Vec<Arc<MaterialKey>>,
+    pub(super) materials: MaterialInterner,
     pub(super) group_material_ids: Vec<u32>,
     pub(super) group_lists: GroupListPool,
     pub(super) group_order: Vec<usize>,
@@ -1520,6 +1565,8 @@ impl ViewContainers {
     pub(super) fn recycle_with_preserved(&mut self, preserve: Option<(usize, usize)>) {
         self.group_map.clear();
         self.group_keys.clear();
+        self.group_materials.clear();
+        self.materials.recycle(staging::PER_BUFFER_LIMIT);
         self.group_material_ids.clear();
         self.group_lists.recycle(staging::PER_BUFFER_LIMIT);
         self.group_order.clear();
@@ -1622,12 +1669,19 @@ impl ViewContainers {
             self.decal_source = Vec::new();
         }
         // Bound oversized retained capacities to the same per-lane limit as CPU staging.
-        if self.group_keys.capacity()
-            * std::mem::size_of::<(Geometry, MaterialKey, Option<usize>)>()
-            > staging::PER_BUFFER_LIMIT
+        if self.group_keys.capacity() * std::mem::size_of::<GroupKey>() > staging::PER_BUFFER_LIMIT
         {
             self.group_keys = Vec::new();
+        }
+        if self.group_map.capacity() * std::mem::size_of::<(GroupKey, usize)>()
+            > staging::PER_BUFFER_LIMIT
+        {
             self.group_map = FastMap::default();
+        }
+        if self.group_materials.capacity() * std::mem::size_of::<Arc<MaterialKey>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.group_materials = Vec::new();
         }
         if self.material_keys.capacity() * std::mem::size_of::<MaterialKey>()
             > staging::PER_BUFFER_LIMIT
@@ -2204,4 +2258,39 @@ pub(super) struct ViewScratch {
     pub(super) uploads: staging::Buffers<Instance, sprites::Instance>,
     pub(super) particles: particle_scratch::Pool,
     pub(super) containers: ViewContainers,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn material_interner_is_bounded_and_keeps_dormant_toon_bytes() {
+        let mut interner = MaterialInterner::default();
+        let first = MaterialKey::DEFAULT;
+        let mut dormant = first;
+        dormant.toon_parameters[0] = 7;
+        assert!(first == dormant, "a dormant toon block is not identity");
+
+        let id = interner.intern(&first);
+        assert_eq!(interner.intern(&first), id);
+        assert_eq!(interner.intern(&dormant), id);
+        assert_eq!(
+            interner.share(&first).toon_parameters,
+            first.toon_parameters
+        );
+        assert_eq!(
+            interner.share(&dormant).toon_parameters,
+            dormant.toon_parameters
+        );
+
+        let held = interner.share(&first);
+        interner.recycle(std::mem::size_of::<MaterialKey>());
+        assert_eq!(interner.keys.len(), 1);
+        assert_eq!(interner.intern(&first), id);
+        interner.recycle(std::mem::size_of::<MaterialKey>() - 1);
+        assert!(interner.keys.is_empty());
+        assert!(interner.ids.is_empty());
+        assert!(*held == first);
+    }
 }

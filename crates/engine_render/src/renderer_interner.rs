@@ -82,6 +82,7 @@ define_handle!(ProgramId);
 define_handle!(ViewTextureId);
 define_handle!(TerrainId);
 define_handle!(ProceduralId);
+define_handle!(MaterialId);
 
 /// Variant order matches lexicographical string order ("capsule" < "cylinder" < "ring").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -56,8 +56,8 @@ mod interner;
 #[path = "z_prepass.rs"]
 mod z_prepass;
 use interner::{
-    AssetMap, CurvedKind, FastMap, FastSet, MeshId, ProceduralId, ProgramId, TerrainId, TextureId,
-    ViewTextureId,
+    AssetMap, CurvedKind, FastMap, FastSet, MaterialId, MeshId, ProceduralId, ProgramId, TerrainId,
+    TextureId, ViewTextureId,
 };
 #[path = "renderer_lighting.rs"]
 mod lighting;

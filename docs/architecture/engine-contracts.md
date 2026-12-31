@@ -636,6 +636,11 @@ across sequential views. Clear all logical lengths on every normal success/error
 drop capacity above 2 MiB per lane after each view. Larger valid draws remain
 allowed. Never retain scene references or use these diagnostics as save state.
 
+Mesh groups and batches share one interned key per distinct material, and a
+group key carries its view-local id. The interner is emptied at recycle once it
+holds more than 2 MiB of keys; ids never survive a recycle. Batch growth stops
+at the same per-buffer limit. Interning must not change grouping or sort order.
+
 For material-slot reuse, admit the complete view set
 before updates; exact live keys keep distinct uniforms and only retired keys with
 identical program/texture/encoding identities can donate bindings. Submit each
