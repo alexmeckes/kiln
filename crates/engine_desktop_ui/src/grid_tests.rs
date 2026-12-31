@@ -249,3 +249,30 @@ fn take_input_keeps_the_device_facts_the_last_paint_used() {
     ui.take_input(engine.world()).unwrap();
     assert_eq!(ui.frame.layout.grid, Some(painted));
 }
+
+#[test]
+fn a_steady_grid_screen_is_solved_once_for_paint_and_input() {
+    let engine = grid_scene(json!({}));
+    let images = atlas();
+    let mut ui = NativeUi::new();
+    ui.set_device(Some(device(
+        [600, 400],
+        1.,
+        Some(PixelFit {
+            k: 4,
+            origin: [0, 0],
+        }),
+    )));
+    ui.render_with_images(engine.world(), 600, 400, &images)
+        .unwrap();
+    ui.take_input(engine.world()).unwrap();
+    // Input asks with the grid's own viewport and painting with the window's.
+    assert_ne!(ui.frame.layout.viewport, [600., 400.]);
+    let misses = ui.layout_cache_stats().misses;
+    for _ in 0..5 {
+        ui.render_with_images(engine.world(), 600, 400, &images)
+            .unwrap();
+        ui.take_input(engine.world()).unwrap();
+    }
+    assert_eq!(ui.layout_cache_stats().misses, misses);
+}

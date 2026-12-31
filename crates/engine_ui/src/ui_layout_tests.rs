@@ -858,6 +858,7 @@ mod cached_layout_and_typed_binding_tests {
         crate::ui_layout::register(&mut builder).unwrap();
         crate::ui_text::register(&mut builder).unwrap();
         crate::ui_progress::register(&mut builder).unwrap();
+        crate::ui_motion::register(&mut builder).unwrap();
         builder
             .register_resource::<HudTelemetryResource>(
                 HUD_RES,
@@ -995,6 +996,101 @@ mod cached_layout_and_typed_binding_tests {
         let _ = resolve_world_ui_layout_cached(engine.world(), &request, &mut cache).unwrap();
         assert_eq!(engine.state_hash().unwrap(), hash_after_check);
         assert_ne!(hash_before, hash_after_check); // confirms our test mutations took effect
+    }
+
+    #[test]
+    fn a_respawned_element_invalidates_the_cached_focus_lifetimes() {
+        let new_id = "82540000-0000-4000-8000-000000000900";
+        let definition = EntityDef {
+            label: "Control".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                UI.into(),
+                json!({"kind":"button","text":"Go","rect":[1,1,80,40]}),
+            )]),
+        };
+        let engine = build_multi_panel_hud_engine(4)
+            .edited_candidate(|world| world.spawn(new_id, definition.clone()).map(|_| ()))
+            .unwrap();
+        let request = UiLayoutRequest {
+            device: None,
+            viewport: [1280., 720.],
+            scroll: BTreeMap::new(),
+        };
+        let mut cache = UiLayoutCache::new();
+        let before = resolve_world_ui_layout(engine.world(), &request).unwrap();
+        assert_eq!(
+            resolve_world_ui_layout_cached(engine.world(), &request, &mut cache).unwrap(),
+            &before
+        );
+        let engine = engine
+            .edited_candidate(|world| {
+                world.despawn(new_id)?;
+                world.spawn(new_id, definition.clone()).map(|_| ())
+            })
+            .unwrap();
+        let after = resolve_world_ui_layout(engine.world(), &request).unwrap();
+        assert_ne!(before.routing.lifetimes, after.routing.lifetimes);
+        assert_eq!(
+            resolve_world_ui_layout_cached(engine.world(), &request, &mut cache).unwrap(),
+            &after
+        );
+    }
+
+    #[test]
+    fn scroll_fast_path_matches_uncached_under_motion_keys_and_container_text() {
+        let root_id = format!("82540000-0000-4000-8000-{:012x}", 1u32);
+        let scroll_id = format!("82540000-0000-4000-8000-{:012x}", 6u32);
+        let engine = build_multi_panel_hud_engine(32)
+            .edited_candidate(|world| world.insert(&root_id, crate::UiMotion { offset: [0., 40.] }))
+            .unwrap();
+        let request = |y: f32| UiLayoutRequest {
+            device: None,
+            viewport: [1280., 720.],
+            scroll: BTreeMap::from([(scroll_id.clone(), [0., y])]),
+        };
+        let uncached = |engine: &engine_core::Engine, y: f32| {
+            resolve_world_ui_layout(engine.world(), &request(y)).unwrap()
+        };
+
+        let mut cache = UiLayoutCache::new();
+        for y in [0., 96.] {
+            assert_eq!(
+                resolve_world_ui_layout_cached(engine.world(), &request(y), &mut cache).unwrap(),
+                &uncached(&engine, y)
+            );
+        }
+        assert_eq!(cache.stats().scroll_fast_hits, 1);
+
+        // Keyed, then unkeyed at another scroll, then keyed at the first one again.
+        let projections = BTreeMap::new();
+        for (key, y) in [(Some(1), 0.), (None, 96.), (Some(1), 0.)] {
+            let cached = match key {
+                Some(key) => cache.resolve_world_projected_with_key(
+                    engine.world(),
+                    &request(y),
+                    &projections,
+                    key,
+                ),
+                None => cache.resolve_world_projected(engine.world(), &request(y), &projections),
+            };
+            assert_eq!(cached.unwrap(), &uncached(&engine, y), "{key:?} {y}");
+        }
+
+        // Text owned by the scroll container is floored after scrolling.
+        let engine = engine
+            .edited_candidate(|world| {
+                world.get_mut::<UiElement>(&scroll_id).unwrap().text = "Quest feed".into();
+                world.insert(&scroll_id, UiText::default())
+            })
+            .unwrap();
+        resolve_world_ui_layout_cached(engine.world(), &request(0.), &mut cache).unwrap();
+        let fast = cache.stats().scroll_fast_hits;
+        assert_eq!(
+            resolve_world_ui_layout_cached(engine.world(), &request(0.5), &mut cache).unwrap(),
+            &uncached(&engine, 0.5)
+        );
+        assert_eq!(cache.stats().scroll_fast_hits, fast);
     }
 
     #[test]

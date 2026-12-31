@@ -750,10 +750,12 @@ pub(super) fn resolve_from_source_projected_with_bindings(
                     && !w.has_component_type::<crate::UiViewport>()
                     && !w.has_component_type::<crate::UiDragSource>()
                     && !w.has_component_type::<crate::UiDropTarget>())
-            && report
-                .elements
-                .values()
-                .all(|e| e.collection.is_none() && e.viewport.is_none());
+            && report.elements.values().all(|e| {
+                // The solver floors text after scrolling it, which a shift of
+                // the floored position cannot reproduce.
+                let floored_text = e.scrollable && e.text.is_some();
+                e.collection.is_none() && e.viewport.is_none() && !floored_text
+            });
         if scroll_eligible {
             let mut node_has_mask = Vec::new();
             if has_masks && let UiSource::World(w) = source {
@@ -805,42 +807,12 @@ pub(super) fn resolve_from_source_projected_with_bindings(
                         || matches!(node.control.as_deref(), Some(UiControl::Hold { .. })));
                 let root_ancestor_visible = node.world_anchor.is_none()
                     || projections.get(node.id).is_some_and(Option::is_some);
-                let base_rect = translated(geom.rect, [-node.motion[0], -node.motion[1]]);
-                let base_inner = translated(geom.inner, [-node.motion[0], -node.motion[1]]);
-                let unshifted_scroll_text = if scrollable {
-                    resolved_el.text.as_ref().map(|t| {
-                        let mut unshifted = t.clone();
-                        let s = resolved_el.scroll;
-                        if let Some(bitmap) = &mut unshifted.bitmap {
-                            for glyph in &mut bitmap.glyphs {
-                                glyph.position[0] += s[0];
-                                glyph.position[1] += s[1];
-                            }
-                        }
-                        if let Some(shaped) = &mut unshifted.shaped {
-                            for glyph in &mut shaped.glyphs {
-                                glyph.position[0] += s[0];
-                                glyph.position[1] += s[1];
-                            }
-                            for decoration in &mut shaped.decorations {
-                                decoration.rect[0] += s[0];
-                                decoration.rect[1] += s[1];
-                            }
-                        }
-                        for fragment in &mut unshifted.fragments {
-                            fragment.position[0] += s[0];
-                            fragment.position[1] += s[1];
-                        }
-                        unshifted
-                    })
-                } else {
-                    None
-                };
                 cached_nodes.push(cache::CachedScrollNode {
                     id: node.id.to_owned(),
                     children: node.children.clone(),
-                    base_rect,
-                    base_inner,
+                    base_rect: geom.rect,
+                    base_inner: geom.inner,
+                    motion: node.motion,
                     scroll_max: resolved_el.scroll_max,
                     scrollable,
                     overflow_visible: node.layout.overflow == UiOverflow::Visible,
@@ -850,7 +822,6 @@ pub(super) fn resolve_from_source_projected_with_bindings(
                     can_be_focusable,
                     has_paint_clip: resolved_el.paint_clip.is_some(),
                     geometry_overflows: geom.overflows,
-                    unshifted_scroll_text,
                     mask_owners,
                 });
             }

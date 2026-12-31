@@ -447,6 +447,9 @@ impl NativeUi {
         }
     }
 
+    /// The cache behind painting and input. Typed extractors registered here
+    /// also feed `take_input`, so they must return the same scalar as the
+    /// resource's JSON.
     pub fn layout_cache_mut(&mut self) -> &mut engine_features::UiLayoutCache {
         &mut self.layout_cache
     }
