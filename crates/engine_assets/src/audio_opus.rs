@@ -67,7 +67,7 @@ fn validate_tags(tags: &[u8]) -> Result<(), Diagnostic> {
     // RFC7845 allows padding/binary suffix after complete length-delimited comments.
     Ok(())
 }
-pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo, Diagnostic> {
+pub(super) fn visit(bytes: &[u8], mut emit: Option<Emit<'_>>) -> Result<AudioInfo, Diagnostic> {
     let mut offset = 0;
     let mut serial = None;
     let mut sequence = 0;
@@ -174,13 +174,12 @@ pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<Audi
     let frames = final_granule
         .checked_sub(skip)
         .ok_or_else(|| invalid("Opus granule precedes preskip"))?;
-    let metadata = info("opus", 48000, channels, frames)?;
-    if let Some(dst) = out.as_deref_mut() {
-        dst.reserve((frames * u64::from(channels)) as usize);
-    }
+    let metadata = info("opus", 48000, channels, frames, 2)?;
+    let total = (frames * u64::from(channels)) as usize;
     let multiplier = libm::powf(10., f32::from(gain) / (20. * 256.));
     let mut decoder = opus_rs::OpusDecoder::new(48000, channels as usize).map_err(invalid)?;
     let mut buffer = vec![0.; 5760 * channels as usize];
+    let mut scaled = Vec::new();
     let mut decoded_frames = 0u64;
     let audio = &packets[2..];
     for (index, packet) in audio.iter().enumerate() {
@@ -207,21 +206,13 @@ pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<Audi
             let sample_start = (start_frame - decoded_frames) as usize * ch;
             let sample_end = (end_frame - decoded_frames) as usize * ch;
             let slice = &buffer[sample_start..sample_end];
-            if let Some(dst) = out.as_deref_mut() {
-                for &v in slice {
-                    let v = v * multiplier;
-                    if !v.is_finite() {
-                        return Err(invalid("Nonfinite Opus PCM"));
-                    }
-                    dst.push(v);
-                }
-            } else {
-                for &v in slice {
-                    let v = v * multiplier;
-                    if !v.is_finite() {
-                        return Err(invalid("Nonfinite Opus PCM"));
-                    }
-                }
+            scaled.clear();
+            scaled.extend(slice.iter().map(|&v| v * multiplier));
+            if scaled.iter().any(|v| !v.is_finite()) {
+                return Err(invalid("Nonfinite Opus PCM"));
+            }
+            if let Some(emit) = emit.as_mut() {
+                emit(total, &scaled);
             }
         }
         decoded_frames = end;

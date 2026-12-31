@@ -565,7 +565,7 @@ fn doctor_fix_flag_previews_and_resolves_missing_release_profile_advisories() {
 
 #[test]
 fn audio_residency_is_observed_and_judged_on_decoded_pcm() {
-    // One second less than the per-file bound: 48 kHz stereo, 8,000,000 decoded bytes.
+    // One second less than the per-file bound: 48 kHz 16-bit stereo, 4,000,000 decoded bytes.
     let data = 4_000_000_u32;
     let mut wav = Vec::new();
     wav.extend(b"RIFF");
@@ -581,7 +581,7 @@ fn audio_residency_is_observed_and_judged_on_decoded_pcm() {
     wav.extend(b"data");
     wav.extend(data.to_le_bytes());
     wav.resize(44 + data as usize, 0);
-    for (clips, over) in [(16_u64, false), (17, true)] {
+    for (clips, over) in [(33_u64, false), (34, true)] {
         let mut scene = engine_legacy::sample_scene();
         scene.entities.clear();
         for index in 0..clips {
@@ -606,7 +606,8 @@ fn audio_residency_is_observed_and_judged_on_decoded_pcm() {
         .unwrap();
         let observed = &report.observations["native_audio_residency"];
         assert_eq!(observed["assets"], clips);
-        assert_eq!(observed["resident_bytes"], clips * 8_000_000);
+        assert_eq!(observed["resident_bytes"], clips * 4_000_000);
+        assert_eq!(observed["rule"], "decoded_pcm_i16_f32");
         assert_eq!(
             report
                 .findings

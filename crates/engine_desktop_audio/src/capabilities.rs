@@ -68,6 +68,7 @@ pub fn audio_metadata(
             channels: manifest.channels,
             frames: manifest.frames(),
             decoded_bytes: 0,
+            pcm_sample_bytes: 0,
         });
     }
     engine_assets::audio::inspect_audio(bytes).map_err(|error| error.message)

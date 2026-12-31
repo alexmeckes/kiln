@@ -352,12 +352,14 @@ mod tests {
         );
         let mut mixer = super::super::mixer::Mixer::default();
         let clip = std::sync::Arc::new(super::super::mixer::Clip {
-            samples: (0..48000)
-                .flat_map(|i| {
-                    let x = (i as f32 * 0.1).sin() * 0.01;
-                    [x, x]
-                })
-                .collect(),
+            samples: super::super::mixer::Pcm::F32(
+                (0..48000)
+                    .flat_map(|i| {
+                        let x = (i as f32 * 0.1).sin() * 0.01;
+                        [x, x]
+                    })
+                    .collect(),
+            ),
             stream: None,
             sample_rate: 48000,
             channels: 2,
