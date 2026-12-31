@@ -180,6 +180,7 @@ pub fn audio_metadata(
             channels: manifest.channels,
             frames: manifest.frames(),
             decoded_bytes: 0,
+            pcm_sample_bytes: 0,
         });
     }
     engine_assets::audio::inspect_audio(bytes).map_err(|error| error.message)
@@ -282,6 +283,7 @@ mod repair_tests {
                 channels: 2,
                 frames: 48000,
                 decoded_bytes: 384_000,
+                pcm_sample_bytes: 4,
             },
         )]);
         let diagnostics = audio_scene_diagnostics(&scene, &metadata);

@@ -13,6 +13,10 @@ pub const MAX_AUDIO_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_STREAM_BYTES: usize = 64 * 1024;
 pub const MAX_STREAM_SEGMENTS: usize = 512;
 
+/// Receives an upper bound on a clip's total samples, then the next interleaved samples.
+#[cfg(feature = "compressed-audio")]
+type Emit<'a> = &'a mut dyn FnMut(usize, &[f32]);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioInfo {
@@ -22,20 +26,21 @@ pub struct AudioInfo {
     pub frames: u64,
     /// Conservative Web Audio allocation bound, allowing resampling to 192 kHz.
     pub decoded_bytes: u64,
+    /// Bytes a native or mobile device keeps per decoded sample: 2 for lossy codecs and
+    /// integer sources of 16 bits or fewer, 4 for deeper and float sources, 0 for a
+    /// stream declaration, which holds no PCM.
+    pub pcm_sample_bytes: u32,
 }
 
 impl AudioInfo {
-    /// Bytes of decoded `f32` PCM a native or mobile device keeps for this clip:
-    /// `frames * channels * 4` at the source rate (nothing is resampled into a second
-    /// copy). A stream declaration holds no PCM; its manifest and each decoded
-    /// segment are charged where they are loaded.
+    /// Bytes of decoded PCM a native or mobile device keeps for this clip:
+    /// `frames * channels * pcm_sample_bytes` at the source rate (nothing is resampled
+    /// into a second copy). A stream declaration holds no PCM; its manifest and each
+    /// decoded segment are charged where they are loaded.
     pub fn resident_bytes(&self) -> u64 {
-        if self.codec == "stream" {
-            return 0;
-        }
         self.frames
             .saturating_mul(u64::from(self.channels))
-            .saturating_mul(4)
+            .saturating_mul(u64::from(self.pcm_sample_bytes))
     }
 }
 
@@ -93,6 +98,7 @@ fn info(
     sample_rate: u32,
     channels: u32,
     frames: u64,
+    pcm_sample_bytes: u32,
 ) -> Result<AudioInfo, Diagnostic> {
     let decoded_bytes = check_audio_bounds(sample_rate, channels, frames)?;
     Ok(AudioInfo {
@@ -101,6 +107,7 @@ fn info(
         channels,
         frames,
         decoded_bytes,
+        pcm_sample_bytes,
     })
 }
 
@@ -211,16 +218,30 @@ pub fn inspect_audio(bytes: &[u8]) -> Result<AudioInfo, Diagnostic> {
 pub fn decode_compressed_audio(bytes: &[u8]) -> Result<(AudioInfo, Vec<f32>), Diagnostic> {
     #[cfg(feature = "compressed-audio")]
     {
-        if bytes.starts_with(b"fLaC") {
-            return decode_flac(bytes);
-        }
-        let mut samples = Vec::new();
-        let metadata = compressed::visit(bytes, Some(&mut samples))?;
-        Ok((metadata, samples))
+        collect(|emit| visit_compressed_audio(bytes, emit))
     }
     #[cfg(not(feature = "compressed-audio"))]
     {
         let _ = bytes;
+        Err(compressed_disabled())
+    }
+}
+/// Decode a compressed file packet by packet, for hosts that keep PCM in their own form.
+/// `emit` gets an upper bound on the total sample count, then the next interleaved samples.
+pub fn visit_compressed_audio(
+    bytes: &[u8],
+    emit: &mut dyn FnMut(usize, &[f32]),
+) -> Result<AudioInfo, Diagnostic> {
+    #[cfg(feature = "compressed-audio")]
+    {
+        if bytes.starts_with(b"fLaC") {
+            return visit_flac(bytes, Some(emit));
+        }
+        compressed::visit(bytes, Some(emit))
+    }
+    #[cfg(not(feature = "compressed-audio"))]
+    {
+        let _ = (bytes, emit);
         Err(compressed_disabled())
     }
 }
@@ -234,9 +255,7 @@ pub fn is_compressed_audio(bytes: &[u8]) -> bool {
 pub fn decode_flac(bytes: &[u8]) -> Result<(AudioInfo, Vec<f32>), Diagnostic> {
     #[cfg(feature = "compressed-audio")]
     {
-        let mut samples = Vec::new();
-        let metadata = visit_flac(bytes, Some(&mut samples))?;
-        Ok((metadata, samples))
+        collect(|emit| visit_flac(bytes, Some(emit)))
     }
     #[cfg(not(feature = "compressed-audio"))]
     {
@@ -245,8 +264,23 @@ pub fn decode_flac(bytes: &[u8]) -> Result<(AudioInfo, Vec<f32>), Diagnostic> {
     }
 }
 
+/// Gather a visit into one buffer, reserved once at the visitor's upper bound.
 #[cfg(feature = "compressed-audio")]
-fn visit_flac(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo, Diagnostic> {
+fn collect(
+    visit: impl FnOnce(&mut dyn FnMut(usize, &[f32])) -> Result<AudioInfo, Diagnostic>,
+) -> Result<(AudioInfo, Vec<f32>), Diagnostic> {
+    let mut samples = Vec::new();
+    let metadata = visit(&mut |total, next| {
+        if samples.capacity() == 0 {
+            samples.reserve_exact(total);
+        }
+        samples.extend_from_slice(next);
+    })?;
+    Ok((metadata, samples))
+}
+
+#[cfg(feature = "compressed-audio")]
+fn visit_flac(bytes: &[u8], mut emit: Option<Emit<'_>>) -> Result<AudioInfo, Diagnostic> {
     if bytes.len() > MAX_AUDIO_BYTES {
         return Err(invalid("Encoded audio exceeds 32 MiB"));
     }
@@ -269,10 +303,10 @@ fn visit_flac(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo,
         metadata
             .samples
             .ok_or_else(|| invalid("FLAC must declare an exact frame count"))?,
+        if metadata.bits_per_sample <= 16 { 2 } else { 4 },
     )?;
-    if let Some(dst) = out.as_deref_mut() {
-        dst.reserve((result.frames * u64::from(result.channels)) as usize);
-    }
+    let total = (result.frames * u64::from(result.channels)) as usize;
+    let mut samples = Vec::new();
     let mut decoder = reader.blocks();
     let mut buffer = Vec::new();
     let mut frames = 0;
@@ -288,25 +322,18 @@ fn visit_flac(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo,
         if frames > result.frames {
             return Err(invalid("FLAC exceeds its declared frame count"));
         }
-        if let Some(dst) = out.as_deref_mut() {
-            for frame in 0..block.duration() {
-                for channel in 0..result.channels {
-                    let value = block.sample(channel, frame) as f32 / scale;
-                    if !(-1.0..=1.0).contains(&value) {
-                        return Err(invalid("FLAC sample exceeds its declared bit depth"));
-                    }
-                    dst.push(value);
+        samples.clear();
+        for frame in 0..block.duration() {
+            for channel in 0..result.channels {
+                let value = block.sample(channel, frame) as f32 / scale;
+                if !(-1.0..=1.0).contains(&value) {
+                    return Err(invalid("FLAC sample exceeds its declared bit depth"));
                 }
+                samples.push(value);
             }
-        } else {
-            for frame in 0..block.duration() {
-                for channel in 0..result.channels {
-                    let value = block.sample(channel, frame) as f32 / scale;
-                    if !(-1.0..=1.0).contains(&value) {
-                        return Err(invalid("FLAC sample exceeds its declared bit depth"));
-                    }
-                }
-            }
+        }
+        if let Some(emit) = emit.as_mut() {
+            emit(total, &samples);
         }
         buffer = block.into_buffer();
     }
@@ -397,7 +424,8 @@ fn inspect_wav(bytes: &[u8]) -> Result<AudioInfo, Diagnostic> {
             return Err(invalid("Float WAV samples must be finite"));
         }
     }
-    info("wav", rate, channels, (data.len() / align) as u64)
+    let kept = if encoding == 1 && bits <= 16 { 2 } else { 4 };
+    info("wav", rate, channels, (data.len() / align) as u64, kept)
 }
 
 #[cfg(test)]

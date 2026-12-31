@@ -1,6 +1,6 @@
 //! Strict, bounded MP3/AAC-LC ADTS framing before shared Rust decoding.
 //! File framing supplies allocation limits before decoder-owned buffers exist.
-use super::{AudioInfo, MAX_AUDIO_BYTES, check_audio_bounds, info, invalid, invalid_owned};
+use super::{AudioInfo, Emit, MAX_AUDIO_BYTES, check_audio_bounds, info, invalid, invalid_owned};
 use crate::Diagnostic;
 use std::io::Cursor;
 use symphonia::core::{
@@ -21,17 +21,15 @@ fn symphonia_err(error: Error) -> Diagnostic {
     invalid_owned(error.to_string())
 }
 
-pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo, Diagnostic> {
+pub(super) fn visit(bytes: &[u8], mut emit: Option<Emit<'_>>) -> Result<AudioInfo, Diagnostic> {
     if bytes.len() > MAX_AUDIO_BYTES {
         return Err(invalid("Encoded audio exceeds32MiB"));
     }
     if bytes.starts_with(b"OggS") {
-        return opus::visit(bytes, out);
+        return opus::visit(bytes, emit);
     }
     let expected = framing(bytes)?;
-    if let Some(dst) = out.as_deref_mut() {
-        dst.reserve((expected.frames * u64::from(expected.channels)) as usize);
-    }
+    let total = (expected.frames * u64::from(expected.channels)) as usize;
     let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
     let metadata = MetadataOptions {
         limit_metadata_bytes: Limit::Maximum(1024 * 1024),
@@ -109,8 +107,8 @@ pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<Audi
         if decoded_samples.iter().any(|value| !value.is_finite()) {
             return Err(invalid("Nonfinite decoded audio sample"));
         }
-        if let Some(dst) = out.as_deref_mut() {
-            dst.extend_from_slice(decoded_samples);
+        if let Some(emit) = emit.as_mut() {
+            emit(total, decoded_samples);
         }
     }
     if decoder.finalize().verify_ok == Some(false) {
@@ -125,6 +123,7 @@ pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<Audi
         expected.sample_rate,
         expected.channels,
         frames,
+        2,
     )
 }
 fn framing(bytes: &[u8]) -> Result<AudioInfo, Diagnostic> {
@@ -236,5 +235,5 @@ fn framing(bytes: &[u8]) -> Result<AudioInfo, Diagnostic> {
         offset += length;
     }
     let (codec, rate, channels) = result.ok_or_else(|| invalid("No audio frames"))?;
-    info(codec, rate, channels, frames)
+    info(codec, rate, channels, frames, 2)
 }

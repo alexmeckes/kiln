@@ -1,4 +1,5 @@
 use super::*;
+use crate::mixer::Pcm;
 use engine_core::{Engine, EngineBuilder, InputState};
 use engine_features::{AUDIO_MIXER, AUDIO_SOURCE, AudioDsp, FeaturesPlugin};
 use engine_model::{EntityDef, Scene};
@@ -27,7 +28,7 @@ fn wav(samples: &[i16], channels: u16) -> Vec<u8> {
 fn clip() -> Arc<Clip> {
     Arc::new(Clip {
         stream: None,
-        samples: vec![0., 0.25, 0.5, 0.75],
+        samples: Pcm::F32(vec![0., 0.25, 0.5, 0.75]),
         sample_rate: 8000,
         channels: 1,
         frames: 4,
@@ -95,7 +96,10 @@ fn wav_uses_shared_validation_and_preserves_stereo_pcm() {
     let bytes = wav(&[-32768, 32767, 0, 16384], 2);
     let (info, samples) = decode::decode(&bytes).unwrap();
     assert_eq!((info.sample_rate, info.channels, info.frames), (8000, 2, 2));
-    assert_eq!(samples, [-1., 32767. / 32768., 0., 0.5]);
+    let values: Vec<_> = (0..samples.len())
+        .map(|i| samples.get(i).unwrap())
+        .collect();
+    assert_eq!(values, [-1., 32767. / 32768., 0., 0.5]);
     assert!(decode::decode(&bytes[..bytes.len() - 1]).is_err());
 }
 
@@ -127,6 +131,14 @@ fn stereo_48k_wav(frames: usize, first: i16) -> Vec<u8> {
     bytes
 }
 
+/// Allocated bytes of the clip's sample buffer, spare capacity included.
+fn allocated(clip: &Clip) -> usize {
+    match &clip.samples {
+        Pcm::I16 { samples, .. } => samples.capacity() * 2,
+        Pcm::F32(samples) => samples.capacity() * 4,
+    }
+}
+
 #[test]
 fn clips_are_charged_the_decoded_pcm_they_hold() {
     let second = stereo_48k_wav(48_000, 0);
@@ -135,34 +147,35 @@ fn clips_are_charged_the_decoded_pcm_they_hold() {
         .decoded_bytes;
     let id = format!("{:x}", Sha256::digest(&second));
     let clip = PreparedClip::decode(&id, &second).unwrap();
-    assert_eq!(clip.bytes(), 384_000);
-    assert_eq!(clip.bytes() as u64 * 4, conservative);
-    assert_eq!(clip.clip.samples.capacity() * 4, clip.bytes());
+    assert_eq!(clip.bytes(), 192_000);
+    assert_eq!(clip.bytes() as u64 * 8, conservative);
+    assert_eq!(allocated(&clip.clip), clip.bytes());
 
-    // Compressed decoding appends packet by packet; no spare capacity may stay resident.
+    // Compressed decoding arrives packet by packet; no spare capacity may stay resident.
     for bytes in [
         &include_bytes!("../../../scripts/fixtures/audio-stream/tone.flac")[..],
+        &include_bytes!("../../../test-assets/audio-codecs/tone-24bit.flac")[..],
         &include_bytes!("../../../test-assets/audio-codecs/tone.mp3")[..],
         &include_bytes!("../../../test-assets/audio-codecs/tone.aac")[..],
         &include_bytes!("../../../test-assets/audio-codecs/tone.opus")[..],
     ] {
         let id = format!("{:x}", Sha256::digest(bytes));
         let clip = PreparedClip::decode(&id, bytes).unwrap();
-        assert_eq!(clip.clip.samples.capacity() * 4, clip.bytes());
+        assert_eq!(allocated(&clip.clip), clip.bytes());
     }
 
-    // The per-file bound stays at the 192 kHz rate, although this would decode to 8 MiB.
+    // The per-file bound stays at the 192 kHz rate, although this would decode to 4 MiB.
     assert!(engine_assets::audio::inspect_audio(&stereo_48k_wav(1_048_577, 0)).is_err());
 
-    // 8,000,000 bytes each: sixteen fit under 128 MiB and the seventeenth does not.
+    // 4,000,000 bytes each: thirty-three fit under 128 MiB and the next does not.
     let mut assets = NativeAudioAssets::default();
-    for index in 0..17 {
+    for index in 0..34 {
         let bytes = stereo_48k_wav(1_000_000, index);
         let id = format!("{:x}", Sha256::digest(&bytes));
         let inserted = assets.insert_asset(&id, &bytes);
-        assert_eq!(inserted.is_ok(), index < 16, "clip {index}: {inserted:?}");
+        assert_eq!(inserted.is_ok(), index < 33, "clip {index}: {inserted:?}");
     }
-    assert_eq!(assets.reserved_bytes, 128_000_000);
+    assert_eq!(assets.reserved_bytes, 132_000_000);
 }
 
 #[test]
@@ -468,7 +481,8 @@ fn music_group_projects_shared_resolved_gains_and_source_phase_together() {
     let first = prepared.voices[0].position.floor() as usize;
     let fraction = (prepared.voices[0].position - first as f64) as f32;
     let clip = &prepared.voices[0].clip;
-    let sample = clip.samples[first] + (clip.samples[first + 1] - clip.samples[first]) * fraction;
+    let at = |i| clip.samples.get(i).unwrap();
+    let sample = at(first) + (at(first + 1) - at(first)) * fraction;
     let expected = sample * resolved.voices.iter().map(|v| v.gain).sum::<f32>();
     let mut device = Mixer::default();
     device.apply(prepared);
@@ -593,7 +607,7 @@ fn dsp_stream_segment_boundary_matches_contiguous_pcm() {
     let mut streamed = intent("stream", 0.);
     streamed.dsp = config;
     let mut stream_clip = Clip {
-        samples: vec![],
+        samples: Pcm::F32(vec![]),
         stream: None,
         sample_rate: 8000,
         channels: 1,
@@ -609,7 +623,7 @@ fn dsp_stream_segment_boundary_matches_contiguous_pcm() {
             id: "a".into(),
             start: 0,
             clip: Arc::new(Clip {
-                samples: vec![0., 0.25],
+                samples: Pcm::F32(vec![0., 0.25]),
                 stream: None,
                 sample_rate: 8000,
                 channels: 1,
@@ -621,7 +635,7 @@ fn dsp_stream_segment_boundary_matches_contiguous_pcm() {
             id: "b".into(),
             start: 2,
             clip: Arc::new(Clip {
-                samples: vec![0.5, 0.75],
+                samples: Pcm::F32(vec![0.5, 0.75]),
                 stream: None,
                 sample_rate: 8000,
                 channels: 1,
@@ -644,7 +658,7 @@ fn dsp_drift_seek_discards_history() {
     let make = |position| {
         let mut voice = intent("seek", position);
         voice.clip = Arc::new(Clip {
-            samples: vec![0.25; 4000],
+            samples: Pcm::F32(vec![0.25; 4000]),
             stream: None,
             sample_rate: 8000,
             channels: 1,
@@ -727,7 +741,8 @@ fn resolved_occlusion_gain_and_crossed_cutoffs_feed_device_dsp_once() {
     let mut expected_dsp = dsp::State::default();
     let mut device = Mixer::default();
     device.apply(blocked);
-    for sample in clips.values().next().unwrap().samples.iter().take(100) {
+    let samples = &clips.values().next().unwrap().samples;
+    for sample in (0..100).map(|i| samples.get(i).unwrap()) {
         let expected = expected_dsp.process(&config, [sample * 0.125; 2]);
         assert_eq!(
             device.next_frame(8000),
@@ -741,7 +756,7 @@ fn stream_underrun_silences_ringing_but_advances_dsp_before_recovery() {
     let make = |available: bool| {
         let mut voice = intent("recover", 0.);
         voice.clip = Arc::new(Clip {
-            samples:vec![],
+            samples:Pcm::F32(vec![]),
             stream:Some(engine_assets::audio::AudioStream::parse(br#"{"format":"engine-audio-stream","version":1,"sample_rate":8000,"channels":1,"segments":[{"asset":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","frames":8000}]}"#).unwrap()),
             sample_rate:8000,channels:1,frames:8000,reserved_bytes:0,
         });
@@ -765,7 +780,7 @@ fn stream_underrun_silences_ringing_but_advances_dsp_before_recovery() {
                 id: "pcm".into(),
                 start: 0,
                 clip: Arc::new(Clip {
-                    samples: vec![0.5; 8000],
+                    samples: Pcm::F32(vec![0.5; 8000]),
                     stream: None,
                     sample_rate: 8000,
                     channels: 1,
@@ -837,7 +852,7 @@ fn pitch_speed_resampling_rates_wrapping_and_clamping() {
         music_group: None,
         window_ready: true,
         clip: Arc::new(Clip {
-            samples: ramp.clone(),
+            samples: Pcm::F32(ramp.clone()),
             stream: None,
             sample_rate: 8000,
             channels: 1,
@@ -937,7 +952,7 @@ fn pitch_speed_resampling_rates_wrapping_and_clamping() {
     )
     .unwrap();
     streamed.clip = Arc::new(Clip {
-        samples: Vec::new(),
+        samples: Pcm::F32(Vec::new()),
         stream: Some(stream_manifest),
         sample_rate: 8000,
         channels: 1,
@@ -949,7 +964,7 @@ fn pitch_speed_resampling_rates_wrapping_and_clamping() {
             id: "a".repeat(64),
             start: 0,
             clip: Arc::new(Clip {
-                samples: ramp[..50].to_vec(),
+                samples: Pcm::F32(ramp[..50].to_vec()),
                 stream: None,
                 sample_rate: 8000,
                 channels: 1,
@@ -961,7 +976,7 @@ fn pitch_speed_resampling_rates_wrapping_and_clamping() {
             id: "b".repeat(64),
             start: 50,
             clip: Arc::new(Clip {
-                samples: ramp[50..].to_vec(),
+                samples: Pcm::F32(ramp[50..].to_vec()),
                 stream: None,
                 sample_rate: 8000,
                 channels: 1,
@@ -1138,7 +1153,7 @@ fn render_chunk_matches_next_frame_bit_for_bit_across_hermite_loop_spatial_and_r
             music_group: None,
             window_ready: true,
             clip: Arc::new(Clip {
-                samples: stereo_samples,
+                samples: Pcm::F32(stereo_samples),
                 stream: None,
                 sample_rate: 24_000,
                 channels: 2,
@@ -1177,7 +1192,7 @@ fn render_chunk_matches_next_frame_bit_for_bit_across_hermite_loop_spatial_and_r
             music_group: None,
             window_ready: true,
             clip: Arc::new(Clip {
-                samples: mono_samples,
+                samples: Pcm::F32(mono_samples),
                 stream: None,
                 sample_rate: 48_000,
                 channels: 1,
@@ -1209,7 +1224,7 @@ fn render_chunk_matches_next_frame_bit_for_bit_across_hermite_loop_spatial_and_r
             music_group: None,
             window_ready: true,
             clip: Arc::new(Clip {
-                samples: unity_samples,
+                samples: Pcm::F32(unity_samples),
                 stream: None,
                 sample_rate: 48_000,
                 channels: 2,
@@ -1276,7 +1291,7 @@ fn wave42_block_mixer_matches_next_frame_across_all_voice_modes_and_streams() {
             music_group: None,
             window_ready: true,
             clip: Arc::new(Clip {
-                samples: mono_samples,
+                samples: Pcm::F32(mono_samples),
                 stream: None,
                 sample_rate: 48_000,
                 channels: 1,
@@ -1308,7 +1323,7 @@ fn wave42_block_mixer_matches_next_frame_across_all_voice_modes_and_streams() {
             music_group: None,
             window_ready: true,
             clip: Arc::new(Clip {
-                samples: stereo_samples.clone(),
+                samples: Pcm::F32(stereo_samples.clone()),
                 stream: None,
                 sample_rate: 48_000,
                 channels: 2,
@@ -1333,7 +1348,7 @@ fn wave42_block_mixer_matches_next_frame_across_all_voice_modes_and_streams() {
             music_group: None,
             window_ready: true,
             clip: Arc::new(Clip {
-                samples: stereo_samples.clone(),
+                samples: Pcm::F32(stereo_samples.clone()),
                 stream: None,
                 sample_rate: 24_000,
                 channels: 2,
@@ -1358,7 +1373,7 @@ fn wave42_block_mixer_matches_next_frame_across_all_voice_modes_and_streams() {
             music_group: None,
             window_ready: true,
             clip: Arc::new(Clip {
-                samples: (0..96).map(|i| ((i as f32) * 0.11).cos() * 0.15).collect(),
+                samples: Pcm::F32((0..96).map(|i| ((i as f32) * 0.11).cos() * 0.15).collect()),
                 stream: None,
                 sample_rate: 48_000,
                 channels: 1,
@@ -1415,7 +1430,7 @@ fn wave42_block_mixer_matches_next_frame_across_all_voice_modes_and_streams() {
             music_group: None,
             window_ready: true,
             clip: Arc::new(Clip {
-                samples: Vec::new(),
+                samples: Pcm::F32(Vec::new()),
                 stream: Some(stream_manifest),
                 sample_rate: 48_000,
                 channels: 1,
@@ -1427,7 +1442,7 @@ fn wave42_block_mixer_matches_next_frame_across_all_voice_modes_and_streams() {
                     id: "a".repeat(64),
                     start: 0,
                     clip: Arc::new(Clip {
-                        samples: seg_a,
+                        samples: Pcm::F32(seg_a),
                         stream: None,
                         sample_rate: 48_000,
                         channels: 1,
@@ -1440,7 +1455,7 @@ fn wave42_block_mixer_matches_next_frame_across_all_voice_modes_and_streams() {
                     id: "b".repeat(64),
                     start: 120,
                     clip: Arc::new(Clip {
-                        samples: seg_b,
+                        samples: Pcm::F32(seg_b),
                         stream: None,
                         sample_rate: 48_000,
                         channels: 1,
@@ -1547,7 +1562,7 @@ fn wave42_mixer_apply_reconfigures_reverb_in_place_without_delay_line_reallocati
             music_group: None,
             window_ready: true,
             clip: Arc::new(Clip {
-                samples: (0..256).map(|i| if i < 16 { 0.5 } else { 0.0 }).collect(),
+                samples: Pcm::F32((0..256).map(|i| if i < 16 { 0.5 } else { 0.0 }).collect()),
                 stream: None,
                 sample_rate: 48_000,
                 channels: 1,
@@ -1821,4 +1836,259 @@ fn all_13_procedural_foley_presets_route_through_spatial_reverb_and_occlusion_mi
         open_energy > occluded_energy * 4.0,
         "occluder should strongly attenuate foley voice: open={open_energy}, occluded={occluded_energy}"
     );
+}
+
+/// A mono 8 kHz PCM WAV around already-encoded integer samples.
+fn integer_wav(bits: u16, data: &[u8]) -> Vec<u8> {
+    let align = bits / 8;
+    let mut bytes = wav(&[], 1);
+    bytes[28..32].copy_from_slice(&(8000 * u32::from(align)).to_le_bytes());
+    bytes[32..34].copy_from_slice(&align.to_le_bytes());
+    bytes[34..36].copy_from_slice(&bits.to_le_bytes());
+    bytes[40..44].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend(data);
+    bytes.resize(44 + data.len() + data.len() % 2, 0);
+    let riff = bytes.len() as u32 - 8;
+    bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+    bytes
+}
+
+fn assert_bit_exact_i16(bytes: &[u8], expected: &[f32]) {
+    let (_, pcm) = decode::decode(bytes).unwrap();
+    let Pcm::I16 { step, .. } = pcm else {
+        panic!("16-bit sources are kept as i16");
+    };
+    assert_eq!(step, 1. / 32768.);
+    assert_eq!(pcm.len(), expected.len());
+    for (index, value) in expected.iter().enumerate() {
+        assert_eq!(
+            pcm.get(index).unwrap().to_bits(),
+            value.to_bits(),
+            "sample {index}"
+        );
+    }
+}
+
+#[test]
+fn sixteen_bit_sources_keep_every_sample_bit_for_bit() {
+    let every: Vec<i16> = (i16::MIN..=i16::MAX).collect();
+    let expected: Vec<f32> = every
+        .iter()
+        .map(|&v| (f64::from(v) / 32768.) as f32)
+        .collect();
+    assert_bit_exact_i16(&wav(&every, 1), &expected);
+
+    let every: Vec<u8> = (0..=u8::MAX).collect();
+    let expected: Vec<f32> = every
+        .iter()
+        .map(|&v| ((f64::from(v) - 128.) / 128.) as f32)
+        .collect();
+    assert_bit_exact_i16(&integer_wav(8, &every), &expected);
+
+    let flac = include_bytes!("../../../scripts/fixtures/audio-stream/tone.flac");
+    let (_, expected) = engine_assets::audio::decode_flac(flac).unwrap();
+    assert_bit_exact_i16(flac, &expected);
+
+    let (_, deep) = decode::decode(&integer_wav(24, &[1, 0, 0])).unwrap();
+    assert!(matches!(deep, Pcm::F32(_)));
+    assert_eq!(deep.get(0), Some(1. / 8_388_608.));
+}
+
+/// Set the output gain in the OpusHead page and recompute that page's checksum.
+fn with_opus_gain(bytes: &[u8], gain: i16) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    bytes[44..46].copy_from_slice(&gain.to_le_bytes());
+    bytes[22..26].fill(0);
+    let mut crc = 0_u32;
+    for &byte in &bytes[..47] {
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            crc = (crc << 1) ^ if crc >> 31 != 0 { 0x04c1_1db7 } else { 0 };
+        }
+    }
+    bytes[22..26].copy_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn lossy_clips_stay_within_half_a_step_and_never_clip() {
+    let opus = &include_bytes!("../../../test-assets/audio-codecs/tone.opus")[..];
+    let loud = with_opus_gain(opus, 24 * 256);
+    for bytes in [
+        &include_bytes!("../../../test-assets/audio-codecs/tone.mp3")[..],
+        &include_bytes!("../../../test-assets/audio-codecs/tone.aac")[..],
+        opus,
+        &loud,
+    ] {
+        let (info, exact) = engine_assets::audio::decode_compressed_audio(bytes).unwrap();
+        let (decoded, pcm) = decode::decode(bytes).unwrap();
+        assert_eq!(decoded, info);
+        let Pcm::I16 { step, .. } = pcm else {
+            panic!("lossy codecs are kept as i16");
+        };
+        assert_eq!(pcm.len(), exact.len());
+        for (index, value) in exact.iter().enumerate() {
+            let error = (pcm.get(index).unwrap() - value).abs();
+            assert!(error <= 0.51 * step, "sample {index}: {error} at {step}");
+        }
+    }
+    let peak = |values: &[f32]| values.iter().fold(0_f32, |max, v| max.max(v.abs()));
+    let (_, quiet) = engine_assets::audio::decode_compressed_audio(opus).unwrap();
+    let (_, exact) = engine_assets::audio::decode_compressed_audio(&loud).unwrap();
+    // The header gain reaches the shared decoder's samples.
+    let gain = 10_f32.powf(24. / 20.);
+    assert_eq!(quiet.len(), exact.len());
+    for (loud, quiet) in exact.iter().zip(&quiet) {
+        assert!((loud - quiet * gain).abs() <= 1e-5 * loud.abs());
+    }
+    let (_, pcm) = decode::decode(&loud).unwrap();
+    let Pcm::I16 { step, .. } = pcm else {
+        panic!("lossy codecs are kept as i16");
+    };
+    let stored: Vec<f32> = (0..pcm.len()).map(|i| pcm.get(i).unwrap()).collect();
+    assert!(peak(&exact) > 1.);
+    assert!(step > 1. / 32768.);
+    assert!(peak(&stored) > 1.);
+}
+
+/// The same values as `i16` with a step, or as the `f32` they stand for.
+fn pcm(values: &[i16], step: f32, compact: bool) -> Pcm {
+    if compact {
+        Pcm::I16 {
+            samples: values.to_vec(),
+            step,
+        }
+    } else {
+        Pcm::F32(values.iter().map(|&v| f32::from(v) * step).collect())
+    }
+}
+
+fn pcm_clip(samples: Pcm, sample_rate: u32, channels: usize) -> Arc<Clip> {
+    let frames = samples.len() / channels;
+    Arc::new(Clip {
+        samples,
+        stream: None,
+        sample_rate,
+        channels,
+        frames,
+        reserved_bytes: 0,
+    })
+}
+
+#[test]
+fn i16_clips_mix_bit_for_bit_like_f32() {
+    const FRAMES: usize = 100;
+    const CASES: [&str; 7] = [
+        "unity mono",
+        "unity stereo",
+        "spatial stereo",
+        "linear",
+        "hermite loop",
+        "dsp",
+        "stream",
+    ];
+    let values: Vec<i16> = (0..FRAMES as i32 * 2)
+        .map(|i| (i * 7919 % 65536 - 32768) as i16)
+        .collect();
+    let steps = [1. / 32768_f32, 1.9 / 32767.];
+    let voice = |case: &str, step: f32, compact: bool| {
+        let channels = if matches!(case, "unity mono" | "dsp" | "stream") {
+            1
+        } else {
+            2
+        };
+        let rate = if case == "linear" { 44_100 } else { 48_000 };
+        let mut voice = intent(case, 0.);
+        voice.clip = pcm_clip(
+            pcm(&values[..FRAMES * channels], step, compact),
+            rate,
+            channels,
+        );
+        voice.end = FRAMES as f64;
+        voice.looped = true;
+        voice.input_gain = 0.3;
+        voice.gain = [0.7, 0.4];
+        voice.spatial = case == "spatial stereo";
+        if case == "hermite loop" {
+            voice.rate = 1.37;
+        }
+        if case == "dsp" {
+            voice.dsp = dsp::PreparedDsp::new(
+                &AudioDsp {
+                    low_pass_hz: Some(4000.),
+                    ..Default::default()
+                },
+                48_000,
+            );
+        }
+        if case == "stream" {
+            // Two segments whose steps differ, so interpolation spans both.
+            let other = if step == steps[0] { steps[1] } else { steps[0] };
+            voice.rate = 1.37;
+            voice.clip = Arc::new(Clip {
+                samples: Pcm::F32(Vec::new()),
+                stream: Some(
+                    engine_assets::audio::AudioStream::parse(
+                        &serde_json::to_vec(&json!({
+                            "format":"engine-audio-stream", "version":1,
+                            "sample_rate":48000, "channels":1,
+                            "segments":[{"asset":"a".repeat(64),"frames":48000}]
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap(),
+                ),
+                sample_rate: 48_000,
+                channels: 1,
+                frames: FRAMES,
+                reserved_bytes: 0,
+            });
+            voice.segments = [(0, step), (FRAMES / 2, other)]
+                .into_iter()
+                .map(|(start, step)| mixer::SegmentPcm {
+                    id: format!("{start}"),
+                    start,
+                    clip: pcm_clip(
+                        pcm(&values[start..start + FRAMES / 2], step, compact),
+                        48_000,
+                        1,
+                    ),
+                })
+                .collect();
+        }
+        voice
+    };
+    let render = |case: &str, step: f32, compact: bool, channels: usize| {
+        let mut mixer = Mixer::default();
+        mixer.apply(frame(voice(case, step, compact)));
+        let mut out = vec![0_f32; 333 * channels];
+        mixer.render_chunk(&mut out, channels, 48_000);
+        out.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    };
+    let frames = |case: &str, step: f32, compact: bool| {
+        let mut mixer = Mixer::default();
+        mixer.apply(frame(voice(case, step, compact)));
+        (0..333)
+            .flat_map(|_| mixer.next_frame(48_000))
+            .map(f32::to_bits)
+            .collect::<Vec<_>>()
+    };
+    for step in steps {
+        for case in CASES {
+            for channels in [1, 2] {
+                let expected = render(case, step, false, channels);
+                assert!(expected.iter().any(|&bits| f32::from_bits(bits) != 0.));
+                assert_eq!(
+                    render(case, step, true, channels),
+                    expected,
+                    "{case} at {step}, {channels} channels"
+                );
+            }
+            assert_eq!(
+                frames(case, step, true),
+                frames(case, step, false),
+                "{case} at {step}, next_frame"
+            );
+        }
+    }
 }

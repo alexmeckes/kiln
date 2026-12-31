@@ -183,6 +183,7 @@ impl NativeAudio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mixer::Pcm;
     use engine_assets::audio::{AudioSegment, AudioStream};
 
     fn fixture() -> (Arc<Clip>, BTreeMap<String, Arc<Clip>>) {
@@ -207,7 +208,7 @@ mod tests {
             ],
         };
         let clip = Arc::new(Clip {
-            samples: vec![],
+            samples: Pcm::F32(vec![]),
             stream: Some(stream.clone()),
             sample_rate: 8000,
             channels: 1,
@@ -219,7 +220,7 @@ mod tests {
             clips.insert(
                 segment.asset.clone(),
                 Arc::new(Clip {
-                    samples: vec![index as f32; 8000],
+                    samples: Pcm::F32(vec![index as f32; 8000]),
                     stream: None,
                     sample_rate: 8000,
                     channels: 1,
@@ -318,7 +319,7 @@ mod tests {
             metadata.insert(
                 id.clone(),
                 Arc::new(Clip {
-                    samples: vec![],
+                    samples: Pcm::F32(vec![]),
                     stream: None,
                     sample_rate: pcm.sample_rate,
                     channels: pcm.channels,

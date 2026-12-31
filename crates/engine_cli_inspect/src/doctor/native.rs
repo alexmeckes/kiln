@@ -83,7 +83,7 @@ fn observe_residency(path: &str, assets: usize, resident_bytes: u64, report: &mu
             "resident_bytes":resident_bytes,
             "cap_bytes":capabilities::MAX_NATIVE_AUDIO_BYTES,
             "max_assets":capabilities::MAX_NATIVE_AUDIO_ASSETS,
-            "rule":"decoded_pcm_f32"
+            "rule":"decoded_pcm_i16_f32"
         }),
     );
 }

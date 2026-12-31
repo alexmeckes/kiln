@@ -88,3 +88,75 @@ fn wav_rejects_inconsistent_or_nonfinite_data_before_device_decode() {
     wav.push(0);
     assert!(inspect_audio(&wav).is_err());
 }
+
+fn pcm_wav(encoding: u16, bits: u16) -> Vec<u8> {
+    let align = bits / 8;
+    let data = u32::from(align) * 8;
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((36 + data).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend(encoding.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(24000_u32.to_le_bytes());
+    wav.extend((24000 * u32::from(align)).to_le_bytes());
+    wav.extend(align.to_le_bytes());
+    wav.extend(bits.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(data.to_le_bytes());
+    wav.resize(44 + data as usize, 0);
+    wav
+}
+
+#[test]
+fn the_resident_charge_follows_the_source_kind() {
+    let mut cases: Vec<(String, Vec<u8>, u32)> = [
+        (1, 8, 2),
+        (1, 16, 2),
+        (1, 24, 4),
+        (1, 32, 4),
+        (3, 32, 4),
+        (3, 64, 4),
+    ]
+    .into_iter()
+    .map(|(encoding, bits, kept)| {
+        let name = format!("wav {encoding}/{bits}");
+        (name, pcm_wav(encoding, bits), kept)
+    })
+    .collect();
+    for (name, bytes, kept) in [
+        ("flac 16", FLAC, 2),
+        (
+            "flac 24",
+            include_bytes!("../../../test-assets/audio-codecs/tone-24bit.flac"),
+            4,
+        ),
+        (
+            "mp3",
+            include_bytes!("../../../test-assets/audio-codecs/tone.mp3"),
+            2,
+        ),
+        (
+            "aac",
+            include_bytes!("../../../test-assets/audio-codecs/tone.aac"),
+            2,
+        ),
+        (
+            "opus",
+            include_bytes!("../../../test-assets/audio-codecs/tone.opus"),
+            2,
+        ),
+    ] {
+        cases.push((name.into(), bytes.to_vec(), kept));
+    }
+    for (name, bytes, kept) in cases {
+        let info = inspect_audio(&bytes).unwrap();
+        assert_eq!(info.pcm_sample_bytes, kept, "{name}");
+        assert_eq!(
+            info.resident_bytes(),
+            info.frames * u64::from(info.channels) * u64::from(kept),
+            "{name}"
+        );
+    }
+}

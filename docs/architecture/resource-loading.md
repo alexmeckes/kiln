@@ -64,8 +64,8 @@ The native resource service reserves 64 MiB encoded and 512 MiB decoded across
 two workers. File reads, GLB/image decoding and clip decoding run off the device
 thread. Conservative per-request decoded reservations are 256 MiB for a mesh,
 64 MiB for an image and 1 MiB for a material program. Audio requests reserve
-the decoded PCM each clip or stream segment keeps, `frames × channels × 4` bytes
-at the source rate (see [native residency](../reference/audio.md#native-and-mobile-residency));
+the decoded PCM each clip or stream segment keeps, `frames × channels × 2` or
+`× 4` bytes by source depth at the source rate (see [native residency](../reference/audio.md#native-and-mobile-residency));
 stream manifests reserve their bounded metadata. Completed
 work is charged at retained CPU/GPU/PCM size; encoded source bytes are released.
 Existing renderer and audio limits still apply and can reject a candidate below

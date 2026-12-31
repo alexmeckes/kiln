@@ -218,10 +218,14 @@ scheduler and cancellation rules in their isolated device graph.
 
 ### Native and mobile residency
 
-Native desktop, Android and iOS hosts charge each decoded clip the `f32` PCM it
-keeps, `frames × channels × 4` bytes at the source rate, against 128 MiB of
-loaded clips. The mixer resamples while it renders and keeps no resampled copy.
-A 1,024,000-frame 48 kHz stereo loop costs 8,192,000 bytes. The 32 MiB per-file
+Native desktop, Android and iOS hosts charge each decoded clip the PCM it keeps,
+`frames × channels × bytes per sample` at the source rate, against 128 MiB of
+loaded clips. MP3, AAC, Opus, 8/16-bit WAV and FLAC up to 16 bits are kept as
+16-bit samples, 2 bytes each. 24/32-bit and float WAV and deeper FLAC are kept as
+`f32`, 4 bytes each. A lossy clip whose decoded peak passes full scale is stored
+with its own scale instead of being clipped. The mixer resamples while it renders
+and keeps no resampled copy. A 1,024,000-frame 48 kHz stereo loop costs
+4,096,000 bytes as Opus and 8,192,000 bytes as 24-bit FLAC. The 32 MiB per-file
 check still assumes a 192 kHz device on every host, so it limits one such file to
 1,048,576 frames. Stream manifests are charged their own length and each decoded
 segment like a clip. `engine doctor --target ios|android` applies the same charge

@@ -12,7 +12,7 @@ pub mod procedural_sfx;
 mod reverb;
 mod streaming;
 pub use mixer::PreparedAudio;
-use mixer::{Clip, Mixer, VoiceIntent};
+use mixer::{Clip, Mixer, Pcm, VoiceIntent};
 pub use procedural_sfx::{
     FoleyPreset, ProceduralSfx, ProceduralSfxRecipe, ProceduralSfxSynth, synthesize_foley_pcm,
     synthesize_foley_stereo_pcm, synthesize_recipe_pcm,
@@ -91,7 +91,7 @@ impl NativeAudioAssets {
         // Inspection validates the complete encoded stream without allocating a
         // PCM vector only to discard it during dormant package admission.
         let clip = Clip {
-            samples: Vec::new(),
+            samples: Pcm::F32(Vec::new()),
             sample_rate: info.sample_rate,
             channels: info.channels as usize,
             frames: info.frames as usize,
@@ -695,7 +695,7 @@ fn insert_clip(
             return Err("Native audio stream metadata exceeds resident budget".into());
         }
         let clip = Clip {
-            samples: Vec::new(),
+            samples: Pcm::F32(Vec::new()),
             sample_rate: stream.sample_rate,
             channels: stream.channels as usize,
             frames: stream.frames() as usize,
@@ -712,7 +712,10 @@ fn insert_clip(
         return Err("Native audio decoded/reserved cache exceeds 128 MiB".into());
     }
     let (decoded, samples) = decode::decode(bytes)?;
-    if decoded != info || samples.len() as u64 != info.frames * u64::from(info.channels) {
+    if decoded != info
+        || samples.len() as u64 != info.frames * u64::from(info.channels)
+        || samples.bytes() != reservation
+    {
         return Err("Native audio decoder disagrees with its inspected frame count".into());
     }
     let clip = Clip {
