@@ -170,6 +170,7 @@ pub(super) struct CachedScrollNode {
     pub(super) children: Vec<usize>,
     pub(super) base_rect: [f32; 4],
     pub(super) base_inner: [f32; 4],
+    pub(super) motion: [f32; 2],
     pub(super) scroll_max: [f32; 2],
     pub(super) scrollable: bool,
     pub(super) overflow_visible: bool,
@@ -179,8 +180,6 @@ pub(super) struct CachedScrollNode {
     pub(super) can_be_focusable: bool,
     pub(super) has_paint_clip: bool,
     pub(super) geometry_overflows: bool,
-    /// Only populated on scroll containers that directly own text (rare).
-    pub(super) unshifted_scroll_text: Option<UiTextReport>,
     /// Owner node indices corresponding 1:1 with `el.clip_masks`, populated only when `UiMask` is used.
     pub(super) mask_owners: Vec<usize>,
 }
@@ -288,6 +287,9 @@ impl CachedScrollLayout {
             ancestor_clip,
             ancestor_visible,
         } = ctx;
+        // As in the solver, motion moves this node and its whole subtree.
+        let motion = self.nodes[idx].motion;
+        let offset = [offset[0] - motion[0], offset[1] - motion[1]];
         let base_rect = self.nodes[idx].base_rect;
         let base_inner = self.nodes[idx].base_inner;
         let rect = translated(base_rect, offset);
@@ -342,35 +344,6 @@ impl CachedScrollLayout {
                 mask.rect = rects[m];
             }
         }
-        if scrollable && let Some(base_text) = &self.nodes[idx].unshifted_scroll_text {
-            let el = report
-                .elements
-                .get_mut(&self.nodes[idx].id)
-                .expect("cached scroll element exists");
-            let mut text = base_text.clone();
-            if let Some(bitmap) = &mut text.bitmap {
-                for glyph in &mut bitmap.glyphs {
-                    glyph.position[0] -= scroll[0];
-                    glyph.position[1] -= scroll[1];
-                }
-            }
-            if let Some(shaped) = &mut text.shaped {
-                for glyph in &mut shaped.glyphs {
-                    glyph.position[0] -= scroll[0];
-                    glyph.position[1] -= scroll[1];
-                }
-                for decoration in &mut shaped.decorations {
-                    decoration.rect[0] -= scroll[0];
-                    decoration.rect[1] -= scroll[1];
-                }
-            }
-            for fragment in &mut text.fragments {
-                fragment.position[0] -= scroll[0];
-                fragment.position[1] -= scroll[1];
-            }
-            el.text = Some(text);
-        }
-
         if focusable {
             report.focus_order.push(self.nodes[idx].id.clone());
         }
@@ -559,7 +532,13 @@ impl UiLayoutCache {
         projections: &crate::UiWorldProjections,
         world_key: Option<u64>,
     ) -> Result<&UiLayoutReport, String> {
-        let non_scroll_digest = hash_request_non_scroll(request, projections);
+        // With device facts a grid derives its viewport from the surface and the
+        // solver never reads the requested one, so painters and input may ask
+        // with different values.
+        let live_grid = world.has_component_type::<crate::UiGrid>()
+            && world.iter::<crate::UiGrid>().next().is_some();
+        let reads_viewport = request.device.is_none() || !live_grid;
+        let non_scroll_digest = hash_request_non_scroll(request, projections, reads_viewport);
         let scroll_digest = hash_request_scroll(request);
 
         if let Some(key) = world_key
@@ -615,8 +594,11 @@ impl UiLayoutCache {
                 let report = self.cached_report.as_mut().expect("cached report");
                 scroll_layout.apply_scroll(request, report)?;
                 self.last_input_digest = Some((base_digest, scroll_digest));
+                // The stored key still names this world; only its scroll moved.
                 if let Some(key) = world_key {
                     self.last_world_key = Some((key, non_scroll_digest, scroll_digest));
+                } else if let Some((_, _, scroll)) = &mut self.last_world_key {
+                    *scroll = scroll_digest;
                 }
                 self.stats.hits = self.stats.hits.saturating_add(1);
                 self.stats.scroll_fast_hits = self.stats.scroll_fast_hits.saturating_add(1);
@@ -666,10 +648,14 @@ impl UiLayoutCache {
 fn hash_request_non_scroll(
     request: &UiLayoutRequest,
     projections: &crate::UiWorldProjections,
+    reads_viewport: bool,
 ) -> Digest128 {
     let mut h = FastHasher::new();
-    h.write_u64(u64::from(request.viewport[0].to_bits()));
-    h.write_u64(u64::from(request.viewport[1].to_bits()));
+    h.write_u64(u64::from(reads_viewport));
+    if reads_viewport {
+        h.write_u64(u64::from(request.viewport[0].to_bits()));
+        h.write_u64(u64::from(request.viewport[1].to_bits()));
+    }
     if let Some(device) = &request.device {
         h.write_u64(1);
         h.write_u64(u64::from(device.surface[0]));
@@ -934,6 +920,8 @@ fn hash_ui_text_and_bindings(
 /// Compute an exact 128-bit revision digest over every live UI component and bound value in
 /// `world`, combined with `non_scroll_digest`. Returns `None` if any non-finite float,
 /// error-inducing binding, or over-capacity UI tree is encountered so the uncached validator runs.
+/// Non-finite floats are caught only in directly hashed fields; components hashed as JSON
+/// rely on component validation.
 fn compute_world_ui_input_digest(
     world: &EngineWorld,
     non_scroll_digest: Digest128,
@@ -995,7 +983,6 @@ fn compute_world_ui_input_digest(
         | (u64::from(has_font) << 22);
     h.write_u64(flags);
 
-    let needs_generation = has_popup || has_focus || has_drag;
     let mut count = 0usize;
     for (view, ui) in world.iter_views_with::<UiElement>() {
         count += 1;
@@ -1003,9 +990,8 @@ fn compute_world_ui_input_digest(
             return (None, typed_hits, json_fallbacks);
         }
         h.write_str(view.id());
-        if needs_generation {
-            h.write_u64(view.generation());
-        }
+        // Focus routing reports every element's lifetime.
+        h.write_u64(view.generation());
         if !hash_ui_element(&mut h, ui) {
             return (None, typed_hits, json_fallbacks);
         }
@@ -1253,6 +1239,20 @@ fn compute_world_ui_input_digest(
     }
     h.write_u64(count as u64);
 
+    if has_viewport {
+        // The solver reads only how many pipelines exist and their view ids.
+        // Post and camera settings stay out so changing them causes no miss.
+        let mut pipelines = 0u64;
+        for (id, pipeline) in world.iter::<engine_core::RenderPipeline>() {
+            pipelines += 1;
+            h.write_str(id);
+            h.write_u64(pipeline.0.views.len() as u64);
+            for view in &pipeline.0.views {
+                h.write_str(&view.id);
+            }
+        }
+        h.write_u64(pipelines);
+    }
     if has_grid {
         for (id, grid) in world.iter::<crate::UiGrid>() {
             h.write_str(id);
@@ -1279,6 +1279,7 @@ fn compute_world_ui_input_digest(
     }
     if has_font {
         for (id, font) in world.iter::<crate::UiFont>() {
+            // The hash pins the bytes; component admission rejects a mismatch.
             h.write_str(id);
             h.write_str(&font.sha256);
         }

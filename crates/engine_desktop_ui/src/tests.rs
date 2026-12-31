@@ -1265,3 +1265,248 @@ fn a_pressed_text_input_paints_as_focused() {
     assert!(ui.text_focused());
     assert!(outlines(&mut ui, &engine, edge));
 }
+
+#[test]
+fn an_unchanged_screen_is_solved_once_for_paint_and_input() {
+    let engine = engine();
+    let mut ui = NativeUi::new();
+    ui.render(engine.world(), 320, 180).unwrap();
+    ui.take_input(engine.world()).unwrap();
+    let misses = ui.layout_cache_stats().misses;
+    for _ in 0..5 {
+        ui.render(engine.world(), 320, 180).unwrap();
+        ui.take_input(engine.world()).unwrap();
+    }
+    assert_eq!(ui.layout_cache_stats().misses, misses);
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Tally {
+    count: u32,
+}
+
+/// A `NativeUi` that shares its solve between paint and input behaves like one
+/// that solves afresh every time.
+#[test]
+fn cached_input_matches_a_fresh_solve_over_a_script() {
+    const TALLY: &str = "test.tally@1";
+    const ACTION: &str = "d8000000-0000-4000-8000-000000000001";
+    const LABEL: &str = "d8000000-0000-4000-8000-000000000002";
+    const PANEL: &str = "d8000000-0000-4000-8000-000000000003";
+    const LIST: &str = "d8000000-0000-4000-8000-000000000004";
+    const TALL: &str = "d8000000-0000-4000-8000-000000000005";
+    const MODAL: &str = "d8000000-0000-4000-8000-000000000006";
+    const POPUP: &str = "d8000000-0000-4000-8000-000000000007";
+
+    fn definition(components: serde_json::Value) -> engine_model::EntityDef {
+        serde_json::from_value(json!({"label":"Parity","parent":null,"components":components}))
+            .unwrap()
+    }
+    let button = || {
+        definition(json!({
+            UI:{"kind":"button","text":"Go","rect":[8,8,100,40],"action":"confirm"},
+            UI_TEXT:{}
+        }))
+    };
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder
+        .register_action("confirm", "Confirm", 0., 1.)
+        .unwrap();
+    builder
+        .register_resource::<Tally>(TALLY, Tally { count: 1 }, |_| Ok(()))
+        .unwrap();
+    let entities: BTreeMap<&str, engine_model::EntityDef> = [
+        (ACTION, button()),
+        (
+            LABEL,
+            definition(json!({
+                UI:{"kind":"text","rect":[120,8,120,24]},
+                UI_TEXT:{"spans":[{"binding":{"resource":TALLY,"pointer":"/count","format":"{value}"}}]}
+            })),
+        ),
+        (
+            PANEL,
+            definition(json!({
+                UI:{"rect":[8,60,160,120]},
+                engine_features::UI_MOTION:{"offset":[12,6]}
+            })),
+        ),
+        (
+            LIST,
+            definition(json!({
+                UI:{"rect":[0,0,160,100]},
+                UI_LAYOUT:{"parent":PANEL,"overflow":"scroll"}
+            })),
+        ),
+        (
+            TALL,
+            definition(json!({
+                UI:{"text":"Tall","rect":[0,0,140,400],"background":[0.2,0.4,0.6,1]},
+                UI_LAYOUT:{"parent":LIST}
+            })),
+        ),
+    ]
+    .into();
+    let mut engine = builder
+        .build(
+            serde_json::from_value(json!({"schema_version":1,
+                "id":"d8000000-0000-4000-8000-000000000000","label":"Parity",
+                "entities":entities}))
+            .unwrap(),
+            1,
+        )
+        .unwrap();
+
+    type Edit = Box<dyn Fn(&mut engine_core::EngineWorld) -> Result<(), String>>;
+    type Event = Box<dyn Fn(&mut NativeUi)>;
+    fn edit(
+        f: impl Fn(&mut engine_core::EngineWorld) -> Result<(), String> + 'static,
+    ) -> Option<Edit> {
+        Some(Box::new(f))
+    }
+    fn event(f: impl Fn(&mut NativeUi) + 'static) -> Option<Event> {
+        Some(Box::new(f))
+    }
+    let respawned = button();
+    let rows: Vec<(&str, Option<Edit>, Option<Event>)> = vec![
+        ("start", None, None),
+        (
+            "text",
+            edit(|world| {
+                world.get_mut::<UiState>(ACTION).unwrap().text = "Stop".into();
+                Ok(())
+            }),
+            None,
+        ),
+        (
+            "bound resource",
+            edit(|world| {
+                world.resource_mut::<Tally>().unwrap().count = 2;
+                Ok(())
+            }),
+            None,
+        ),
+        (
+            "hidden",
+            edit(|world| {
+                world.get_mut::<UiState>(LABEL).unwrap().visible = false;
+                Ok(())
+            }),
+            None,
+        ),
+        (
+            "shown",
+            edit(|world| {
+                world.get_mut::<UiState>(LABEL).unwrap().visible = true;
+                Ok(())
+            }),
+            None,
+        ),
+        (
+            "scroll",
+            None,
+            event(|ui| {
+                ui.pointer_move([60., 100.]);
+                assert!(ui.scroll([0., 30.5]));
+            }),
+        ),
+        (
+            "focus",
+            None,
+            event(|ui| {
+                assert!(ui.key("Tab", true, false, false));
+                assert_eq!(ui.focused(), Some(ACTION));
+            }),
+        ),
+        (
+            "respawn",
+            edit(move |world| {
+                let state = world.get::<UiState>(ACTION).unwrap().clone();
+                world.despawn(ACTION)?;
+                world.spawn(ACTION, respawned.clone())?;
+                world.insert(ACTION, state)
+            }),
+            None,
+        ),
+        (
+            "modal",
+            edit(|world| {
+                world
+                    .spawn(
+                        MODAL,
+                        definition(json!({
+                            UI:{"kind":"button","text":"Modal","rect":[180,60,100,40],"action":"confirm"},
+                            engine_features::UI_FOCUS_SCOPE:{"active":true,"modal":true}
+                        })),
+                    )
+                    .map(|_| ())
+            }),
+            None,
+        ),
+        (
+            "popup",
+            edit(|world| {
+                world
+                    .spawn(
+                        POPUP,
+                        definition(json!({
+                            UI:{"text":"Details","rect":[0,0,100,40],"z_index":10},
+                            UI_LAYOUT:{"parent":ACTION},
+                            "engine.ui_popup@1":{"anchor":ACTION,"mode":"manual"}
+                        })),
+                    )
+                    .map(|_| ())
+            }),
+            None,
+        ),
+    ];
+
+    let (mut shared, mut fresh) = (NativeUi::new(), NativeUi::new());
+    for (name, edit, event) in rows {
+        if let Some(edit) = edit {
+            engine = engine.edited_candidate(|world| edit(world)).unwrap();
+        }
+        let world = engine.world();
+        if let Some(event) = event {
+            event(&mut shared);
+            event(&mut fresh);
+        }
+        let input = shared.take_input(world).unwrap();
+        fresh.layout_cache_mut().clear();
+        assert_eq!(input, fresh.take_input(world).unwrap(), "{name}");
+        assert_eq!(shared.frame.layout, fresh.frame.layout, "{name}");
+        assert_eq!(shared.focused(), fresh.focused(), "{name}");
+        if name == "respawn" {
+            assert_eq!(shared.focused(), None);
+        }
+
+        let request = UiLayoutRequest {
+            device: shared.device.clone(),
+            viewport: shared.frame.layout.viewport,
+            scroll: shared.scroll.clone(),
+        };
+        let uncached = engine_features::resolve_world_ui_layout_projected(
+            world,
+            &request,
+            &shared.world_projections,
+        )
+        .unwrap();
+        assert_eq!(
+            shared
+                .layout_cache
+                .resolve_world_projected(world, &request, &shared.world_projections)
+                .unwrap(),
+            &uncached,
+            "{name}"
+        );
+
+        shared.render(world, 320, 240).unwrap();
+        fresh.layout_cache_mut().clear();
+        fresh.render(world, 320, 240).unwrap();
+        assert_eq!(shared.frame.layout, fresh.frame.layout, "{name}");
+        assert_eq!(shared.focused(), fresh.focused(), "{name}");
+    }
+    let stats = shared.layout_cache_stats();
+    assert!(stats.scroll_fast_hits >= 1, "{stats:?}");
+}

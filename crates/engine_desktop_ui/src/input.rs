@@ -665,24 +665,26 @@ impl NativeUi {
             return Ok(InputState::default());
         }
         self.bump_non_scroll_interaction();
-        let mut layout = engine_features::resolve_world_ui_layout_projected(
-            world,
-            &UiLayoutRequest {
-                device: self.device.clone(),
-                viewport: self.frame.layout.viewport,
-                scroll: self
-                    .scroll
-                    .iter()
-                    .filter(|(id, _)| {
-                        world.get::<UiLayout>(id).is_some_and(|layout| {
-                            layout.overflow == engine_features::UiOverflow::Scroll
-                        })
+        let request = UiLayoutRequest {
+            device: self.device.clone(),
+            viewport: self.frame.layout.viewport,
+            scroll: self
+                .scroll
+                .iter()
+                .filter(|(id, _)| {
+                    world.get::<UiLayout>(id).is_some_and(|layout| {
+                        layout.overflow == engine_features::UiOverflow::Scroll
                     })
-                    .map(|(id, offset)| (id.clone(), *offset))
-                    .collect(),
-            },
-            &self.world_projections,
-        )?;
+                })
+                .map(|(id, offset)| (id.clone(), *offset))
+                .collect(),
+        };
+        // The painter shares this cache, so an unchanged screen is solved once.
+        // The copy is ours to change for popups and focus.
+        let mut layout = self
+            .layout_cache
+            .resolve_world_projected(world, &request, &self.world_projections)?
+            .clone();
         self.widgets.reconcile(world, &layout);
         self.drag
             .command(&layout, engine_features::UiDragCommand::Reconcile);
