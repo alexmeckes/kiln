@@ -189,15 +189,16 @@ pub(super) const MIX_BLOCK_FRAMES: usize = 128;
 
 /// Sample one non-streaming clip frame at `position`, returning `(stereo, underrun)`.
 #[inline(always)]
-fn sample_non_streaming_frame(
-    read: impl Fn(usize) -> Option<f32>,
+fn sample_non_streaming_frame<S: Copy>(
+    samples: &[S],
+    value: impl Fn(S) -> f32,
     ch: usize,
     position: f64,
-    end_frames: usize,
     looped: bool,
-    hermite_eligible: bool,
+    params: VoiceChunkParams,
     underrun_frames: &mut u64,
 ) -> ([f32; 2], bool) {
+    let end_frames = params.end_frames;
     let first = (position.floor() as usize).min(end_frames - 1);
     let next = if first + 1 < end_frames {
         first + 1
@@ -207,22 +208,22 @@ fn sample_non_streaming_frame(
         first
     };
     let fraction = (position - first as f64) as f32;
-    let use_hermite = fraction != 0. && hermite_eligible;
-    let i0 = first * ch;
-    let i1 = next * ch;
+    let use_hermite = fraction != 0. && params.hermite_eligible;
+    // Clips have one or two channels. Whole stereo frames need one bounds check per tap.
+    let stereo = samples.as_chunks::<2>().0;
     if fraction == 0. {
         if ch == 1 {
-            match read(i0) {
-                Some(s) => ([s, s], false),
+            match samples.get(first) {
+                Some(&s) => ([value(s); 2], false),
                 None => {
                     *underrun_frames = underrun_frames.saturating_add(1);
                     ([0.; 2], true)
                 }
             }
         } else {
-            match (read(i0), read(i0 + 1)) {
-                (Some(l), Some(r)) => ([l, r], false),
-                _ => {
+            match stereo.get(first) {
+                Some(&[l, r]) => ([value(l), value(r)], false),
+                None => {
                     *underrun_frames = underrun_frames.saturating_add(1);
                     ([0.; 2], true)
                 }
@@ -243,12 +244,15 @@ fn sample_non_streaming_frame(
         } else {
             next
         };
-        let im1 = prev * ch;
-        let i2 = next2 * ch;
         if ch == 1 {
-            match (read(im1), read(i0), read(i1), read(i2)) {
-                (Some(ym1), Some(y0), Some(y1), Some(y2)) => {
-                    let s = cubic_hermite(ym1, y0, y1, y2, fraction);
+            match (
+                samples.get(prev),
+                samples.get(first),
+                samples.get(next),
+                samples.get(next2),
+            ) {
+                (Some(&ym1), Some(&y0), Some(&y1), Some(&y2)) => {
+                    let s = cubic_hermite(value(ym1), value(y0), value(y1), value(y2), fraction);
                     ([s, s], false)
                 }
                 _ => {
@@ -258,28 +262,15 @@ fn sample_non_streaming_frame(
             }
         } else {
             match (
-                read(im1),
-                read(i0),
-                read(i1),
-                read(i2),
-                read(im1 + 1),
-                read(i0 + 1),
-                read(i1 + 1),
-                read(i2 + 1),
+                stereo.get(prev),
+                stereo.get(first),
+                stereo.get(next),
+                stereo.get(next2),
             ) {
-                (
-                    Some(l_m1),
-                    Some(l0),
-                    Some(l1),
-                    Some(l2),
-                    Some(r_m1),
-                    Some(r0),
-                    Some(r1),
-                    Some(r2),
-                ) => (
+                (Some(&[l_m1, r_m1]), Some(&[l0, r0]), Some(&[l1, r1]), Some(&[l2, r2])) => (
                     [
-                        cubic_hermite(l_m1, l0, l1, l2, fraction),
-                        cubic_hermite(r_m1, r0, r1, r2, fraction),
+                        cubic_hermite(value(l_m1), value(l0), value(l1), value(l2), fraction),
+                        cubic_hermite(value(r_m1), value(r0), value(r1), value(r2), fraction),
                     ],
                     false,
                 ),
@@ -290,8 +281,9 @@ fn sample_non_streaming_frame(
             }
         }
     } else if ch == 1 {
-        match (read(i0), read(i1)) {
-            (Some(a), Some(b)) => {
+        match (samples.get(first), samples.get(next)) {
+            (Some(&a), Some(&b)) => {
+                let (a, b) = (value(a), value(b));
                 let s = a + (b - a) * fraction;
                 ([s, s], false)
             }
@@ -301,11 +293,14 @@ fn sample_non_streaming_frame(
             }
         }
     } else {
-        match (read(i0), read(i1), read(i0 + 1), read(i1 + 1)) {
-            (Some(a0), Some(b0), Some(a1), Some(b1)) => (
-                [a0 + (b0 - a0) * fraction, a1 + (b1 - a1) * fraction],
-                false,
-            ),
+        match (stereo.get(first), stereo.get(next)) {
+            (Some(&[a0, a1]), Some(&[b0, b1])) => {
+                let (a0, b0, a1, b1) = (value(a0), value(b0), value(a1), value(b1));
+                (
+                    [a0 + (b0 - a0) * fraction, a1 + (b1 - a1) * fraction],
+                    false,
+                )
+            }
             _ => {
                 *underrun_frames = underrun_frames.saturating_add(1);
                 ([0.; 2], true)
@@ -320,28 +315,27 @@ fn sample_clip_frame(
     pcm: &Pcm,
     ch: usize,
     position: f64,
-    end_frames: usize,
     looped: bool,
-    hermite_eligible: bool,
+    params: VoiceChunkParams,
     underrun_frames: &mut u64,
 ) -> ([f32; 2], bool) {
     match pcm {
         Pcm::F32(samples) => sample_non_streaming_frame(
-            |index| samples.get(index).copied(),
+            samples,
+            |s| s,
             ch,
             position,
-            end_frames,
             looped,
-            hermite_eligible,
+            params,
             underrun_frames,
         ),
         Pcm::I16 { samples, step } => sample_non_streaming_frame(
-            |index| samples.get(index).map(|&s| f32::from(s) * step),
+            samples,
+            |s| f32::from(s) * step,
             ch,
             position,
-            end_frames,
             looped,
-            hermite_eligible,
+            params,
             underrun_frames,
         ),
     }
@@ -471,6 +465,61 @@ pub(super) fn accumulate_voice_block(
     }
 }
 
+/// Mix a contiguous clip with bypassed DSP into `mix` one output frame at a time, advancing
+/// `position`. Returns true when the source ended. Kept out of line so that the loop for
+/// each storage kind is compiled on its own.
+#[inline(never)]
+fn render_resampled<S: Copy>(
+    samples: &[S],
+    value: impl Fn(S) -> f32,
+    intent: &VoiceIntent,
+    params: VoiceChunkParams,
+    position: &mut f64,
+    mix: &mut [[f32; 2]],
+    underrun_frames: &mut u64,
+) -> bool {
+    let ch = intent.clip.channels;
+    let end = intent.end;
+    let looped = intent.looped;
+    let spatial = intent.spatial;
+    let input_gain = intent.input_gain;
+    let [g0, g1] = intent.gain;
+    for dst in mix {
+        if *position >= end {
+            if looped {
+                *position = position.rem_euclid(end);
+            } else {
+                return true;
+            }
+        }
+        let (raw, underrun) = sample_non_streaming_frame(
+            samples,
+            &value,
+            ch,
+            *position,
+            looped,
+            params,
+            underrun_frames,
+        );
+        *position += params.step;
+        if !underrun {
+            let l = raw[0] * input_gain;
+            let r = raw[1] * input_gain;
+            let l = if l.is_finite() { l } else { 0.0 };
+            let r = if r.is_finite() { r } else { 0.0 };
+            if spatial {
+                let mono = (l + r) * 0.5;
+                dst[0] += mono * g0;
+                dst[1] += mono * g1;
+            } else {
+                dst[0] += l * g0;
+                dst[1] += r * g1;
+            }
+        }
+    }
+    false
+}
+
 /// Render up to `mix.len()` frames for a single active voice using block-specialized
 /// fast paths with zero heap allocation and bit-exact parity with `render_voice_sample`.
 fn render_voice_block(
@@ -585,39 +634,36 @@ fn render_voice_block(
         }
 
         // 2b. Hoisted resampled (linear / cubic Hermite) or fallback tail for bypassed DSP.
-        for dst in &mut mix[written..block_len] {
-            if voice.position >= end {
-                if looped {
-                    voice.position = voice.position.rem_euclid(end);
-                } else {
-                    voice.ended = true;
-                    return;
-                }
-            }
-            let (raw, underrun) = sample_clip_frame(
+        // The storage kind is matched once per block, so each kind gets its own loop.
+        let intent = &voice.intent;
+        let position = &mut voice.position;
+        let rest = &mut mix[written..];
+        let finished = match samples {
+            Pcm::F32(samples) => render_resampled(
                 samples,
-                ch,
-                voice.position,
-                params.end_frames,
-                looped,
-                params.hermite_eligible,
+                |s| s,
+                intent,
+                params,
+                position,
+                rest,
                 underrun_frames,
-            );
-            voice.position += params.step;
-            if !underrun {
-                let l = raw[0] * input_gain;
-                let r = raw[1] * input_gain;
-                let l = if l.is_finite() { l } else { 0.0 };
-                let r = if r.is_finite() { r } else { 0.0 };
-                if spatial {
-                    let mono = (l + r) * 0.5;
-                    dst[0] += mono * g0;
-                    dst[1] += mono * g1;
-                } else {
-                    dst[0] += l * g0;
-                    dst[1] += r * g1;
-                }
+            ),
+            Pcm::I16 { samples, step } => {
+                let step = *step;
+                let value = |s| f32::from(s) * step;
+                render_resampled(
+                    samples,
+                    value,
+                    intent,
+                    params,
+                    position,
+                    rest,
+                    underrun_frames,
+                )
             }
+        };
+        if finished {
+            voice.ended = true;
         }
         return;
     }
@@ -690,9 +736,8 @@ fn render_voice_block(
                 &voice.intent.clip.samples,
                 voice.intent.clip.channels,
                 voice.position,
-                params.end_frames,
                 looped,
-                params.hermite_eligible,
+                params,
                 underrun_frames,
             )
         } else {
