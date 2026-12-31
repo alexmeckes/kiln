@@ -6,6 +6,8 @@ pub(super) struct MeshCollectBuffers<'a, 'b> {
     pub(super) group_map: &'a mut FastMap<GroupKey, usize>,
     pub(super) group_keys: &'a mut Vec<GroupKey>,
     pub(super) group_material_ids: &'a mut Vec<u32>,
+    pub(super) materials: &'a mut MaterialInterner,
+    pub(super) group_materials: &'a mut Vec<Arc<MaterialKey>>,
     pub(super) group_lists: &'a mut GroupListPool,
     pub(super) transparent: &'a mut Vec<TransparentPending<'b>>,
     pub(super) shared_transparent: Option<&'a mut Vec<SharedTransparentMesh>>,
@@ -14,9 +16,64 @@ pub(super) struct MeshCollectBuffers<'a, 'b> {
     pub(super) camera_frustum: Option<&'a gpu_bounds::FrustumPlanes>,
 }
 
+/// Position of the previous group lookup within one collect pass.
+struct GroupCursor {
+    slot: Option<usize>,
+    next_sort_id: u32,
+}
+
+impl MeshCollectBuffers<'_, '_> {
+    /// Slot of the draw group for these inputs, creating it on first use.
+    fn group_slot(
+        &mut self,
+        geometry: Geometry,
+        material: &MaterialKey,
+        skin: Option<usize>,
+        morph: Option<crate::morph_gpu::GpuMorphBinding>,
+        cursor: &mut GroupCursor,
+    ) -> usize {
+        let last = cursor.slot;
+        let material_id = match last {
+            Some(slot) if *self.group_materials[slot] == *material => self.group_keys[slot].1,
+            _ => self.materials.intern(material),
+        };
+        let key = (geometry, material_id, skin, morph);
+        if let Some(slot) = last
+            && self.group_keys[slot] == key
+        {
+            return slot;
+        }
+        let slot = if let Some(&slot) = self.group_map.get(&key) {
+            slot
+        } else {
+            let sort_id = match last {
+                Some(slot) if self.group_keys[slot].1 == material_id => {
+                    self.group_material_ids[slot]
+                }
+                _ => {
+                    let id = cursor.next_sort_id;
+                    cursor.next_sort_id = id.wrapping_add(1);
+                    id
+                }
+            };
+            let slot = self.group_keys.len();
+            self.group_keys.push(key);
+            self.group_materials
+                .push(self.materials.handle(material_id, material));
+            self.group_material_ids.push(sort_id);
+            self.group_map.insert(key, slot);
+            slot
+        };
+        cursor.slot = Some(slot);
+        slot
+    }
+}
+
 pub(super) struct OpaqueBatchBuffers<'a> {
     pub(super) group_keys: &'a [GroupKey],
     pub(super) group_material_ids: &'a [u32],
+    pub(super) group_materials: &'a [Arc<MaterialKey>],
+    pub(super) materials: &'a mut MaterialInterner,
     pub(super) group_lists: &'a mut GroupListPool,
     pub(super) group_order: &'a mut Vec<usize>,
     pub(super) instances: &'a mut Vec<Instance>,
@@ -38,6 +95,7 @@ pub(super) struct TransparentBuildBuffers<'a, 'b> {
     /// Base GPU instance offset for transparent instances pushed into `instances`
     /// (`0` in immediate mode, `retained.opaque_instance_count` in retained mode).
     pub(super) instance_index_offset: u32,
+    pub(super) materials: &'a mut MaterialInterner,
     pub(super) instance_world_bounds: &'a mut Vec<(Vec3, Vec3)>,
     pub(super) billboards: &'a [particles::ParticleQuad<'b>],
     pub(super) billboard_instances: &'a mut Vec<sprites::Instance>,
@@ -367,10 +425,12 @@ impl SceneRenderer {
         environment: &environment::Frame<'_>,
         buffers: &mut MeshCollectBuffers<'_, 'b>,
     ) -> Result<(), RenderError> {
-        let mut last_group_slot: Option<usize> = None;
+        let mut cursor = GroupCursor {
+            slot: None,
+            next_sort_id: 1,
+        };
         let mut scratch_material = MaterialKey::DEFAULT;
         let mut scratch_material_dirty: u8 = 0;
-        let mut next_material_id: u32 = 1;
         let mut admitted_instances = 0;
         let cam = self.effective_camera();
         let cam_eye = cam.eye();
@@ -900,33 +960,13 @@ impl SceneRenderer {
                             });
                         }
                     } else {
-                        let group_key = (geometry, material, palette_index, gpu_morph_binding);
-                        let slot = if let Some(prev_slot) = last_group_slot
-                            && buffers.group_keys[prev_slot] == group_key
-                        {
-                            prev_slot
-                        } else {
-                            let slot = if let Some(&slot) = buffers.group_map.get(&group_key) {
-                                slot
-                            } else {
-                                let mat_id = if let Some(prev_slot) = last_group_slot
-                                    && buffers.group_keys[prev_slot].1 == group_key.1
-                                {
-                                    buffers.group_material_ids[prev_slot]
-                                } else {
-                                    let id = next_material_id;
-                                    next_material_id = next_material_id.wrapping_add(1);
-                                    id
-                                };
-                                let slot = buffers.group_keys.len();
-                                buffers.group_keys.push(group_key);
-                                buffers.group_material_ids.push(mat_id);
-                                buffers.group_map.insert(group_key, slot);
-                                slot
-                            };
-                            last_group_slot = Some(slot);
-                            slot
-                        };
+                        let slot = buffers.group_slot(
+                            geometry,
+                            &material,
+                            palette_index,
+                            gpu_morph_binding,
+                            &mut cursor,
+                        );
                         let inst_bounds = if palette_index.is_some() {
                             skin_world_bounds
                         } else {
@@ -1079,36 +1119,7 @@ impl SceneRenderer {
                         });
                     }
                 } else {
-                    let slot = if let Some(prev_slot) = last_group_slot
-                        && buffers.group_keys[prev_slot].0 == key
-                        && buffers.group_keys[prev_slot].2.is_none()
-                        && buffers.group_keys[prev_slot].3.is_none()
-                        && buffers.group_keys[prev_slot].1 == scratch_material
-                    {
-                        prev_slot
-                    } else {
-                        let group_key = (key, scratch_material, None, None);
-                        let slot = if let Some(&slot) = buffers.group_map.get(&group_key) {
-                            slot
-                        } else {
-                            let mat_id = if let Some(prev_slot) = last_group_slot
-                                && buffers.group_keys[prev_slot].1 == scratch_material
-                            {
-                                buffers.group_material_ids[prev_slot]
-                            } else {
-                                let id = next_material_id;
-                                next_material_id = next_material_id.wrapping_add(1);
-                                id
-                            };
-                            let slot = buffers.group_keys.len();
-                            buffers.group_keys.push(group_key);
-                            buffers.group_material_ids.push(mat_id);
-                            buffers.group_map.insert(group_key, slot);
-                            slot
-                        };
-                        last_group_slot = Some(slot);
-                        slot
-                    };
+                    let slot = buffers.group_slot(key, &scratch_material, None, None, &mut cursor);
                     buffers
                         .group_lists
                         .push(slot, instance, prepared.and_then(|p| p.world_bounds));
@@ -1145,8 +1156,10 @@ impl SceneRenderer {
         if buffers.group_order.len() > 1 {
             let material_ids = buffers.group_material_ids;
             buffers.group_order.sort_unstable_by(|&a, &b| {
-                let (ga, ma, sa, mpa) = &buffers.group_keys[a];
-                let (gb, mb, sb, mpb) = &buffers.group_keys[b];
+                let (ga, _, sa, mpa) = &buffers.group_keys[a];
+                let (gb, _, sb, mpb) = &buffers.group_keys[b];
+                let ma = &buffers.group_materials[a];
+                let mb = &buffers.group_materials[b];
                 let prog_ord = match (ma.program, mb.program) {
                     (Some(pa), Some(pb)) => programs
                         .programs
@@ -1170,12 +1183,14 @@ impl SceneRenderer {
                     })
             });
         }
-        buffers.batches.reserve(buffers.group_order.len());
+        let total = buffers.batches.len() + buffers.group_order.len();
+        staging::reserve_bounded(buffers.batches, total);
         buffers.bounds_spans.clear();
         let mut total_bounded_instances = 0usize;
         let mut max_bounded_end = 0usize;
         for &slot in buffers.group_order.iter() {
-            let (geometry, material, skin, morph) = buffers.group_keys[slot];
+            let (geometry, _, skin, morph) = buffers.group_keys[slot];
+            let material = &buffers.group_materials[slot];
             let start = buffers.instances.len() as u32;
             let has_vertex_program = material
                 .program
@@ -1219,7 +1234,7 @@ impl SceneRenderer {
                 None
             };
             let cull_back =
-                batch_cull_back(&material, &buffers.instances[start as usize..end as usize]);
+                batch_cull_back(material, &buffers.instances[start as usize..end as usize]);
             let has_splatmap = buffers.instances[start as usize..end as usize]
                 .iter()
                 .any(|inst| (inst.material[3].round() as u32 & 16) != 0);
@@ -1233,7 +1248,7 @@ impl SceneRenderer {
                 world_bounds,
                 skin,
                 morph,
-                material,
+                material: Arc::clone(material),
                 material_slot: 0,
                 bindless_material_slot: None,
                 baked_bindless_slot: None,
@@ -1306,6 +1321,7 @@ impl SceneRenderer {
                 buffers.instance_world_bounds,
                 buffers.batches,
                 buffers.lod_bucket_indices,
+                buffers.materials,
             )?
         } else {
             if !self.instance_sets.is_empty() {
@@ -1322,6 +1338,7 @@ impl SceneRenderer {
                 buffers.instances,
                 buffers.instance_world_bounds,
                 buffers.batches,
+                buffers.materials,
             )?;
         } else {
             self.burst_receipts.clear();
@@ -1413,7 +1430,7 @@ impl SceneRenderer {
                         let prev = &mut buffers.batches[prev_idx];
                         if prev.static_instances.is_none()
                             && prev.geometry == geometry
-                            && prev.material == material
+                            && *prev.material == material
                             && prev.skin == skin
                             && prev.morph == morph
                             && prev.end == pos
@@ -1440,7 +1457,7 @@ impl SceneRenderer {
                         }
                     }
                     let batch_idx = buffers.batches.len();
-                    buffers.batches.push(Batch {
+                    let batch = Batch {
                         static_instances: None,
                         static_buffer_id: 0,
                         static_bounds: None,
@@ -1449,7 +1466,7 @@ impl SceneRenderer {
                         is_dynamic: true,
                         world_bounds: inst_bounds,
                         geometry,
-                        material,
+                        material: buffers.materials.share(&material),
                         material_slot: 0,
                         bindless_material_slot: None,
                         baked_bindless_slot: None,
@@ -1460,7 +1477,8 @@ impl SceneRenderer {
                         cull_back: false,
                         start: pos,
                         end: pos + 1,
-                    });
+                    };
+                    staging::push_bounded(buffers.batches, batch);
                     buffers
                         .transparent_draws
                         .push(TransparentDraw::Mesh(batch_idx));
@@ -1695,11 +1713,11 @@ impl SceneRenderer {
             buffers.transparent_materials.push(idx);
         }
         for batch in buffers.preserved_batches {
-            buffers.material_keys.insert(batch.material);
+            buffers.material_keys.insert(*batch.material);
         }
         for idx in 0..buffers.batches.len() {
             if idx == 0 || buffers.batches[idx].material != buffers.batches[idx - 1].material {
-                buffers.material_keys.insert(buffers.batches[idx].material);
+                buffers.material_keys.insert(*buffers.batches[idx].material);
             }
         }
         buffers.material_keys.extend(

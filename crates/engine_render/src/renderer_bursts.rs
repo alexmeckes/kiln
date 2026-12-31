@@ -9,6 +9,7 @@ impl SceneRenderer {
         instances: &mut Vec<Instance>,
         instance_world_bounds: &mut Vec<(Vec3, Vec3)>,
         batches: &mut Vec<Batch>,
+        materials: &mut MaterialInterner,
     ) -> Result<(), RenderError> {
         self.burst_receipts.clear();
         let mut scene_live = 0usize;
@@ -122,27 +123,30 @@ impl SceneRenderer {
                         &material,
                         &instances[start as usize..end as usize],
                     );
-                    batches.push(Batch {
-                        static_instances: None,
-                        static_buffer_id: 0,
-                        static_bounds: None,
-                        lod_chain: None,
-                        casts_shadow: true,
-                        is_dynamic: true,
-                        world_bounds,
-                        skin: None,
-                        morph: None,
-                        material,
-                        material_slot: 0,
-                        bindless_material_slot: None,
-                        baked_bindless_slot: None,
-                        has_splatmap: features.terrain_splatmap,
-                        blended: false,
-                        cull_back,
-                        geometry: Geometry::Asset(mesh_id, index),
-                        start,
-                        end,
-                    });
+                    staging::push_bounded(
+                        batches,
+                        Batch {
+                            static_instances: None,
+                            static_buffer_id: 0,
+                            static_bounds: None,
+                            lod_chain: None,
+                            casts_shadow: true,
+                            is_dynamic: true,
+                            world_bounds,
+                            skin: None,
+                            morph: None,
+                            material: materials.share(&material),
+                            material_slot: 0,
+                            bindless_material_slot: None,
+                            baked_bindless_slot: None,
+                            has_splatmap: features.terrain_splatmap,
+                            blended: false,
+                            cull_back,
+                            geometry: Geometry::Asset(mesh_id, index),
+                            start,
+                            end,
+                        },
+                    );
                 }
             }
             self.burst_receipts.push(serde_json::json!({"entity":e.id,"live":transforms.len(),"skipped":skipped,"tick":self.presentation_tick,"fraction":self.presentation_fraction}));
