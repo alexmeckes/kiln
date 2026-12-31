@@ -386,7 +386,7 @@ A game without a `ProgressContract` restores exact-only but still reaches the re
 ### Writes
 
 - Triggers: every 10 s of ACTIVE time (configurable), every exit from ACTIVE (L4), a `persistence.flush` request, and immediately after a tick that took a durable grant (H7.7).
-- At a tick boundary the engine thread serializes both envelopes; one I/O worker writes them through the save store's atomic replace (temp file, fsync, rename, directory fsync) and calls `wake` when done (C8). `EH_STATE_SAVE_IN_FLIGHT` is set from the queueing until the completion is processed in `engine_host_poll` or `engine_host_frame`.
+- At a tick boundary the engine thread writes the exact envelope's text straight from the live world and captures progress; one I/O worker serializes progress and writes both through the save store's atomic replace (temp file, fsync, rename, directory fsync) and calls `wake` when done (C8). `EH_STATE_SAVE_IN_FLIGHT` is set from the queueing until the completion is processed in `engine_host_poll` or `engine_host_frame`.
 - Only **progress** writes drive the platform commit barrier, which is the only path that acknowledges store transactions. When the I/O worker has finished a job's progress writes (each completed or failed), `engine_host_poll` calls `PlatformHost::committed` once for that job, listing each slot written with the view of the bytes now in it: the view from the same capture for `auto`, and for `previous` the view of the copied `auto` bytes, kept from their capture or decoded with `durable_view_of_progress` ([J3](platform-services.md#host-journal-rules-shared-driver)). A job whose `auto` write failed writes no exact slot. After each restore (prepare, RESTART, START_NEW), and before any later job is reported, MobileCore calls `PlatformHost::restorable_slots` with `auto` and `previous`, whichever parse, with views decoded from their own envelopes, whichever restore path the matrix took, the exact path included; slots moved to `saves/foreign/` or `saves/backup-N/` are simply absent from that set ([J5](platform-services.md#host-journal-rules-shared-driver)). The exact slot is never the commit basis, because an update makes it incompatible.
 - Backups: on iOS the content cache is excluded from device backup; on Android `dataExtractionRules` and `fullBackupContent` include `files/saves/` and exclude content caches. A restored checkpoint from another build takes the progress path.
 
@@ -483,11 +483,11 @@ Provider specifics (all versions pinned in the module fragments; the SDK calls a
 
 ## Diagnostics
 
-- **D1** Development builds (`EH_FLAG_DEV_DIAGNOSTICS`) keep today's `mobile-report.json` and its input-frame tape. Store-channel shells pass 0, and release builds write no report; the store build also compiles the report out. Test: `crates/engine_desktop/tests/mobile_device_loss.rs::release_build_writes_no_report`.
+- **D1** Development builds (`EH_FLAG_DEV_DIAGNOSTICS`) keep today's `mobile-report.json` and its input-frame tape. Store-channel shells pass 0, and release builds write no report; the store build also compiles the report out. With a lab request active, lifecycle changes and memory warnings write no `mobile-report.json`; the lab's single `full-report.json` replaces it. Test: `crates/engine_desktop/tests/mobile_device_loss.rs::release_build_writes_no_report`.
 - **D2** Release builds keep a 64 KiB breadcrumb ring that crash reports attach. Every fault also writes `<data_dir>/crash/last-fault.json` (`engine.last-fault@1`, at most 16 KiB, the newest fault only), which a crash module reports at the next session start.
 - **D3 Lab.** Lab builds add the frame profiler and lab reports of [device lab](device-lab.md). The shell passes the lab request (Android intent extra `engine.lab`, iOS environment variable `ENGINE_LAB`, both unpadded base64url) as `EhConfig.lab_request` and the lab directory as `EhConfig.lab_dir` (Android `getExternalFilesDir(null)/engine-lab`, iOS `Documents/engine-lab`). They are honored only when MobileCore is compiled with the `lab` feature; until the toolchain selects features per channel, every mobile build carries the hooks inert without a request. A `headless_profile` request runs inside prepare on the caller's thread and leaves the handle LAB_COMPLETE. `EH_STATE_KEEP_SCREEN_ON` is set while a lab run is active, so soaks and idle runs keep the screen on. Store-channel builds compile the lab out.
 - **D4 Lab events.** `engine_host_lab_event` carries one lab-only event of at most 4 KiB from a lab module (R7), for example the overlay proxy's show, reward and dismiss records; it becomes `lab.overlay(event)`.
-- **D5 The twelve lab hook sites** in MobileCore:
+- **D5 The thirteen lab hook sites** in MobileCore:
 
 | Lab hook | MobileCore site |
 | --- | --- |
@@ -502,6 +502,7 @@ Provider specifics (all versions pinned in the module fragments; the SDK calls a
 | `lab.touch(id, phase, now)` | `engine_host_touch`, on arrival |
 | `lab.lifecycle(event)` | `engine_host_lifecycle` transitions, attach and detach (`surface_restored`, `surface_lost`), faults. `suspended`: BACKGROUND was entered with devices, whether or not the surface was detached first. `resumed`: the first admission after it, and every opening of new devices; a detach and attach that keeps the devices emits neither |
 | `lab.full_report_due(frames)` | H15 |
+| `lab.full_report_wanted()` | lifecycle transition, memory warning |
 | `lab.surface_size(pixels)` | `engine_host_attach_surface` and `engine_host_resize` (MobileCore configures the wgpu surface at the returned size; Android also calls `ANativeWindow_setBuffersGeometry`) |
 
 ## Shell templates
@@ -567,7 +568,7 @@ The design's open questions are settled for version 1:
 - Device loss: three recoveries per 60 s, terminal on the fourth, on mobile and web (M6).
 - The JNI binding (J1–J6) is defined; `ndk_context` is initialized in the first `prepare`, not in `JNI_OnLoad`.
 - `ui_raster` uses integer divisor from 1 to `k`, with `world` and `world_half` modes.
-- The frame stages and default behaviors are fixed (H1–H17), including the twelve lab hook sites (D5).
+- The frame stages and default behaviors are fixed (H1–H17), including the thirteen lab hook sites (D5).
 - The registration seam (R1–R7) adds `services` to `module.toml` and generated module registries.
 - Back, environment, clock, recovery and share-image transfer rules are new (U4, E1, B6, F4, B9).
 - In-place amendments:

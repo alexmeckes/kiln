@@ -252,6 +252,7 @@ fn failed_system_quarantines_world_until_checkpoint_restore() {
             .contains("faulted")
     );
     assert!(engine.checkpoint().is_err());
+    assert!(engine.live_checkpoint().is_err());
     engine.restore(cp).unwrap();
     assert!(engine.checkpoint().is_ok());
 }

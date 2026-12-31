@@ -453,8 +453,8 @@ impl PlayerRuntime {
         store.execute(self.slot_save_named(app_id, slot, label)?.into_put()?)?;
         Ok(())
     }
-    /// Capture the quick slot on the engine thread: the typed save and its slot identity only.
-    /// Serialization (`SlotSave::into_put`) may run on any thread.
+    /// Capture the quick slot on the engine thread: a scene save as its text, a world save typed.
+    /// `SlotSave::into_put` may run on any thread.
     pub fn slot_save(&self, app_id: &str) -> Result<SlotSave> {
         self.slot_save_named(app_id, "quick", "Quick save")
     }
@@ -467,7 +467,11 @@ impl PlayerRuntime {
             label
         };
         let save = match self {
-            Self::Scene(s) => QuickSave::Scene(Box::new(s.save_game(clean_label)?)),
+            Self::Scene(s) => QuickSave::Scene {
+                json: s.save_game_json(clean_label)?,
+                label: clean_label.to_owned(),
+                build: s.engine().catalog_hash().to_owned(),
+            },
             Self::World(w) => QuickSave::World(Box::new(
                 w.save_game(clean_label).map_err(|e| e.to_string())?,
             )),
@@ -568,7 +572,11 @@ fn content_manifest(package: &VerifiedPackage) -> Result<Value> {
 }
 
 enum QuickSave {
-    Scene(Box<engine_runtime::SaveGame>),
+    Scene {
+        json: String,
+        label: String,
+        build: String,
+    },
     World(Box<engine_runtime::session::SessionSave>),
 }
 
@@ -587,7 +595,7 @@ pub fn validate_slot_name(slot: &str) -> Result<()> {
     Ok(())
 }
 
-/// A slot save captured from the world, not yet serialized.
+/// A slot save captured from the world: a scene save is already text, a world save is not.
 pub struct SlotSave {
     id: String,
     slot: String,
@@ -595,10 +603,27 @@ pub struct SlotSave {
     save: QuickSave,
 }
 impl SlotSave {
-    /// The slot put for the store; builds the JSON, so it belongs off the engine thread.
+    /// The slot put for the store. It serializes a world save, so it belongs off the engine
+    /// thread; a scene save's text moves in as it is.
     pub fn into_put(self) -> Result<StorageRequest> {
-        let save = match &self.save {
-            QuickSave::Scene(save) => serde_json::to_value(save),
+        let save = match self.save {
+            QuickSave::Scene { json, label, build } => {
+                let mut item = json!({
+                    "id": self.id,
+                    "slot": self.slot,
+                    "label": label,
+                    "format": "engine-save",
+                    "tick": self.tick,
+                    "build": build,
+                    "updated_at": format!("tick-{}", self.tick),
+                });
+                // Moved in: `json!` would copy the text.
+                item["json"] = Value::String(json);
+                return Ok(StorageRequest::Put {
+                    item,
+                    expected_revision: SlotRevisionGuard::Unchecked,
+                });
+            }
             QuickSave::World(save) => serde_json::to_value(save),
         }
         .map_err(|e| e.to_string())?;

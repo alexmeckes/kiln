@@ -2358,6 +2358,98 @@ pub(crate) fn checkpoint_hash(
     encoder.finish()
 }
 
+/// The checkpoint's `checksum`, streamed from the live world.
+pub(crate) fn live_checkpoint_checksum(engine: &Engine) -> Result<String, String> {
+    let mut encoder = CanonicalEncoder::new();
+    (|| {
+        let mut tuple = CanonicalSerializer {
+            encoder: &mut encoder,
+        }
+        .serialize_tuple(9)?;
+        tuple.serialize_element(&1u32)?;
+        tuple.serialize_element(CORE_VERSION)?;
+        tuple.serialize_element(&engine.fingerprint)?;
+        tuple.serialize_element(&engine.source_revision)?;
+        tuple.serialize_element(&engine.tick())?;
+        tuple.serialize_element(&engine.seed())?;
+        write_scene(tuple.encoder, engine.world())?;
+        write_resources(tuple.encoder, engine.world())?;
+        write_events(tuple.encoder, engine.world())?;
+        tuple.end()
+    })()
+    .map_err(|error| error.0)?;
+    encoder.finish()
+}
+
+/// The checkpoint as `canonical_hash` sees it: ten fields in sorted order, written directly on
+/// the encoder because `serialize_struct` would buffer them.
+fn write_checkpoint_object(
+    encoder: &mut CanonicalEncoder,
+    engine: &Engine,
+    checksum: &str,
+) -> Result<(), CanonicalError> {
+    encoder.write_object_header(10);
+    encoder.write_str_field("catalog_hash", &engine.fingerprint);
+    encoder.write_str_field("checksum", checksum);
+    encoder.write_str_field("engine", CORE_VERSION);
+    encoder.write_key("events");
+    write_events(encoder, engine.world())?;
+    encoder.write_u32_field("format", 1);
+    encoder.write_key("resources");
+    write_resources(encoder, engine.world())?;
+    encoder.write_key("scene");
+    write_scene(encoder, engine.world())?;
+    encoder.write_str_field("scene_revision", &engine.source_revision);
+    encoder.write_u64_field("seed", engine.seed());
+    encoder.write_u64_field("tick", engine.tick());
+    Ok(())
+}
+
+pub(crate) fn live_checkpoint_hash(engine: &Engine, checksum: &str) -> Result<String, String> {
+    let mut encoder = CanonicalEncoder::new();
+    write_checkpoint_object(&mut encoder, engine, checksum).map_err(|error| error.0)?;
+    encoder.finish()
+}
+
+pub(crate) fn live_save_digest(
+    engine: &Engine,
+    checksum: &str,
+    format: &str,
+    version: u32,
+    label: &str,
+) -> Result<String, String> {
+    let mut encoder = CanonicalEncoder::new();
+    encoder.write_tag_len(b'a', 4);
+    encoder.write_string(format);
+    encoder.write_f64_bits(f64::from(version));
+    encoder.write_string(label);
+    write_checkpoint_object(&mut encoder, engine, checksum).map_err(|error| error.0)?;
+    encoder.finish()
+}
+
+fn write_resources(
+    encoder: &mut CanonicalEncoder,
+    world: &EngineWorld,
+) -> Result<(), CanonicalError> {
+    encoder.write_object_header(world.registry.resources.len());
+    for ((name, binding), boxed) in world.registry.resources.iter().zip(&world.resources) {
+        write_resource_entry(encoder, name, binding, boxed.as_ref())?;
+    }
+    Ok(())
+}
+
+// Stream the events slice directly with its exact known length, avoiding
+// buffering up to 256 events through `SeqEncoder`.
+fn write_events(encoder: &mut CanonicalEncoder, world: &EngineWorld) -> Result<(), CanonicalError> {
+    let events = world.events();
+    encoder.write_bytes(b"a");
+    encoder.write_len(events.len());
+    for event in events {
+        event.serialize(CanonicalSerializer { encoder })?;
+    }
+    Ok(())
+}
+
 fn write_checkpoint(
     encoder: &mut CanonicalEncoder,
     engine: &Engine,
@@ -2445,21 +2537,8 @@ fn write_state(encoder: &mut CanonicalEncoder, engine: &Engine) -> Result<(), Ca
     tuple.serialize_element(&engine.tick())?;
     tuple.serialize_element(&engine.seed())?;
     write_scene(tuple.encoder, engine.world())?;
-    let resources = &engine.world().registry.resources;
-    tuple.encoder.write_object_header(resources.len());
-    for ((name, binding), boxed) in resources.iter().zip(&engine.world().resources) {
-        write_resource_entry(tuple.encoder, name, binding, boxed.as_ref())?;
-    }
-    // Stream the events slice directly with its exact known length, avoiding
-    // buffering up to 256 events through `SeqEncoder`.
-    let events = engine.world().events();
-    tuple.encoder.write_bytes(b"a");
-    tuple.encoder.write_len(events.len());
-    for event in events {
-        event.serialize(CanonicalSerializer {
-            encoder: tuple.encoder,
-        })?;
-    }
+    write_resources(tuple.encoder, engine.world())?;
+    write_events(tuple.encoder, engine.world())?;
     tuple.end()
 }
 

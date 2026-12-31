@@ -334,6 +334,13 @@ impl SaveGame {
     }
 }
 
+fn check_save_label(label: &str) -> Result<(), String> {
+    if label.len() > 128 || label.chars().any(char::is_control) {
+        return Err("Save label must be at most 128 bytes without control characters".into());
+    }
+    Ok(())
+}
+
 // Use one deterministic action catalog across all scenes in a scripted world,
 // including a script first encountered after a transition or save restore.
 // A custom application's factory remains solely responsible for its plugins.
@@ -636,9 +643,7 @@ impl Simulation {
         )
     }
     pub fn save_game(&self, label: &str) -> Result<SaveGame, String> {
-        if label.len() > 128 || label.chars().any(char::is_control) {
-            return Err("Save label must be at most 128 bytes without control characters".into());
-        }
+        check_save_label(label)?;
         let mut save = SaveGame {
             format: "engine-save".into(),
             version: 1,
@@ -648,6 +653,30 @@ impl Simulation {
         };
         save.checksum = save.digest()?;
         Ok(save)
+    }
+    /// The text of `save_game(label)`, byte for byte what its JSON value prints, without
+    /// building it.
+    pub fn save_game_json(&self, label: &str) -> Result<String, String> {
+        check_save_label(label)?;
+        // Declared in sorted order, the order a JSON value prints.
+        #[derive(Serialize)]
+        struct Text<'a> {
+            checkpoint: &'a engine_core::LiveCheckpoint<'a>,
+            checksum: String,
+            format: &'a str,
+            label: &'a str,
+            version: u32,
+        }
+        let checkpoint = self.engine.live_checkpoint()?;
+        let checksum = checkpoint.save_digest("engine-save", 1, label)?;
+        serde_json::to_string(&Text {
+            checkpoint: &checkpoint,
+            checksum,
+            format: "engine-save",
+            label,
+            version: 1,
+        })
+        .map_err(|e| e.to_string())
     }
     pub fn load_game(&mut self, save: SaveGame) -> Result<(), String> {
         *self = self.saved_candidate(save)?;

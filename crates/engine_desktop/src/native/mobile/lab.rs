@@ -347,6 +347,13 @@ impl Lab {
             Some(state) => state.full_report_armed.get(),
         }
     }
+    /// Whether a lifecycle change may write the full-state report: always without a request; with
+    /// one (running or finished) only the report the lab has armed.
+    pub fn full_report_wanted(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_none_or(|state| state.full_report_armed.get())
+    }
     /// Where `report()` writes: the lab directory's `full-report.json` once for the report the lab
     /// armed, else the usual `mobile-report.json` in the private root.
     pub fn full_report_path(&self, root: &Path) -> PathBuf {
@@ -556,8 +563,8 @@ impl State {
         self.checkpoint_tick = tick;
         if let Ok(hash) = runtime
             .engine()
-            .checkpoint()
-            .and_then(|checkpoint| engine_core::canonical_hash(&checkpoint))
+            .live_checkpoint()
+            .and_then(|checkpoint| checkpoint.canonical_hash())
         {
             self.core.add_checkpoint(tick, hash);
         }

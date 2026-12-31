@@ -432,8 +432,7 @@ impl SaveStore {
         if json.len() > MAX_SAVE_BYTES {
             return Err("Save exceeds 8 MiB".into());
         }
-        let save: Value = serde_json::from_str(json)
-            .map_err(|e| format!("Save envelope is invalid JSON: {e}"))?;
+        let save = envelope(json).map_err(|e| format!("Save envelope is invalid JSON: {e}"))?;
         let progress = save["format"] == "engine-progress-save";
         let namespace = id.strip_prefix(&self.prefix).unwrap_or("");
         if progress != namespace.starts_with("progress:") {
@@ -564,6 +563,110 @@ impl SaveStore {
         }
         items.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
         Ok(items)
+    }
+}
+
+/// The top-level fields `validate_item` compares.
+const ENVELOPE: &[&str] = &[
+    "format",
+    "version",
+    "label",
+    "game_id",
+    "schema_version",
+    "world_id",
+    "active_scene",
+    "session_tick",
+];
+/// The compared fields of a save envelope, and `checkpoint.{tick, catalog_hash}`, without the
+/// rest of the tree. It refuses every text a full parse into `Value` refuses.
+fn envelope(json: &str) -> serde_json::Result<Value> {
+    let mut de = serde_json::Deserializer::from_str(json);
+    let value = serde::de::DeserializeSeed::deserialize(
+        Keep {
+            fields: ENVELOPE,
+            checkpoint: true,
+        },
+        &mut de,
+    )?;
+    de.end()?;
+    Ok(value)
+}
+/// Keeps `fields` of an object; a value that is not an object becomes null.
+struct Keep {
+    fields: &'static [&'static str],
+    checkpoint: bool,
+}
+impl<'de> serde::de::DeserializeSeed<'de> for Keep {
+    type Value = Value;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        d: D,
+    ) -> std::result::Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+// Everything discarded still goes through `deserialize_any`, never `IgnoredAny`, which skips the
+// depth limit, the number range and the lone surrogate checks.
+impl<'de> serde::de::Visitor<'de> for Keep {
+    type Value = Value;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("any valid JSON value")
+    }
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_str<E>(self, _: &str) -> std::result::Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_unit<E>(self) -> std::result::Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+        self,
+        mut a: A,
+    ) -> std::result::Result<Value, A::Error> {
+        while a
+            .next_element_seed(Keep {
+                fields: &[],
+                checkpoint: false,
+            })?
+            .is_some()
+        {}
+        Ok(Value::Null)
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+        self,
+        mut a: A,
+    ) -> std::result::Result<Value, A::Error> {
+        let mut kept = serde_json::Map::new();
+        while let Some(key) = a.next_key::<std::borrow::Cow<'de, str>>()? {
+            if self.checkpoint && key == "checkpoint" {
+                kept.insert(
+                    key.into_owned(),
+                    a.next_value_seed(Keep {
+                        fields: &["tick", "catalog_hash"],
+                        checkpoint: false,
+                    })?,
+                );
+            } else if self.fields.contains(&&*key) {
+                kept.insert(key.into_owned(), a.next_value()?);
+            } else {
+                a.next_value_seed(Keep {
+                    fields: &[],
+                    checkpoint: false,
+                })?;
+            }
+        }
+        Ok(Value::Object(kept))
     }
 }
 
@@ -763,6 +866,49 @@ mod tests {
         let root = fs::canonicalize(temp.path()).unwrap().join("saves");
         let store = SaveStore::open(&root, "com.example.game").unwrap();
         (temp, store)
+    }
+
+    #[test]
+    fn envelope_reads_and_refuses_like_a_full_parse() {
+        let checkpoint =
+            r#""checkpoint":{"tick":7,"catalog_hash":"c","scene":{"a":[1.5,"x",null]}}"#;
+        let head = r#""format":"engine-save","version":1,"label":"Slot""#;
+        let inside =
+            |scene: &str| format!(r#"{{{head},"checkpoint":{{"tick":7,"scene":{scene}}}}}"#);
+        let normal = format!("{{{head},{checkpoint}}}");
+        let rows = [
+            normal.clone(),
+            format!(r#"{{{head},"checkpoint":"text"}}"#),
+            format!(r#"{{{head},"checkpoint":[{{"tick":7}}]}}"#),
+            format!("{{{head}}}"),
+            format!(r#"{{{head},"format":"other",{checkpoint}}}"#),
+            format!(r#"{{{head},{checkpoint},"checkpoint":{{"tick":8}}}}"#),
+            r#"[{"format":"engine-save"}]"#.to_owned(),
+            "null".to_owned(),
+            inside("1e999"),
+            inside(r#""\ud800""#),
+            inside(&format!("{}{}", "[".repeat(200), "]".repeat(200))),
+            format!("{normal} x"),
+            normal[..normal.len() - 2].to_owned(),
+        ];
+        for text in rows {
+            let full = serde_json::from_str::<Value>(&text);
+            let kept = envelope(&text);
+            assert_eq!(kept.is_ok(), full.is_ok(), "{text}");
+            let (Ok(kept), Ok(full)) = (kept, full) else {
+                continue;
+            };
+            assert_eq!(kept.is_object(), full.is_object(), "{text}");
+            for field in ENVELOPE {
+                assert_eq!(kept[*field], full[*field], "{field}: {text}");
+            }
+            for field in ["tick", "catalog_hash"] {
+                assert_eq!(
+                    kept["checkpoint"][field], full["checkpoint"][field],
+                    "{field}: {text}"
+                );
+            }
+        }
     }
 
     #[cfg(feature = "player")]
