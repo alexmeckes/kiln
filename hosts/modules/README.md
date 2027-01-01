@@ -3,7 +3,7 @@
 A host module bundles one SDK bridge for a platform service: native sources, manifest and Gradle
 additions, disclosures and licence notices. `engine export` merges the modules a game enables in
 `release/release.toml` (`[modules] enabled = ["ads.admob", ...]`) into the host template. The merger
-is `crates/engine_cli/src/export/modules.rs`; the Android half is implemented, iOS joins with
+is `crates/engine_cli_package/src/export/modules.rs`; the Android half is implemented, iOS joins with
 REL-2 in January.
 
 ```
@@ -46,7 +46,7 @@ config_files = []                                          # refused (module_key
 data_types = []                                            # Android-only additions
 ```
 
-A `manifest_application` entry is one XML element with an `android:name`; an entry starting with `@`
+A `manifest_application` entry is one XML element, which may have children, with an `android:name` on it; an entry starting with `@`
 reads the file of that path (relative to `android/`, inside the module). An entry that uses a
 `tools:` attribute makes the manifest declare `xmlns:tools`. A `permissions` entry renders a plain
 `<uses-permission>`; a removal (`tools:node="remove"`) has no key yet.
@@ -78,10 +78,16 @@ rendered file is byte-identical to the unmerged template.
 1. Create `hosts/modules/<id>/` with `module.toml` and the host fragment.
 2. List the module in the game's `release/release.toml` and its data types in the game's
    `release/declared-disclosures.json`; a release channel refuses data types the file lacks.
-3. Run `cargo test -p engine_cli --lib -- export::` and an export on the channel the module allows.
+3. Run `cargo test -p engine_cli_package --lib -- export::` and an export on the channel the module allows.
 
 `lab.overlay_proxy` is the first module: a full-screen stand-in for an ad that the lab device checks
 use. It is idle unless the activity is launched with the `engine.lab.overlay` extra (see the Kotlin
 source for its `key=value` list).
 
 `core.router` is on every channel and supplies the production outbound router through `ServiceRouterFactory`; enable it beside any provider module. `lab.echo` is lab only and serves every PS-0 service, so it cannot be enabled next to a real provider (`module_service_conflict`); it answers each request through the port (an `ads.show` gets presented, impression, reward and dismissed after a delay set by the `engine.lab.echo` extra, `delay_ms=N`). It never sends `ads.loaded`, so a game that gates its ad button on `ads.availability` cannot be driven by it.
+
+`notifications.local` (Android, every channel) serves `notifications`: it keeps the game's reminder
+plan and shows each entry with one inexact `AlarmManager` alarm, also while the game is closed. It
+adds the `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED` permissions and needs no Maven artifact.
+The channel names come from `[notifications.channels]` in `platform.toml`. Its planner has a JVM
+test in `android/jvm-test/`, which runs inside an exported project (the test says how).

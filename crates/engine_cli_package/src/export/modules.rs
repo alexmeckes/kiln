@@ -719,6 +719,39 @@ mod tests {
         assert_eq!(secret("proguard = '/etc/passwd'"), "module_path");
     }
 
+    /// An element with children (a receiver and its intent filter) is merged as opaque text.
+    #[test]
+    fn a_receiver_with_an_intent_filter_merges_unchanged() {
+        const RECEIVER: &str = "<receiver android:name=\"com.example.gamma.Wake\" android:exported=\"false\">\n    <intent-filter>\n        <action android:name=\"android.intent.action.BOOT_COMPLETED\" />\n    </intent-filter>\n</receiver>";
+        let fragment = format!("manifest_application = ['''{RECEIVER}''']");
+        let (_, merged) =
+            with_module(&[("module.toml", GAMMA), ("android/fragment.toml", &fragment)]);
+        let merged = merged.unwrap();
+        assert!(merged.manifest_application.iter().any(|e| e == RECEIVER));
+        let other = format!(
+            "manifest_application = ['''{}''']",
+            RECEIVER.replace("BOOT_COMPLETED", "TIME_SET")
+        );
+        // The same receiver name with another body, against a second module.
+        let (dir, _) = with_module(&[("module.toml", GAMMA), ("android/fragment.toml", &fragment)]);
+        let delta = dir.path().join("other.delta");
+        fs::create_dir_all(delta.join("android")).unwrap();
+        fs::write(
+            delta.join("module.toml"),
+            GAMMA.replace("other.gamma", "other.delta"),
+        )
+        .unwrap();
+        fs::write(delta.join("android/fragment.toml"), other).unwrap();
+        let error = merge(
+            dir.path(),
+            ReleaseChannel::Internal,
+            &["other.delta".into(), "other.gamma".into()],
+            &[&values()],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "module_conflict");
+    }
+
     #[test]
     fn a_module_on_the_wrong_channel_is_refused_not_dropped() {
         let error = merge(&tree(), ReleaseChannel::Lab, &both(), &[&values()]).unwrap_err();
