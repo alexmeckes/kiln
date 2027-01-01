@@ -115,9 +115,11 @@ export async function checkCollisionCourse({ page, run, initial, retain, output 
 
   let falling;
   for (let tick = 0; tick < 120; tick++) {
-    falling = await advance(1);
+    // Search at reduced size, then redraw the tick that is captured at full size.
+    falling = await page.evaluate(() => window.lab.advance(1, null, null, 0.25));
     if (!motor(falling).grounded && motor(falling).vertical_velocity < -0.1) break;
   }
+  await page.evaluate(() => window.lab.redraw());
   assert.equal(motor(falling).grounded, false);
   assert.ok(motor(falling).vertical_velocity < -0.1);
   observe(falling);

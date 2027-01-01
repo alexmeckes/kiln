@@ -74,6 +74,7 @@ canvas { display:block; width:100%; height:100%; }
 import init, { initialize, WasmSimulation, ArenaRenderer } from '/pkg/engine_web.js';
 import { GameHost } from '/game-host.js';
 import { loadRenderAssets, configureGameCamera, resizeRenderer } from '/player-runtime.js';
+const IN_BETWEEN_SCALE = 0.25;
 const equal = (a,b,label) => { if (JSON.stringify(a)!==JSON.stringify(b)) throw new Error(label); };
 window.hostErrors = [];
 window.ready = (async () => {
@@ -110,11 +111,15 @@ window.ready = (async () => {
     if (sim.checkpoint_json()!==checkpoint) throw new Error('Draw changed solver/checkpoint bytes');
     return { state:before, renderer:JSON.parse(renderer.capabilities_json()), camera:JSON.parse(renderer.camera_json()) };
   };
-  const advance = async (ticks,actions=null,comparisonAction=null) => {
+  const advance = async (ticks,actions=null,comparisonAction=null,scale=1) => {
     let baseline;
     if (comparisonAction) baseline=sim.saved_candidate(sim.save_game('Before layer comparison'));
     const mapped=[];
     try {
+      // Every tick still draws. Nothing reads these in-between pixels, and software
+      // WebGL needs seconds for each full-size frame, so draw them smaller. The
+      // observed frame below is full size unless the caller is only searching for a tick.
+      if(ticks>1) resizeRenderer(canvas,renderer,IN_BETWEEN_SCALE);
       for(let tick=0;tick<ticks;tick++) {
         await new Promise(requestAnimationFrame);
         const input=actions===null?host.input(sim):{actions};
@@ -123,6 +128,7 @@ window.ready = (async () => {
         if(baseline) baseline.action_step(1,JSON.stringify({actions:{...input.actions,[comparisonAction]:0}}));
         draw();
       }
+      resizeRenderer(canvas,renderer,scale);
       const result=drawWithoutMutation();
       result.mapped=mapped;
       if(baseline) result.without_layer=JSON.parse(baseline.state_json());
@@ -159,7 +165,8 @@ window.ready = (async () => {
     } finally { candidate.free(); }
   };
   drawWithoutMutation();
-  window.lab={advance,state,drawWithoutMutation,savedRoundtrip,catalog:()=>JSON.parse(sim.catalog_json())};
+  const redraw = () => { resizeRenderer(canvas,renderer,1); drawWithoutMutation(); };
+  window.lab={advance,redraw,state,drawWithoutMutation,savedRoundtrip,catalog:()=>JSON.parse(sim.catalog_json())};
   return {catalog:JSON.parse(sim.catalog_json()),...drawWithoutMutation()};
 })();
 window.ready.catch(()=>{});
