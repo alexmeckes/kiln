@@ -178,7 +178,7 @@ class ActionTests(unittest.TestCase):
     def test_budget_matches_setup_and_guide(self):
         guide = (ROOT / "docs/guides/testing-and-ci.md").read_text(encoding="utf-8")
         budget = guide.split("### Cache budget\n", 1)[1].split("\n### ", 1)[0]
-        amounts = ["1.2", "0.45", "0.35", "0.1", "6.7", "1.2"]
+        amounts = ["1.2", "0.45", "0.35", "0.1", "7.0", "0.9"]
         self.assertEqual(re.findall(r"(?m)^#   .+? ([\d.]+) GB$", ACTIONS["setup-rust"]), amounts)
         self.assertEqual(re.findall(r"(?m)^\| .+? \| ([\d.]+) \|$", budget), amounts)
         self.assertIn("../setup-rust/action.yml", ACTIONS["setup-web"])
@@ -233,7 +233,7 @@ class ActionTests(unittest.TestCase):
         found = steps("setup-rust")
         allow = found["Allow this job to save its compile cache"]
         condition = " ".join(allow.split("shell:", 1)[0].split())
-        self.assertIn("outputs.group == github.job && "
+        self.assertIn("startsWith(steps.compile-cache.outputs.group, github.job) && "
                       "steps.compile-archive.outputs.cache-hit != 'true' && "
                       "(github.event_name == 'push' && github.ref == 'refs/heads/main' "
                       "|| github.event_name == 'schedule' "
@@ -261,15 +261,17 @@ class ActionTests(unittest.TestCase):
                 group = re.search(r"cache-group: (.+)", setup.group(1) or "") if setup else None
                 if group:
                     literals = re.findall(r"'([\w-]+)'", group.group(1)) or [group.group(1)]
-                    readers.update(set(literals) - {"none", "export", "Windows", "engine-lab",
+                    readers.update(set(literals) - {"none", "export", "test", "Windows", "engine-lab", "neon-swarm",
                                                     "physics", "physics2d"})
                 if "actions/save-compile-cache" in job:
                     self.assertRegex(job, r"uses: \./\.github/actions/save-compile-cache\s*(#.*\s*)*\Z", name)
-                    self.assertTrue(group is None or "github.job" in group.group(1), name)
+                    self.assertTrue(group is None or "github.job" in group.group(1)
+                                    or f"'{name}'" in group.group(1), name)
                     owners.add(name)
                 elif setup and "&producer-rust" not in job:
                     self.assertTrue(group, f"{name} restores an archive that nothing saves")
-        owners.add("lab-release")  # runs action-release's steps
+        # These run the steps of action-release and games.
+        owners.update({"lab-release", "games-other-neon-swarm"})
         self.assertLessEqual(readers, owners)
         guide = (ROOT / "docs/guides/testing-and-ci.md").read_text(encoding="utf-8")
         table = guide.split("| Archive owner |", 1)[1].split("\n\n", 1)[0]

@@ -307,8 +307,8 @@ and individual keys have no enforced cap.
 | npm downloads, three operating systems at 0.15 each | 0.45 |
 | Playwright Chromium on Linux | 0.35 |
 | Pinned nextest, wasm-bindgen and cargo-deny | 0.1 |
-| Compiled crates, in the sccache archives listed below | 6.7 |
-| Rotation headroom | 1.2 |
+| Compiled crates, in the sccache archives listed below | 7.0 |
+| Rotation headroom | 0.9 |
 | **Total** | **10.0** |
 
 Only successful setup steps on pushes to `main` save shared archives.
@@ -323,16 +323,17 @@ that compile many of the same crates set `cache-group` to the owner's job ID.
 
 | Archive owner | MB | Also read by |
 | --- | ---: | --- |
-| `sdk-tests-cli` | 446 | `build-cli`, `sdk-tests-core`, `android-dev-apk` |
-| `sdk-tests-heavy` | 261 | physics conformance |
-| `sdk-quality` | 700 (estimate) | |
-| `sdk-browser` | 674 | core asset and feature conformance, desktop `build-web` |
-| `project-workflow` | 1,480 | |
-| `action-release` | 645 | `games`, `games-other`, 2D physics conformance |
-| `lab-release` | 602 | `games-lab` |
-| `action-fixture` | 627 | |
+| `sdk-tests-cli` | 442 | `build-cli`, `sdk-quality`, `sdk-tests-core`, `android-dev-apk` |
+| `sdk-tests-heavy` | 260 | physics conformance |
+| `sdk-browser` | 668 | core asset and feature conformance, desktop `build-web` |
+| `project-workflow` | 1,471 | |
+| `action-release` | 641 | other `games-other` games, 2D physics conformance |
+| `games` | 374 | |
+| `games-other-neon-swarm` | 637 | |
+| `lab-release` | 597 | `games-lab` |
+| `action-fixture` | 622 | |
 | `sdk-tests-cli-windows` | 456 | Windows `native-package` |
-| `native-package` (macOS) | 800 (estimate) | `ios-simulator` |
+| `native-package` (macOS) | 774 | `ios-simulator` |
 
 An owner saves only the crates it just compiled or reused, so archives do not
 grow from day to day. Do not set a tight `SCCACHE_CACHE_SIZE`: when a job needs

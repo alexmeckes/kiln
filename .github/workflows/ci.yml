@@ -243,6 +243,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
+          cache-group: sdk-tests-cli
           with-cargo-deny: 'true'
           with-node: 'true'
           with-visual-checks: 'true'
@@ -311,7 +312,6 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results 2>/dev/null || true
-      - uses: ./.github/actions/save-compile-cache
 
   sdk-tests-core:
     needs: [changes]
@@ -751,7 +751,7 @@ jobs:
           fetch: 'false'
           with-wasm-bindgen: 'true'
           with-node: ${{ matrix.phase == 'test' && 'true' || 'false' }}
-          cache-group: ${{ matrix.phase == 'export' && 'none' || matrix.game == 'engine-lab' && 'lab-release' || 'action-release' }}
+          cache-group: ${{ matrix.phase == 'export' && 'none' || matrix.game == 'engine-lab' && 'lab-release' || matrix.phase == 'test' && 'games' || matrix.game == 'neon-swarm' && 'games-other-neon-swarm' || 'action-release' }}
       - uses: ./.github/actions/setup-web
         if: matrix.phase != 'test'
       - *fresh-disk
@@ -870,6 +870,7 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/$GAME/.engine 2>/dev/null || true
+      - uses: ./.github/actions/save-compile-cache
 
   games-lab:
     needs: [changes, build-cli, lab-release]

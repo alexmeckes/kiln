@@ -12,8 +12,8 @@ description: >-
 #   npm downloads     Linux, macOS, Windows at 0.15 GB each   0.45 GB
 #   Playwright        Linux Chromium                          0.35 GB
 #   Tool binaries     nextest, wasm-bindgen, cargo-deny       0.1 GB
-#   sccache           eight Linux, one Windows, one macOS       6.7 GB
-#   Rotation headroom for a lockfile or toolchain change      1.2 GB
+#   sccache           nine Linux, one Windows, one macOS        7.0 GB
+#   Rotation headroom for a lockfile or toolchain change      0.9 GB
 #
 # Only successful main pushes save the shared archives; other events restore them.
 # A few jobs own an sccache archive and end with save-compile-cache. Jobs that
@@ -175,10 +175,11 @@ runs:
           sccache-v2-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-
 
     # Only main, the nightly run and manual runs save, at most once a day. The
-    # save-compile-cache action acts only when this step ran.
+    # save-compile-cache action acts only when this step ran. A matrix job owns groups
+    # named after itself, such as games-other-neon-swarm.
     - name: Allow this job to save its compile cache
       if: >-
-        inputs.with-sccache == 'true' && steps.compile-cache.outputs.group == github.job &&
+        inputs.with-sccache == 'true' && startsWith(steps.compile-cache.outputs.group, github.job) &&
         steps.compile-archive.outputs.cache-hit != 'true' &&
         (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
       shell: bash
