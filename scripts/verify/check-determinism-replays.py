@@ -21,7 +21,8 @@ TICKS = range(25)
 SAMPLES = TICKS[::CADENCE]
 HASH = re.compile(r"[0-9a-f]{64}")
 ENTITY = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-LEAF = re.compile(r"f32:0x[0-9a-f]{8}|f64:0x[0-9a-f]{16}|-?(?:0|[1-9][0-9]*)|true|false")
+LEAF = re.compile(r"(?P<f32>f32:0x[0-9a-f]{8})|(?P<f64>f64:0x[0-9a-f]{16})"
+                  r"|(?P<integer>-?(?:0|[1-9][0-9]*))|(?P<boolean>true|false)")
 METADATA = {"schema_version", "toolchain", "cadence", "replays"}
 REPORT = METADATA | {"platform", "arch", "backend", "passed", "error"}
 
@@ -61,6 +62,24 @@ def check_roster(initial, current, where):
         raise ValueError(f"{where}: roster changed since tick 0, missing={missing}, extra={extra}")
 
 
+def initialized_leaves(groups):
+    # The first input presses drive, samples each agent and emits a particle.
+    # Derive their pointers from the component roster, even if tick 1 is corrupt.
+    additions = {}
+    for entity, components in groups.items():
+        if entity.startswith("$"):
+            continue
+        if "engine.script@1" in components:
+            additions[f"/$resources/engine.script_state@1/entity_vars/{entity}/boosts"] = "integer"
+        if "engine.navigation_agent_state2d@1" in components:
+            additions[f"/{entity}/engine.navigation_agent_state2d@1/sample/velocity/1"] = "f32"
+        if "engine.navigation_agent_state@1" in components:
+            additions[f"/{entity}/engine.navigation_agent_state@1/sample/requested/2"] = "f32"
+        if "engine.particle_state@1" in components:
+            additions[f"/{entity}/engine.particle_state@1/particles/0/age_ticks"] = "integer"
+    return additions
+
+
 def validate_tick(frame, tick, where, initial):
     fields(frame, {"tick", "state_hash", "digests", "values"}, where)
     require(type(frame["tick"]) is int and frame["tick"] == tick, f"{where}: wrong tick")
@@ -92,13 +111,17 @@ def validate_tick(frame, tick, where, initial):
     require(has_component, f"{where}: no entity component digests")
     values = frame["values"]
     require(isinstance(values, dict) and values, f"{where}: missing exact leaf values")
+    encodings = {}
     for path, value in values.items():
+        encoding = isinstance(value, str) and LEAF.fullmatch(value)
         require(path.startswith("/") and len(path) > 1 and not re.search(r"~(?![01])", path)
-                and isinstance(value, str) and LEAF.fullmatch(value),
+                and encoding,
                 f"{where}: invalid pointer or exact value {path!r}={value!r}")
         parts = [part.replace("~1", "/").replace("~0", "~") for part in path[1:].split("/")]
         require(len(parts) >= 3 and parts[1] in groups.get(parts[0], {}),
                 f"{where}: leaf has no matching digest {path!r}")
+        encodings[path] = encoding.lastgroup
+    return encodings
 
 
 def validate_replays(replays, schedule):
@@ -113,8 +136,19 @@ def validate_replays(replays, schedule):
                 f"{name}: expected ticks {list(schedule)}")
         # These scenes keep the same entities, components and resources throughout.
         for tick, frame in zip(schedule, ticks):
+            where = f"{name} tick {tick}"
             initial = ticks[0]["digests"] if tick else None
-            validate_tick(frame, tick, f"{name} tick {tick}", initial)
+            leaves = validate_tick(frame, tick, where, initial)
+            if tick == 0:
+                additions = initialized_leaves(frame["digests"])
+                early = additions.keys() & leaves.keys()
+                require(not early, f"{where}: premature exact leaf pointers {sorted(early)}")
+                expected_leaves = {**leaves, **additions}
+            else:
+                fields(leaves, expected_leaves.keys(), f"{where} exact leaf pointers")
+                for path, encoding in leaves.items():
+                    require(encoding == expected_leaves[path],
+                            f"{where}: {path} expected {expected_leaves[path]}, got {encoding}")
     return replays
 
 
@@ -312,16 +346,40 @@ def self_test():
     uid = "00000000-0000-0000-0000-000000000001"
     second = "00000000-0000-0000-0000-000000000002"
     pointer = f"/{uid}/pose/x"
+    impulse = f"/{second}/engine.physics_joint_state@1/linear_impulse"
+    bogus = f"/{second}/engine.physics_joint_state@1/does_not_exist"
+    boosts = f"/$resources/engine.script_state@1/entity_vars/{uid}/boosts"
+    age = f"/{uid}/engine.particle_state@1/particles/0/age_ticks"
+    velocity = f"/{uid}/engine.navigation_agent_state2d@1/sample/velocity/1"
+    requested = f"/{uid}/engine.navigation_agent_state@1/sample/requested/2"
 
-    def frame(tick):
+    def frame(name, tick):
         digest = f"{tick:064x}"
         groups = {uid: {"$meta": digest, "pose": digest, "script": digest},
                   second: {"$meta": digest, "pose": digest},
                   "$resources": {"clock": digest}, "$world": {"events": digest, "scene": digest}}
-        return dict(tick=tick, state_hash=digest, digests=groups, values={pointer: "f32:0x3f800000"})
+        values = {pointer: "f32:0x3f800000"}
+        if name == "physics3d":
+            groups[second]["engine.physics_joint_state@1"] = digest
+            values[impulse] = "f32:0x00000000"
+        if name in ("script", "animation", "particles", "mixed"):
+            groups[uid]["engine.script@1"] = digest
+            groups["$resources"]["engine.script_state@1"] = digest
+            if tick:
+                values[boosts] = "1"
+        if name in ("particles", "mixed"):
+            groups[uid]["engine.particle_state@1"] = digest
+            if tick:
+                values[age] = str(tick - 1)
+        if name in ("navigation2d", "navigation3d"):
+            path = velocity if name == "navigation2d" else requested
+            groups[uid][path.split("/")[2]] = digest
+            if tick:
+                values[path] = "f32:0x00000000"
+        return dict(tick=tick, state_hash=digest, digests=groups, values=values)
 
     def response():
-        replays = [dict(name=name, seed=42, checkpoint_tick=12, ticks=[frame(t) for t in TICKS])
+        replays = [dict(name=name, seed=42, checkpoint_tick=12, ticks=[frame(name, t) for t in TICKS])
                    for name in NAMES]
         return dict(ok=True, result=dict(passed=True, replays=replays))
 
@@ -389,7 +447,8 @@ def self_test():
         def test_malformed_between_samples(self):
             reference = self.root / "expected.json"
             good, bad = self.root / "good.json", self.root / "bad.json"
-            save(reference, reference_for(self.good))
+            # A rewrite must be observable even when only unsampled ticks changed.
+            save(reference, dict(reference_for(self.good), toolchain="rustc original"))
             save(good, self.good)
             before = reference.read_bytes()
 
@@ -420,14 +479,31 @@ def self_test():
                 (lambda frame: frame["digests"].update({extra: {"$meta": digest, "pose": digest}}),
                  f"script tick 5.*{extra}"),
             ])
-            for index, (mutate, diagnostic) in enumerate(cases):
-                with self.subTest(mutation=index):
+            cases = [("script", 5, mutate, diagnostic) for mutate, diagnostic in cases]
+            for mutate in (
+                lambda f: f["values"].pop(impulse),
+                lambda f: f["values"].update({bogus: f["values"].pop(impulse)}),
+                lambda f: f["values"].update({bogus: f["values"][impulse]}),
+                lambda f: f["values"].update({impulse: "false"}),
+                lambda f: f["values"].update({impulse: "f64:0x0000000000000000"}),
+            ):
+                cases.append(("physics3d", 5, mutate,
+                              "physics3d tick 5.*engine.physics_joint_state"))
+            for name, path in (("script", boosts), ("navigation2d", velocity),
+                               ("navigation3d", requested), ("particles", age)):
+                cases.extend([
+                    (name, 0, lambda f, p=path: f["values"].update({p: "1"}), f"{name} tick 0"),
+                    (name, 1, lambda f, p=path: f["values"].pop(p), f"{name} tick 1"),
+                    (name, 5, lambda f, p=path: f["values"].update({p: "true"}), f"{name} tick 5"),
+                ])
+            for index, (name, tick, mutate, diagnostic) in enumerate(cases):
+                with self.subTest(mutation=index, replay=name, tick=tick):
                     raw = response()
-                    mutate(raw["result"]["replays"][0]["ticks"][5])
+                    mutate(raw["result"]["replays"][NAMES.index(name)]["ticks"][tick])
                     text = json.dumps(raw)
                     self.assertRaisesRegex(ValueError, diagnostic, raw_replays, text)
                     save(bad, dict(self.good, replays=raw["result"]["replays"]))
-                    for pair in ((good, bad), (bad, good)):
+                    for pair in ((good, bad), (bad, good), (bad, bad)):
                         with self.assertRaisesRegex(ValueError, diagnostic):
                             main(["--compare", *map(str, pair)])
                     with patch.dict(globals(), EXPECTED=reference, REPORTS=self.root,
@@ -436,10 +512,11 @@ def self_test():
                             patch.dict(os.environ), \
                             contextlib.redirect_stdout(io.StringIO()):
                         os.environ.pop("CI", None)
+                        self.assertEqual(main(["--native", "--wasm"]), 1)
                         for command in ("--native", "--wasm", "--update"):
                             self.assertEqual(main([command]), 1)
-                            name = "wasm" if command == "--wasm" else "native"
-                            report = parse((self.root / (name + ".json")).read_bytes())
+                            backend = "wasm" if command == "--wasm" else "native"
+                            report = parse((self.root / (backend + ".json")).read_bytes())
                             self.assertFalse(report["passed"])
                             self.assertRegex(report["error"], diagnostic)
                         self.assertEqual(before, reference.read_bytes())
