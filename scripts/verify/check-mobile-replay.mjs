@@ -33,6 +33,7 @@ for (const name of names) {
     JSON.stringify(report.initial_checkpoint),
   );
   try {
+    assert.equal(simulation.uses_full_validation(), true, 'Shadow replay requires Full validation');
     for (const input of report.input_frames) simulation.action_step(1, JSON.stringify(input));
     assert.deepEqual(JSON.parse(simulation.checkpoint_json()), report.state.checkpoint);
     assert.deepEqual(JSON.parse(simulation.state_json()), report.state.snapshot);

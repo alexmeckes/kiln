@@ -498,6 +498,7 @@ impl WorldSession {
         engine_features::validate_layer_request(&request)
             .map_err(|e| SessionError::new("layer_request", e, json!({})))?;
         let next_epoch = self.next_epoch()?;
+        self.validate_admission()?;
         let result = (|| {
             self.check_context(
                 self.active.engine(),

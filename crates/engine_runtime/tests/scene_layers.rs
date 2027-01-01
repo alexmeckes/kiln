@@ -329,3 +329,108 @@ fn prefetch_includes_eligible_unloaded_layers_without_composition() {
     assert!(!session.preload_plan().unwrap().scenes.contains(LAYER));
     assert!(ticket.epoch < session.status().epoch);
 }
+
+#[test]
+fn layer_changes_validate_the_source_before_capture_and_retain_policy() {
+    use engine_core::{ForcedValidation, SystemDescriptor, ValidationPolicy};
+    let policy = ValidationPolicy::Periodic { every: 30 };
+    for mode in ["requested", "streamed", "host", "valid"] {
+        let mut source = bundle();
+        if mode == "streamed" {
+            source
+                .scenes
+                .get_mut(BASE)
+                .unwrap()
+                .entities
+                .get_mut(META)
+                .unwrap()
+                .components
+                .get_mut(SCENE_LAYERS)
+                .unwrap()["layers"][LAYER]["region"] =
+                json!({"min":[-1,-1,-1],"max":[1,1,1],"load_margin":0,"unload_margin":2});
+        }
+        let mut factory = builder().unwrap();
+        if mode == "requested" {
+            factory
+                .add_system(SystemDescriptor::new("test.load"), |world, _| {
+                    request_scene_layers(world, request(true))
+                })
+                .unwrap();
+        }
+        if mode != "valid" {
+            factory.add_restore_validator(|world| {
+                if world.contains(BODY)
+                    && world.get::<Transform>(FOCUS).unwrap().translation[0] > 0.
+                {
+                    return Err("focus incompatible with body".into());
+                }
+                Ok(())
+            });
+        }
+        let mut session = WorldSession::from_builder(source, 1, factory).unwrap();
+        session.set_validation_policy(policy).unwrap();
+        let step = session.step(InputState {
+            actions: [("focus".into(), 0.5)].into(),
+            ..Default::default()
+        });
+        if mode == "valid" {
+            step.unwrap();
+            for load in [true, false] {
+                let ticket = session
+                    .prepare_layers(request(load), session.status().epoch)
+                    .unwrap();
+                let candidate = session.take_prepared(ticket.epoch).unwrap();
+                assert_eq!(candidate.simulation().engine().validation_policy(), policy);
+                session.activate(candidate).unwrap();
+                assert_eq!(session.active().engine().validation_policy(), policy);
+                assert_eq!(session.loaded_layers().contains(LAYER), load);
+                session.step(InputState::default()).unwrap();
+            }
+            continue;
+        }
+        let error = if mode == "host" {
+            step.unwrap();
+            session
+                .prepare_layers(request(true), session.status().epoch)
+                .unwrap_err()
+        } else {
+            step.unwrap_err()
+        };
+        assert!(
+            error.message.contains("focus incompatible"),
+            "{mode}: {error}"
+        );
+        let receipt = session.active().engine().validation_receipt();
+        assert_eq!(receipt.last_reason, ForcedValidation::Admission);
+        assert_eq!((receipt.full_steps, receipt.partial_steps), (1, 0));
+        let status = session.status();
+        assert_eq!(status.phase, SessionPhase::Failed);
+        assert!(status.pending.is_none());
+        assert!(session.take_prepared(status.epoch).is_err());
+        assert!(session.cancel(status.epoch).is_err());
+        assert!(session.save_game("bad").is_err());
+    }
+}
+
+#[test]
+fn network_authority_resets_offline_world_policy() {
+    let mut factory = builder().unwrap();
+    factory
+        .add_plugin(engine_runtime::network::NetworkPlugin)
+        .unwrap();
+    let mut world = WorldSession::from_builder(bundle(), 1, factory).unwrap();
+    world
+        .set_validation_policy(engine_core::ValidationPolicy::Periodic { every: 30 })
+        .unwrap();
+    world.step(InputState::default()).unwrap();
+    let server = engine_runtime::network::NetworkServer::from_world(
+        world,
+        "test-session".into(),
+        [("peer".into(), "a".repeat(40))].into(),
+    )
+    .unwrap();
+    assert_eq!(
+        server.simulation().engine().validation_policy(),
+        engine_core::ValidationPolicy::Full
+    );
+}

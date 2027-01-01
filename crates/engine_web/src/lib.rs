@@ -149,16 +149,18 @@ impl BrowserRuntime {
             BrowserRuntime::Prepared(prepared) => prepared.simulation(),
         }
     }
-}
 
-fn apply_build_validation_policy(simulation: &mut Simulation) -> Result<(), JsValue> {
-    // Release browser builds use `Periodic { every: 300 }` validation,
-    // matching `engine_desktop` and mobile hosts; debug/dev builds and editor
-    // previews stay `Full` (`docs/validation-policy.md`).
-    simulation
-        .engine_mut()
-        .set_validation_policy(engine_core::ValidationPolicy::for_build())
+    fn set_validation_policy(
+        &mut self,
+        policy: engine_core::ValidationPolicy,
+    ) -> Result<(), JsValue> {
+        match self {
+            Self::Scene(simulation) => simulation.engine_mut().set_validation_policy(policy),
+            Self::World(session) => session.set_validation_policy(policy),
+            Self::Prepared(_) => return Err(error("A prepared scene is read-only")),
+        }
         .map_err(error)
+    }
 }
 
 impl WasmSimulation {
@@ -207,15 +209,12 @@ impl WasmSimulation {
                 .map_err(error);
         }
         let scene = engine_runtime::parse_scene(json).map_err(scene_error)?;
-        let mut simulation = if editor {
+        let simulation = if editor {
             Simulation::preview(scene, seed)
         } else {
             Simulation::new(scene, seed)
         }
         .map_err(error)?;
-        if !editor {
-            apply_build_validation_policy(&mut simulation)?;
-        }
         Ok(BrowserRuntime::Scene(Box::new(simulation)))
     }
 }
@@ -242,6 +241,21 @@ impl WasmSimulation {
         })
     }
 
+    /// Standalone player entry. Studio, replay and verification use the Full
+    /// constructor or restore directly from pinned checkpoints.
+    pub fn player(scene_json: &str, seed: u32) -> Result<Self, JsValue> {
+        let mut player = Self::new(scene_json, seed)?;
+        player
+            .runtime
+            .set_validation_policy(engine_core::ValidationPolicy::for_build())?;
+        Ok(player)
+    }
+
+    /// Read-only proof for replay tools, including release Wasm packages.
+    pub fn uses_full_validation(&self) -> bool {
+        self.simulation().engine().validation_policy() == engine_core::ValidationPolicy::Full
+    }
+
     /// Restore a pinned scene checkpoint without rerunning game startup. The
     /// caller must still admit its assets and first draw before installing it.
     pub fn from_checkpoint(scene_json: &str, checkpoint_json: &str) -> Result<Self, JsValue> {
@@ -251,8 +265,7 @@ impl WasmSimulation {
             engine_model::parse_unique_json(checkpoint_json, 8 * 1024 * 1024).map_err(error)?;
         let checkpoint: Checkpoint = serde_json::from_value(value).map_err(error)?;
         let seed = checkpoint.seed;
-        let mut simulation = Simulation::from_checkpoint(scene, checkpoint).map_err(error)?;
-        apply_build_validation_policy(&mut simulation)?;
+        let simulation = Simulation::from_checkpoint(scene, checkpoint).map_err(error)?;
         Ok(Self {
             runtime: BrowserRuntime::Scene(Box::new(simulation)),
             scene_json: std::sync::Arc::from(scene_json),
@@ -1329,7 +1342,8 @@ impl WasmSimulation {
         if matches!(self.runtime, BrowserRuntime::Prepared(_)) {
             return Err(error("A prepared scene is read-only"));
         }
-        let candidate = Self::construct(json, self.seed, self.editor_mode)?;
+        let mut candidate = Self::construct(json, self.seed, self.editor_mode)?;
+        candidate.set_validation_policy(self.simulation().engine().validation_policy())?;
         self.runtime = candidate;
         self.scene_json = std::sync::Arc::from(json);
         self.reset_controller_capture();
@@ -1342,7 +1356,9 @@ impl WasmSimulation {
         if matches!(self.runtime, BrowserRuntime::Prepared(_)) {
             return Err(error("A prepared scene is read-only"));
         }
-        self.runtime = Self::construct(&self.scene_json, self.seed, self.editor_mode)?;
+        let mut candidate = Self::construct(&self.scene_json, self.seed, self.editor_mode)?;
+        candidate.set_validation_policy(self.simulation().engine().validation_policy())?;
+        self.runtime = candidate;
         self.reset_controller_capture();
         self.snap_presentation();
         Ok(())
@@ -1378,19 +1394,29 @@ mod tests {
     #[test]
     fn wasm_scene_runtime_applies_build_validation_policy_and_preserves_across_save() {
         let scene_json = sample_scene_json();
-        let mut runtime = WasmSimulation::new(&scene_json, 1).ok().unwrap();
+        assert!(
+            WasmSimulation::new(&scene_json, 1)
+                .unwrap()
+                .uses_full_validation()
+        );
+        let mut runtime = WasmSimulation::player(&scene_json, 1).ok().unwrap();
         assert_eq!(
             runtime.simulation().engine().validation_policy(),
             ValidationPolicy::for_build()
         );
 
         let checkpoint_json = runtime.checkpoint_json().ok().unwrap();
+        runtime.restore_checkpoint(&checkpoint_json).unwrap();
+        assert_eq!(
+            runtime.simulation().engine().validation_policy(),
+            ValidationPolicy::for_build()
+        );
         let restored = WasmSimulation::from_checkpoint(&scene_json, &checkpoint_json)
             .ok()
             .unwrap();
         assert_eq!(
             restored.simulation().engine().validation_policy(),
-            ValidationPolicy::for_build()
+            ValidationPolicy::Full
         );
 
         let periodic = ValidationPolicy::Periodic { every: 300 };
@@ -1412,6 +1438,121 @@ mod tests {
             editor.simulation().engine().validation_policy(),
             ValidationPolicy::Full
         );
+    }
+
+    fn progress_builder() -> Result<engine_core::EngineBuilder, String> {
+        let mut builder = engine_core::EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin)?;
+        builder.register_progress(engine_core::progress::ProgressContract::new::<u32>(
+            "games.policy.fixture",
+            1,
+            serde_json::json!({"score":"integer"}),
+            |_| Ok(()),
+            |_| Ok(1),
+            |_| Ok(Default::default()),
+        )?)?;
+        Ok(builder)
+    }
+
+    #[test]
+    fn standalone_world_policy_survives_recovery_progress_and_reset_while_replay_is_full() {
+        engine_runtime::install_application(progress_builder).unwrap();
+        let source = include_str!("../../../scripts/fixtures/resource-loading.json");
+        assert!(
+            WasmSimulation::new(source, 1)
+                .unwrap()
+                .uses_full_validation()
+        );
+        let mut runtime = WasmSimulation::player(source, 1).unwrap();
+        assert_eq!(
+            runtime.simulation().engine().validation_policy(),
+            ValidationPolicy::for_build()
+        );
+        let policy = ValidationPolicy::Periodic { every: 7 };
+        runtime.runtime.set_validation_policy(policy).unwrap();
+        let check = |sim: &WasmSimulation| {
+            assert_eq!(sim.simulation().engine().validation_policy(), policy)
+        };
+        let save = runtime.checkpoint_json().unwrap();
+        let plan = runtime.chunk_page_plan_json().unwrap();
+        let pages = runtime.chunk_pages_candidate(&plan, "{}").unwrap();
+        check(&pages);
+        runtime.activate_chunk_pages(pages).unwrap();
+        check(&runtime);
+        assert!(
+            WasmSimulation::from_session_save(source, &save)
+                .unwrap()
+                .uses_full_validation()
+        );
+        let epoch = |sim: &WasmSimulation| {
+            let status: serde_json::Value =
+                serde_json::from_str(&sim.session_status_json().unwrap()).unwrap();
+            status["epoch"].as_u64().unwrap() as u32
+        };
+        runtime
+            .prepare_transition("be000000-0000-4000-8000-000000000005", epoch(&runtime))
+            .unwrap();
+        let pending = runtime.take_prepared(epoch(&runtime)).unwrap();
+        check(&pending);
+        runtime.activate_prepared(pending).unwrap();
+        check(&runtime);
+        check(&runtime.saved_candidate(&save).unwrap());
+        runtime.restore_checkpoint(&save).unwrap();
+        check(&runtime);
+        let progress = runtime.save_progress("autosave").unwrap();
+        let preview: serde_json::Value =
+            serde_json::from_str(&runtime.prepare_progress(&progress).unwrap()).unwrap();
+        check(
+            &runtime
+                .progress_candidate(&progress, preview["preparation_hash"].as_str().unwrap())
+                .unwrap(),
+        );
+        runtime.reset().unwrap();
+        check(&runtime);
+        runtime.load_scene(source).unwrap();
+        check(&runtime);
+    }
+
+    #[test]
+    fn invalid_periodic_player_world_rejects_exact_and_progress_capture_before_serialization() {
+        engine_runtime::install_application(|| {
+            let mut builder = progress_builder()?;
+            builder.add_restore_validator(|world| {
+                if world.tick() == 1 {
+                    return Err("invalid browser world".into());
+                }
+                Ok(())
+            });
+            Ok(builder)
+        })
+        .unwrap();
+        let source = include_str!("../../../scripts/fixtures/resource-loading.json");
+        let mut player = WasmSimulation::player(source, 1).unwrap();
+        let policy = ValidationPolicy::Periodic { every: 300 };
+        player.runtime.set_validation_policy(policy).unwrap();
+        let valid = player.checkpoint_json().unwrap();
+        player.save_progress("auto").unwrap();
+        player.action_step(1, r#"{"actions":{}}"#).unwrap();
+        // Native tests can inspect the binding's Rust errors before conversion to JsValue.
+        let BrowserRuntime::World(world) = &player.runtime else {
+            panic!("expected world owner")
+        };
+        assert_eq!(
+            world.active().engine().validation_receipt().partial_steps,
+            1
+        );
+        for label in ["resume", "checkpoint", "manual"] {
+            let error = world.save_game(label).unwrap_err();
+            assert_eq!(error.code, "session_checkpoint");
+            assert!(error.message.contains("invalid browser world"));
+        }
+        assert_eq!(
+            world.capture_progress("auto").unwrap_err().code,
+            "progress_world_invalid"
+        );
+        player.restore_checkpoint(&valid).unwrap();
+        assert_eq!(player.simulation().engine().validation_policy(), policy);
+        assert_eq!(player.checkpoint_json().unwrap(), valid);
     }
 
     #[test]

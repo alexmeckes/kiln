@@ -98,7 +98,8 @@ impl PlayerRuntime {
     }
     /// Connect a single-scene runtime to a live authoritative native co-op host.
     /// Full-checkpoint co-op does not support `WorldSession` travel packages.
-    pub fn into_coop(self, config: CoopJoinConfig) -> Result<Self> {
+    pub fn into_coop(mut self, config: CoopJoinConfig) -> Result<Self> {
+        self.set_validation_policy(ValidationPolicy::Full)?;
         match self {
             Self::Scene(sim) => Ok(Self::Coop(Box::new(NativeCoopSession::connect_tcp(
                 config, *sim,
@@ -113,7 +114,8 @@ impl PlayerRuntime {
         }
     }
     /// Connect a single-scene runtime to a live UDP + deterministic rollback co-op session.
-    pub fn into_udp_coop(self, config: UdpCoopJoinConfig) -> Result<Self> {
+    pub fn into_udp_coop(mut self, config: UdpCoopJoinConfig) -> Result<Self> {
+        self.set_validation_policy(ValidationPolicy::Full)?;
         match self {
             Self::Scene(sim) => Ok(Self::UdpCoop(Box::new(NativeUdpCoopSession::connect(
                 config, *sim,
@@ -328,21 +330,17 @@ impl PlayerRuntime {
         Ok(candidate)
     }
     /// Apply the build's default validation policy (`ValidationPolicy::for_build()`).
-    /// Scene runtimes use `Periodic` in release builds and `Full` in debug builds;
-    /// world sessions stay on `Full` (F5).
     pub fn apply_build_validation_policy(&mut self) -> Result<()> {
-        if matches!(self, Self::Scene(_)) {
-            self.set_validation_policy(ValidationPolicy::for_build())?;
+        if self.is_coop() {
+            return Ok(());
         }
-        Ok(())
+        self.set_validation_policy(ValidationPolicy::for_build())
     }
-    /// The release validation policy (`docs/validation-policy.md`). Scene runtimes only:
-    /// world sessions run `Full` (F5), so they accept only `Full`.
+    /// Offline players own the policy. Network simulation always uses Full.
     pub fn set_validation_policy(&mut self, policy: ValidationPolicy) -> Result<()> {
         match self {
             Self::Scene(s) => s.engine_mut().set_validation_policy(policy),
-            Self::World(_) if policy == ValidationPolicy::Full => Ok(()),
-            Self::World(_) => Err("World sessions run full validation only".into()),
+            Self::World(w) => w.set_validation_policy(policy),
             Self::Coop(_) | Self::UdpCoop(_) if policy == ValidationPolicy::Full => Ok(()),
             Self::Coop(_) | Self::UdpCoop(_) => {
                 Err("Authoritative co-op sessions run full validation only".into())
@@ -352,12 +350,12 @@ impl PlayerRuntime {
     pub fn validation_receipt(&self) -> ValidationReceipt {
         self.engine().validation_receipt()
     }
-    /// F7: complete-world validation before a save; a failure faults the session. World
-    /// sessions validate every step already.
+    /// F7: complete-world validation before a save. A failure faults the session.
     pub fn validate_full(&mut self) -> Result<()> {
         match self {
             Self::Scene(s) => s.engine_mut().validate_full().map(|_| ()),
-            Self::World(_) | Self::Coop(_) | Self::UdpCoop(_) => Ok(()),
+            Self::World(w) => w.validate_full().map(|_| ()).map_err(|e| e.to_string()),
+            Self::Coop(_) | Self::UdpCoop(_) => Ok(()),
         }
     }
     pub fn paused(&self) -> bool {
@@ -689,6 +687,51 @@ mod tests {
     }
 
     #[test]
+    fn world_player_keeps_policy_and_rejects_invalid_quick_and_named_saves() {
+        let bundle: WorldBundle = serde_json::from_str(include_str!(
+            "../../../../scripts/fixtures/resource-loading.json"
+        ))
+        .unwrap();
+        let mut builder = engine_core::EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin).unwrap();
+        builder.add_restore_validator(|world| {
+            if world.tick() == 1 {
+                Err("invalid player state".into())
+            } else {
+                Ok(())
+            }
+        });
+        let world = WorldSession::from_builder(bundle, 1, builder).unwrap();
+        let mut runtime = PlayerRuntime::World(Box::new(world));
+        runtime.apply_build_validation_policy().unwrap();
+        assert_eq!(
+            runtime.engine().validation_policy(),
+            ValidationPolicy::for_build()
+        );
+        let periodic = ValidationPolicy::Periodic { every: 300 };
+        runtime.set_validation_policy(periodic).unwrap();
+        let app = "com.example.world";
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap().join("saves");
+        let store = SaveStore::open(&root, app).unwrap();
+        runtime.write_slot(&store, app).unwrap();
+        runtime.step(InputState::default()).unwrap();
+        assert!(runtime.save().is_err());
+        assert!(runtime.write_slot(&store, app).is_err());
+        assert!(
+            runtime
+                .write_named_slot(&store, app, "auto", "Auto")
+                .is_err()
+        );
+        assert!(runtime.validate_full().is_err());
+        assert!(runtime.step(InputState::default()).is_err());
+        assert!(runtime.read_named_slot(&store, app, "auto").is_err());
+        let recovered = runtime.read_slot(&store, app).unwrap();
+        assert_eq!(recovered.engine().validation_policy(), periodic);
+        assert_eq!(recovered.engine().tick(), 0);
+    }
+
+    #[test]
     fn coop_runtime_steps_rejects_offline_mutations_and_disconnects_against_live_host() {
         use engine_core::{EngineBuilder, SystemDescriptor, Transform};
         use engine_runtime::network::{
@@ -767,9 +810,12 @@ mod tests {
         let server_thread = thread::spawn(move || host.serve_until(stop_thread));
 
         let cfg = CoopJoinConfig::new(addr, "alice".into(), secret.to_owned(), 2).unwrap();
-        let mut runtime = PlayerRuntime::Scene(Box::new(make_sim()))
-            .into_coop(cfg)
+        let mut offline = PlayerRuntime::Scene(Box::new(make_sim()));
+        offline
+            .set_validation_policy(ValidationPolicy::Periodic { every: 300 })
             .unwrap();
+        let mut runtime = offline.into_coop(cfg).unwrap();
+        assert_eq!(runtime.engine().validation_policy(), ValidationPolicy::Full);
         assert!(runtime.is_coop());
         assert!(!runtime.paused());
         assert!(runtime.coop_presentation().is_some());

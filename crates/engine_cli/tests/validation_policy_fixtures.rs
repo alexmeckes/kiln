@@ -118,11 +118,6 @@ fn profile_request_validation_field() {
     ] {
         assert!(parse(request(Some(refused.clone()))).is_err(), "{refused}");
     }
-    let session = parse(json!({"scenario":{"path":"world.json","mode":"session","ticks":1,"assertions":[{"path":"/tick","op":"eq","value":1}]},"validation":{"periodic":7}})).unwrap();
-    assert_eq!(
-        project.profile(session).unwrap_err().code,
-        "profile_validation"
-    );
 
     let full = project.profile(default).unwrap();
     assert_eq!(full["passed"], true, "{full}");
@@ -164,4 +159,78 @@ fn profile_request_validation_field() {
     assert_eq!(timings["phase.world_validation"]["count"], 120);
     assert_eq!(timings["phase.restore_validation"]["count"], 120);
     assert!(full["timings"].get("phase.component_validation").is_none());
+}
+
+#[test]
+fn session_profile_counts_source_admission_and_keeps_full_reference() {
+    const OUT: &str = "be000000-0000-4000-8000-000000000005";
+    engine_runtime::install_application(|| {
+        let mut builder = engine_core::EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin)?;
+        builder.register_action("go", "Go", 0., 1.)?;
+        builder.add_system(
+            engine_core::SystemDescriptor::new("test.travel"),
+            |world, tick| {
+                if tick.input.action("go") > 0. {
+                    engine_features::request_scene_transition(world, OUT)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(builder)
+    })
+    .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let mut bundle: engine_runtime::session::WorldBundle = serde_json::from_str(include_str!(
+        "../../../scripts/fixtures/resource-loading.json"
+    ))
+    .unwrap();
+    for (name, scene) in ["a", "b", "c"].into_iter().zip(bundle.scenes.values_mut()) {
+        scene
+            .entities
+            .retain(|_, entity| entity.components.contains_key(engine_features::WORLD));
+        std::fs::write(
+            directory.path().join(format!("{name}.scene.json")),
+            serde_json::to_vec(scene).unwrap(),
+        )
+        .unwrap();
+    }
+    let project = Project::open(directory.path()).unwrap();
+    let scenario = json!({"mode":"session","path":"a.scene.json","ticks":5,
+        "actions":[{"actions":{}},{"actions":{"go":1}}],
+        "assertions":[{"path":"/session_tick","op":"eq","value":5},{"path":"/transition_sequence","op":"eq","value":1}]});
+    let mut body =
+        json!({"scenario":scenario,"validation":{"periodic":3},"runs":1,"warmup_runs":1});
+    let report = project
+        .profile(serde_json::from_value(body.clone()).unwrap())
+        .unwrap();
+    assert_eq!(report["passed"], true, "{report}");
+    assert_eq!(report["validation"]["exact_snapshot_replay"], true);
+    assert_eq!(report["warmups"][0]["matches_reference"], true);
+    let stats = &report["validation_policy"];
+    assert_eq!(stats["reference"], "full");
+    assert_eq!(stats["warmups"], json!({"periodic":3}));
+    assert_eq!(stats["full_steps"], 2);
+    assert_eq!(stats["partial_steps"], 3);
+    assert_eq!(stats["reasons"], json!({"admission":1,"schedule":1}));
+    body["validation"] = json!("full");
+    let full = project
+        .profile(serde_json::from_value(body.clone()).unwrap())
+        .unwrap();
+    assert_eq!(full["reference"], report["reference"]);
+    assert_eq!(full["validation_policy"]["full_steps"], 5);
+    body["presentation"] = json!("per_tick");
+    assert_eq!(
+        project
+            .profile(serde_json::from_value(body).unwrap())
+            .unwrap_err()
+            .code,
+        "profile_presentation"
+    );
+    let feedback =
+        serde_json::from_value(json!({"scenario":scenario,"validation":{"periodic":3}})).unwrap();
+    assert_eq!(
+        project.feedback(feedback).unwrap_err().code,
+        "feedback_validation"
+    );
 }

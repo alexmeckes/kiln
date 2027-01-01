@@ -108,6 +108,16 @@ game code: for example, only request a mission exit after its unlock condition.
 Explicit developer transition controls can exercise a declared edge directly;
 they are not evidence that the player satisfied a game's eligibility rules.
 
+## Source validation and saves
+
+A new session defaults to Full. Release desktop and standalone browser players choose [Periodic validation](validation-policy.md) with a 300-step interval. Host policy, schedule and receipts are absent from tickets, saves, archives, catalogs, hashes and simulation identity. A prepared destination retains its own validators and watermarks. Each activation, restore, pause, page replacement and progress restart keeps the owning player's policy.
+
+Both scene travel and layer changes validate the source before extracting any state, including streamed loads and unloads. A failed source validation faults the session. Cancellation can clear a failed destination build but cannot clear that fault.
+
+- Exact captures require a settled session and valid context. `save_game` calls `try_checkpoint`, which validates the world and restore invariants. For worlds, browser `checkpoint_json` uses the same session save. The playtest recorder accepts single scenes only. Portable progress also checks phase and context, then validates the complete active world before calling the game capture hook.
+- Native quick saves and named host-event saves explicitly call faulting `validate_full` before slot capture. Both slot paths also use `save_game` before submitting bytes to storage. A failed write cannot increment the host save count. Closing the desktop window does not implicitly save the world. Mobile lifecycle saves are scene-only.
+- Browser manual saves and the progress panel capture before writing and report success only after storage resolves. Shipping autosave and flushes on visibility loss, page hide, fatal restart or platform request capture synchronously between ticks. The queue rejects failed captures before writing their records. Success counts advance only for completed writes, and `progressCommitted` requires a durable progress write. A delayed write represents the validated tick captured when the pass began.
+
 ## Candidate admission and observations
 
 Native and Wasm use the same `WorldSession`. Browser bindings expose
