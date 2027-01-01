@@ -1,0 +1,27 @@
+name: Save the compile cache
+description: >-
+  Last step of a job that owns a compile cache archive. Saves the crates this job
+  compiled or reused, and nothing else. Does nothing on pull requests, or when
+  today's archive already exists. See setup-rust for who reads each archive.
+
+runs:
+  using: composite
+  steps:
+    # sccache stamps an entry when it writes or reuses it, so anything older than the
+    # marker went unused. Without this the archive would grow by a build every day.
+    - name: Drop crates this job did not use
+      if: success() && env.COMPILE_CACHE_KEY != ''
+      shell: bash
+      run: |
+        sccache --show-stats
+        sccache --stop-server >/dev/null || true
+        find "$SCCACHE_DIR" -type f ! -newer "$SCCACHE_DIR/.job-started" ! -name .job-started -delete
+        rm "$SCCACHE_DIR/.job-started"
+        du -sh "$SCCACHE_DIR"
+
+    - name: Save the compile cache
+      if: success() && env.COMPILE_CACHE_KEY != ''
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: ${{ env.COMPILE_CACHE_KEY }}

@@ -14,7 +14,7 @@ permissions:
 # Only supersede old PR revisions. A queued push, manual run and nightly
 # run each have their own group, so they cannot displace one another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -22,7 +22,6 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_PROFILE_RELEASE_LTO: 'false'
-  SCCACHE_GHA_ENABLED: 'true'
   RUSTC_WRAPPER: 'sccache'
 
 jobs:
@@ -81,14 +80,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
+          cache-group: native-package
           targets: aarch64-apple-ios-sim
           fetch: 'false'
+      - name: Mobile CI harness self-test
+        run: python3 scripts/verify/check-mobile-ci.py --self-test
       - name: Check iOS scene host crate and build kiln CLI
         run: |
           cargo check -p engine_ios_scene --target aarch64-apple-ios-sim --locked
           cargo build -p engine_cli --locked
-      - name: Mobile CI harness self-test
-        run: python3 scripts/verify/check-mobile-ci.py --self-test
       - name: Export, verify, and smoke-launch iOS Simulator app
         run: >-
           python3 scripts/verify/check-mobile-ci.py --target ios --smoke-launch
@@ -112,6 +112,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
+          cache-group: sdk-tests-cli
           targets: aarch64-linux-android
           fetch: 'false'
       - name: Configure Java 17 and Android SDK/NDK
@@ -163,12 +164,12 @@ jobs:
           echo "CC_aarch64_linux_android=$NDK_BIN/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
           echo "CXX_aarch64_linux_android=$NDK_BIN/aarch64-linux-android26-clang++" >> "$GITHUB_ENV"
           echo "AR_aarch64_linux_android=$NDK_BIN/llvm-ar" >> "$GITHUB_ENV"
+      - name: Mobile CI harness self-test
+        run: python3 scripts/verify/check-mobile-ci.py --self-test
       - name: Check Android native host crate and build kiln CLI
         run: |
           cargo check -p engine_android --target aarch64-linux-android --locked
           cargo build -p engine_cli --locked
-      - name: Mobile CI harness self-test
-        run: python3 scripts/verify/check-mobile-ci.py --self-test
       - name: Export, verify, and check 16 KB alignment of Android dev APK
         run: >-
           python3 scripts/verify/check-mobile-ci.py --target android
@@ -186,10 +187,14 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Require every needed export job
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
           RESULTS: ${{ toJSON(needs) }}
         run: python3 scripts/check-ci-summary.py --workflow mobile

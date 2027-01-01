@@ -485,7 +485,9 @@ fn watch_picks_up_real_agent_edits_skips_unrelated_work_and_preserves_unresolved
     );
     let path = dir.path().join(OTHER);
     let source = fs::read_to_string(&path).unwrap();
-    fs::write(&path, source.replace("Other", "Other2")).unwrap();
+    // Publish whole bytes: a poll that saw a half-written scene would rightly
+    // discard its baseline and run both cases.
+    engine_cli_core::atomic_write(&path, source.replace("Other", "Other2").as_bytes()).unwrap();
     let unrelated = wait_until(&p, |s| s["runs"] == 3);
     assert_eq!(unrelated["latest"]["executed"], 1);
     assert_eq!(unrelated["latest"]["cases"][0]["status"], "unchanged");
