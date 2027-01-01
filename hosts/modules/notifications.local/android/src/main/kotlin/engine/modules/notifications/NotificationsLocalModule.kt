@@ -114,6 +114,9 @@ class NotificationsLocalModule(private val context: EngineModuleContext) : Engin
     private fun deliverTap(intent: Intent) {
         if (intent.action != NotificationSchedule.ACTION_OPENED) return
         val key = intent.getStringExtra(NotificationSchedule.EXTRA_KEY) ?: return
+        // A task killed in front and reopened from the launcher carries its tap again.
+        val posted = intent.getLongExtra(NotificationSchedule.EXTRA_POSTED_MS, 0)
+        if (!NotificationSchedule.takeTap(app, "$key@$posted")) return
         send(NotificationPlanner.opened(key, intent.getLongExtra(NotificationSchedule.EXTRA_REVISION, 0)))
     }
 

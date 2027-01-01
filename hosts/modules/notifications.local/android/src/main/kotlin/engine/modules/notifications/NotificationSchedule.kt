@@ -34,10 +34,16 @@ object NotificationSchedule {
     const val ACTION_OPENED = "engine.notifications.OPENED"
     const val EXTRA_KEY = "key"
     const val EXTRA_REVISION = "plan_revision"
+    const val EXTRA_POSTED_MS = "posted_ms"
     private const val EARLY_ANDROID_WINDOW_MS = 30 * 60_000L
     private const val ICON_PX = 96
 
-    private data class State(val asked: Boolean, val revision: Long, val entries: List<Entry>)
+    private data class State(
+        val asked: Boolean,
+        val revision: Long,
+        val entries: List<Entry>,
+        val taps: List<String>,
+    )
 
     fun authorization(context: Context): String = NotificationPlanner.authorization(
         manager(context).areNotificationsEnabled(),
@@ -47,6 +53,16 @@ object NotificationSchedule {
 
     fun setAsked(context: Context) {
         write(context, read(context).copy(asked = true))
+    }
+
+    /**
+     * True the first time this tap is seen. Stored before the tap is sent: a crash in between
+     * loses it, never doubles it.
+     */
+    fun takeTap(context: Context, tap: String): Boolean {
+        val state = read(context)
+        val taps = NotificationPlanner.takeTap(state.taps, tap) ?: return false
+        return write(context, state.copy(taps = taps))
     }
 
     /** Revision 0 means the game has not stated a plan yet: the stored one stays. */
@@ -114,6 +130,8 @@ object NotificationSchedule {
             .setClassName(context, "engine.host.EngineActivity")
             .putExtra(EXTRA_KEY, entry.key)
             .putExtra(EXTRA_REVISION, revision)
+            // Tells this showing of the key from a later one.
+            .putExtra(EXTRA_POSTED_MS, System.currentTimeMillis())
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val tap = PendingIntent.getActivity(
             context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -152,10 +170,16 @@ object NotificationSchedule {
     private fun file(context: Context) = AtomicFile(File(context.noBackupFilesDir, FILE))
 
     private fun read(context: Context): State {
-        val empty = State(asked = false, revision = 0, entries = emptyList())
+        val empty = State(asked = false, revision = 0, entries = emptyList(), taps = emptyList())
         return try {
             val json = JSONObject(String(file(context).readFully(), Charsets.UTF_8))
-            State(json.getBoolean("asked"), json.getLong("revision"), parse(json.getJSONArray("entries")))
+            val taps = json.getJSONArray("taps")
+            State(
+                json.getBoolean("asked"),
+                json.getLong("revision"),
+                parse(json.getJSONArray("entries")),
+                (0 until taps.length()).map { taps.getString(it) },
+            )
         } catch (e: FileNotFoundException) {
             empty
         } catch (e: Exception) {
@@ -169,6 +193,7 @@ object NotificationSchedule {
             .put("asked", state.asked)
             .put("revision", state.revision)
             .put("entries", JSONArray(state.entries.map { toJson(it) }))
+            .put("taps", JSONArray(state.taps))
         val file = file(context)
         return try {
             val out = file.startWrite()

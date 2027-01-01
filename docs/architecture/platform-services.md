@@ -638,7 +638,7 @@ Since Billing 8 a one-time product can have several purchase options and offers.
 | `AlarmManager.setAndAllowWhileIdle` (API 31+) or `setWindow` with 30 minutes (API 26 to 30), and `cancel`: one alarm, for the next entry of the stored plan | — | — |
 | `NotificationManager.notify` with tag `engine.<app_id>.<key>`, when the alarm fires and the entry is within its window | — | — |
 | `BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`, `TIME_SET`, `TIMEZONE_CHANGED`: the plan is read again and the alarm armed | — | — |
-| The tap's activity intent, in `onCreate` (a fresh launch, not one from Recents) or `onNewIntent` | `notifications.opened{key, plan_revision}` | `notifications.opened` |
+| The tap's activity intent, in `onCreate` (a fresh launch, not one from Recents) or `onNewIntent`; a tap delivered before is not delivered again | `notifications.opened{key, plan_revision}` | `notifications.opened` |
 
 A force-stop removes the alarm and no broadcast reaches the app until the player opens it; the next launch arms the stored plan again.
 

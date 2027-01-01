@@ -29,6 +29,9 @@ object NotificationPlanner {
     /** The floor of `window_min`: the alarm itself may be delivered up to an hour late. */
     const val MIN_WINDOW_MIN = 90
 
+    /** As many delivered taps are remembered as a plan has entries. */
+    private const val REMEMBERED_TAPS = 16
+
     /** A time in a spring gap moves forward by the gap; a time that occurs twice is the first. */
     fun fireMs(fire: Fire, zone: ZoneId): Long = when (fire) {
         is Fire.At -> fire.utcMs
@@ -54,6 +57,10 @@ object NotificationPlanner {
         }
         return Wake(post, later.map { it.first }, if (allowed) later.minOfOrNull { it.second } else null)
     }
+
+    /** The delivered taps with [tap] added, or null when it was delivered before. */
+    fun takeTap(taken: List<String>, tap: String): List<String>? =
+        if (tap in taken) null else (taken + tap).takeLast(REMEMBERED_TAPS)
 
     /**
      * [enabled] is `areNotificationsEnabled()`. "Never asked" stays apart from "denied", so a game

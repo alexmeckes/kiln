@@ -79,6 +79,14 @@ class NotificationPlannerTest {
     }
 
     @Test
+    fun aTapIsTakenOnce() {
+        val taken = NotificationPlanner.takeTap(emptyList(), "daily@1")!!
+        assertNull(NotificationPlanner.takeTap(taken, "daily@1"))
+        // The same key shown again is another tap.
+        assertEquals(listOf("daily@1", "daily@2"), NotificationPlanner.takeTap(taken, "daily@2"))
+    }
+
+    @Test
     fun authorizationSeparatesNeverAskedFromDenied() {
         fun state(enabled: Boolean, sdk: Int, asked: Boolean) =
             NotificationPlanner.authorization(enabled, sdk, asked)
