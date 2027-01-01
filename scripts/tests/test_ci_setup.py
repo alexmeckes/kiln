@@ -90,7 +90,9 @@ class ReportTests(unittest.TestCase):
     def test_unusable_reports_are_visible_and_do_not_change_the_exit_code(self):
         cases = {None: "missing", "<testsuites><testsuite>": "invalid", "": "invalid",
                  "<other/>": "invalid", '<!DOCTYPE x><testsuites/>': "invalid",
-                 "<testsuites><testcase/></testsuites>": "invalid"}
+                 "<testsuites><testcase/></testsuites>": "invalid",
+                 "<testsuites/>": "invalid", "<testsuites><testsuite/></testsuites>": "invalid",
+                 '<?xml version="1.0" encoding="not-an-encoding"?><testsuites/>': "invalid"}
         for content, expected in cases.items():
             with self.subTest(content=content):
                 (self.dir / "junit.xml").unlink(missing_ok=True)
@@ -124,6 +126,14 @@ class ReportTests(unittest.TestCase):
 
 
 class ActionTests(unittest.TestCase):
+    def test_budget_matches_setup_and_guide(self):
+        guide = (ROOT / "docs/guides/testing-and-ci.md").read_text(encoding="utf-8")
+        budget = guide.split("### Cache budget\n", 1)[1].split("\n### ", 1)[0]
+        amounts = ["1.2", "0.45", "0.35", "0.1", "5.9", "2.0"]
+        self.assertEqual(re.findall(r"(?m)^#   .+? ([\d.]+) GB$", ACTIONS["setup-rust"]), amounts)
+        self.assertEqual(re.findall(r"(?m)^\| .+? \| ([\d.]+) \|$", budget), amounts)
+        self.assertIn("../setup-rust/action.yml", ACTIONS["setup-web"])
+
     def test_every_external_action_is_pinned(self):
         for text in ACTIONS.values():
             for use in re.findall(r"uses: (\S+)", text):
@@ -170,6 +180,7 @@ class ActionTests(unittest.TestCase):
 
     def test_sccache_writes_only_from_main_pushes_and_pull_requests(self):
         step = steps("setup-rust")["Limit sccache writes to main pushes and pull requests"]
+        self.assertIn('SCCACHE_GHA_RW_MODE=$CACHE_MODE', step)
         self.assertIn("(github.event_name == 'pull_request' || github.event_name == 'push' "
                       "&& github.ref == 'refs/heads/main') && 'READ_WRITE' || 'READ_ONLY'", step)
         names = list(steps("setup-rust"))

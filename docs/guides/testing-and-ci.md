@@ -131,10 +131,12 @@ check the source, payloads and selection before using them.
 Each Lab scene has a private browser context. The six shards are `physics`,
 `animation`, `movement`, `characters`, `locomotion` and `collision`. Campaign
 shards `studio` and `player` each keep a complete lifecycle and save sequence.
-They check both the selected dev build and the retained release export. After
-that fixture succeeds, animation, navigation, audio and debugger capture each
-run once on separate runners, at most two of these four at once. A failed
-shard leaves siblings running. Look for per-shard evidence even on failure.
+They check both the selected dev build and the retained release export.
+Two more runners each restore that fixture once. One checks animation then
+audio. The other checks navigation then debugger capture. Each second check runs
+even if the first fails, provided the fixture passed verification and the run
+was not cancelled. A failed shard leaves siblings running. Look for per-shard
+evidence even on failure.
 `python3 scripts/tests/test_ci_scope.py` checks the matrices against the
 runners' JSON manifests. The conformance matrix covers `features`, `physics`,
 `core-assets` (motion and retarget) and `physics2d`.
@@ -145,31 +147,70 @@ earlier steps in the same project.
 
 ### Timing estimates and capacity
 
-The design goal is about 15 minutes for PR verification. These estimates
-use the previous hosted medians. They are not measurements of this workflow.
+The PR target is about 15 minutes. Historical medians in minutes came from
+different runs. The end-to-end median can be below a job median because
+only some PRs run the heavy suites.
 
-- Lab previously took about 42 minutes on PRs. With six available slots the
-  even split is 30 / 6 = 5 minutes. Add 3?4 for the shared CLI and 4.4 for
-  the build to get 12.4?13.4 minutes before setup, transfer, queue and skew.
-  Three slots need at least two waves, about 17.4?18.4 minutes before those
-  costs. The push build alone previously took 12.5 minutes.
-- For the action game, the old 18-minute step serialized build, test and
-  export. The new path is 3?4 minutes for the CLI plus release build plus
-  the longer of test or export with downstream checks, plus setup, uploads,
-  downloads and queueing. For example, if the 18 split into 6 + 8 + 4 and
-  consumers took 3, the estimate would be 3?4 + 6 + max(8, 4 + 3) = 17?18
-  minutes before overhead. A cold test target can cost more. The campaign
-  split alone would average 6.5 / 2 = 3.25 minutes per surface on a PR.
-- An ordinary code PR starts up to ten Linux jobs plus Windows CLI after
-  classification. A full run can later have eight game rows, six Lab rows,
-  two world rows and two other campaign rows competing with SDK and project
-  work. Mobile and desktop can need another four runners, including two
-  Macs. No new Mac jobs are used. Physics and platform host stay together
-  at the previous 12?13 minutes to limit contention.
-- Confirm queue depth, cache hit rates, test recompilation, artifact size,
-  browser skew and real wall times on hosted PRs. The 22?29 minute project
-  sequence and the former 16-minute combined conformance step need hosted
-  phase timings before predicting a new critical path.
+| Original workflow or job | PR | Main push |
+| --- | ---: | ---: |
+| Engine verification wall time | 34.5 | 61.4 |
+| Lab browser | 42.0 | 40.0 |
+| Action game | 24.4 | 26.2 |
+| Generated project | 23.0 | 30.5 |
+| Action browser | 22.1 | 30.7 |
+| Combined core, physics and assets conformance | ~17 | ~17 |
+
+Add classification and summary to the **longest selected path**. Count a
+shared predecessor once on each path. A job costs its queue, setup, downloads,
+work and uploads. For a matrix, take the last finishing row across all waves.
+The Windows advisory job also holds up the summary.
+
+The following **illustrative scenario** tests sensitivity to those costs.
+All splits and overheads are assumptions, pending hosted step timings.
+Allow 3.5 minutes for the shared CLI including its upload, 1 for setup in
+the old jobs and 2 per new row (1 setup, 0.5 queue, 0.5 transfers). Assume
+a 6-minute release build, 8-minute game test plus 2 for cold Cargo work,
+and 1 per export. Values below are PR / push minutes after classification.
+
+- **Action game** starts after the CLI and release. The remaining original
+  downstream work is 24.4 or 26.2 minus (1 + 6 + 8 + 1), or 8.4 / 10.2.
+  The split costs `3.5 + (2 + 6) + max(2 + 8 + 2, 2 + 1 + downstream)`,
+  or **23.5 / 24.7**. A slower cold test adds time once it dominates export.
+- **Campaign** shares the same release. Suppose dev takes 4 / 12 and the
+  separate export takes 1. Of the old 22.1 / 30.7, that leaves 10.1 / 10.7
+  after setup, release, dev and export. Assign 6 to the two world surfaces
+  and 4.1 / 4.7 to the auxiliary checks. With even splits and four slots,
+  `3.5 + (2 + 6) + (2 + dev + 1) + 2 + max(6/2, extras/2)` gives
+  **23.5 / 31.5**. Pairing the four checks saves two setups and downloads
+  at the same two-runner cap. With only two slots for all four browser rows,
+  add another setup, queue and transfer plus the shorter pair's work.
+- **Lab** with six slots and equal scene costs takes
+  `3.5 + (2 + 6) + 2 + (old - 1 - 6)/6`, or **19.3 / 19.0**.
+  With three slots, two waves cost **27.2 / 26.5**. A skewed scene can
+  dominate. If Lab game tests are selected, also take the maximum with
+  the separate test and export branches after Lab release.
+- **Generated project** overlaps only the isolated SDK build with tests
+  and inspection after cold publication. It must join before source edits.
+  Assuming 2 minutes of net overlap and 0.5 queue, `3.5 + old - 2 + 0.5`
+  gives **25.0 / 32.5**. Cold dev, recovery and checkpoint proofs stay serial.
+- **Conformance** starts without the CLI. An even split of the old combined
+  job across three rows plus 2 duplicated compile minutes per row gives
+  `2 + (17 - 1)/3 + 2`, about **9.3**. Take the maximum with the separate
+  features row. Cold native and Wasm compiles can erase that benefit.
+
+Docs-only PRs wait for lint. Standard code PRs take the maximum of the
+SDK and Rust jobs, CLI plus filtered SDK browser, action game and any other
+selected games (including Sky Citadel on replay changes). Heavy PRs add
+the project, campaign and Lab paths and use the full SDK browser. Full CI,
+main pushes, schedules and manual runs include all six games. In this
+scenario the modeled paths alone reach 23.5 minutes for standard PRs,
+25 for heavy or full PRs and 32.5 for pushes, before classification,
+summary, extra queue waves or slower unmodeled jobs. Use the same full
+graph with actual cache and queue costs for scheduled and manual runs.
+Desktop takes web build plus the slower of macOS and Windows. Mobile takes
+the slower of iOS and Android. Those separate workflows can compete for
+slots. Check runner queues, shard skew, artifact sizes and cold compiles
+before inferring any speedup or claiming the target.
 
 Signal Run's development profile compiles `naga` at the SDK's optimization
 level of 1. At level 0, recursive validation can exhaust the Wasm stack
@@ -255,14 +296,24 @@ versions, SHA-pinned third-party actions, and caches stay in one place:
 
 ### Cache budget
 
-Keep shared downloads, pinned tools, browser dependencies and compiler
-entries within the repository's 10 GiB Actions cache budget. The measured
-12.97 GB across 4,877 entries was already over budget. Keep shared saves
-on main, restore them on PRs and reuse tool keys across lockfile changes.
-Use the allocations documented in `setup-rust` and `setup-web` when
-changing keys. Inspect aggregate usage and eviction before adding a new
-cache. The one-day CLI and publication artifacts travel within a run and
-exclude Cargo targets. They do not require per-PR cache writes.
+The 10 GB repository budget uses planning targets. These are estimates,
+and individual keys have no enforced cap.
+
+| Allocation | GB |
+| --- | ---: |
+| Cargo downloads, three operating systems at 0.4 each | 1.2 |
+| npm downloads, three operating systems at 0.15 each | 0.45 |
+| Playwright Chromium on Linux | 0.35 |
+| Pinned nextest, wasm-bindgen and cargo-deny | 0.1 |
+| sccache | 5.9 |
+| Rotation headroom | 2.0 |
+| **Total** | **10.0** |
+
+Only successful setup steps on pushes to `main` save shared archives.
+Other events restore them. Only main pushes and pull requests write
+sccache. Scheduled and manual runs read it. Cargo restores downloads and
+recreates unpacked sources. The one-day CLI and publication artifacts
+travel within a run, outside the cache budget, and exclude Cargo targets.
 
 ### `cargo-nextest` configuration
 
@@ -272,8 +323,10 @@ five independent assertions can inspect the same reports. Each navigation
 fixture runs its independent continuation cases as separate tests.
 
 For the remaining crates, the Linux Rust test jobs and Windows CLI run
-`cargo nextest run --profile ci --tests` using `.config/nextest.toml` and fall
-back to `cargo test --tests` if `cargo-nextest` is unavailable. Each job also
+`cargo nextest run --profile ci --tests` using `.config/nextest.toml`.
+Linux falls back to `cargo test --tests` if nextest is unavailable. Windows
+requires the SHA-256-verified 0.9.154 archive even on cache hits and fails
+if setup or the version check fails. Each job also
 runs `cargo test --doc` for the same packages. The `[profile.ci]` settings include
 
 - `retries = 1` for transient runner hiccups
@@ -283,7 +336,8 @@ runs `cargo test --doc` for the same packages. The `[profile.ci]` settings inclu
 
 After nextest, `scripts/ci-nextest-report.py` reads
 `target/nextest/ci/junit.xml` even on failure. Look for **Flaky on retry**
-and the test names in the summary. Cargo fallback has no nextest retries
+and the test names in the summary. A missing or invalid report leaves
+flaky tests unknown. Cargo fallback has no nextest retries
 and is identified separately in the job summary.
 
 Locally, installing `cargo-nextest` (on `PATH` or in `.tools/bin/cargo-nextest`)

@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 
-# Hosted runners have limited disk and a 10 GiB repository cache budget.
+# Hosted runners have limited disk and a 10 GB repository cache budget.
 # - Cache Cargo downloads under a single shared OS key (via setup-rust)
 #   so sccache entries are not evicted by duplicate ~1 GiB registry copies.
 # - Cache pinned CLI tools (.tools) by tool version rather than Cargo.lock.
@@ -184,6 +184,7 @@ jobs:
         shell: bash
     outputs:
       flaky: ${{ steps.report.outputs.flaky }}
+      report: ${{ steps.report.outputs.report }}
       runner: ${{ steps.tests.outputs.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -207,22 +208,13 @@ jobs:
             -p engine_cli_changes
             --locked
           )
-          if command -v cargo-nextest >/dev/null 2>&1; then
-            echo "runner=nextest" >> "$GITHUB_OUTPUT"
-            cargo nextest run --profile ci --tests "${ARGS[@]}"
-          else
-            echo "runner=cargo" >> "$GITHUB_OUTPUT"
-            echo "cargo-nextest unavailable; falling back to cargo test"
-            cargo test --tests "${ARGS[@]}"
-          fi
+          echo "runner=nextest" >> "$GITHUB_OUTPUT"
+          cargo nextest run --profile ci --tests "${ARGS[@]}"
           cargo test --doc "${ARGS[@]}"
       - name: Report tests that passed only on retry
         id: report
         if: always() && steps.tests.outputs.runner == 'nextest'
         run: py -3 scripts/ci-nextest-report.py --job sdk-tests-cli-windows
-      - name: Record Cargo fallback
-        if: always() && steps.tests.outputs.runner == 'cargo'
-        run: echo 'Cargo fallback ran without nextest retries or JUnit.' >> "$GITHUB_STEP_SUMMARY"
 
   sdk-lint:
     needs: [changes]
@@ -326,6 +318,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       flaky: ${{ steps.report.outputs.flaky }}
+      report: ${{ steps.report.outputs.report }}
       runner: ${{ steps.tests.outputs.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -379,6 +372,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       flaky: ${{ steps.report.outputs.flaky }}
+      report: ${{ steps.report.outputs.report }}
       runner: ${{ steps.tests.outputs.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -434,6 +428,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       flaky: ${{ steps.report.outputs.flaky }}
+      report: ${{ steps.report.outputs.report }}
       runner: ${{ steps.tests.outputs.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -656,13 +651,14 @@ jobs:
         run: python3 scripts/verify/check-ci-game.py --game "$GAME" --shard build
       - &verify-publication
         name: Verify selected and retained publications against this checkout
+        id: publication
         run: &check-build |
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
           import { execFileSync } from 'node:child_process';
-          import { readFileSync } from 'node:fs';
+          import { accessSync, constants, readFileSync } from 'node:fs';
           import { resolve } from 'node:path';
-          import { verifySelectedBuild } from './scripts/verify/verify-build-publication.mjs';
+          import { sha256, verifySelectedBuild } from './scripts/verify/verify-build-publication.mjs';
           const project = resolve('examples', process.env.GAME);
           const status = JSON.parse(execFileSync('target/debug/engine',
             ['build-status', '--project', project], {maxBuffer: 4 * 1024 * 1024}));
@@ -670,15 +666,32 @@ jobs:
           const build = status.result;
           const campaign = process.env.FIXTURE === 'campaign';
           assert.equal(build.profile, campaign ? 'dev' : 'release');
-          assert.equal(build.build_id, build.retained_profiles[build.profile].build_id);
-          assert.equal(build.retained_profiles[build.profile].stale, false);
-          await verifySelectedBuild(project, build);
+          const retained = build.retained_profiles[build.profile];
+          for (const key of ['build_id', 'profile', 'status', 'stale', 'native', 'web',
+                             'source_hash', 'identities', 'provenance']) {
+            assert.deepEqual(retained[key], build[key], 'Selected and retained differ on ' + key);
+          }
+          async function verify(item) {
+            assert.equal(item.source_hash, item.current_source_hash);
+            assert.deepEqual(item.identities, item.current_identities);
+            const publication = await verifySelectedBuild(project, item);
+            accessSync(publication.nativePath, constants.X_OK);
+            return publication;
+          }
+          await verify(build);
           if (campaign) {
             const release = build.retained_profiles.release;
             assert.equal(release.profile, 'release');
-            await verifySelectedBuild(project, release);
+            const publication = await verify(release);
             const manifest = JSON.parse(readFileSync('test-results/player/export-manifest.json'));
-            assert.equal(manifest.application_build.build_id, release.build_id);
+            assert.equal(manifest.entry_kind, 'world');
+            for (const key of ['build_id', 'source_hash', 'identities', 'provenance']) {
+              assert.deepEqual(manifest.application_build[key], release[key], 'Export differs on ' + key);
+            }
+            for (const path of ['pkg/engine_web.js', 'pkg/engine_web_bg.wasm']) {
+              assert.equal(sha256(readFileSync('test-results/player/' + path)),
+                           sha256(publication.files.get(path)), 'Export differs on ' + path);
+            }
           }
           JS
       - name: Pack release fixture
@@ -895,22 +908,27 @@ jobs:
       - name: Build and export action-game for browser suites
         run: |
           python3 - <<'PY'
-          import json, pathlib, re, subprocess
+          import json, pathlib, subprocess, tomllib
           root = pathlib.Path.cwd()
           project = root / 'examples' / 'action-game'
           engine = root / 'target/debug/engine'
-          manifest = (project / 'engine.toml').read_text(encoding='utf-8')
-          match = re.search(r'^entry_scene\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
-          assert match, f'Missing entry_scene in {project / "engine.toml"}'
-          scene = match.group(1)
-          for args in [
-              ['build', '--project', str(project), '--profile', 'dev'],
-              ['export', '--project', str(project), '--scene', scene, '--output', str(root / 'test-results/player')],
-          ]:
-              output = subprocess.check_output([str(engine), *args], text=True)
+          scene = tomllib.loads((project / 'engine.toml').read_text(encoding='utf-8'))['entry_scene']
+          def invoke(command, *args):
+              output = subprocess.check_output([engine, command, '--project', project, *args], text=True)
               print(output)
               result = json.loads(output)
-              assert result['ok'], result
+              assert result['ok'] is True, result
+              return result['result']
+          release = invoke('build-status')['build_id']
+          dev = invoke('build', '--profile', 'dev')
+          selected = invoke('build-status')
+          assert selected['profile'] == 'dev' and selected['build_id'] == dev['build_id']
+          retained = selected['retained_profiles']['release']
+          assert retained['status'] == 'ready' and retained['stale'] is False and retained['build_id'] == release
+          receipt = invoke('export', '--scene', scene, '--output', root / 'test-results/player')
+          assert receipt['manifest']['application_build']['build_id'] == release
+          assert receipt['manifest']['source_scene'] == scene
+          assert invoke('build-status')['build_id'] == dev['build_id']
           PY
       - name: Verify the dev selection and release export before upload
         env:
@@ -983,7 +1001,8 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        shard: [animation, navigation, audio, capture]
+        # Reuse each checkout and campaign download for two distinct outputs.
+        shard: [animation-audio, navigation-capture]
     env: *campaign-env
     steps:
       - *checkout
@@ -996,22 +1015,23 @@ jobs:
       - run: tar -xf fixture.tar
       - *verify-publication
       - name: Signal Run physical animation controls
-        if: matrix.shard == 'animation'
+        if: matrix.shard == 'animation-audio'
         run: >-
           node scripts/browser/check-animation-controller-browser.mjs
           --output test-results/animation-controller-browser --backend webgl --software
       - name: Navigation controls and overlay
-        if: matrix.shard == 'navigation'
+        if: matrix.shard == 'navigation-capture'
         run: >-
           node scripts/browser/check-navigation-browser.mjs
           --output test-results/navigation-browser --backend webgl --software
+      # Still collect both proofs after a sibling failure, as in the serial suite.
       - name: Standalone audio and saved device lifecycle
-        if: matrix.shard == 'audio'
+        if: "!cancelled() && steps.publication.outcome == 'success' && matrix.shard == 'animation-audio'"
         run: >-
           node scripts/browser/check-audio-export.mjs --package test-results/player
           --game signal --output test-results/audio-export --backend webgl --software
       - name: Campaign debugger screenshot and rejection evidence
-        if: matrix.shard == 'capture'
+        if: "!cancelled() && steps.publication.outcome == 'success' && matrix.shard == 'navigation-capture'"
         run: >-
           node scripts/browser/performance-capture-check.mjs --project examples/action-game
           --mode session --scene scenes/hub.scene.json --action mission_district --ticks 8

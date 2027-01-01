@@ -44,6 +44,7 @@ RELEVANT = ("needs.changes.outputs.relevant == 'true'", lambda o: _is(o, "releva
 # unexplained skips still fail closed, including on the Windows runner.
 REQUIRE_WINDOWS_CLI = False
 WINDOWS = "sdk-tests-cli-windows"
+NEXTEST_JOBS = ("sdk-tests-core", "sdk-tests-cli", WINDOWS, "sdk-tests-heavy")
 
 
 def games(outputs):
@@ -182,6 +183,10 @@ EXTRAS = {
     "audio": BROWSER + "check-audio-export.mjs --package test-results/player --game signal --output test-results/audio-export",
     "capture": BROWSER + "performance-capture-check.mjs" + ACTION + " --mode session --scene scenes/hub.scene.json --action mission_district --ticks 8 --timeout-ms 10000 --output test-results/campaign-capture",
 }
+EXTRA_SHARDS = {
+    "animation-audio": ("animation", "audio"),
+    "navigation-capture": ("navigation", "capture"),
+}
 CONFORMANCE = {
     "features": ["engine_features/examples/verify_all_features"],
     "physics": ["engine_physics/examples/verify_all_physics"],
@@ -226,9 +231,10 @@ def reproduce(name, outputs=None, step=""):
     }
     if step in steps:
         return [steps[step]]
-    if job in ("sdk-tests-core", "sdk-tests-cli", WINDOWS, "sdk-tests-heavy"):
+    if job in NEXTEST_JOBS:
         if step.startswith("Report tests that passed"):
-            return [f"python3 scripts/ci-nextest-report.py --job {job}"]
+            python = "py -3" if job == WINDOWS else "python3"
+            return [f"{python} scripts/ci-nextest-report.py --job {job}"]
         if step.startswith("Verify HUD"):
             return ["cargo test --locked -p engine_cli --test it -- visual_verification::renderer:: --ignored --test-threads=1"]
         packages = " ".join("-p " + p for p in CLI.split())
@@ -269,7 +275,7 @@ def reproduce(name, outputs=None, step=""):
                 return [f"node {script}"]
         return [GAME + g + (" --shard " + phase if phase in ("test", "export") else "") for g in matches]
     if job == "action-browser-checks":
-        return [cmd + SOFTWARE for key, cmd in EXTRAS.items() if not shard or key == shard]
+        return [EXTRAS[key] + SOFTWARE for key in EXTRA_SHARDS.get(shard, EXTRAS)]
     if job in ("engine-lab-browser", "action-game-browser"):
         command = LAB_CHECK if job == "engine-lab-browser" else WORLD
         return [command + (" --shard " + shard if re.fullmatch("[a-z]+", shard) else "")]
@@ -325,7 +331,7 @@ def job_details(repo, run, attempt, outputs):
             if failed or job.get("conclusion") in ("failure", "cancelled", "timed_out", "startup_failure"):
                 failures.append(f"- {link} {code(job.get('conclusion'))} " + ", ".join(map(code, failed)))
                 for cmd in reproduce(name, outputs, failed[0] if failed else ""):
-                    if cargo_fallback:
+                    if cargo_fallback and name != WINDOWS:
                         cmd = cmd.replace("cargo nextest run --profile ci", "cargo test")
                     failures.append("  - " + code(cmd))
     lines = ["### Failed or cancelled jobs", *failures] if failures else []
@@ -378,6 +384,23 @@ def write_report(lines):
             print(*lines, sep="\n", file=report)
 
 
+def retry_note(job, outputs):
+    if job != WINDOWS and outputs.get("runner") == "cargo":
+        return f"- {code(job)} used Cargo fallback without nextest retries."
+    status = outputs.get("report") or "missing"
+    if outputs.get("runner") == "nextest" and status == "ok":
+        try:
+            names = json.loads(outputs.get("flaky", ""))
+        except (ValueError, TypeError):
+            names = None
+        if isinstance(names, list) and all(isinstance(name, str) and name.strip() for name in names):
+            if names:
+                return f"- **Flaky on retry** {code(job)} {code(outputs['flaky'])}"
+            return f"- {code(job)} reported no flaky tests."
+        status = "invalid flaky output"
+    return f"- {code(job)} **Flaky tests unknown** (runner {code(outputs.get('runner') or 'unknown')}, report {code(status)})."
+
+
 def summarize(workflow):
     needs = json.loads(os.environ["RESULTS"])
     event = os.environ["EVENT_NAME"]
@@ -393,16 +416,18 @@ def summarize(workflow):
         print(f"{job}: {result} ({label})")
         lines.append(f"| {job} | {result} | {label} |")
         job_outputs = value.get("outputs") or {}
-        cargo_fallback = job_outputs.get("runner") == "cargo"
-        if cargo_fallback:
-            notes.append(f"- {code(job)} used Cargo fallback without nextest retries.")
-        flaky = job_outputs.get("flaky")
-        if flaky and flaky not in ("[]", "0", "false"):
-            notes.append(f"- **Flaky on retry** {code(job)} {code(flaky)}")
+        cargo_fallback = job != WINDOWS and job_outputs.get("runner") == "cargo"
+        if job in NEXTEST_JOBS and result != "skipped":
+            notes.append(retry_note(job, job_outputs))
+        if advisory and result == "failure":
+            print(f"::warning::{WINDOWS} failed (advisory). See Windows CLI logs.")
+            notes.append(f"- **Advisory failure** {code(job)} requires cargo-nextest 0.9.154 "
+                         "and <code>RUST_MIN_STACK=8388608</code> on Windows.")
         if result in ("failure", "cancelled") or any(issue.startswith(job + ":") for issue in found):
             for cmd in reproduce(job, outputs):
                 if cargo_fallback:
                     cmd = cmd.replace("cargo nextest run --profile ci", "cargo test")
+                print(f"{job} reproduce: {cmd}")
                 notes.append(f"- {code(job)} {code(cmd)}")
     lines += ["", *notes, ""]
     for problem in found:

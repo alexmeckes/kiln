@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -26,6 +27,60 @@ def load(name):
 
 
 class BrowserShards(unittest.TestCase):
+    def test_campaign_requires_current_dev_and_matching_exported_release(self):
+        # Reuse the publication harness's format2 fixtures. Only the build-status
+        # subprocess is simulated. Run the workflow guard and verifier on disk.
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        guard = textwrap.dedent(workflow.split("node --input-type=module <<'JS'\n", 1)[1]
+                                .split("\n          JS", 1)[0])
+        harness = (ROOT / "scripts/verify/check-build-publication.mjs").read_text(encoding="utf-8")
+        fixture = harness[harness.index("async function fixture("):harness.index("function request(")]
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            script = guard[:guard.index("const project =")] + """
+                import { mkdir, writeFile, chmod } from 'node:fs/promises';
+                import { join, dirname } from 'node:path';
+                import { hashStringMap, publicationIdentity } from './scripts/verify/verify-build-publication.mjs';
+                const marker = 'const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID';
+                const temporary = process.argv[1];
+                process.chdir(temporary);
+            """ + fixture + """
+                const project = resolve('game');
+                async function make(profile) {
+                  const {base, web, buildId, provenance} = await fixture('game', false, profile);
+                  provenance.profile = profile;
+                  await writeFile(join(base, 'provenance.json'), JSON.stringify(provenance));
+                  const native = join(base, 'engine_project');
+                  await chmod(native, 0o755);
+                  const {identities, source_hash} = provenance;
+                  return {profile, native, web, provenance, source_hash, identities,
+                    status: 'ready', stale: false, build_id: buildId,
+                    current_identities: identities, current_source_hash: source_hash};
+                }
+                async function check(build) {
+            """ + guard[guard.index("const campaign ="):] + """
+                }
+                const dev = await make('dev'), release = await make('release');
+                const build = {...dev, retained_profiles: {dev, release}};
+                const player = 'test-results/player';
+                await mkdir(player + '/pkg', {recursive: true});
+                for (const file of ['engine_web.js', 'engine_web_bg.wasm']) {
+                  await writeFile(player + '/pkg/' + file, readFileSync(join(release.web, 'pkg', file)));
+                }
+                const save = app => writeFile(player + '/export-manifest.json',
+                    JSON.stringify({entry_kind:'world', application_build: app}));
+                await save(release);
+                await check(build);
+                await assert.rejects(check({...release, retained_profiles: {dev, release}}));
+                await assert.rejects(check({...build, retained_profiles: {dev, release: {...release, stale:true}}}));
+                await save({...release, identities: dev.profile});
+                await assert.rejects(check(build), /Export differs on identities/);
+                await save(release);
+                await writeFile(player + '/pkg/engine_web.js', 'wrong binding');
+                await assert.rejects(check(build), /Export differs on pkg/);
+            """
+            subprocess.run(["node", "--input-type=module", "-e", script, tmp], check=True,
+                           cwd=ROOT, env={**os.environ, "FIXTURE": "campaign"})
+
     def test_actual_inventory_partitions_every_backend_once(self):
         for suite, expected in (
             ("lab", ["physics", "animation", "movement", "characters", "locomotion", "collision"]),
