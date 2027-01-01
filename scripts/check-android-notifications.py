@@ -450,7 +450,7 @@ def main():
                 PHASES[name](device, result)
                 result['passed'] = True
             except (AssertionError, subprocess.SubprocessError, ElementTree.ParseError) as error:
-                result['error'] = str(error)
+                result['error'] = f"{error} {getattr(error, 'stderr', None) or ''}".strip()
                 for keep in (lambda: device.alarms(f'{name}-failed-alarms.txt'), lambda: device.tags(f'{name}-failed-notifications.txt'),
                              lambda: device.keep(f'{name}-failed.png', device.adb('exec-out', 'screencap', '-p', binary=True))):
                     try:
