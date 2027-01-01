@@ -14,7 +14,7 @@ permissions:
 # Only supersede old PR revisions. A queued push, manual run and nightly
 # run each have their own group, so they cannot displace one another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -137,6 +137,11 @@ jobs:
           path: web/pkg
       - name: Native app save, exit, relaunch and exact restore
         run: ${{ matrix.python }} scripts/verify/check-desktop-export.py --output test-results/desktop
+      - name: Local reproduction for this matrix row
+        if: failure()
+        env:
+          ROW: ${{ toJSON(matrix) }}
+        run: ${{ matrix.python }} scripts/check-ci-summary.py --diagnose
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
@@ -150,10 +155,14 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Require every needed export job
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
           RESULTS: ${{ toJSON(needs) }}
         run: python3 scripts/check-ci-summary.py --workflow desktop
