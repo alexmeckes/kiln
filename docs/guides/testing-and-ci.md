@@ -84,12 +84,15 @@ test, browser, and game jobs:
 | Trigger / scope | Checks |
 | --- | --- |
 | Docs-only PR (`docs/**`, root Markdown or an example README) | `sdk-lint` runs architecture, handbook, documentation, summary and home-path checks without Rust setup. |
-| Standard code PR | Also run `sdk-quality` (including lockfile sync), Rust core, CLI and heavy tests, advisory Windows CLI, `build-cli`, four conformance shards, filtered `sdk-browser`, and the action game plus changed games. |
-| PR touching `web/**`, `crates/engine_web/**`, `crates/engine_render/**`, `scripts/browser/**` or `.github/**` | Add the full SDK browser suite, generated project, campaign and Lab browser checks. Build Lab even if its game tests were not selected. |
+| Standard code PR | Also run `sdk-quality` (including lockfile sync), Rust core, CLI and heavy tests, `build-cli`, four conformance shards, the full SDK browser suite, and the action game plus changed games. Renderer changes stay in this tier. |
+| PR touching `crates/engine_cli*/**`, `scripts/**`, `.github/**`, `.config/**`, root `Cargo.*` or `rust-toolchain.toml` | Add the advisory Windows CLI tests. |
+| PR touching `web/**`, `crates/engine_web/**`, `scripts/browser/**` or `.github/**` | Add the generated project, campaign and Lab browser checks. Build Lab even if its game tests were not selected. |
 | Push to `main`, nightly cron (`0 7 * * *` UTC), `workflow_dispatch` or PR labeled `full-ci` | Run every suite and all six games (action, workshop, tactics, Lab, Neon Swarm and Sky Citadel). |
 
 Add the **`full-ci`** label to any pull request whenever you want the complete
-6-game and full browser matrix to run before merging.
+6-game and full browser matrix to run before merging. Use it for a risky
+renderer change: otherwise the campaign and Lab browser checks first see that
+change on `main`, so look at the `main` run after merging.
 
 The classifier checks both paths of a rename. Moving code into `docs/` still
 runs code checks. Changes to the playtest runner, project bridge, scenario
@@ -199,9 +202,9 @@ and 1 per export. Values below are PR / push minutes after classification.
   features row. Cold native and Wasm compiles can erase that benefit.
 
 Docs-only PRs wait for lint. Standard code PRs take the maximum of the
-SDK and Rust jobs, CLI plus filtered SDK browser, action game and any other
+SDK and Rust jobs, CLI plus SDK browser, action game and any other
 selected games (including Sky Citadel on replay changes). Heavy PRs add
-the project, campaign and Lab paths and use the full SDK browser. Full CI,
+the project, campaign and Lab paths. Full CI,
 main pushes, schedules and manual runs include all six games. In this
 scenario the modeled paths alone reach 23.5 minutes for standard PRs,
 25 for heavy or full PRs and 32.5 for pushes, before classification,
@@ -415,12 +418,8 @@ provides a shared Playwright runner:
   # Local smoke checks
   node scripts/browser/run-suite.mjs --tier fast
 
-  # Standard PR browser checks after building the CLI and web bindings
-  node scripts/browser/run-suite.mjs --tier full \
-    --filter ship-recovery,studio-replay,verify-player,ui-browser \
-    --backend webgl --software --jobs 2 --output-dir test-results
-
-  # Full SDK browser verification on main, nightly and full-ci runs
+  # Browser checks for every code PR, main and nightly, after building the
+  # CLI and web bindings
   node scripts/browser/run-suite.mjs --tier full \
     --backend webgl --software --jobs 2 --output-dir test-results
 

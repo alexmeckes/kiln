@@ -38,6 +38,10 @@ HEAVY = (
     "|| needs.changes.outputs.run_heavy_browser == 'true')",
     lambda o: _is(o, "code") and (_is(o, "full_ci") or _is(o, "run_heavy_browser")),
 )
+WINDOWS_CLI = (
+    "needs.changes.outputs.run_windows_cli == 'true'",
+    lambda o: _is(o, "run_windows_cli"),
+)
 RELEVANT = ("needs.changes.outputs.relevant == 'true'", lambda o: _is(o, "relevant"))
 
 # Only this job's real failure is advisory. Cancellation, missing results and
@@ -71,7 +75,7 @@ WORKFLOWS = {
     "ci": {
         "sdk-lint": ALWAYS,
         "sdk-quality": CODE,
-        WINDOWS: CODE,
+        WINDOWS: WINDOWS_CLI,
         "sdk-tests-core": CODE,
         "sdk-tests-cli": CODE,
         "sdk-tests-heavy": CODE,
@@ -279,8 +283,6 @@ def reproduce(name, outputs=None, step=""):
     if job in ("engine-lab-browser", "action-game-browser"):
         command = LAB_CHECK if job == "engine-lab-browser" else WORLD
         return [command + (" --shard " + shard if re.fullmatch("[a-z]+", shard) else "")]
-    if job == "sdk-browser" and outputs and outputs.get("full_ci") == outputs.get("run_heavy_browser") == "false":
-        return [COMMANDS[job] + " --filter ship-recovery,studio-replay,verify-player,ui-browser"]
     return [COMMANDS[job]] if job in COMMANDS else []
 
 
@@ -453,12 +455,13 @@ def self_test():
             jobs[job.replace("_", "-")]["result"] = result
         return jobs
 
-    full = {"games_matrix": '["action-game","engine-lab","tactics-game"]', "code": "true", "full_ci": "true", "run_heavy_browser": "true"}
-    fast = {"games_matrix": '["action-game"]', "code": "true", "full_ci": "false", "run_heavy_browser": "false"}
-    docs = {"code": "false", "full_ci": "false", "run_heavy_browser": "false"}
+    full = {"games_matrix": '["action-game","engine-lab","tactics-game"]', "code": "true", "full_ci": "true", "run_heavy_browser": "true", "run_windows_cli": "true"}
+    fast = {"games_matrix": '["action-game"]', "code": "true", "full_ci": "false", "run_heavy_browser": "false", "run_windows_cli": "false"}
+    docs = {"code": "false", "full_ci": "false", "run_heavy_browser": "false", "run_windows_cli": "false"}
     heavy_skips = dict.fromkeys(
         ("project_workflow", "action_game_browser", "engine_lab_browser", "action_fixture",
-         "action_browser_checks", "lab_release", "games_lab", "games_other"), "skipped"
+         "action_browser_checks", "lab_release", "games_lab", "games_other",
+         "sdk_tests_cli_windows"), "skipped"
     )
     code_skips = {
         job.replace("-", "_"): "skipped"
@@ -536,6 +539,14 @@ def self_test():
                 self.assertTrue(problems("ci", "push", run))
             del run[WINDOWS]
             self.assertTrue(problems("ci", "push", run))
+
+        def test_windows_runs_only_when_selected(self):
+            skipped = {"sdk_tests_cli_windows": "skipped"}
+            self.assertFalse(problems("ci", "pull_request", needs("ci", fast, **skipped)))
+            for value in ("true", "", None):
+                chosen = dict(fast, run_windows_cli=value)
+                self.assertTrue(problems("ci", "pull_request", needs("ci", chosen, **skipped)))
+            self.assertTrue(problems("ci", "push", needs("ci", fast, **skipped)))
 
         def test_independent_lab_selection(self):
             heavy = dict(fast, run_heavy_browser="true")

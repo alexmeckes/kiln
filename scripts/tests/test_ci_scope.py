@@ -78,7 +78,8 @@ class ChangeScopeTests(unittest.TestCase):
         self.assertFalse(self.scope()["code"])
         for event in ("push", "schedule", "workflow_dispatch", "pull_request"):
             result = self.scope(event, full=event == "pull_request")
-            self.assertTrue(result["full_ci"] and result["code"] and result["run_heavy_browser"])
+            self.assertTrue(result["full_ci"] and result["code"] and result["run_heavy_browser"]
+                            and result["run_windows_cli"])
             self.assertEqual(len(result["games_matrix"]), 6)
             self.assertCountEqual(["action-game", "engine-lab", *result["other_games"]],
                                   result["games_matrix"])
@@ -98,14 +99,23 @@ class ChangeScopeTests(unittest.TestCase):
     def test_classifier_to_summary_and_disjoint_game_rows(self):
         all_games = ["action-game", "workshop-game", "tactics-game", "engine-lab",
                      "neon-swarm", "sky-citadel"]
-        for path, selected, heavy in (
-            ("README.md", [], False),
-            ("crates/core.rs", ["action-game"], False),
-            ("examples/engine-lab/game/test.rs", ["action-game", "engine-lab"], False),
-            ("examples/tactics-game/game/test.rs", ["action-game", "tactics-game"], False),
-            ("web/app/replay.js", ["action-game", "sky-citadel"], True),
-            (".github/workflows/ci.yml", ["action-game"], True),
-            ("docs/full.md", all_games, True),
+        for path, selected, heavy, windows in (
+            ("README.md", [], False, False),
+            ("crates/core.rs", ["action-game"], False, False),
+            ("crates/engine_render/src/lib.rs", ["action-game"], False, False),
+            ("crates/engine_web/src/lib.rs", ["action-game"], True, False),
+            ("crates/engine_cli/src/lib.rs", ["action-game"], False, True),
+            ("crates/engine_cli_core/src/fs.rs", ["action-game"], False, True),
+            ("scripts/format-rust.mjs", ["action-game"], False, True),
+            ("scripts/browser/run-suite.mjs", ["action-game"], True, True),
+            ("Cargo.lock", ["action-game"], False, True),
+            ("rust-toolchain.toml", ["action-game"], False, True),
+            (".config/nextest.toml", ["action-game"], False, True),
+            ("examples/engine-lab/game/test.rs", ["action-game", "engine-lab"], False, False),
+            ("examples/tactics-game/game/test.rs", ["action-game", "tactics-game"], False, False),
+            ("web/app/replay.js", ["action-game", "sky-citadel"], True, False),
+            (".github/workflows/ci.yml", ["action-game"], True, True),
+            ("docs/full.md", all_games, True, True),
         ):
             self.commit(path)
             result = self.scope(full=selected == all_games)
@@ -115,6 +125,8 @@ class ChangeScopeTests(unittest.TestCase):
             self.assertEqual("action-fixture" in active, heavy)
             self.assertEqual("lab-release" in active, heavy or "engine-lab" in selected)
             self.assertEqual("project-workflow" in active, heavy)
+            self.assertEqual(summary.WINDOWS in active, windows)
+            self.assertEqual("sdk-browser" in active, result["code"])
             rows = (["action-game"] if "games" in active else [])
             if "games-lab" in active:
                 rows.append("engine-lab")
@@ -129,6 +141,12 @@ class ChangeScopeTests(unittest.TestCase):
                 self.assertLessEqual(set(dependencies), active | {"changes"}, job)
                 with patch.dict(needs[job], result="skipped"):
                     self.assertTrue(summary.problems("ci", "pull_request", needs), job)
+
+    def test_every_code_pr_runs_the_whole_sdk_browser_suite(self):
+        # Renderer-only PRs skip the campaign and Lab checks because of this.
+        job = JOBS["sdk-browser"]
+        self.assertEqual(job.count("scripts/browser/run-suite.mjs --tier full"), 1)
+        self.assertNotIn("--filter", job)
 
     def test_code_moved_to_docs_still_runs(self):
         (self.repo / "code.rs").unlink()
