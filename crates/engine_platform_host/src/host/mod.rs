@@ -51,8 +51,8 @@ use engine_platform::PlatformView;
 use engine_platform::durable::DurableView;
 use engine_platform::wire::{
     AdFormat, AdsPolicy, AttStatus, CapabilityInfo, ClockSample, ConsentStatus, DeviceClass,
-    HostEnvironment, HostMessage, HostUpdate, Launch, LifecycleResumed, Platform, PreviousExit,
-    Service, SessionInfo, UnsupportedReason,
+    HostEnvironment, HostMessage, HostUpdate, Launch, LifecycleResumed, NotificationsOpened,
+    Platform, PreviousExit, Service, SessionInfo, UnsupportedReason,
 };
 use journal::{Body, Journal};
 use provider::PlatformProvider;
@@ -490,6 +490,40 @@ impl PlatformHost {
         self.queue(msg, None, Tag::Plain);
     }
 
+    /// An opened notification that arrives before `host.session` was delivered is delivered in
+    /// the same step, directly after it (and after any other such tap), so the game counts the
+    /// launch as opened by the notification.
+    pub(crate) fn queue_opened(&mut self, opened: NotificationsOpened) {
+        let message = HostMessage::NotificationsOpened(opened);
+        let session_at = self
+            .outbox
+            .iter()
+            .position(|q| matches!(q.tag, Tag::Session));
+        let (Some(session_at), Some(session)) = (session_at, self.session) else {
+            self.queue_fact(message);
+            return;
+        };
+        let mut at = session_at + 1;
+        while self
+            .outbox
+            .get(at)
+            .is_some_and(|q| matches!(q.msg, HostMessage::NotificationsOpened(_)))
+        {
+            at += 1;
+        }
+        self.work_hint = true;
+        self.outbox.insert(
+            at,
+            Queued {
+                msg: message,
+                session,
+                after_seq: None,
+                carried: None,
+                tag: Tag::Plain,
+            },
+        );
+    }
+
     // ------------------------------------------------------------ host core facts
 
     pub fn host_fact(&mut self, f: HostFact) {
@@ -551,7 +585,15 @@ impl PlatformHost {
         self.sessions_started += 1;
         let session = self.derive_session();
         self.session = Some(session);
-        self.outbox.clear();
+        // A tap that no step has carried yet moves to the new session instead of being lost.
+        let unseen_taps: Vec<NotificationsOpened> = self
+            .outbox
+            .drain(..)
+            .filter_map(|q| match (q.msg, q.carried) {
+                (HostMessage::NotificationsOpened(opened), None) => Some(opened),
+                _ => None,
+            })
+            .collect();
         // Shows survive the attach: this process dispatched them, so a late reward is
         // still journaled once (J1, J7), without a `request` reference (cw17). Their
         // results belonged to the previous session and are never queued.
@@ -661,7 +703,7 @@ impl PlatformHost {
                 previous_exit: launch.previous_exit,
                 adopted_cloud: launch.adopted_cloud.then_some(true),
             },
-            services: self.service_configs(&capabilities),
+            services: self.service_configs(&view, &capabilities),
         };
         self.provider.begin_session(&begin);
         self.refresh_status(&view);
@@ -684,6 +726,9 @@ impl PlatformHost {
         }
         self.finish_tick(self.last_ms);
         self.maybe_ready(&view);
+        for opened in unseen_taps {
+            self.queue_opened(opened);
+        }
         self.update_hint(&view);
         Ok(())
     }
@@ -782,6 +827,7 @@ impl PlatformHost {
     /// Each module's bindings subset for this channel.
     fn service_configs(
         &self,
+        view: &PlatformView<'_>,
         capabilities: &BTreeMap<Service, CapabilityInfo>,
     ) -> BTreeMap<Service, port::ServiceConfig> {
         use serde_json::json;
@@ -835,7 +881,22 @@ impl PlatformHost {
                     "usage": b.att.usage,
                     "markdown_usage": b.att.markdown_usage,
                 }),
-                Service::Notifications => json!({"channels": b.notifications.channels}),
+                Service::Notifications => {
+                    // A channel without a display name is left out; the doctor rejects it.
+                    let channels: BTreeMap<&str, serde_json::Value> = view
+                        .manifest()
+                        .notification_channels
+                        .iter()
+                        .filter_map(|channel| {
+                            let name = b.notifications.channels.get(&channel.key)?;
+                            Some((
+                                channel.key.as_str(),
+                                json!({"name": name, "importance": channel.importance}),
+                            ))
+                        })
+                        .collect();
+                    json!({"channels": channels})
+                }
                 Service::Analytics => json!({
                     "provider": b.analytics.provider,
                     "consent_mode": b.analytics.consent_mode,
