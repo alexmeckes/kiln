@@ -280,6 +280,8 @@ def reproduce(name, outputs=None, step=""):
         return [GAME + g + (" --shard " + phase if phase in ("test", "export") else "") for g in matches]
     if job == "action-browser-checks":
         return [EXTRAS[key] + SOFTWARE for key in EXTRA_SHARDS.get(shard, EXTRAS)]
+    if job == "sdk-browser" and shard in ("long", "rest"):
+        return [COMMANDS[job] + " --shard " + shard]
     if job in ("engine-lab-browser", "action-game-browser"):
         command = LAB_CHECK if job == "engine-lab-browser" else WORLD
         return [command + (" --shard " + shard if re.fullmatch("[a-z]+", shard) else "")]

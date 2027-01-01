@@ -1,0 +1,31 @@
+name: Compile cache cleanup
+
+# Each day's compile archives nearly fill the repository's cache budget, so remove
+# the ones they replace. A separate workflow, because it needs permission to delete
+# caches: workflow_run always uses main's copy, and pull requests never start it.
+on:
+  workflow_run:
+    workflows: [Engine verification, Desktop game exports, Mobile game exports]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compile-cache-cleanup
+
+jobs:
+  prune:
+    if: github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Delete compile archives that a newer one replaces
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/prune-compile-caches.py --repo "$GITHUB_REPOSITORY"

@@ -550,6 +550,11 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        # `rest` also does everything that compiles Rust, so it saves the archive.
+        shard: [long, rest]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
@@ -569,9 +574,11 @@ jobs:
           chmod +x target/debug/engine
           ln -f target/debug/engine target/debug/kiln
           test -x target/debug/engine && test -x target/debug/kiln
-      - name: Build web bundle and run non-browser conformance checks
+      - name: Build web bundle
+        run: ./scripts/build-web.sh
+      - name: Non-browser conformance checks
+        if: matrix.shard == 'rest'
         run: |
-          ./scripts/build-web.sh
           node scripts/verify/check-character-assets.mjs
           node scripts/verify/check-game-host-view.mjs
           node scripts/verify/check-world-bindings.mjs
@@ -580,13 +587,14 @@ jobs:
           node scripts/verify/check-physics-conformance.mjs
           node scripts/verify/check-ui-conformance.mjs
       - name: Check typed contracts, invariant traces and counterexamples across native and Wasm
+        if: matrix.shard == 'rest'
         run: node scripts/verify/check-gameplay-contracts.mjs
       - name: Browser rendering, UI, Studio, and audio suites
-        run: node scripts/browser/run-suite.mjs --tier full --backend webgl --software --jobs 2 --output-dir test-results
+        run: node scripts/browser/run-suite.mjs --tier full --backend webgl --software --jobs 2 --output-dir test-results --shard ${{ matrix.shard }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: sdk-evidence
+          name: sdk-evidence-${{ matrix.shard }}
           path: |
             target/*conformance.json
             target/*acceptance.json
@@ -595,7 +603,8 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results 2>/dev/null || true
-      - uses: ./.github/actions/save-compile-cache
+      - if: matrix.shard == 'rest'
+        uses: ./.github/actions/save-compile-cache
 
   project-workflow:
     needs: [changes, build-cli]

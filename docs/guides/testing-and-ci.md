@@ -84,7 +84,7 @@ test, browser, and game jobs:
 | Trigger / scope | Checks |
 | --- | --- |
 | Docs-only PR (`docs/**`, root Markdown or an example README) | `sdk-lint` runs architecture, handbook, documentation, summary and home-path checks without Rust setup. |
-| Standard code PR | Also run `sdk-quality` (including lockfile sync), Rust core, CLI and heavy tests, `build-cli`, four conformance shards, the full SDK browser suite, and the action game plus changed games. Renderer changes stay in this tier. |
+| Standard code PR | Also run `sdk-quality` (including lockfile sync), Rust core, CLI and heavy tests, `build-cli`, four conformance shards, the full SDK browser suite in two halves, and the action game plus changed games. Renderer changes stay in this tier. |
 | PR touching `crates/engine_cli*/**`, `scripts/**`, `.github/**`, `.config/**`, root `Cargo.*` or `rust-toolchain.toml` | Add the advisory Windows CLI tests. |
 | PR touching `web/**`, `crates/engine_web/**`, `scripts/browser/**` or `.github/**` | Add the generated project, campaign and Lab browser checks. Build Lab even if its game tests were not selected. |
 | Push to `main`, nightly cron (`0 7 * * *` UTC), `workflow_dispatch` or PR labeled `full-ci` | Run every suite and all six games (action, workshop, tactics, Lab, Neon Swarm and Sky Citadel). |
@@ -340,8 +340,11 @@ that compile many of the same crates set `cache-group` to the owner's job ID.
 | `native-package` (macOS) | 774 | `ios-simulator` |
 
 An owner saves only the crates it just compiled or reused, so archives do not
-grow from day to day. Two days of archives do not fit, so each day's saves push
-out the previous day's, which GitHub evicts as least recently used. Do not set a tight `SCCACHE_CACHE_SIZE`: when a job needs
+grow from day to day. Two days of archives do not fit in the budget. After each
+`main` run, [`cache-cleanup.yml`](../../.github/workflows/cache-cleanup.yml) runs
+`scripts/prune-compile-caches.py`, which keeps the newest archive of each owner
+and deletes the ones it replaces. Otherwise GitHub evicts whatever was used least
+recently, which can be an archive that is still needed. Do not set a tight `SCCACHE_CACHE_SIZE`: when a job needs
 more than the limit, each new crate evicts one it needs later and nothing is
 reused. With a 500 MB limit, the release builds reused no crates at all.
 
@@ -422,6 +425,10 @@ provides a shared Playwright runner:
   # CLI and web bindings
   node scripts/browser/run-suite.mjs --tier full \
     --backend webgl --software --jobs 2 --output-dir test-results
+
+  # One of the two halves CI runs side by side: long or rest
+  node scripts/browser/run-suite.mjs --tier full \
+    --backend webgl --software --jobs 2 --output-dir test-results --shard long
 
   # Filter or tune concurrency / backend
   node scripts/browser/run-suite.mjs --tier full --jobs 4 --backend webgl --filter audio
