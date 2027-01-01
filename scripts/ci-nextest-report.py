@@ -44,6 +44,7 @@ def read_report(path):
             raise ValueError("unexpected DOCTYPE")
     flaky, failed = {}, {}
     root = None
+    cases = 0
     for event, element in ElementTree.iterparse(path, events=("start", "end")):
         if root is None:
             root = element
@@ -54,6 +55,7 @@ def read_report(path):
         key = (element.get("classname", ""), element.get("name", ""))
         if not all(key):
             raise ValueError("testcase without classname and name")
+        cases += 1
         terminal = next((c for c in element if c.tag in ("failure", "error")), None)
         if terminal is not None:
             failed[key] = terminal.get("type") or terminal.tag
@@ -62,6 +64,8 @@ def read_report(path):
             if retried:
                 flaky[key] = f"passed after {len(retried)} failed attempt(s)"
         element.clear()
+    if not cases:
+        raise ValueError("no test cases in nextest report")
     return flaky, failed
 
 
@@ -129,7 +133,7 @@ def main(argv=None):
 
     try:
         flaky, failed = read_report(args.junit)
-    except (OSError, ValueError, ElementTree.ParseError) as error:
+    except (OSError, ValueError, LookupError, ElementTree.ParseError) as error:
         status = "missing" if isinstance(error, FileNotFoundError) else "invalid"
         reason = clean(f"{status} nextest report {args.junit}: {error}")
         print(f"::warning::{job}: flaky tests unknown; {reason}".replace("%", "%25"))

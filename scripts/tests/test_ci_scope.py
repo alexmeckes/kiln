@@ -95,6 +95,41 @@ class ChangeScopeTests(unittest.TestCase):
         self.assertEqual(result["games_matrix"], ["action-game", "engine-lab"])
         self.assertEqual(result["other_games"], [])
 
+    def test_classifier_to_summary_and_disjoint_game_rows(self):
+        all_games = ["action-game", "workshop-game", "tactics-game", "engine-lab",
+                     "neon-swarm", "sky-citadel"]
+        for path, selected, heavy in (
+            ("README.md", [], False),
+            ("crates/core.rs", ["action-game"], False),
+            ("examples/engine-lab/game/test.rs", ["action-game", "engine-lab"], False),
+            ("examples/tactics-game/game/test.rs", ["action-game", "tactics-game"], False),
+            ("web/app/replay.js", ["action-game", "sky-citadel"], True),
+            (".github/workflows/ci.yml", ["action-game"], True),
+            ("docs/full.md", all_games, True),
+        ):
+            self.commit(path)
+            result = self.scope(full=selected == all_games)
+            outputs = {k: json.dumps(v, separators=(",", ":")) for k, v in result.items()}
+            rules = summary.WORKFLOWS["ci"]
+            active = {job for job, (_, runs) in rules.items() if runs(outputs)}
+            self.assertEqual("action-fixture" in active, heavy)
+            self.assertEqual("lab-release" in active, heavy or "engine-lab" in selected)
+            self.assertEqual("project-workflow" in active, heavy)
+            rows = (["action-game"] if "games" in active else [])
+            if "games-lab" in active:
+                rows.append("engine-lab")
+            if "games-other" in active:
+                rows.extend(result["other_games"])
+            self.assertCountEqual(rows, selected)
+            needs = {job: {"result": "success" if job in active else "skipped"} for job in rules}
+            needs["changes"] = {"result": "success", "outputs": outputs}
+            self.assertEqual(summary.problems("ci", "pull_request", needs), [])
+            for job in active:
+                dependencies = re.search(r"needs: \[([^\]]+)\]", JOBS[job]).group(1).split(", ")
+                self.assertLessEqual(set(dependencies), active | {"changes"}, job)
+                with patch.dict(needs[job], result="skipped"):
+                    self.assertTrue(summary.problems("ci", "pull_request", needs), job)
+
     def test_code_moved_to_docs_still_runs(self):
         (self.repo / "code.rs").unlink()
         self.commit("docs/code.md")
@@ -130,12 +165,21 @@ class VerificationPolicyTests(unittest.TestCase):
             for nextest in (True, False):
                 with self.subTest(shard=shard, nextest=nextest):
                     setup = stub + ("cargo-nextest() { :; }\n" if nextest else "")
+                    if shard == "cli-windows" and not nextest:
+                        missing = subprocess.run(
+                            [BASH, "-ec", setup + 'cargo() { [[ "$1" != nextest ]] || return 127; }\n' + command],
+                            capture_output=True, text=True)
+                        self.assertEqual(missing.returncode, 127, missing.stderr)
+                        continue
                     result = subprocess.check_output([BASH, "-ec", setup + command], text=True)
                     tests, doc = [line for line in result.splitlines() if line.startswith("cargo ")]
                     runner = "cargo nextest run --profile ci" if nextest else "cargo test"
                     self.assertTrue(tests.startswith(runner + " --tests "), tests)
                     self.assertIn("--locked", tests.split())
                     self.assertEqual(doc, tests.replace(runner + " --tests", "cargo test --doc", 1))
+                    expected = summary.reproduce(f"sdk-tests-{shard}")[:2]
+                    self.assertEqual([tests, doc], [cmd.replace("cargo nextest run --profile ci", runner)
+                                                    for cmd in expected])
                     docs.append(doc)
                     failed = subprocess.run(
                         [BASH, "-ec", setup + "cargo() { return 17; }\n" + command],
@@ -199,7 +243,8 @@ class VerificationPolicyTests(unittest.TestCase):
                         if workflow == "ci":
                             results[summary.WINDOWS]["result"] = "failure"
                             results["sdk-tests-heavy"]["outputs"] = {"runner": "cargo"}
-                            results["sdk-tests-core"]["outputs"] = {"flaky": '["test_x<expr>|y"]'}
+                            results["sdk-tests-core"]["outputs"] = {
+                                "runner": "nextest", "report": "ok", "flaky": '["test_x<expr>|y"]'}
                         path.write_text("", encoding="utf-8")
                         run = subprocess.run(
                             [sys.executable, str(SUMMARY_PATH), "--workflow", workflow],
@@ -221,6 +266,22 @@ class VerificationPolicyTests(unittest.TestCase):
                             self.assertIn("Cargo fallback", report)
                             self.assertIn("test_x&lt;expr&gt;&#124;y", report)
                             self.assertIn("| sdk-tests-cli-windows | failure |", report)
+                            self.assertIn("Flaky tests unknown", report)
+                            self.assertIn("Advisory failure", report)
+                            self.assertIn("0.9.154", report)
+                            self.assertIn("::warning::sdk-tests-cli-windows failed", run.stdout)
+                            for command in summary.reproduce(summary.WINDOWS):
+                                self.assertIn(command, report)
+                                self.assertIn(command, run.stdout)
+
+    def test_missing_or_broken_retry_data_is_never_clean(self):
+        valid = dict(runner="nextest", report="ok", flaky="[]")
+        for job in summary.NEXTEST_JOBS:
+            self.assertIn("no flaky tests", summary.retry_note(job, valid))
+            for bad in ({}, {"runner": "nextest"}, dict(valid, report="missing"),
+                        dict(valid, report="invalid"), dict(valid, runner=""),
+                        *(dict(valid, flaky=v) for v in ("", "bad", "null", "{}", "[0]", '[""]'))):
+                self.assertIn("Flaky tests unknown", summary.retry_note(job, bad))
 
     def test_attempt_pagination_retries_and_timing(self):
         times = {"started_at": "2026-01-01T00:00:00Z", "completed_at": "2026-01-01T00:03:00Z"}
@@ -249,15 +310,24 @@ class VerificationPolicyTests(unittest.TestCase):
                 self.assertIn("No previous", "\n".join(summary.optional_details("ci", {})))
 
     def test_runners_and_windows_setup(self):
+        self.assertCountEqual([key for key, job in JOBS.items() if "cargo nextest run" in job],
+                              summary.NEXTEST_JOBS)
         for shard in ("core", "cli", "heavy", "cli-windows"):
             job_id = f"sdk-tests-{shard}"
             job = JOBS[job_id]
             self.assertIn("with-nextest: 'true'", job)
             self.assertIn("flaky: ${{ steps.report.outputs.flaky }}", job)
+            self.assertIn("report: ${{ steps.report.outputs.report }}", job)
             self.assertIn("runner: ${{ steps.tests.outputs.runner }}", job)
             self.assertIn("always() && steps.tests.outputs.runner == 'nextest'", job)
-            self.assertIn("always() && steps.tests.outputs.runner == 'cargo'", job)
-            self.assertIn(f"scripts/ci-nextest-report.py --job {job_id}\n", job)
+            self.assertEqual(job.count("cargo nextest run"), 1)
+            self.assertEqual(job.count(f"scripts/ci-nextest-report.py --job {job_id}\n"), 1)
+            self.assertLess(job.index("cargo nextest run"), job.index("id: report"))
+            if job_id == summary.WINDOWS:
+                for text in ("runner=cargo", "command -v", "cargo test --tests", "Record Cargo fallback"):
+                    self.assertNotIn(text, job)
+            else:
+                self.assertIn("always() && steps.tests.outputs.runner == 'cargo'", job)
             self.assertNotIn("continue-on-error", job)
         windows = JOBS[summary.WINDOWS]
         self.assertIn("windows-2025", windows)
@@ -284,7 +354,8 @@ class VerificationPolicyTests(unittest.TestCase):
         self.assertIn("build-status-release.json,builds", JOBS["action-release"])
         self.assertIn("build-status-dev.json,build-status-release.json,builds} test-results/player",
                       JOBS["action-fixture"])
-        self.assertIn("verifySelectedBuild(project, release)", JOBS["action-release"])
+        self.assertIn("verifySelectedBuild(project, item)", JOBS["action-release"])
+        self.assertIn("await verify(release)", JOBS["action-release"])
         for job in ("action-game-browser", "action-browser-checks"):
             self.assertIn("needs: [changes, build-cli, action-fixture]", JOBS[job])
         for job in ("games", "games-lab", "games-other", "action-game-browser",
@@ -301,6 +372,61 @@ class VerificationPolicyTests(unittest.TestCase):
                 f'check-ci-game.py --game "$GAME" --shard {phase}\n'), 1)
         self.assertIn("run: python3 scripts/verify/check-project-workflow.py\n", JOBS["project-workflow"])
         self.assertTrue((ROOT / "scripts/verify/check-ci-game.py").is_file())
+
+    @unittest.skipUnless(BASH, "requires bash")
+    def test_shared_artifact_paths_and_executable_modes(self):
+        producer = JOBS["action-release"]
+        self.assertIn("name: engine-cli-linux-x86_64\n          path: target/debug/engine", JOBS["build-cli"])
+        for job in ("action-release", "sdk-browser", "project-workflow"):
+            self.assertIn("name: engine-cli-linux-x86_64\n          path: target/debug\n", JOBS[job])
+        for job in ("games", "action-fixture", "action-game-browser", "action-browser-checks",
+                    "engine-lab-browser"):
+            steps = JOBS[job]
+            order = ["*download-cli", "*prepare-cli", "tar -xf fixture.tar", "*verify-publication"]
+            self.assertEqual(sorted(order, key=steps.index), order)
+        for job in ("games-lab", "games-other"):
+            self.assertIn("steps: *game-steps", JOBS[job])
+        self.assertIn("name: fixture-${{ env.GAME }}-release", producer)
+        self.assertIn("name: fixture-${{ env.GAME }}-release", JOBS["games"])
+        self.assertIn("name: fixture-action-game-release", JOBS["action-fixture"])
+        self.assertIn("name: fixture-action-game-campaign", JOBS["action-fixture"])
+        self.assertIn("name: fixture-${{ env.GAME }}-${{ env.FIXTURE }}", JOBS["action-game-browser"])
+        desktop = WORKFLOW.with_name("desktop.yml").read_text(encoding="utf-8")
+        self.assertEqual(desktop.count("name: desktop-web-pkg\n          path: web/pkg"), 2)
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            root = Path(tmp)
+            cli = root / "target/debug/engine"
+            cli.parent.mkdir(parents=True)
+            cli.write_bytes(b"#!/bin/sh\nexit 0\n")
+            for job in ("action-release", "sdk-browser", "project-workflow"):
+                prepare = JOBS[job].split("Prepare shared engine_cli executables\n", 1)[1]
+                script = textwrap.dedent(prepare.split("run: |\n", 1)[1].split("      - ", 1)[0])
+                subprocess.run([BASH, "-ec", script], cwd=root, check=True)
+                self.assertTrue(cli.samefile(cli.with_name("kiln")))
+                cli.with_name("kiln").unlink()
+            for job in ("action-release", "action-fixture"):
+                pack = re.search(r"tar -cf fixture.tar .+", JOBS[job]).group()
+                base = "examples/action-game/.engine/"
+                files = [base + name for name in ("build-status.json", "build-status-release.json")]
+                for profile in (["release", "dev"] if job == "action-fixture" else ["release"]):
+                    files.extend(base + f"builds/{profile}/" + name for name in (
+                        "inputs.json", "provenance.json", "engine_project", "web/pkg/engine_web_bg.wasm"))
+                if job == "action-fixture":
+                    files.extend([base + "build-status-dev.json", "test-results/player/export-manifest.json"])
+                for name in files:
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(name)
+                    path.chmod(0o755)
+                target = root / job
+                target.mkdir()
+                subprocess.run([BASH, "-ec", "GAME=action-game\n" + pack], cwd=root, check=True)
+                (root / "fixture.tar").rename(target / "fixture.tar")
+                subprocess.run([BASH, "-ec", "tar -xf fixture.tar"], cwd=target, check=True)
+                for name in files:
+                    self.assertEqual((target / name).read_text(), name)
+                    if name.endswith("/engine_project"):
+                        self.assertTrue(os.access(target / name, os.X_OK))
 
     def test_conformance_shards(self):
         job = JOBS["sdk-conformance"]
@@ -329,11 +455,21 @@ class VerificationPolicyTests(unittest.TestCase):
 
     def test_other_campaign_commands_exactly_once(self):
         job = JOBS["action-browser-checks"]
-        self.assertCountEqual(matrix("action-browser-checks"), summary.EXTRAS)
-        for name, command in summary.EXTRAS.items():
-            step = job.split(f"if: matrix.shard == '{name}'\n", 1)[1].split("      - ", 1)[0]
-            self.assertEqual(job.count(command.split()[1]), 1)
-            self.assertIn(command + summary.SOFTWARE, " ".join(step.split()))
+        self.assertCountEqual(matrix("action-browser-checks"), summary.EXTRA_SHARDS)
+        self.assertCountEqual([key for pair in summary.EXTRA_SHARDS.values() for key in pair],
+                              ["animation", "navigation", "audio", "capture"])
+        self.assertIn("max-parallel: 2", job)
+        self.assertIn("id: publication", JOBS["action-release"])
+        for shard, pair in summary.EXTRA_SHARDS.items():
+            expected = [summary.EXTRAS[name] + summary.SOFTWARE for name in pair]
+            self.assertEqual(summary.reproduce(f"action-browser-checks ({shard})"), expected)
+            for index, command in enumerate(expected):
+                self.assertEqual(job.count(command.split()[1]), 1)
+                step = next(s for s in job.split("      - ") if command.split()[1] in s)
+                self.assertIn(f"matrix.shard == '{shard}'", step)
+                self.assertIn(command, " ".join(step.split()))
+                if index:
+                    self.assertIn("!cancelled() && steps.publication.outcome == 'success'", step)
 
     def test_browser_partitions_match_live_manifests(self):
         for job, script, expected in (
