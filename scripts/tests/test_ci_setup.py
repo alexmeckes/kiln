@@ -106,6 +106,16 @@ class ReportTests(unittest.TestCase):
                 self.assertIn("flaky tests unknown", log)
                 self.assertIn("no usable nextest report", summary)
 
+    def test_blank_or_repeated_test_identities_are_unknown(self):
+        for cases in ('<testcase classname=" " name=" "/>',
+                      '<testcase classname="pkg" name="x"><flakyFailure/></testcase>'
+                      '<testcase classname="pkg" name="x"><failure/></testcase>'):
+            with self.subTest(cases=cases):
+                flaky, status, log, _ = self.run_report(
+                    f'<testsuites><testsuite>{cases}</testsuite></testsuites>')
+                self.assertEqual((flaky, status), ([], "invalid"))
+                self.assertIn("flaky tests unknown", log)
+
     def test_declared_counts_include_skipped_and_failed_cases(self):
         _, status, _, _ = self.run_report(
             '<testsuites tests="3" failures="1" errors="0"><testsuite name="a" tests="3" '

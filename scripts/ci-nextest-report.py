@@ -58,7 +58,7 @@ def read_report(path):
     with open(path, "rb") as file:
         if b"<!DOCTYPE" in file.read(4096):
             raise ValueError("unexpected DOCTYPE")
-    flaky, failed = {}, {}
+    flaky, failed, seen = {}, {}, set()
     open_tags = []
     total, suite = Counter(), Counter()
     for event, element in ElementTree.iterparse(path, events=("start", "end")):
@@ -82,8 +82,11 @@ def read_report(path):
         if element.tag != "testcase":
             continue
         key = (element.get("classname", ""), element.get("name", ""))
-        if not all(key):
+        if not all(part.strip() for part in key):
             raise ValueError("testcase without classname and name")
+        if key in seen:
+            raise ValueError("testcase reported twice")
+        seen.add(key)
         suite["tests"] += 1
         outcomes = [c for c in element if c.tag in OUTCOMES]
         retries = sum(c.tag in FLAKY for c in element)
