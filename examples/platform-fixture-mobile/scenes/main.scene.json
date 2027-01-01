@@ -61,6 +61,18 @@
               "code": "KeyT",
               "action": "track",
               "value": 1
+            },
+            {
+              "kind": "keyboard",
+              "code": "KeyA",
+              "action": "allow_alerts",
+              "value": 1
+            },
+            {
+              "kind": "keyboard",
+              "code": "KeyN",
+              "action": "notify_soon",
+              "value": 1
             }
           ]
         }
@@ -156,6 +168,66 @@
         }
       }
     },
+    "70000000-0000-4000-8000-000000000013": {
+      "label": "Allow alerts",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "button",
+          "text": "Allow alerts",
+          "rect": [
+            20,
+            260,
+            150,
+            80
+          ],
+          "font_size": 22,
+          "background": [
+            0.15,
+            0.25,
+            0.45,
+            1
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "action": "allow_alerts"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000014": {
+      "label": "Notify",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "button",
+          "text": "Notify +180 s",
+          "rect": [
+            190,
+            260,
+            150,
+            80
+          ],
+          "font_size": 22,
+          "background": [
+            0.15,
+            0.25,
+            0.45,
+            1
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "action": "notify_soon"
+        }
+      }
+    },
     "70000000-0000-4000-8000-000000000020": {
       "label": "Coins",
       "parent": null,
@@ -189,6 +261,29 @@
           "rect": [
             190,
             600,
+            150,
+            40
+          ],
+          "font_size": 20,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000022": {
+      "label": "Opened",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "text",
+          "text": "Opened 0",
+          "rect": [
+            20,
+            360,
             150,
             40
           ],
