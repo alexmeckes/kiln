@@ -10,7 +10,8 @@ It also declares the notification channel `reminders`. **Allow alerts** (`KeyA`)
 `notifications.authorize`; **Notify +180 s** (`KeyN`) plans one reminder, which the fixture states
 until 10 minutes after it is due; **Opened N** counts the taps the game saw. `fixture.alerts@1`
 holds that state and is not saved, so a new process states an empty plan, which replaces the stored
-one once the host sends it. A real game rebuilds its plan from saved state at every start. `scripts/check-android-notifications.py` drives these controls on an emulator, with
+one once the host sends it. A real game rebuilds its plan from saved state at every start.
+`scripts/check-android-notifications.py` drives these controls on an emulator, with
 `hosts/modules/notifications.local/testdata/release.toml` as the copy's `release/release.toml`.
 
 It serves:

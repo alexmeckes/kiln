@@ -32,6 +32,7 @@ DUE_ACTION = 'engine.notifications.DUE'
 PERMISSION = 'android.permission.POST_NOTIFICATIONS'
 TITLE = 'Fixture reminder'
 ALERTS = 'fixture.alerts@1'
+SCHEDULE = 'no_backup/engine-notifications.json'
 # Button centres in UI points (scenes/main.scene.json).
 ALLOW_ALERTS = (95, 300)
 NOTIFY = (265, 300)
@@ -197,10 +198,16 @@ class Device:
             self.adb('uninstall', self.app)
         self.adb('install', self.args.apk, timeout=180)
 
-    def launch(self):
+    def launch(self, *extras):
         self.forget_report()
-        self.adb('shell', 'am', 'start', '-n', launcher.component(self.args.adb, self.args.serial, self.app))
+        self.adb('shell', 'am', 'start', '-n', launcher.component(self.args.adb, self.args.serial, self.app), *extras)
         return self.running('launch')
+
+    def kill_in_front(self):
+        """Kill the process without its exit save."""
+        pid = self.pid()
+        self.adb('shell', 'run-as', self.app, 'kill', '-9', pid)
+        self.until(lambda: self.pid() != pid, 'the kill in front')
 
     def press(self, point):
         """Press a fixture button: UI points to screen pixels, as check-mobile-player.py does."""
@@ -323,14 +330,20 @@ def kill_fire_tap(device, result):
     # The same process, so its tape still holds the one event.
     if len(opened_events(device.running('reopened'))) != 1:
         raise AssertionError('the tap was delivered again when the game was reopened')
-    # Killed in front, nothing is saved: the launcher can start the task again with the tap's intent.
-    pid = device.pid()
-    device.adb('shell', 'run-as', device.app, 'kill', '-9', pid)
-    device.until(lambda: device.pid() != pid, 'the kill in front')
-    device.launch()
-    time.sleep(3)
-    if opened_events(device.running('reopened after a kill in front')):
-        raise AssertionError('the tap was delivered again to a new process')
+    # Killed in front, nothing is saved, and a launcher may start the task again with the tap's intent: give a new
+    # process that intent. One posted a millisecond later is another reminder, so it must arrive.
+    state = json.loads(device.adb('shell', 'run-as', device.app, 'cat', SCHEDULE))
+    if len(state['taps']) != 1 or not state['taps'][0].startswith('fixture_reminder@'):
+        raise AssertionError(f'expected one taken tap, saw {state["taps"]}')
+    posted = int(state['taps'][0].split('@')[1])
+    for later_ms, expected in ((0, 0), (1, 1)):
+        device.kill_in_front()
+        device.launch('-a', 'engine.notifications.OPENED', '-d', 'engine-notification:fixture_reminder', '--es', 'key',
+                      'fixture_reminder', '--el', 'plan_revision', 1, '--el', 'posted_ms', posted + later_ms)
+        time.sleep(3)
+        found = len(opened_events(device.running('reopened after a kill in front')))
+        if found != expected:
+            raise AssertionError(f'a tap posted {later_ms} ms after the taken one arrived {found} times')
 
 
 def force_stop(device, result):
