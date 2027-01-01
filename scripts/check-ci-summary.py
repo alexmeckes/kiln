@@ -42,6 +42,10 @@ WINDOWS_CLI = (
     "needs.changes.outputs.run_windows_cli == 'true'",
     lambda o: _is(o, "run_windows_cli"),
 )
+DETERMINISM_ARM = (
+    "needs.changes.outputs.run_determinism_arm == 'true'",
+    lambda o: _is(o, "run_determinism_arm") or _is(o, "full_ci"),
+)
 RELEVANT = ("needs.changes.outputs.relevant == 'true'", lambda o: _is(o, "relevant"))
 
 # Only this job's real failure is advisory. Cancellation, missing results and
@@ -81,6 +85,7 @@ WORKFLOWS = {
         "sdk-tests-heavy": CODE,
         "build-cli": CODE,
         "sdk-conformance": CODE,
+        "determinism-arm": DETERMINISM_ARM,
         "sdk-browser": CODE,
         "project-workflow": HEAVY,
         "action-release": CODE,
@@ -191,6 +196,7 @@ EXTRA_SHARDS = {
     "animation-audio": ("animation", "audio"),
     "navigation-capture": ("navigation", "capture"),
 }
+REPLAY = "python3 scripts/verify/check-determinism-replays.py --native"
 CONFORMANCE = {
     "features": ["engine_features/examples/verify_all_features"],
     "physics": ["engine_physics/examples/verify_all_physics"],
@@ -199,9 +205,10 @@ CONFORMANCE = {
 }
 COMMANDS = {
     "changes": "python3 scripts/tests/test_ci_scope.py",
-    "sdk-lint": "python3 scripts/check-architecture.py && python3 scripts/check-docs.py && python3 scripts/check-ci-summary.py --self-test && python3 scripts/check-home-paths.py",
+    "sdk-lint": "python3 scripts/check-architecture.py && python3 scripts/check-docs.py && python3 scripts/check-ci-summary.py --self-test && python3 scripts/verify/check-determinism-replays.py --self-test && python3 scripts/check-home-paths.py",
     "sdk-quality": "python3 scripts/check-fast.py && python3 -m unittest discover -s scripts/tests -v",
     "build-cli": "cargo build -p engine_cli --bin engine --locked",
+    "determinism-arm": REPLAY,
     "sdk-browser": BROWSER + "run-suite.mjs --tier full" + SOFTWARE + " --jobs 2 --output-dir test-results",
     "project-workflow": "python3 scripts/verify/check-project-workflow.py",
     "action-release": GAME + "action-game --shard build",
@@ -218,6 +225,16 @@ def reproduce(name, outputs=None, step=""):
     """Select commands from known values only. Never execute workflow output."""
     job, _, suffix = name.partition(" (")
     shard = suffix.rstrip(")")
+    if job == "native-package":
+        python = "py -3" if shard.startswith("windows-") else "python3"
+        replay = REPLAY.replace("python3", python)
+        export = COMMANDS[job].replace("python3", python)
+        if step == "Check native determinism replays":
+            return [replay]
+        if step == "Native app save, exit, relaunch and exact restore":
+            return [export]
+        if not step:
+            return [export, replay]
     steps = {
         "Mobile CI harness self-test": "python3 scripts/verify/check-mobile-ci.py --self-test",
         "Check Android native host crate and build kiln CLI": "cargo check -p engine_android --target aarch64-linux-android --locked && cargo build -p engine_cli --locked",
@@ -252,8 +269,13 @@ def reproduce(name, outputs=None, step=""):
             commands += ["cargo test --tests -p engine_platform_host --locked", "cargo test --doc -p engine_platform_host --locked"]
         return commands
     if job == "sdk-conformance":
-        return ["node crates/" + script + ".mjs" for key, scripts in CONFORMANCE.items()
-                if not shard or shard == key for script in scripts]
+        commands = ["node crates/" + script + ".mjs" for key, scripts in CONFORMANCE.items()
+                    if not shard or shard == key for script in scripts]
+        if not shard or shard == "core-assets":
+            if step == "Check native and Wasm determinism replays":
+                return [REPLAY + " --wasm"]
+            commands.append(REPLAY + " --wasm")
+        return commands
     if job in ("games", "games-lab", "games-other"):
         game, _, phase = shard.partition(", ")
         allowed = {"games": ["action-game"], "games-lab": ["engine-lab"],
@@ -457,13 +479,16 @@ def self_test():
             jobs[job.replace("_", "-")]["result"] = result
         return jobs
 
-    full = {"games_matrix": '["action-game","engine-lab","tactics-game"]', "code": "true", "full_ci": "true", "run_heavy_browser": "true", "run_windows_cli": "true"}
-    fast = {"games_matrix": '["action-game"]', "code": "true", "full_ci": "false", "run_heavy_browser": "false", "run_windows_cli": "false"}
-    docs = {"code": "false", "full_ci": "false", "run_heavy_browser": "false", "run_windows_cli": "false"}
+    full = {"games_matrix": '["action-game","engine-lab","tactics-game"]', "code": "true",
+            "full_ci": "true", "run_heavy_browser": "true", "run_windows_cli": "true",
+            "run_determinism_arm": "true"}
+    fast = {"games_matrix": '["action-game"]', "code": "true", "full_ci": "false",
+            "run_heavy_browser": "false", "run_windows_cli": "false", "run_determinism_arm": "false"}
+    docs = dict(fast, code="false")
     heavy_skips = dict.fromkeys(
         ("project_workflow", "action_game_browser", "engine_lab_browser", "action_fixture",
          "action_browser_checks", "lab_release", "games_lab", "games_other",
-         "sdk_tests_cli_windows"), "skipped"
+         "sdk_tests_cli_windows", "determinism_arm"), "skipped"
     )
     code_skips = {
         job.replace("-", "_"): "skipped"
@@ -550,6 +575,18 @@ def self_test():
                 self.assertTrue(problems("ci", "pull_request", needs("ci", chosen, **skipped)))
             self.assertTrue(problems("ci", "push", needs("ci", fast, **skipped)))
 
+        def test_arm_is_required_unless_explicitly_unselected(self):
+            skipped = {"determinism_arm": "skipped"}
+            missing = fast.copy()
+            del missing["run_determinism_arm"]
+            for outputs in (missing, dict(fast, run_determinism_arm=""),
+                            dict(fast, run_determinism_arm="true"), dict(fast, full_ci="true")):
+                self.assertTrue(problems("ci", "pull_request", needs("ci", outputs, **skipped)))
+            for result in ("failure", "cancelled", None):
+                self.assertTrue(problems("ci", "pull_request", needs("ci", fast, determinism_arm=result)))
+            for event in ("push", "schedule", "workflow_dispatch"):
+                self.assertTrue(problems("ci", event, needs("ci", fast, **skipped)))
+
         def test_independent_lab_selection(self):
             heavy = dict(fast, run_heavy_browser="true")
             self.assertTrue(problems("ci", "pull_request", needs("ci", heavy, lab_release="skipped")))
@@ -587,7 +624,7 @@ def main():
     if args.diagnose:
         row = json.loads(os.environ["ROW"])
         values = ", ".join(str(row[key]) for key in ("game", "phase", "shard", "os") if key in row)
-        name = f"{os.environ['GITHUB_JOB']} ({values})"
+        name = os.environ["GITHUB_JOB"] + (f" ({values})" if values else "")
         write_report(["### Failed " + code(name), *["- " + code(cmd) for cmd in reproduce(name)]])
         return 0
     if args.match_paths:
