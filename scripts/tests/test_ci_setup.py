@@ -192,7 +192,9 @@ class ActionTests(unittest.TestCase):
 
     def test_only_successful_main_pushes_save(self):
         for action, text in ACTIONS.items():
-            self.assertNotIn("uses: actions/cache@", text)  # it would save on any ref
+            for name, step in steps(action).items():  # it saves on any ref it runs on
+                if "uses: actions/cache@" in step:
+                    self.assertEqual(name, "Restore and save the compile cache")
             saves = [s for s in steps(action).values() if "uses: actions/cache/save@" in s]
             self.assertTrue(saves)
             for step in saves:
@@ -227,14 +229,26 @@ class ActionTests(unittest.TestCase):
         for unpacked in ("registry/src", "git/checkouts", "~/.cargo/registry\n", "target"):
             self.assertNotIn(unpacked, step.split("path:", 1)[1].split("key:", 1)[0])
 
-    def test_sccache_writes_only_from_main_pushes_and_pull_requests(self):
-        step = steps("setup-rust")["Limit sccache writes to main pushes and pull requests"]
-        self.assertIn('SCCACHE_GHA_RW_MODE=$CACHE_MODE', step)
-        self.assertIn("(github.event_name == 'pull_request' || github.event_name == 'push' "
-                      "&& github.ref == 'refs/heads/main') && 'READ_WRITE' || 'READ_ONLY'", step)
-        names = list(steps("setup-rust"))
-        self.assertLess(names.index("Limit sccache writes to main pushes and pull requests"),
-                        names.index("Fetch Cargo dependencies"))
+    def test_pull_requests_only_read_one_compile_archive_per_job(self):
+        found = steps("setup-rust")
+        choose = found["Choose the compile cache"]
+        writer = re.search(r"WRITER: \$\{\{ (.+) \}\}", choose).group(1)
+        self.assertEqual(writer, "github.event_name == 'push' && github.ref == 'refs/heads/main' "
+                                 "|| github.event_name == 'schedule' "
+                                 "|| github.event_name == 'workflow_dispatch'")
+        write, read = found["Restore and save the compile cache"], found["Restore the compile cache"]
+        self.assertIn("outputs.mode == 'write'", write)
+        self.assertIn("outputs.mode == 'read'", read)
+        self.assertIn("uses: actions/cache/restore@", read)
+        self.assertEqual(write.split("with:", 1)[1].strip(), read.split("with:", 1)[1].strip())
+        names = list(found)
+        for earlier, later in (("Choose the compile cache", "Restore and save the compile cache"),
+                               ("Restore and save the compile cache", "Configure sccache"),
+                               ("Configure sccache", "Fetch Cargo dependencies")):
+            self.assertLess(names.index(earlier), names.index(later))
+        for workflow in ("ci", "desktop", "mobile"):
+            text = (ROOT / f".github/workflows/{workflow}.yml").read_text(encoding="utf-8")
+            self.assertNotIn("SCCACHE_GHA_ENABLED", text)
 
 
 def find_bash():

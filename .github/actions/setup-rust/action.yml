@@ -12,19 +12,25 @@ description: >-
 #   npm downloads     Linux, macOS, Windows at 0.15 GB each   0.45 GB
 #   Playwright        Linux Chromium                          0.35 GB
 #   Tool binaries     nextest, wasm-bindgen, cargo-deny       0.1 GB
-#   sccache           entries from main pushes and PRs         5.9 GB
+#   sccache           one archive per compiling job            5.9 GB
 #   Rotation headroom for a lockfile or toolchain change      2.0 GB
 #
 # Only successful main pushes save the shared archives; other events restore them.
-# Pull requests also write sccache for later revisions of the same PR.
-# Nightly and manual runs read sccache only.
+# Each compiling job saves its sccache archive at most once a day, from main, the
+# nightly run or a manual run. Pull requests only read, so they cannot evict main's.
 # Registry sources and git checkouts are not cached; Cargo recreates them.
 
 inputs:
   with-sccache:
-    description: Configure sccache GitHub Actions cache backend
+    description: Configure sccache with a compile cache archive
     required: false
     default: 'true'
+  cache-group:
+    description: >-
+      Name of the compile cache archive. Defaults to the job ID; matrix jobs that
+      compile different things need one each. Use none for jobs that compile nothing.
+    required: false
+    default: ''
   fetch:
     description: Run cargo fetch --locked to pre-populate dependencies
     required: false
@@ -136,13 +142,45 @@ runs:
         path: .tools/bin/cargo-deny
         key: tools-cargo-deny-v1-${{ runner.os }}-0.22.3
 
-    # Must precede the first compile, which starts the sccache server.
-    - name: Limit sccache writes to main pushes and pull requests
+    # One size-capped archive per compiling job. The per-crate GitHub backend made
+    # thousands of entries: uploads were refused, and each pull request evicted
+    # main's. Must precede the first compile, which starts the sccache server.
+    - name: Choose the compile cache
       if: inputs.with-sccache == 'true'
+      id: compile-cache
       shell: bash
       env:
-        CACHE_MODE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && 'READ_WRITE' || 'READ_ONLY' }}
-      run: echo "SCCACHE_GHA_RW_MODE=$CACHE_MODE" >> "$GITHUB_ENV"
+        GROUP: ${{ inputs.cache-group || github.job }}
+        WRITER: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        CACHE_ROOT: ${{ runner.temp }}
+      run: |
+        echo "SCCACHE_DIR=$CACHE_ROOT/sccache" >> "$GITHUB_ENV"
+        echo "SCCACHE_CACHE_SIZE=500M" >> "$GITHUB_ENV"
+        if [[ "$GROUP" == none ]]; then mode=off; elif [[ "$WRITER" == true ]]; then mode=write; else mode=read; fi
+        echo "mode=$mode" >> "$GITHUB_OUTPUT"
+        echo "group=$GROUP" >> "$GITHUB_OUTPUT"
+        echo "day=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+    # Saves after a successful job, unless today's archive already exists.
+    - name: Restore and save the compile cache
+      if: steps.compile-cache.outputs.mode == 'write'
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ steps.compile-cache.outputs.day }}
+        restore-keys: |
+          sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+          sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-
+
+    - name: Restore the compile cache
+      if: steps.compile-cache.outputs.mode == 'read'
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ steps.compile-cache.outputs.day }}
+        restore-keys: |
+          sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+          sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-
 
     - name: Configure sccache
       if: inputs.with-sccache == 'true'

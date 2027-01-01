@@ -14,7 +14,7 @@ permissions:
 
 # Hosted runners have limited disk and a 10 GB repository cache budget.
 # - Cache Cargo downloads under a single shared OS key (via setup-rust)
-#   so sccache entries are not evicted by duplicate ~1 GiB registry copies.
+#   and compiled crates in one capped sccache archive per compiling job.
 # - Cache pinned CLI tools (.tools) by tool version rather than Cargo.lock.
 # - Disable slow cross-crate LTO for disposable CI release/test links while keeping
 #   full opt-level and wasm-release parallel thin LTO (16 CGUs).
@@ -25,7 +25,6 @@ env:
   CARGO_PROFILE_RELEASE_LTO: 'false'
   CARGO_PROFILE_WASM_RELEASE_LTO: 'thin'
   CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: '16'
-  SCCACHE_GHA_ENABLED: 'true'
   RUSTC_WRAPPER: 'sccache'
 
 # Only supersede old PR revisions. A queued push, manual run and nightly
@@ -480,6 +479,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
+          cache-group: ${{ github.job }}-${{ matrix.shard }}
           with-node: 'true'
           with-wasm-bindgen: 'true'
       - name: Feature conformance
@@ -742,6 +742,7 @@ jobs:
           fetch: 'false'
           with-wasm-bindgen: 'true'
           with-node: ${{ matrix.phase == 'test' && 'true' || 'false' }}
+          cache-group: ${{ matrix.phase == 'export' && 'none' || github.job }}
       - uses: ./.github/actions/setup-web
         if: matrix.phase != 'test'
       - *fresh-disk
@@ -963,6 +964,7 @@ jobs:
       - &browser-rust
         uses: ./.github/actions/setup-rust
         with:
+          cache-group: none
           fetch: 'false'
       - uses: ./.github/actions/setup-web
       - *fresh-disk

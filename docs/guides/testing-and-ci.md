@@ -305,13 +305,15 @@ and individual keys have no enforced cap.
 | npm downloads, three operating systems at 0.15 each | 0.45 |
 | Playwright Chromium on Linux | 0.35 |
 | Pinned nextest, wasm-bindgen and cargo-deny | 0.1 |
-| sccache | 5.9 |
+| Compiled crates, one sccache archive per compiling job | 5.9 |
 | Rotation headroom | 2.0 |
 | **Total** | **10.0** |
 
 Only successful setup steps on pushes to `main` save shared archives.
-Other events restore them. Only main pushes and pull requests write
-sccache. Scheduled and manual runs read it. Cargo restores downloads and
+Other events restore them. Each compiling job keeps its compiled crates in
+one sccache archive of at most 500 MB. Main pushes, nightly runs and manual
+runs save it at most once a day. Pull requests only read it, so they cannot
+evict the archives from `main`. Cargo restores downloads and
 recreates unpacked sources. The one-day CLI and publication artifacts
 travel within a run, outside the cache budget, and exclude Cargo targets.
 
