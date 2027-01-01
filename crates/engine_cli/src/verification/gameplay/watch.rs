@@ -45,7 +45,8 @@ struct Cursor {
 }
 
 // BatchSource also uses playtest_source_conflict for a manifest mismatch.
-// Preserve a baseline only if we can confirm the observed scene changed.
+// Preserve a baseline only if we can confirm the observed scene changed to one
+// that passes admission. A malformed write may be undone before the next poll.
 fn scene_changed(project: &Project, cause: &CliError) -> Result<bool, CliError> {
     let (Some(path), Some(revision)) = (
         cause.details["path"].as_str(),
@@ -53,9 +54,9 @@ fn scene_changed(project: &Project, cause: &CliError) -> Result<bool, CliError> 
     ) else {
         return Ok(false);
     };
-    let _guard = project.observation_guard()?;
-    let store = crate::store::SceneStore::open_for_observation(&project.scene_path(path)?)?;
-    Ok(store.read_revision()? != revision)
+    // Reads under the observation guard and runs registry callbacks unlocked.
+    let (_, current) = crate::playtest::BatchSource::observe(project, Some(path))?;
+    Ok(current.document_revision != revision)
 }
 
 impl Cursor {
@@ -426,6 +427,23 @@ tests = ["main.json", "other.json"]
         .unwrap();
         assert_eq!(error["error"]["code"], "test_suite_conflict");
         fs::write(&test, source).unwrap();
+        assert_eq!(cursor.next(&project, &plan).unwrap()["executed"], 2);
+    }
+
+    #[test]
+    fn malformed_edit_conflict_invalidates_every_case() {
+        let (dir, project, plan) = fixture();
+        let mut cursor = Cursor::default();
+        assert_eq!(cursor.next(&project, &plan).unwrap()["executed"], 2);
+        let scene = dir.path().join("other.scene.json");
+        let original = fs::read_to_string(&scene).unwrap();
+        let error = edit_during_poll(&mut cursor, &project, &plan, || {
+            fs::write(&scene, "{").unwrap();
+        })
+        .unwrap();
+        assert_eq!(error["error"]["code"], "playtest_source_conflict");
+        // Restored before the next poll, so no parse error is ever observed.
+        fs::write(&scene, original).unwrap();
         assert_eq!(cursor.next(&project, &plan).unwrap()["executed"], 2);
     }
 
