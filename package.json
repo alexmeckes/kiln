@@ -5,8 +5,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "format": "cargo fmt --all && prettier --write web \"scripts/**/*.mjs\" \"crates/*/examples/*.mjs\" \"examples/*/tools/*.mjs\"",
-    "format:check": "cargo fmt --all -- --check && prettier --check web \"scripts/**/*.mjs\" \"crates/*/examples/*.mjs\" \"examples/*/tools/*.mjs\"",
+    "format": "node scripts/format-rust.mjs && prettier --write web \"scripts/**/*.mjs\" \"crates/*/examples/*.mjs\" \"examples/*/tools/*.mjs\"",
+    "format:check": "node scripts/format-rust.mjs --check && prettier --check web \"scripts/**/*.mjs\" \"crates/*/examples/*.mjs\" \"examples/*/tools/*.mjs\"",
     "test:host": "node scripts/check-host.mjs",
     "test:host:fast": "node scripts/check-host.mjs --tier fast",
     "test:browser:fast": "node scripts/browser/run-suite.mjs --tier fast",

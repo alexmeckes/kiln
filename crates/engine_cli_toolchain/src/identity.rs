@@ -510,6 +510,36 @@ fn key_path(key: &str, root: &Path, sdk: &Path) -> Option<PathBuf> {
         .or_else(|| key.strip_prefix("sdk/").map(|path| sdk.join(path)))
 }
 
+/// Canonical Windows roots are verbatim (`\\?\C:\`), but a manifest names an
+/// absolute dependency as `C:/`. Spell it the same way so the two can be
+/// compared. Keep every segment, including `..`, for the checks that follow.
+fn match_verbatim(path: &Path, root: &Path, sdk: &Path) -> PathBuf {
+    use std::path::Prefix;
+    fn prefix(path: &Path) -> Option<Prefix<'_>> {
+        match path.components().next() {
+            Some(Component::Prefix(prefix)) => Some(prefix.kind()),
+            _ => None,
+        }
+    }
+    let lead = match prefix(path) {
+        Some(Prefix::Disk(_)) => r"\\?\",
+        // `\\server\share` becomes `\\?\UNC\server\share`.
+        Some(Prefix::UNC(..)) => r"\\?\UNC",
+        _ => return path.to_path_buf(),
+    };
+    let verbatim = |base| prefix(base).is_some_and(|prefix| prefix.is_verbatim());
+    match path.to_str() {
+        Some(text) if verbatim(root) || verbatim(sdk) => {
+            let text = text.replace('/', r"\");
+            PathBuf::from(format!(
+                "{lead}{}",
+                text.strip_prefix('\\').unwrap_or(&text)
+            ))
+        }
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Normalize without following links, then inspect each segment before reading.
 fn check_path(path: &Path, root: &Path, sdk: &Path) -> Result<PathBuf, CliError> {
     check_path_segments(path, root, sdk, |_| {})
@@ -521,6 +551,7 @@ fn check_path_segments(
     sdk: &Path,
     mut observed: impl FnMut(&Path),
 ) -> Result<PathBuf, CliError> {
+    let path = &match_verbatim(path, root, sdk);
     let mut normalized = PathBuf::new();
     for part in path.components() {
         match part {

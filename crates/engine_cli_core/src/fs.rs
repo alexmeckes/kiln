@@ -276,6 +276,43 @@ fn atomic_write_inner(path: &Path, bytes: &[u8], replace: bool) -> Result<(), Cl
     })
 }
 
+/// Run one file operation on `path`. Windows refuses while another process,
+/// commonly a virus scanner or indexer, briefly holds a just-written file open,
+/// so retry those refusals for a bounded time. A read-only file never recovers.
+fn retry_while_held<T>(
+    path: &Path,
+    mut operation: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    #[cfg(windows)]
+    {
+        use std::time::{Duration, Instant};
+        // Measured holds on a busy desktop usually end within 1.5 seconds, but
+        // one lasted almost six.
+        const BUDGET: Duration = Duration::from_secs(10);
+        const LONGEST_PAUSE: Duration = Duration::from_millis(100);
+        let started = Instant::now();
+        let mut pause = Duration::from_millis(5);
+        loop {
+            match operation() {
+                Err(error)
+                    if matches!(error.raw_os_error(), Some(5 | 32))
+                        && started.elapsed() < BUDGET
+                        && !fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) =>
+                {
+                    std::thread::sleep(pause);
+                    pause = (pause * 2).min(LONGEST_PAUSE);
+                }
+                result => return result,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        operation()
+    }
+}
+
 pub fn atomic_write_with(
     path: &Path,
     replace: bool,
@@ -318,35 +355,18 @@ pub fn atomic_write_with(
         // never sees an active handle during publication.
         drop(file);
         if replace {
-            #[cfg(windows)]
-            {
-                let mut attempts = 0_u32;
-                loop {
-                    match fs::rename(&temporary, path) {
-                        Ok(()) => break,
-                        Err(error)
-                            if attempts < 6 && matches!(error.raw_os_error(), Some(5 | 32)) =>
-                        {
-                            attempts += 1;
-                            std::thread::sleep(std::time::Duration::from_millis(
-                                5 * u64::from(attempts),
-                            ));
-                        }
-                        Err(error) => return Err(CliError::io(path, error)),
-                    }
-                }
-            }
-            #[cfg(not(windows))]
-            fs::rename(&temporary, path).map_err(|error| CliError::io(path, error))?;
+            retry_while_held(path, || fs::rename(&temporary, path))
+                .map_err(|error| CliError::io(path, error))?;
         } else {
-            fs::hard_link(&temporary, path).map_err(|error| {
+            retry_while_held(path, || fs::hard_link(&temporary, path)).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
                     output_exists(path)
                 } else {
                     CliError::io(path, error)
                 }
             })?;
-            fs::remove_file(&temporary).map_err(|error| CliError::io(&temporary, error))?;
+            retry_while_held(&temporary, || fs::remove_file(&temporary))
+                .map_err(|error| CliError::io(&temporary, error))?;
         }
         sync_directory(parent)
     })();
@@ -393,9 +413,7 @@ pub fn sync_file(path: &Path) -> Result<(), CliError> {
     }
     #[cfg(windows)]
     {
-        OpenOptions::new()
-            .write(true)
-            .open(path)
+        retry_while_held(path, || OpenOptions::new().write(true).open(path))
             .and_then(|file| file.sync_all())
             .map_err(|error| CliError::io(path, error))
     }
@@ -563,4 +581,56 @@ pub fn display_path(path: &Path) -> PathBuf {
         return PathBuf::from(rest);
     }
     path.to_path_buf()
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn replacement_waits_for_a_brief_exclusive_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.json");
+        fs::write(&path, b"old").unwrap();
+        // No sharing, as a scanner would hold it, for longer than the former
+        // tenth of a second of retries.
+        let reader = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(reader);
+        });
+        atomic_write(&path, b"new").unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn replacement_rejects_a_read_only_file_without_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        let to = dir.path().join("to");
+        fs::write(&from, b"new").unwrap();
+        fs::write(&to, b"old").unwrap();
+        let set = |readonly| {
+            let mut permissions = fs::metadata(&to).unwrap().permissions();
+            permissions.set_readonly(readonly);
+            fs::set_permissions(&to, permissions).unwrap();
+        };
+        set(true);
+        let started = Instant::now();
+        let result = retry_while_held(&to, || fs::rename(&from, &to));
+        let elapsed = started.elapsed();
+        set(false);
+        // Newer Windows versions may allow this; neither outcome may stall.
+        if result.is_err() {
+            assert_eq!(fs::read(&to).unwrap(), b"old");
+        }
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    }
 }

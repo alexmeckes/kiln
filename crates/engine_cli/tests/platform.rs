@@ -390,9 +390,14 @@ fn refused(bindings: Value, channel: ReleaseChannel) {
                 },
             )
             .unwrap_err();
-        assert_eq!(error.code, "invalid_platform_bindings", "{error:?}");
         assert_eq!(error.details["target"], "android");
-        assert!(!error.details["issues"].as_array().unwrap().is_empty());
+        if ExportTarget::Android.validate_host().is_ok() {
+            assert_eq!(error.code, "invalid_platform_bindings", "{error:?}");
+            assert!(!error.details["issues"].as_array().unwrap().is_empty());
+        } else {
+            // A host that cannot build Android refuses before reading bindings.
+            assert_eq!(error.code, "export_target_unavailable", "{error:?}");
+        }
         assert!(!output.exists());
         // `stage` creates its directory beside the output; nothing may have been staged.
         assert!(!dir.path().join("exports").exists());

@@ -37,7 +37,7 @@ a summary table of per-stage status and elapsed time:
 
 | # | Stage | What it runs |
 | --- | --- | --- |
-| 1 | `format` | `cargo fmt --all -- --check` |
+| 1 | `format` | `cargo fmt --all -- --check` (on Windows, `node scripts/format-rust.mjs --check`) |
 | 2 | `policy` | Runs `scripts/check-unsafe-policy.py`, `scripts/check-determinism-math.py`, `scripts/check-architecture.py`, `scripts/check-docs.py`, and `scripts/check-home-paths.py` (no absolute home paths in tracked files) in parallel |
 | 3 | `lockfiles` | Runs `python3 scripts/sync-example-lockfiles.py --check` when present, otherwise runs `cargo metadata --format-version 1 --locked` across every `examples/*/Cargo.toml` with a `Cargo.lock` |
 | 4 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings` plus `cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings` (or `-p <crates>` when `--changed` detects only modified crates) |
@@ -288,7 +288,8 @@ of 32):
   generated at build time or not yet present on the branch.
 - **Formatting mismatch:**
   Run `cargo fmt --all` for Rust-only fixes or `npm run format` for Rust +
-  Web/JS formatting.
+  Web/JS formatting. On Windows use `node scripts/format-rust.mjs` for Rust-only
+  fixes, because `cargo fmt --all` exceeds the command line limit.
 - **Need full CI coverage on a PR:**
   Apply the `full-ci` label on the GitHub PR to run the full 6-game and heavy
   browser matrix before merge.
