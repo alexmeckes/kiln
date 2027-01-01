@@ -66,8 +66,11 @@ def validate_tick(frame, tick, where):
     for entity, components in groups.items():
         require(isinstance(components, dict), f"{where}: invalid digests for {entity}")
         if entity == "$world":
-            require("events" in components and len(components) >= 2, f"{where}: missing world data")
-        elif entity != "$resources":
+            require(components.keys() == {"events", "scene"},
+                    f"{where}: expected events and scene world data")
+        elif entity == "$resources":
+            require(components, f"{where}: missing resource digests")
+        else:
             require(ENTITY.fullmatch(entity) and "$meta" in components,
                     f"{where}: invalid entity or missing $meta for {entity}")
             has_component |= len(components) > 1
@@ -81,6 +84,9 @@ def validate_tick(frame, tick, where):
         require(path.startswith("/") and len(path) > 1 and not re.search(r"~(?![01])", path)
                 and isinstance(value, str) and LEAF.fullmatch(value),
                 f"{where}: invalid pointer or exact value {path!r}={value!r}")
+        parts = [part.replace("~1", "/").replace("~0", "~") for part in path[1:].split("/")]
+        require(len(parts) >= 3 and parts[1] in groups.get(parts[0], {}),
+                f"{where}: leaf has no matching digest {path!r}")
 
 
 def validate_replays(replays, schedule):
@@ -95,6 +101,8 @@ def validate_replays(replays, schedule):
                 f"{name}: expected ticks {list(schedule)}")
         for tick, frame in zip(schedule, ticks):
             validate_tick(frame, tick, f"{name} tick {tick}")
+            require(frame["digests"]["$resources"].keys() == ticks[0]["digests"]["$resources"].keys(),
+                    f"{name} tick {tick}: resource roster changed during the run")
     return replays
 
 
@@ -290,7 +298,7 @@ def self_test():
     from unittest.mock import patch
 
     uid = "00000000-0000-0000-0000-000000000001"
-    pointer = f"/entities/{uid}/components/pose/x"
+    pointer = f"/{uid}/pose/x"
 
     def frame(tick):
         digest = f"{tick:064x}"
@@ -363,6 +371,55 @@ def self_test():
                         dict(replays=[]), dict(cadence=1), dict(arch=None)):
                 self.assertRaises(ValueError, validate_document, dict(self.good, **bad))
             self.assertRaises(ValueError, validate_document, self.good, reference=True)
+
+        def test_malformed_between_samples(self):
+            reference = self.root / "expected.json"
+            good, bad = self.root / "good.json", self.root / "bad.json"
+            save(reference, reference_for(self.good))
+            save(good, self.good)
+            before = reference.read_bytes()
+
+            def leaf(path):
+                return lambda frame: frame.update(values={path: "false"})
+
+            digest = "a" * 64
+            mutations = (
+                lambda frame: frame["digests"]["$resources"].clear(),
+                lambda frame: frame["digests"]["$resources"].update(extra=digest),
+                lambda frame: frame["digests"].update({"$resources": {"other": digest}}),
+                lambda frame: frame["digests"]["$world"].pop("events"),
+                lambda frame: frame["digests"]["$world"].update(
+                    unrelated=frame["digests"]["$world"].pop("scene")),
+                lambda frame: frame["digests"][uid].update(
+                    other=frame["digests"][uid].pop("pose")),
+                leaf("/wrong/entity/no-such-component"),
+                leaf(f"/{uid}/missing/x"),
+                leaf("/$resources/missing/x"),
+                leaf(f"/{uid}/pose"),
+            )
+            for index, mutate in enumerate(mutations):
+                with self.subTest(mutation=index):
+                    raw = response()
+                    mutate(raw["result"]["replays"][0]["ticks"][5])
+                    text = json.dumps(raw)
+                    self.assertRaisesRegex(ValueError, "script tick 5", raw_replays, text)
+                    save(bad, dict(self.good, replays=raw["result"]["replays"]))
+                    for pair in ((good, bad), (bad, good)):
+                        with self.assertRaisesRegex(ValueError, "script tick 5"):
+                            main(["--compare", *map(str, pair)])
+                    with patch.dict(globals(), EXPECTED=reference, REPORTS=self.root,
+                                    execute=lambda backend: raw_replays(text)), \
+                            patch.object(subprocess, "check_output", return_value="rustc synthetic"), \
+                            patch.dict(os.environ), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        os.environ.pop("CI", None)
+                        for command in ("--native", "--wasm", "--update"):
+                            self.assertEqual(main([command]), 1)
+                            name = "wasm" if command == "--wasm" else "native"
+                            report = parse((self.root / (name + ".json")).read_bytes())
+                            self.assertFalse(report["passed"])
+                            self.assertIn("script tick 5", report["error"])
+                        self.assertEqual(before, reference.read_bytes())
 
         def test_guards(self):
             for ci in ("", "false", "true"):
