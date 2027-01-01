@@ -847,8 +847,7 @@ try {
     headed: args.headed,
     software: args.software,
   });
-  for (const surface of names)
-    for (const backend of backends) await runMatrix(surface, backend);
+  for (const surface of names) for (const backend of backends) await runMatrix(surface, backend);
   assertBrowserRuns(report.runs, names, backends);
   report.passed = report.runs.length === expectedRuns && report.runs.every((run) => run.passed);
   report.transport_clean =

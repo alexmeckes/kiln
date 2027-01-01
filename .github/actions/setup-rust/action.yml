@@ -12,17 +12,19 @@ description: >-
 #   npm downloads     Linux, macOS, Windows at 0.15 GB each   0.45 GB
 #   Playwright        Linux Chromium                          0.35 GB
 #   Tool binaries     nextest, wasm-bindgen, cargo-deny       0.1 GB
-#   sccache           entries written by main pushes          5.9 GB
+#   sccache           entries from main pushes and PRs         5.9 GB
 #   Rotation headroom for a lockfile or toolchain change      2.0 GB
 #
-# Only successful main pushes save: other events restore, and run sccache read-only.
+# Only successful main pushes save the shared archives; other events restore them.
+# Pull requests also write sccache, so a new push reuses the previous push's compiles.
+# Nightly and manual runs read sccache only.
 # Registry sources and git checkouts are not cached; Cargo recreates them.
 
 inputs:
   sccache-rw-mode:
     description: >-
       READ_WRITE or READ_ONLY. Empty means READ_WRITE on main pushes and
-      READ_ONLY on every other event.
+      pull requests, and READ_ONLY on every other event.
     required: false
     default: ''
   with-sccache:
@@ -141,12 +143,12 @@ runs:
         key: tools-cargo-deny-v1-${{ runner.os }}-0.22.3
 
     # Must precede the first compile, which starts the sccache server.
-    - name: Limit sccache writes to main pushes
+    - name: Limit sccache writes to main pushes and pull requests
       if: inputs.with-sccache == 'true'
       shell: bash
       env:
         REQUESTED: ${{ inputs.sccache-rw-mode }}
-        DEFAULT: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
+        DEFAULT: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && 'READ_WRITE' || 'READ_ONLY' }}
       run: echo "SCCACHE_GHA_RW_MODE=${REQUESTED:-$DEFAULT}" >> "$GITHUB_ENV"
 
     - name: Configure sccache

@@ -168,12 +168,12 @@ class ActionTests(unittest.TestCase):
         for unpacked in ("registry/src", "git/checkouts", "~/.cargo/registry\n", "target"):
             self.assertNotIn(unpacked, step.split("path:", 1)[1].split("key:", 1)[0])
 
-    def test_sccache_is_read_only_outside_main_pushes(self):
-        step = steps("setup-rust")["Limit sccache writes to main pushes"]
-        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' "
-                      "&& 'READ_WRITE' || 'READ_ONLY'", step)
+    def test_sccache_writes_only_from_main_pushes_and_pull_requests(self):
+        step = steps("setup-rust")["Limit sccache writes to main pushes and pull requests"]
+        self.assertIn("(github.event_name == 'pull_request' || github.event_name == 'push' "
+                      "&& github.ref == 'refs/heads/main') && 'READ_WRITE' || 'READ_ONLY'", step)
         names = list(steps("setup-rust"))
-        self.assertLess(names.index("Limit sccache writes to main pushes"),
+        self.assertLess(names.index("Limit sccache writes to main pushes and pull requests"),
                         names.index("Fetch Cargo dependencies"))
 
 
