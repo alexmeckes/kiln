@@ -21,3 +21,6 @@ store = "ca-app-pub-0000000000000000/0000000000"
 sheet_regime = "gdpr"
 sheet_text = "The fixture shows test ads. Accept to personalize them."
 debug_geography = "eea"
+
+[notifications.channels]
+reminders = "Reminders"

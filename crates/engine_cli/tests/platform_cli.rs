@@ -277,21 +277,22 @@ fn catalog_lists_contract_manifest_bindings_and_requirements() {
                 "validate_event"
             ]
         );
-        // Web and desktop list the same three services as unsupported that the doctor refuses.
+        // Web and desktop list the same three services as unsupported that the doctor reports:
+        // products and placements as errors, notification channels as a warning.
         for target in ["web", "macos"] {
             let report = project
                 .doctor(serde_json::from_value::<DoctorRequest>(json!({"target":target})).unwrap())
                 .unwrap();
-            let mut refused: Vec<&str> = report["findings"]
+            let mut reported: Vec<&str> = report["findings"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .filter(|finding| finding["code"] == "platform_service_unsupported")
                 .map(|finding| finding["details"]["kind"].as_str().unwrap())
                 .collect();
-            refused.sort();
+            reported.sort();
             assert_eq!(
-                refused,
+                reported,
                 ["notification_channels", "placements", "products"],
                 "{target}"
             );

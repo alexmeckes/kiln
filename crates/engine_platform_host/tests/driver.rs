@@ -625,6 +625,122 @@ fn notifications_opened_port_kind() {
     }
 }
 
+const PORT_GOLDENS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../hosts/modules/notifications.local/android/port-golden/"
+);
+
+#[test]
+fn notifications_local_port_goldens() {
+    let read = |name: &str| std::fs::read(format!("{PORT_GOLDENS}{name}")).expect(name);
+    assert_eq!(
+        port::validate(&read("status.json")).unwrap(),
+        ProviderEvent::NotificationsStatus(NotificationsStatus {
+            authorization: NotifAuth::Authorized
+        })
+    );
+    let mut outcome = Outcome::completed();
+    if let Outcome::Completed { authorization, .. } = &mut outcome {
+        *authorization = Some(NotifAuth::Authorized);
+    }
+    assert_eq!(
+        port::validate(&read("result.json")).unwrap(),
+        ProviderEvent::Result(port::ResultEvent { id: 7, outcome })
+    );
+    assert_eq!(
+        port::validate(&read("opened.json")).unwrap(),
+        ProviderEvent::NotificationsOpened(NotificationsOpened {
+            key: "daily".into(),
+            plan_revision: Some(3)
+        })
+    );
+}
+
+#[test]
+fn notification_channels_carry_importance() {
+    let rig = Rig::attached(Platform::Ios);
+    let begin = rig
+        .script
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            Call::BeginSession(begin) => Some(begin),
+            _ => None,
+        })
+        .expect("begin_session");
+    assert_eq!(
+        begin.services[&Service::Notifications].config,
+        json!({"channels":{"reminders":{"name":"Reminders","importance":"default"}}})
+    );
+}
+
+fn opened(key: &str) -> ProviderEvent {
+    ProviderEvent::NotificationsOpened(NotificationsOpened {
+        key: key.into(),
+        plan_revision: Some(1),
+    })
+}
+
+#[test]
+fn opened_follows_the_session() {
+    let mut rig = Rig::new(Platform::Ios);
+    rig.begin();
+    rig.script.queue(opened("daily"));
+    rig.script.queue(opened("weekly"));
+    rig.tick();
+    assert_eq!(
+        rig.lane_kinds()[..3],
+        [
+            "host.session",
+            "notifications.opened",
+            "notifications.opened"
+        ]
+    );
+    let keys: Vec<String> = rig.lane_messages()[1..3]
+        .iter()
+        .map(|m| match &m.message {
+            HostMessage::NotificationsOpened(o) => o.key.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(keys, ["daily", "weekly"]);
+    // Once the session was delivered, a tap takes its turn at the end.
+    rig.settle();
+    rig.script
+        .queue(ProviderEvent::NotificationsStatus(NotificationsStatus {
+            authorization: NotifAuth::Authorized,
+        }));
+    rig.script.queue(opened("daily"));
+    rig.tick();
+    assert_eq!(
+        rig.lane_kinds(),
+        ["notifications.status", "notifications.opened"]
+    );
+}
+
+#[test]
+fn opened_survives_a_reattach_before_the_first_step() {
+    let mut rig = Rig::new(Platform::Ios);
+    rig.begin();
+    rig.script.queue(opened("daily"));
+    rig.pump();
+    rig.attach();
+    rig.tick();
+    let lane = rig.lane_messages();
+    assert_eq!(
+        rig.lane_kinds()[..2],
+        ["host.session", "notifications.opened"]
+    );
+    assert_eq!(lane[1].session, lane[0].session);
+    rig.settle();
+    let delivered = rig
+        .carried
+        .iter()
+        .filter(|m| m.message.kind() == HostKind::NotificationsOpened)
+        .count();
+    assert_eq!(delivered, 1);
+}
+
 #[test]
 fn replay_mode_never_dispatches() {
     let mut cfg = config(Platform::Ios);

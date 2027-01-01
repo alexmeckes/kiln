@@ -1,0 +1,19 @@
+sources = [
+    "src/main/kotlin/engine/modules/notifications/NotificationPlanner.kt",
+    "src/main/kotlin/engine/modules/notifications/NotificationSchedule.kt",
+    "src/main/kotlin/engine/modules/notifications/NotificationReceiver.kt",
+    "src/main/kotlin/engine/modules/notifications/NotificationsLocalModule.kt",
+]
+register = "engine.modules.notifications.NotificationsLocalModule"
+permissions = ["android.permission.POST_NOTIFICATIONS", "android.permission.RECEIVE_BOOT_COMPLETED"]
+manifest_application = ['''<receiver android:name="engine.modules.notifications.NotificationReceiver" android:exported="false">
+    <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+    </intent-filter>
+</receiver>''']
+
+[disclosures]
+data_types = []

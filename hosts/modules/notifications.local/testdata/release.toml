@@ -1,0 +1,12 @@
+# The platform fixture's lab build with local reminders, for scripts/check-android-notifications.py.
+# Copied into a scratch copy of the fixture as release/release.toml.
+[app]
+id = "com.engine.mobilefixture"
+name = "Mobile Fixture"
+orientation = "portrait"
+
+[channels]
+lab = { lab = true }
+
+[modules]
+enabled = ["core.router", "notifications.local"]

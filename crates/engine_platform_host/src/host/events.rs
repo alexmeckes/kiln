@@ -162,7 +162,7 @@ impl PlatformHost {
                 self.queue_fact(HostMessage::NotificationsStatus(status));
             }
             ProviderEvent::NotificationsOpened(opened) => {
-                self.queue_fact(HostMessage::NotificationsOpened(opened));
+                self.queue_opened(opened);
             }
         }
     }
