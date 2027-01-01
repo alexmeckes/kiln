@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { argumentsMap, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
+import { launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
+import { assertBrowserRuns, browserSelection } from './ci-browser-shards.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
 import {
   assessStreamFailures,
@@ -16,16 +17,23 @@ import {
 import { checkCollisionCourse } from './lab-collision-browser.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const options = argumentsMap();
-assert.ok(
-  options.has('output'),
-  'Use --output NEW_DIRECTORY [--project ROOT] [--backend all|webgpu|webgl]',
+const sceneFiles = [
+  ['physics', 'scenes/main.scene.json'],
+  ['animation', 'scenes/animation.scene.json'],
+  ['movement', 'scenes/movement.scene.json'],
+  ['characters', 'scenes/characters.scene.json'],
+  ['locomotion', 'scenes/locomotion.scene.json'],
+  ['collision', 'scenes/collision.scene.json'],
+];
+const { args, shard, names, backends, expectedRuns } = browserSelection(
+  sceneFiles.map(([name]) => name),
 );
-const project = resolve(String(options.get('project') || resolve(root, 'examples/engine-lab')));
-const output = resolve(String(options.get('output')));
-const backend = String(options.get('backend') || 'all');
-assert.ok(['all', 'webgpu', 'webgl'].includes(backend));
-const backends = backend === 'all' ? ['webgpu', 'webgl'] : [backend];
+assert.ok(
+  args.output,
+  'Use --output NEW_DIRECTORY [--project ROOT] [--backend all|webgpu|webgl] [--shard NAME]',
+);
+const project = resolve(args.project || resolve(root, 'examples/engine-lab'));
+const output = resolve(args.output);
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 await mkdir(dirname(output), { recursive: true });
 await mkdir(output, { recursive: false });
@@ -40,14 +48,7 @@ assert.equal(status.ok, true, JSON.stringify(status));
 const build = status.result;
 assert.equal(build.status, 'ready');
 assert.equal(build.stale, false, 'Build the lab before browser acceptance');
-const sourcePaths = new Map([
-  ['physics', resolve(project, 'scenes/main.scene.json')],
-  ['animation', resolve(project, 'scenes/animation.scene.json')],
-  ['movement', resolve(project, 'scenes/movement.scene.json')],
-  ['characters', resolve(project, 'scenes/characters.scene.json')],
-  ['locomotion', resolve(project, 'scenes/locomotion.scene.json')],
-  ['collision', resolve(project, 'scenes/collision.scene.json')],
-]);
+const sourcePaths = new Map(sceneFiles.map(([name, file]) => [name, resolve(project, file)]));
 const sources = new Map(
   await Promise.all([...sourcePaths].map(async ([name, path]) => [name, await readFile(path)])),
 );
@@ -199,10 +200,12 @@ const report = {
   viewport: { width: 1280, height: 800, device_scale_factor: 1 },
   scope:
     'Private static page using published game Wasm, actual renderer and GameHost. Physical keyboard plus logical actions; complete draw/save/restore invariants. Functional evidence only; not Studio, performance, IndexedDB or human enjoyment acceptance.',
-  software_forced: options.has('software'),
+  software_forced: args.software,
+  shard,
+  expected_runs: expectedRuns,
   runs: [],
 };
-const screenshotTimeout = options.has('software') ? 120000 : 30000;
+const screenshotTimeout = args.software ? 120000 : 30000;
 let browser;
 async function retain(page, run, label, observation) {
   const stem = `${run.scene}-${run.backend}-${label}`;
@@ -222,12 +225,13 @@ async function retain(page, run, label, observation) {
 }
 try {
   browser = await launchBrowser({
-    software: options.has('software'),
-    headed: options.has('headed'),
+    software: args.software,
+    headed: args.headed,
   });
   report.browser = browser.version();
-  for (const scene of sourcePaths.keys())
+  for (const scene of names)
     for (const selected of backends) {
+      const started = performance.now();
       const context = await browser.newContext({
         viewport: { width: 1280, height: 800 },
         deviceScaleFactor: 1,
@@ -645,6 +649,7 @@ try {
           run.checks.push('physical_unreachable_target_clamps_without_fault');
           await retain(page, run, 'unreachable-target', clamped);
         } else {
+          assert.equal(scene, 'animation', 'Missing Lab case implementation');
           const id = Object.keys(initial.state.scene.entities).find(
             (id) => initial.state.scene.entities[id].components['engine.animation_blend_graph@1'],
           );
@@ -772,6 +777,10 @@ try {
       } finally {
         tearingDown = true;
         await context.close();
+        run.seconds = (performance.now() - started) / 1000;
+        console.error(
+          `${scene}-${selected}: ${run.passed ? 'PASS' : 'FAIL'} (${run.seconds.toFixed(1)}s)`,
+        );
         run.completed_at = new Date().toISOString();
         await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
       }
@@ -792,9 +801,8 @@ try {
     ).every(Boolean),
   };
   assert.ok(Object.values(report.integrity).every(Boolean));
-  report.passed =
-    report.runs.length === backends.length * sourcePaths.size &&
-    report.runs.every((run) => run.passed);
+  assertBrowserRuns(report.runs, names, backends);
+  report.passed = report.runs.length === expectedRuns && report.runs.every((run) => run.passed);
 } catch (error) {
   report.failure = String(error.stack || error);
 } finally {
@@ -809,9 +817,12 @@ console.log(
     {
       passed: report.passed,
       output,
-      runs: report.runs.map(({ scene, backend, passed, failure }) => ({
+      shard,
+      failure: report.failure,
+      runs: report.runs.map(({ scene, backend, passed, failure, seconds }) => ({
         scene,
         backend,
+        seconds,
         passed,
         failure,
       })),

@@ -7,7 +7,8 @@ import { spawn, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { parseArgs, promisify } from 'node:util';
+import { promisify } from 'node:util';
+import { assertBrowserRuns, browserSelection } from './ci-browser-shards.mjs';
 import {
   launchBrowser,
   staticServer,
@@ -25,25 +26,14 @@ import {
 } from './player-observation-contract.mjs';
 import { hydrateRigClips } from '../dev/rig-clips.mjs';
 
-const { values: args } = parseArgs({
-  options: {
-    project: { type: 'string' },
-    export: { type: 'string' },
-    output: { type: 'string' },
-    build: { type: 'string' },
-    backend: { type: 'string', default: 'all' },
-    scene: { type: 'string', default: 'scenes/hub.scene.json' },
-    campaign: { type: 'string' },
-    executable: { type: 'string' },
-    headed: { type: 'boolean', default: false },
-    software: { type: 'boolean', default: false },
-  },
+const surfaces = ['studio', 'player'];
+const { args, shard, names, backends, expectedRuns } = browserSelection(surfaces, {
+  export: { type: 'string' },
+  build: { type: 'string' },
+  scene: { type: 'string', default: 'scenes/hub.scene.json' },
+  campaign: { type: 'string' },
+  executable: { type: 'string' },
 });
-assert(
-  ['all', 'webgpu', 'webgl'].includes(args.backend),
-  '--backend must be all, webgpu, or webgl',
-);
-const backends = args.backend === 'all' ? ['webgpu', 'webgl'] : [args.backend];
 for (const key of ['project', 'export', 'output']) assert(args[key], `Required --${key}`);
 const project = await realpath(args.project),
   exported = await realpath(args.export);
@@ -60,7 +50,8 @@ const report = {
   export: exported,
   passed: false,
   requested_backends: backends,
-  expected_runs: 2 * backends.length,
+  shard,
+  expected_runs: expectedRuns,
   harness_sha256: hash(await readFile(new URL(import.meta.url))),
   stream_observer_sha256: hash(
     await readFile(new URL('./browser-stream-evidence.mjs', import.meta.url)),
@@ -356,6 +347,8 @@ async function loadWorld(page, surface, backend) {
   await waitScene(page, surface, hub);
 }
 async function runMatrix(surface, backend) {
+  const started = performance.now();
+  assert.ok(['studio', 'player'].includes(surface), 'Missing world case implementation');
   const run = {
     name: `${surface}-${backend}`,
     surface,
@@ -745,8 +738,9 @@ async function runMatrix(surface, backend) {
     run.network = network;
     await persist();
     await context.close();
+    run.seconds = (performance.now() - started) / 1000;
   }
-  console.error(`${run.name}: ${run.passed ? 'PASS' : 'FAIL'}`);
+  console.error(`${run.name}: ${run.passed ? 'PASS' : 'FAIL'} (${run.seconds.toFixed(1)}s)`);
 }
 try {
   build = await json(args.build || join(project, '.engine/build-status-dev.json'));
@@ -773,6 +767,9 @@ try {
   );
   const freshness = JSON.parse(observedStatus.stdout);
   assert.equal(freshness.ok, true, observedStatus.stdout);
+  assert.equal(freshness.result.profile, 'dev');
+  assert.equal(freshness.result.status, 'ready');
+  assert.equal(freshness.result.stale, false);
   assert.equal(
     freshness.result.build_id,
     build.build_id,
@@ -785,6 +782,12 @@ try {
     'Rebuild the development fixture before acceptance',
   );
   assert.equal(freshness.result.retained_profiles.dev.build_id, build.build_id);
+  assert.equal(freshness.result.retained_profiles.dev.status, 'ready');
+  assert.equal(freshness.result.retained_profiles.release.status, 'ready');
+  assert.equal(
+    freshness.result.retained_profiles.release.source_hash,
+    manifest.application_build.source_hash,
+  );
   assert.equal(
     freshness.result.retained_profiles.release.stale,
     false,
@@ -844,12 +847,12 @@ try {
     headed: args.headed,
     software: args.software,
   });
-  for (const surface of ['studio', 'player'])
+  for (const surface of names)
     for (const backend of backends) await runMatrix(surface, backend);
-  report.passed =
-    report.runs.length === 2 * backends.length && report.runs.every((run) => run.passed);
+  assertBrowserRuns(report.runs, names, backends);
+  report.passed = report.runs.length === expectedRuns && report.runs.every((run) => run.passed);
   report.transport_clean =
-    report.runs.length === 2 * backends.length &&
+    report.runs.length === expectedRuns &&
     report.runs.every((run) => run.transport?.transport_clean === true);
 } catch (error) {
   report.error = String(error.stack || error);
@@ -866,8 +869,10 @@ console.log(
       passed: report.passed,
       report: join(output, 'report.json'),
       error: report.error,
-      runs: report.runs.map(({ name, passed, checks }) => ({
+      shard,
+      runs: report.runs.map(({ name, passed, checks, seconds }) => ({
         name,
+        seconds,
         passed,
         failed_checks: checks.filter((entry) => !entry.passed),
       })),

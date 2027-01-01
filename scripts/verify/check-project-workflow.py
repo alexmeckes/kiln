@@ -5,6 +5,8 @@ Requires the pinned Rust/Wasm and wasm-bindgen toolchains. Runs trusted generate
 Rust code in a temporary project. --keep preserves that project for inspection.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import pathlib as _kiln_pathlib, sys as _kiln_sys
 if str((_kiln_pathlib.Path(__file__).resolve().parents[1] / 'dev')) not in _kiln_sys.path: _kiln_sys.path.insert(0, str(_kiln_pathlib.Path(__file__).resolve().parents[1] / 'dev'))
 from build_storage import finish_proof, require_build_space
@@ -22,6 +24,59 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@contextmanager
+def sdk_rebuild(project):
+    # Only start after publication. Project Cargo uses .engine/target and
+    # .engine-cache/build{,-wasm} (or private intermediates). Pin both SDK
+    # directories to target/ so no Cargo output lock or build-selection lock is
+    # shared. Registry downloads are Cargo-coordinated. --locked leaves the
+    # fingerprinted SDK sources unchanged. Only one foreground CLI at a time.
+    wasm = project / ".engine/target/wasm32-unknown-unknown/release/engine_project_web.wasm"
+    assert wasm.is_file()
+    release = ROOT / "target/wasm32-unknown-unknown/release"
+    for library in (release / "libengine_web.rlib", release / "deps/libengine_web.rlib"):
+        library.unlink(missing_ok=True)
+    jobs = max(1, min(4, (os.cpu_count() or 1) - 1))
+    command = ["cargo", "+1.98.1", "build", "--locked", "-p", "engine_web",
+               "--target", "wasm32-unknown-unknown", "--release", "--features", "webgl",
+               "--target-dir", "target", "--config", 'build.build-dir="target"', "--jobs", str(jobs)]
+    started = time.monotonic()
+    with tempfile.TemporaryFile() as logs, ThreadPoolExecutor(max_workers=1) as pool:
+        process = subprocess.Popen(command, cwd=ROOT, stdout=logs, stderr=logs, start_new_session=True)
+
+        def stop():
+            if process.poll() is None:
+                if os.name == "posix":
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    process.kill()
+            process.wait()
+
+        def wait():
+            # Enforce the original deadline even while the main thread is in MCP.
+            try:
+                code = process.wait(timeout=900)
+            except subprocess.TimeoutExpired:
+                stop()
+                raise
+            print(json.dumps({"phase": "sdk_rebuild", "exit_code": code,
+                              "seconds": round(time.monotonic() - started, 2)}), flush=True)
+            if code:
+                logs.seek(0)
+                raise AssertionError(f"{command} failed ({code}): {logs.read().decode(errors='replace')}")
+
+        try:
+            completion = pool.submit(wait)
+            yield
+            completion.result()
+            assert wasm.is_file()
+        finally:
+            stop()
 
 
 def log_tail(logs, maximum=8000):
@@ -88,11 +143,16 @@ def main():
     project = temporary / "game"
     checks = []
     started = time.monotonic()
+    last = started
     require_build_space(temporary)
 
     def record(message):
+        nonlocal last
+        now = time.monotonic()
         checks.append(message)
-        print(json.dumps({"check": message, "seconds": round(time.monotonic() - started, 2)}), flush=True)
+        print(json.dumps({"check": message, "seconds": round(now - started, 2),
+                          "phase_seconds": round(now - last, 2)}), flush=True)
+        last = now
 
     def call(*arguments, fail=False):
         result = subprocess.run([str(engine), *map(str, arguments)], capture_output=True, text=True, timeout=900)
@@ -160,47 +220,41 @@ console.log(JSON.stringify({ok:true,state_hash:native.state_hash}));
         request = json.loads((project / "tests/advance.scenario.json").read_text())
         first = build()
         assert first["status"] == "ready" and first["stale"] is False
-        full_suite = call("test", "--project", project)
-        assert full_suite["passed"]
-        inspected = call("inspect", project / "scenes/main.scene.json")
-        assert "runtime_catalog" in inspected and "my_game.counter@1" in inspected["scene"]["entities"][entity]["components"]
-        assert call("check", project / "scenes/main.scene.json")["valid"]
-        assert call("simulate", project / "scenes/main.scene.json", "--ticks", 1)["snapshot"]["tick"] == 1
-        compare_wasm(first, request, 0.99)
-        record("Fresh independent game manifest, custom component/system/action, native+Wasm build, scene preview and identical runtime snapshots")
+        record("Cold release publication ready")
+        with sdk_rebuild(project):
+            full_suite = call("test", "--project", project)
+            assert full_suite["passed"]
+            inspected = call("inspect", project / "scenes/main.scene.json")
+            assert "runtime_catalog" in inspected and "my_game.counter@1" in inspected["scene"]["entities"][entity]["components"]
+            assert call("check", project / "scenes/main.scene.json")["valid"]
+            assert call("simulate", project / "scenes/main.scene.json", "--ticks", 1)["snapshot"]["tick"] == 1
+            compare_wasm(first, request, 0.99)
+            record("Fresh independent game manifest, custom component/system/action, native+Wasm build, scene preview and identical runtime snapshots")
 
-        spec = importlib.util.spec_from_file_location("agent_acceptance", ROOT / "scripts/verify/check-agent-workflow.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        with tempfile.TemporaryFile(mode="w+") as stderr:
-            client = module.Client(engine, project, Path(first["web"]), stderr)
-            try:
-                client.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "project-workflow", "version": "1"}})
-                client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-                assert "my_game.counter@1" in client.tool("engine_schema")["schema"]["components"]
-                assert client.tool("engine_build_status")["build_id"] == first["build_id"]
-                compact_suite = client.tool("engine_test", {"compact": True})
-                assert compact_suite["passed"] and compact_suite["rust_tests"] == "passed"
-                assert compact_suite["suite_id"] == full_suite["suite_id"]
-                assert [c["path"] for c in compact_suite["tests"]] == [c["path"] for c in full_suite["tests"]]
-                for full, compact in zip(full_suite["tests"], compact_suite["tests"]):
-                    result = compact["result"]
-                    assert result["state_hash"] == full["result"]["state_hash"]
-                    assert result["response"]["mode"] == "compact" and "snapshot" not in result
-            finally:
-                client.close()
-        record("Root MCP adapter discovers and tests the selected compiled application's registry")
+            spec = importlib.util.spec_from_file_location("agent_acceptance", ROOT / "scripts/verify/check-agent-workflow.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            with tempfile.TemporaryFile(mode="w+") as stderr:
+                client = module.Client(engine, project, Path(first["web"]), stderr)
+                try:
+                    client.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "project-workflow", "version": "1"}})
+                    client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                    assert "my_game.counter@1" in client.tool("engine_schema")["schema"]["components"]
+                    assert client.tool("engine_build_status")["build_id"] == first["build_id"]
+                    compact_suite = client.tool("engine_test", {"compact": True})
+                    assert compact_suite["passed"] and compact_suite["rust_tests"] == "passed"
+                    assert compact_suite["suite_id"] == full_suite["suite_id"]
+                    assert [c["path"] for c in compact_suite["tests"]] == [c["path"] for c in full_suite["tests"]]
+                    for full, compact in zip(full_suite["tests"], compact_suite["tests"]):
+                        result = compact["result"]
+                        assert result["state_hash"] == full["result"]["state_hash"]
+                        assert result["response"]["mode"] == "compact" and "snapshot" not in result
+                finally:
+                    client.close()
+            record("Root MCP adapter discovers and tests the selected compiled application's registry")
 
-        # The SDK can build the same cdylib+rlib crate with a different Cargo
-        # unit identity. Rebuilding it must not poison this project's rlib cache.
-        assert (project / ".engine/target/wasm32-unknown-unknown/release/engine_project_web.wasm").is_file()
-        for library in [ROOT / "target/wasm32-unknown-unknown/release/libengine_web.rlib",
-                        ROOT / "target/wasm32-unknown-unknown/release/deps/libengine_web.rlib"]:
-            library.unlink(missing_ok=True)
-        sdk_build = subprocess.run(["cargo", "+1.98.1", "build", "--locked", "-p", "engine_web",
-                                    "--target", "wasm32-unknown-unknown", "--release", "--features", "webgl"],
-                                   cwd=ROOT, capture_output=True, text=True, timeout=900)
-        assert sdk_build.returncode == 0, sdk_build.stderr
+        # Join before editing the game. Rebuilding the same cdylib+rlib with
+        # the SDK's Cargo unit identity must not poison this project's cache.
         record("Standalone SDK WebAssembly compilation completes independently of the project's private Cargo target")
 
         game_file = project / "game/src/lib.rs"
@@ -254,6 +308,7 @@ console.log(JSON.stringify({ok:true,state_hash:native.state_hash}));
                     # budget; incremental reload/failure/recovery stay at 300s.
                     ready = await_http(lambda status: status["status"] == "ready",
                                        maximum=900, phase="cold dev profile build and startup")
+                    record("Cold dev profile built and HTTP ready")
                     third_source = changed.replace("counter.speed * 2.0", "counter.speed * 3.0")
                     game_file.write_text(third_source)
                     next_build = await_http(lambda status: status["status"] == "ready" and status["build_id"] != ready["build_id"], phase="warm Rust rebuild")
