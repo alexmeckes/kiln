@@ -87,8 +87,28 @@ class ReportTests(unittest.TestCase):
                                                     '</testsuite></testsuites>')
         self.assertEqual((flaky, status, summary), ([], "ok", ""))
 
+    def test_declared_counts_include_skipped_and_failed_cases(self):
+        _, status, _, _ = self.run_report(
+            '<testsuites tests="3" failures="1" errors="0"><testsuite name="a" tests="3" '
+            'failures="1" errors="0" disabled="1"><testcase name="t" classname="a"/>'
+            '<testcase name="f" classname="a"><failure/></testcase>'
+            '<testcase name="s" classname="a"><skipped/></testcase></testsuite></testsuites>')
+        self.assertEqual(status, "ok")
+
     def test_unusable_reports_are_visible_and_do_not_change_the_exit_code(self):
-        cases = {None: "missing", "<testsuites><testsuite>": "invalid", "": "invalid",
+        case = '<testcase name="t" classname="a"/>'
+        skipped = '<testcase name="t" classname="a"><skipped/></testcase>'
+        cases = {f'<testsuites tests="2"><testsuite name="a" tests="2">{case}'
+                 '</testsuite></testsuites>': "invalid",
+                 f'<testsuites><testsuite name="a">{skipped}</testsuite></testsuites>': "invalid",
+                 f'<testsuites tests="2"><testsuite name="a">{case}</testsuite></testsuites>':
+                     "invalid",
+                 f'<testsuites><testsuite name="a" failures="1">{case}</testsuite></testsuites>':
+                     "invalid",
+                 f'<testsuites><testsuite name="a" tests="x">{case}</testsuite></testsuites>':
+                     "invalid",
+                 f"<testsuites>{case}</testsuites>": "invalid",
+                 None: "missing","<testsuites><testsuite>": "invalid", "": "invalid",
                  "<other/>": "invalid", '<!DOCTYPE x><testsuites/>': "invalid",
                  "<testsuites><testcase/></testsuites>": "invalid",
                  "<testsuites/>": "invalid", "<testsuites><testsuite/></testsuites>": "invalid",

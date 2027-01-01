@@ -10,6 +10,7 @@ It always exits 0 for a missing or unreadable report: the test step's own exit
 status decides the job. Standard library only.
 """
 import argparse
+from collections import Counter
 import html
 import json
 import os
@@ -30,6 +31,16 @@ def clean(text):
     return text if len(text) <= MAX_NAME_CHARS else text[:MAX_NAME_CHARS - 3] + "..."
 
 
+def check_counts(element, counts):
+    """Reject a suite whose declared totals disagree with the cases it holds."""
+    for attribute, kind in (("tests", "tests"), ("failures", "failure"), ("errors", "error"),
+                            ("disabled", "skipped"), ("skipped", "skipped")):
+        declared = element.get(attribute)
+        if declared is not None and int(declared) != counts[kind]:
+            raise ValueError(f"{element.tag} declares {attribute}={declared} "
+                             f"but holds {counts[kind]}")
+
+
 def read_report(path):
     """Return (flaky, failed) as ordered dicts of (binary, test) -> detail.
 
@@ -43,29 +54,43 @@ def read_report(path):
         if b"<!DOCTYPE" in file.read(4096):
             raise ValueError("unexpected DOCTYPE")
     flaky, failed = {}, {}
-    root = None
-    cases = 0
+    open_tags = []
+    total, suite = Counter(), Counter()
     for event, element in ElementTree.iterparse(path, events=("start", "end")):
-        if root is None:
-            root = element
-            if root.tag != "testsuites":
-                raise ValueError(f"root element is {root.tag!r}, not 'testsuites'")
-        if event != "end" or element.tag != "testcase":
+        if event == "start":
+            if not open_tags and element.tag != "testsuites":
+                raise ValueError(f"root element is {element.tag!r}, not 'testsuites'")
+            parent = {"testsuite": "testsuites", "testcase": "testsuite"}.get(element.tag)
+            if parent and open_tags[-1:] != [parent]:
+                raise ValueError(f"{element.tag} outside {parent}")
+            open_tags.append(element.tag)
+            continue
+        open_tags.pop()
+        if element.tag == "testsuite":
+            check_counts(element, suite)
+            total.update(suite)
+            suite.clear()
+        elif element.tag == "testsuites":
+            check_counts(element, total)
+        if element.tag != "testcase":
             continue
         key = (element.get("classname", ""), element.get("name", ""))
         if not all(key):
             raise ValueError("testcase without classname and name")
-        cases += 1
+        suite["tests"] += 1
         terminal = next((c for c in element if c.tag in ("failure", "error")), None)
         if terminal is not None:
+            suite[terminal.tag] += 1
             failed[key] = terminal.get("type") or terminal.tag
+        elif element.find("skipped") is not None:
+            suite["skipped"] += 1
         else:
             retried = [c for c in element if c.tag in ("flakyFailure", "flakyError")]
             if retried:
                 flaky[key] = f"passed after {len(retried)} failed attempt(s)"
         element.clear()
-    if not cases:
-        raise ValueError("no test cases in nextest report")
+    if total["tests"] == total["skipped"]:
+        raise ValueError("no executed test cases in nextest report")
     return flaky, failed
 
 
