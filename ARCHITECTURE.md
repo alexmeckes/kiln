@@ -113,7 +113,7 @@ Every PR is gated by automated offline policy checks in CI:
 | **Deterministic parallelism** | All multi-core simulation/asset/render passes use `engine_parallel` with chunked deterministic reduction and strict registration-order commits, producing identical `state_hash()` vs single-threaded native and `wasm32`. |
 | **Strict `#![forbid(unsafe_code)]`** | Every simulation, model, asset, physics, render, and runtime crate forbids `unsafe`. Only 4 explicitly allowlisted OS/FFI/pool crates (`engine_parallel`, `engine_desktop`, `engine_android`, `engine_ios`) may use audited `unsafe`. Enforced by `python3 scripts/check-unsafe-policy.py`. |
 | **Layer & arena isolation** | Crate dependency directions are verified against [`docs/architecture.json`](docs/architecture.json) (`scripts/check-architecture.py`), and `game_arena` is kept out of production dependency graphs (`scripts/check-arena-isolation.py`). |
-| **Vendored physics patches** | `crates/vendor/` holds minimal audited patches on Rapier/Parry/tiny_http (excluded from workspace; see [`crates/vendor/README.md`](crates/vendor/README.md)). |
+| **Vendored physics patches** | `crates/vendor/` holds minimal audited patches on Rapier/Parry/tiny_http and an unmodified copy of `mold-runtime` (excluded from workspace; see [`crates/vendor/README.md`](crates/vendor/README.md)). |
 | **Read-only presentation** | `engine_render` and host players only read snapshots/presentation state; graphics settings, frame pacing, and GPU backends never alter simulation ticks or saves. |
 
 ---
