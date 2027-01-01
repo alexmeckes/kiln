@@ -35,8 +35,15 @@ STAGE_ORDER: tuple[str, ...] = (
     "host-tests",
 )
 
+# `cargo fmt --all` exceeds the Windows command line limit in this workspace.
+FORMAT_CHECK: tuple[str, ...] = (
+    ("node", "scripts/format-rust.mjs", "--check")
+    if sys.platform == "win32"
+    else ("cargo", "fmt", "--all", "--", "--check")
+)
+
 STAGE_DESCRIPTIONS: dict[str, str] = {
-    "format": "Check Rust formatting (`cargo fmt --all -- --check`)",
+    "format": "Check Rust formatting (`cargo fmt --all -- --check`, batched on Windows)",
     "policy": "Run unsafe, determinism-math, architecture, docs, and home-path policy checks in parallel",
     "lockfiles": "Verify standalone `examples/*/Cargo.lock` files are in sync (`--locked`)",
     "clippy": "Run Clippy with `-D warnings` (workspace + `engine_web` wasm32, or `--changed` crates)",
@@ -323,7 +330,7 @@ def build_stage_plan(
     if stage == "format":
         return StagePlan(
             stage=stage,
-            commands=(CommandSpec("cargo-fmt", ("cargo", "fmt", "--all", "--", "--check")),),
+            commands=(CommandSpec("cargo-fmt", FORMAT_CHECK),),
         )
 
     if stage == "policy":
