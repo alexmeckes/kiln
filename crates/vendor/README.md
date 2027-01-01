@@ -218,3 +218,24 @@ identity. Engine fixtures `rope_break` in both physics crates and
 native/Wasm continuation; retain the patch on vendor upgrades until an equivalent
 upstream per-step observation passes that regression. Clear the field explicitly
 if using the vendored backend outside the engine bridge.
+
+## MOLDPAK1 runtime
+
+`mold-runtime-0.1.0` is the `crates/mold-runtime` directory of
+https://github.com/alexmeckes/mold at tag `v0.4.1`, commit
+`34158d70f578562351fc1dab333fc520074ff96c`. The crate declares `MIT OR Apache-2.0`;
+upstream ships no licence text files at that tag. It reads `.moldpack` archives
+for `engine_assets`, `engine_navigation` and `engine_physics`.
+
+It was a Cargo git dependency. Cargo clones a git dependency's whole history, about
+1 GB here, to build this one small crate. The copy removes that download and keeps
+builds independent of the other repository.
+
+`src/` is byte-identical to upstream, with no local patch. `Cargo.toml` only writes
+out the fields that upstream inherits from its workspace; `Cargo.toml.orig` is the
+original. The upstream example and integration test are omitted.
+
+To update, copy `src/` and the manifest from a newer Mold tag, write out the inherited
+fields again, record the tag and commit here, and run the `moldpack` tests in
+`engine_assets`, `engine_navigation`, `engine_physics` and `engine_render`. Change the
+format in Mold first, so that its writer and this reader stay in step.

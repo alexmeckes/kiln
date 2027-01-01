@@ -1,0 +1,19 @@
+# Vendored from https://github.com/alexmeckes/mold, tag v0.4.1. See ../README.md.
+# Workspace-inherited fields are written out; Cargo.toml.orig is the original.
+[package]
+name = "mold-runtime"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/alexmeckes/mold"
+description = "Lightweight zero-unsafe runtime loader, world streamer, and zero-allocation character animator for MOLDPAK1 binary packs."
+
+[features]
+default = ["fs"]
+fs = []
+schemars = ["dep:schemars"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+schemars = { version = "=1.2.3", optional = true }
