@@ -307,8 +307,8 @@ and individual keys have no enforced cap.
 | npm downloads, three operating systems at 0.15 each | 0.45 |
 | Playwright Chromium on Linux | 0.35 |
 | Pinned nextest, wasm-bindgen and cargo-deny | 0.1 |
-| Compiled crates, in the sccache archives listed below | 7.0 |
-| Rotation headroom | 0.9 |
+| Compiled crates, in the sccache archives listed below | 7.5 |
+| Rotation headroom | 0.4 |
 | **Total** | **10.0** |
 
 Only successful setup steps on pushes to `main` save shared archives.
@@ -328,15 +328,17 @@ that compile many of the same crates set `cache-group` to the owner's job ID.
 | `sdk-browser` | 668 | core asset and feature conformance, desktop `build-web` |
 | `project-workflow` | 1,471 | |
 | `action-release` | 641 | other `games-other` games, 2D physics conformance |
-| `games` | 374 | |
-| `games-other-neon-swarm` | 637 | |
+| `games` | 371 | |
+| `games-other-neon-swarm` | 633 | |
+| `games-other-sky-citadel` | 494 | |
 | `lab-release` | 597 | `games-lab` |
 | `action-fixture` | 622 | |
 | `sdk-tests-cli-windows` | 456 | Windows `native-package` |
 | `native-package` (macOS) | 774 | `ios-simulator` |
 
 An owner saves only the crates it just compiled or reused, so archives do not
-grow from day to day. Do not set a tight `SCCACHE_CACHE_SIZE`: when a job needs
+grow from day to day. Two days of archives do not fit, so each day's saves push
+out the previous day's, which GitHub evicts as least recently used. Do not set a tight `SCCACHE_CACHE_SIZE`: when a job needs
 more than the limit, each new crate evicts one it needs later and nothing is
 reused. With a 500 MB limit, the release builds reused no crates at all.
 

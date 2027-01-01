@@ -751,7 +751,7 @@ jobs:
           fetch: 'false'
           with-wasm-bindgen: 'true'
           with-node: ${{ matrix.phase == 'test' && 'true' || 'false' }}
-          cache-group: ${{ matrix.phase == 'export' && 'none' || matrix.game == 'engine-lab' && 'lab-release' || matrix.phase == 'test' && 'games' || matrix.game == 'neon-swarm' && 'games-other-neon-swarm' || 'action-release' }}
+          cache-group: ${{ matrix.phase == 'export' && 'none' || matrix.game == 'engine-lab' && 'lab-release' || matrix.phase == 'test' && 'games' || matrix.game == 'neon-swarm' && 'games-other-neon-swarm' || matrix.game == 'sky-citadel' && 'games-other-sky-citadel' || 'action-release' }}
       - uses: ./.github/actions/setup-web
         if: matrix.phase != 'test'
       - *fresh-disk

@@ -178,7 +178,7 @@ class ActionTests(unittest.TestCase):
     def test_budget_matches_setup_and_guide(self):
         guide = (ROOT / "docs/guides/testing-and-ci.md").read_text(encoding="utf-8")
         budget = guide.split("### Cache budget\n", 1)[1].split("\n### ", 1)[0]
-        amounts = ["1.2", "0.45", "0.35", "0.1", "7.0", "0.9"]
+        amounts = ["1.2", "0.45", "0.35", "0.1", "7.5", "0.4"]
         self.assertEqual(re.findall(r"(?m)^#   .+? ([\d.]+) GB$", ACTIONS["setup-rust"]), amounts)
         self.assertEqual(re.findall(r"(?m)^\| .+? \| ([\d.]+) \|$", budget), amounts)
         self.assertIn("../setup-rust/action.yml", ACTIONS["setup-web"])
@@ -261,7 +261,7 @@ class ActionTests(unittest.TestCase):
                 group = re.search(r"cache-group: (.+)", setup.group(1) or "") if setup else None
                 if group:
                     literals = re.findall(r"'([\w-]+)'", group.group(1)) or [group.group(1)]
-                    readers.update(set(literals) - {"none", "export", "test", "Windows", "engine-lab", "neon-swarm",
+                    readers.update(set(literals) - {"none", "export", "test", "Windows", "engine-lab", "neon-swarm", "sky-citadel",
                                                     "physics", "physics2d"})
                 if "actions/save-compile-cache" in job:
                     self.assertRegex(job, r"uses: \./\.github/actions/save-compile-cache\s*(#.*\s*)*\Z", name)
@@ -271,7 +271,7 @@ class ActionTests(unittest.TestCase):
                 elif setup and "&producer-rust" not in job:
                     self.assertTrue(group, f"{name} restores an archive that nothing saves")
         # These run the steps of action-release and games.
-        owners.update({"lab-release", "games-other-neon-swarm"})
+        owners.update({"lab-release", "games-other-neon-swarm", "games-other-sky-citadel"})
         self.assertLessEqual(readers, owners)
         guide = (ROOT / "docs/guides/testing-and-ci.md").read_text(encoding="utf-8")
         table = guide.split("| Archive owner |", 1)[1].split("\n\n", 1)[0]

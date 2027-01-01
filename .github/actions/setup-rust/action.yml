@@ -12,8 +12,8 @@ description: >-
 #   npm downloads     Linux, macOS, Windows at 0.15 GB each   0.45 GB
 #   Playwright        Linux Chromium                          0.35 GB
 #   Tool binaries     nextest, wasm-bindgen, cargo-deny       0.1 GB
-#   sccache           nine Linux, one Windows, one macOS        7.0 GB
-#   Rotation headroom for a lockfile or toolchain change      0.9 GB
+#   sccache           ten Linux, one Windows, one macOS         7.5 GB
+#   Rotation headroom for a lockfile or toolchain change      0.4 GB
 #
 # Only successful main pushes save the shared archives; other events restore them.
 # A few jobs own an sccache archive and end with save-compile-cache. Jobs that
