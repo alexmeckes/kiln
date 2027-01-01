@@ -575,7 +575,14 @@ fn run(factory: Option<engine_runtime::ApplicationFactory>) -> Result<()> {
         return Err("Native player requires a native package".into());
     }
     let mut runtime = PlayerRuntime::from_package(&package)?;
-    runtime.apply_build_validation_policy()?;
+    // Scripted verification/replay and network play keep the Full default.
+    if !options.verify
+        && options.script.is_none()
+        && options.coop.is_none()
+        && options.udp_coop.is_none()
+    {
+        runtime.apply_build_validation_policy()?;
+    }
     crate::native_ui::NativeUi::validate(runtime.engine().world())?;
     crate::native_input::NativeInput::validate(runtime.engine().world())?;
     admission::verify_content(&package, &runtime)?;

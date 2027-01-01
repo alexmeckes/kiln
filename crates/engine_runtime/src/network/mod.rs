@@ -279,7 +279,7 @@ impl NetworkServer {
         )
     }
     fn from_authority(
-        simulation: world::Authority,
+        mut simulation: world::Authority,
         session: String,
         tickets: BTreeMap<String, String>,
     ) -> Result<Self, String> {
@@ -308,6 +308,11 @@ impl NetworkServer {
                 return Err("Authored owner has no admitted peer slot".into());
             }
         }
+        // An offline player may hand us a world between scheduled checks.
+        simulation.engine_mut().validate_admission()?;
+        simulation
+            .engine_mut()
+            .set_validation_policy(engine_core::ValidationPolicy::Full)?;
         let identity = NetworkIdentity::of(&simulation);
         let peers = tickets
             .into_iter()
@@ -862,6 +867,12 @@ fn install_inputs(sim: &mut Simulation, input: NetworkInputs) -> Result<(), Stri
         NETWORK_INPUTS.into(),
         serde_json::to_value(input).map_err(|e| e.to_string())?,
     )]))?;
+    // Prediction and rollback may receive a caller-owned simulation again
+    // after connect. Resource replacement has just validated the whole world.
+    if sim.engine().validation_policy() != engine_core::ValidationPolicy::Full {
+        sim.engine_mut()
+            .set_validation_policy(engine_core::ValidationPolicy::Full)?;
+    }
     Ok(())
 }
 fn step_inputs(sim: &mut Simulation, input: NetworkInputs) -> Result<(), String> {

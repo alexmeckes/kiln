@@ -363,7 +363,7 @@ async function prepareSimulation(json = null, preparationHash = null) {
       json === null
         ? profiler.span(
             'load.candidate_construct',
-            () => new WasmSimulation(JSON.stringify(scene), 1),
+            () => WasmSimulation.player(JSON.stringify(scene), 1),
           )
         : preparationHash !== null
           ? profiler.span('load.progress_candidate', () =>
