@@ -1,9 +1,10 @@
 # Testing and CI workflow
 
 Kiln pairs a one-command local fast pre-PR loop with a **Two-Tier CI** pipeline
-so ordinary pull requests get fast, high-signal feedback (~5–8 minutes) while
-`main`, nightly runs, and explicit full-matrix PRs verify every example game,
-browser suite, and desktop/mobile export target.
+that selects verification by changed paths. Pushes to `main` and nightly runs
+verify every example game, browser suite and desktop/mobile export target.
+The `full-ci` label expands Engine verification. Desktop and mobile keep
+their own path filters.
 
 For game-level verification (`engine verify`), see
 [Verify a game from source to its target player](game-verification.md). For
@@ -80,12 +81,12 @@ Kiln's primary workflow ([`.github/workflows/ci.yml`](../../.github/workflows/ci
 classifies every run in its lightweight `changes` job before scheduling build,
 test, browser, and game jobs:
 
-| Trigger / scope | Tier | What runs | Target wall-clock |
-| --- | --- | --- | --- |
-| Docs-only PR (`docs/**`, `*.md`, `examples/*/README.md`) | **Docs fast-path** | `sdk-lint` policy/docs checks (`check-architecture.py`, `check-docs.py`, `check-doc-examples.py --self-test`, `check-home-paths.py`) only | ~15–30 s |
-| Standard code PR | **PR Fast Gate** | `sdk-lint` (including `sync-example-lockfiles.py --check`), `sdk-tests-core`, `sdk-tests-cli`, `sdk-tests-heavy`, `build-cli`, `sdk-conformance`, fast-tier `sdk-browser` smoke checks, and `games` canary (`action-game` plus any `examples/<game>` modified in the PR) | ~5–8 min |
-| PR touching `web/**`, `crates/engine_web/**`, `crates/engine_render/**`, `scripts/browser/**`, or `.github/**` | **PR Fast Gate + Heavy Browser** | Everything in PR Fast Gate plus `project-workflow`, `action-game-browser`, and `engine-lab-browser` | ~15–20 min |
-| Push to `main`, nightly cron (`0 7 * * *` UTC), `workflow_dispatch`, or PR labeled `full-ci` | **Full Matrix** | 100% of jobs: full `sdk-browser` suite, all 6 example games (`action-game`, `workshop-game`, `tactics-game`, `engine-lab`, `neon-swarm`, `sky-citadel`), `project-workflow`, `action-game-browser`, and `engine-lab-browser` | ~20–28 min |
+| Trigger / scope | Checks |
+| --- | --- |
+| Docs-only PR (`docs/**`, root Markdown or an example README) | `sdk-lint` runs architecture, handbook, documentation, summary and home-path checks without Rust setup. |
+| Standard code PR | Also run `sdk-quality` (including lockfile sync), Rust core, CLI and heavy tests, advisory Windows CLI, `build-cli`, four conformance shards, filtered `sdk-browser`, and the action game plus changed games. |
+| PR touching `web/**`, `crates/engine_web/**`, `crates/engine_render/**`, `scripts/browser/**` or `.github/**` | Add the full SDK browser suite, generated project, campaign and Lab browser checks. Build Lab even if its game tests were not selected. |
+| Push to `main`, nightly cron (`0 7 * * *` UTC), `workflow_dispatch` or PR labeled `full-ci` | Run every suite and all six games (action, workshop, tactics, Lab, Neon Swarm and Sky Citadel). |
 
 Add the **`full-ci`** label to any pull request whenever you want the complete
 6-game and full browser matrix to run before merging.
@@ -96,9 +97,79 @@ runner, Studio replay module or replay conformance script also select Sky Citade
 to verify the game's native and Wasm runtimes. Both CI browser tiers exercise
 recovery across IndexedDB connections and [Studio replay and regression review](playtest-recording.md).
 
-The action-game browser job builds the campaign once and runs its five suites
-one at a time. Each starts a full game on the same runner. After a successful
-export, the remaining suites still collect evidence if an earlier check fails.
+### Reproduce a shard
+
+On Linux, prepare the pinned toolchain and wasm-bindgen, run `npm ci` and
+`npx playwright install --with-deps chromium`, then build the shared CLI.
+Use fresh output directories for each run.
+
+```sh
+cargo build -p engine_cli --bin engine --locked
+ln -f target/debug/engine target/debug/kiln
+python3 scripts/verify/check-ci-game.py --game engine-lab --shard build
+node scripts/browser/check-lab-browser.mjs --list-shards
+node scripts/browser/check-lab-browser.mjs --project examples/engine-lab \
+  --output test-results/lab-browser --backend webgl --software --shard movement
+
+python3 scripts/verify/check-ci-game.py --game action-game --shard build
+target/debug/engine build --project examples/action-game --profile dev
+target/debug/engine export --project examples/action-game --scene scenes/hub.scene.json --output test-results/player
+node scripts/browser/check-world-browser.mjs --list-shards
+node scripts/browser/check-world-browser.mjs --project examples/action-game \
+  --export test-results/player --output test-results/world-browser --backend webgl --software --shard studio
+```
+
+Omit `--shard` to run the full script. The game runner accepts `build`, `test`
+and `export`. Run the latter two against a fresh release selection. The action
+game and Lab publish release fixtures independently. Each test and export
+gets its own checkout. The other four games run all three phases on one
+runner to reuse Cargo intermediates. Export precedes player measurements,
+game-specific conformance, audio, replay and capture. One-day tar artifacts
+preserve the executable, hidden status files and published builds. Consumers
+check the source, payloads and selection before using them.
+
+Each Lab scene has a private browser context. The six shards are `physics`,
+`animation`, `movement`, `characters`, `locomotion` and `collision`. Campaign
+shards `studio` and `player` each keep a complete lifecycle and save sequence.
+They check both the selected dev build and the retained release export. After
+that fixture succeeds, animation, navigation, audio and debugger capture each
+run once on separate runners, at most two of these four at once. A failed
+shard leaves siblings running. Look for per-shard evidence even on failure.
+`python3 scripts/tests/test_ci_scope.py` checks the matrices against the
+runners' JSON manifests. The conformance matrix covers `features`, `physics`,
+`core-assets` (motion and retarget) and `physics2d`.
+
+Run `python3 scripts/verify/check-project-workflow.py` end to end. Later edits,
+stale builds, recovery, old checkpoints and the cold dev watcher depend on
+earlier steps in the same project.
+
+### Timing estimates and capacity
+
+The design goal is about 15 minutes for PR verification. These estimates
+use the previous hosted medians. They are not measurements of this workflow.
+
+- Lab previously took about 42 minutes on PRs. With six available slots the
+  even split is 30 / 6 = 5 minutes. Add 3?4 for the shared CLI and 4.4 for
+  the build to get 12.4?13.4 minutes before setup, transfer, queue and skew.
+  Three slots need at least two waves, about 17.4?18.4 minutes before those
+  costs. The push build alone previously took 12.5 minutes.
+- For the action game, the old 18-minute step serialized build, test and
+  export. The new path is 3?4 minutes for the CLI plus release build plus
+  the longer of test or export with downstream checks, plus setup, uploads,
+  downloads and queueing. For example, if the 18 split into 6 + 8 + 4 and
+  consumers took 3, the estimate would be 3?4 + 6 + max(8, 4 + 3) = 17?18
+  minutes before overhead. A cold test target can cost more. The campaign
+  split alone would average 6.5 / 2 = 3.25 minutes per surface on a PR.
+- An ordinary code PR starts up to ten Linux jobs plus Windows CLI after
+  classification. A full run can later have eight game rows, six Lab rows,
+  two world rows and two other campaign rows competing with SDK and project
+  work. Mobile and desktop can need another four runners, including two
+  Macs. No new Mac jobs are used. Physics and platform host stay together
+  at the previous 12?13 minutes to limit contention.
+- Confirm queue depth, cache hit rates, test recompilation, artifact size,
+  browser skew and real wall times on hosted PRs. The 22?29 minute project
+  sequence and the former 16-minute combined conformance step need hosted
+  phase timings before predicting a new critical path.
 
 Signal Run's development profile compiles `naga` at the SDK's optimization
 level of 1. At level 0, recursive validation can exhaust the Wasm stack
@@ -108,15 +179,17 @@ frame, inspect the page exception and confirm which build the test loaded.
 
 ### Queued runs and evidence
 
-Each workflow groups runs by event and ref. New revisions supersede work for
-the same PR. Active pushes to `main` finish while newer pushes share the pending
-slot. A manual run and a scheduled run each have a separate queue. Check the
-tested SHA before attributing a result to a newer commit.
+Each workflow uses the event and PR ref to supersede older revisions of the
+same PR. Every other run gets its own run ID in the concurrency group, so a
+new push cannot replace an older pending commit.
 
-The Engine verification summary lists each job result and the tested SHA. It
-also reports the wait for the first check on the initial attempt and the age of
-the last successful push to `main` when the Actions API provides them. The job
-table remains available if timing or history lookup fails.
+All three summaries show the SHA, job outcomes and local reproduction
+commands on failure. The current attempt's Actions job pages supply failed
+steps, matrix values, links and the five slowest jobs and steps. Engine
+verification also reports the first check delay on attempt one and the age
+of the last successful main push. Without API access, use the job table,
+the individual matrix job summaries and logs. Timing data never decides
+the result.
 
 ### Summary checks
 
@@ -132,11 +205,19 @@ require them. Their exact names are:
 
 [`scripts/check-ci-summary.py`](../../scripts/check-ci-summary.py) decides the
 result. A summary fails if the `changes` job did not succeed or any needed job
-failed or was cancelled. On a pull request a job may be skipped only when its
+failed or was cancelled, with one advisory exception described below. On a pull request a job may be skipped only when its
 `if:` condition is false for the outputs of `changes`, such as code suites on a
-docs-only change. Pushes, manual runs and the nightly schedule require every job
+docs-only change. Pushes, manual runs and the nightly schedule require every required job
 to succeed. When you add a job or change its `if:`, update the rules in the
 script; `scripts/tests/test_ci_scope.py` compares them with the workflows.
+
+The Windows CLI job runs the same eleven packages and doctests on
+`windows-2025` with `RUST_MIN_STACK=8388608`. While known Windows failures
+are being resolved, `sdk-tests-cli-windows` fails visibly and the summary
+labels it advisory. Only its failure is advisory. A missing result, cancellation
+or unexplained skip still blocks the summary. Set `REQUIRE_WINDOWS_CLI = True`
+in `scripts/check-ci-summary.py` to require success. No workflow or branch
+protection change is needed for that switch.
 
 ### Path-filtered Desktop and Mobile workflows
 
@@ -164,13 +245,24 @@ versions, SHA-pinned third-party actions, and caches stay in one place:
 
 - **`.github/actions/setup-rust`** (`.github/actions/setup-rust/action.yml`):
   Installs the pinned Rust toolchain (`rust-toolchain.toml`), restores the single
-  unified OS-keyed Cargo downloads cache (`cargo-downloads-v3-<OS>-<lockhash>`),
+  shared OS-keyed Cargo downloads cache,
   configures `sccache` and the fast Linux `clang` + `lld` linker, runs
   `cargo fetch --locked`, and optionally provisions version-cached CLI tools
   (`with-nextest`, `with-wasm-bindgen`, `with-cargo-deny`, `with-node`).
 - **`.github/actions/setup-web`** (`.github/actions/setup-web/action.yml`):
   Installs pinned Node 24, runs `npm ci`, and restores/installs cached
   Playwright Chromium (`~/.cache/ms-playwright`).
+
+### Cache budget
+
+Keep shared downloads, pinned tools, browser dependencies and compiler
+entries within the repository's 10 GiB Actions cache budget. The measured
+12.97 GB across 4,877 entries was already over budget. Keep shared saves
+on main, restore them on PRs and reuse tool keys across lockfile changes.
+Use the allocations documented in `setup-rust` and `setup-web` when
+changing keys. Inspect aggregate usage and eviction before adding a new
+cache. The one-day CLI and publication artifacts travel within a run and
+exclude Cargo targets. They do not require per-PR cache writes.
 
 ### `cargo-nextest` configuration
 
@@ -179,7 +271,7 @@ CI and the fast check run `engine_platform_host` with `cargo test --tests` so
 five independent assertions can inspect the same reports. Each navigation
 fixture runs its independent continuation cases as separate tests.
 
-For the remaining crates, `sdk-tests-core`, `sdk-tests-cli` and `sdk-tests-heavy` run
+For the remaining crates, the Linux Rust test jobs and Windows CLI run
 `cargo nextest run --profile ci --tests` using `.config/nextest.toml` and fall
 back to `cargo test --tests` if `cargo-nextest` is unavailable. Each job also
 runs `cargo test --doc` for the same packages. The `[profile.ci]` settings include
@@ -188,6 +280,11 @@ runs `cargo test --doc` for the same packages. The `[profile.ci]` settings inclu
 - `fail-fast = false` so a single failure reports all broken tests in the shard
 - `slow-timeout = { period = "60s", terminate-after = 3 }` to bound hung tests
 - `status-level = "fail"` to keep CI logs concise
+
+After nextest, `scripts/ci-nextest-report.py` reads
+`target/nextest/ci/junit.xml` even on failure. Look for **Flaky on retry**
+and the test names in the summary. Cargo fallback has no nextest retries
+and is identified separately in the job summary.
 
 Locally, installing `cargo-nextest` (on `PATH` or in `.tools/bin/cargo-nextest`)
 automatically accelerates `python3 scripts/check-fast.py` without changing any
@@ -279,7 +376,7 @@ of 32):
 
 ## Troubleshooting quick reference
 
-- **Stale `examples/*/Cargo.lock` failure in `lockfiles` or `sdk-lint`:**
+- **Stale `examples/*/Cargo.lock` failure in `lockfiles` or `sdk-quality`:**
   Run `python3 scripts/sync-example-lockfiles.py --sync` and commit the updated
   lockfiles alongside your `Cargo.toml`/`Cargo.lock` change.
 - **Documentation link failure in `policy`:**
