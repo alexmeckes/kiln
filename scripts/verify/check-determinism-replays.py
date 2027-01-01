@@ -22,7 +22,14 @@ SAMPLES = TICKS[::CADENCE]
 HASH = re.compile(r"[0-9a-f]{64}")
 ENTITY = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 LEAF = re.compile(r"(?P<f32>f32:0x[0-9a-f]{8})|(?P<f64>f64:0x[0-9a-f]{16})"
-                  r"|(?P<integer>-?(?:0|[1-9][0-9]*))|(?P<boolean>true|false)")
+                  r"|(?P<integer>0|-?[1-9][0-9]*)|(?P<boolean>true|false)")
+# Particle state uses u32/u64. The fixture reads the script variable with as_i64().
+INTEGER_RANGES = {
+    "age_ticks": ("u32", 0, 2**32),
+    "emitted": ("u64", 0, 2**64),
+    "expired": ("u64", 0, 2**64),
+    "boosts": ("i64", -(2**63), 2**63),
+}
 METADATA = {"schema_version", "toolchain", "cadence", "replays"}
 REPORT = METADATA | {"platform", "arch", "backend", "passed", "error"}
 
@@ -59,7 +66,7 @@ def check_roster(initial, current, where):
     if initial.keys() != current.keys():
         missing = sorted(initial.keys() - current.keys())
         extra = sorted(current.keys() - initial.keys())
-        raise ValueError(f"{where}: roster changed since tick 0, missing={missing}, extra={extra}")
+        raise ValueError(f"{where}: roster mismatch, missing={missing}, extra={extra}")
 
 
 def initialized_leaves(groups):
@@ -120,13 +127,22 @@ def validate_tick(frame, tick, where, initial):
         parts = [part.replace("~1", "/").replace("~0", "~") for part in path[1:].split("/")]
         require(len(parts) >= 3 and parts[1] in groups.get(parts[0], {}),
                 f"{where}: leaf has no matching digest {path!r}")
+        if encoding.lastgroup == "integer":
+            require(parts[-1] in INTEGER_RANGES, f"{where}: unexpected integer {path}")
+            kind, lower, upper = INTEGER_RANGES[parts[-1]]
+            require(len(value) <= 20 and lower <= int(value) < upper,
+                    f"{where}: {path} expected {kind}, got {value!r}")
         encodings[path] = encoding.lastgroup
     return encodings
 
 
-def validate_replays(replays, schedule):
+def validate_replays(replays, *, reference=False):
     require(isinstance(replays, list) and len(replays) == len(NAMES), f"expected replays {NAMES}")
-    for replay, name in zip(replays, NAMES):
+    schedule = SAMPLES if reference else TICKS
+    # Only the committed samples define the roster. A report can be consistently
+    # truncated at every tick, including tick 0, even on both sides of --compare.
+    roster = replays if reference else read_document(EXPECTED, reference=True)["replays"]
+    for replay, name, fixture in zip(replays, NAMES, roster):
         fields(replay, {"name", "seed", "checkpoint_tick", "ticks"}, name)
         require(replay["name"] == name, f"expected replay {name}, got {replay['name']!r}")
         require(replay["seed"] == 42 and replay["checkpoint_tick"] == 12,
@@ -135,21 +151,29 @@ def validate_replays(replays, schedule):
         require(isinstance(ticks, list) and len(ticks) == len(schedule),
                 f"{name}: expected ticks {list(schedule)}")
         # These scenes keep the same entities, components and resources throughout.
+        first = fixture["ticks"][0]
+        initial_leaves = validate_tick(first, 0, f"{name} tick 0", None)
+        additions = initialized_leaves(first["digests"])
+        early = additions.keys() & initial_leaves.keys()
+        require(not early, f"{name} tick 0: premature exact leaf pointers {sorted(early)}")
+        active_leaves = {**initial_leaves, **additions}
         for tick, frame in zip(schedule, ticks):
             where = f"{name} tick {tick}"
-            initial = ticks[0]["digests"] if tick else None
-            leaves = validate_tick(frame, tick, where, initial)
-            if tick == 0:
-                additions = initialized_leaves(frame["digests"])
-                early = additions.keys() & leaves.keys()
-                require(not early, f"{where}: premature exact leaf pointers {sorted(early)}")
-                expected_leaves = {**leaves, **additions}
-            else:
-                fields(leaves, expected_leaves.keys(), f"{where} exact leaf pointers")
-                for path, encoding in leaves.items():
-                    require(encoding == expected_leaves[path],
-                            f"{where}: {path} expected {expected_leaves[path]}, got {encoding}")
+            leaves = validate_tick(frame, tick, where, first["digests"])
+            expected_leaves = active_leaves if tick else initial_leaves
+            fields(leaves, expected_leaves.keys(), f"{where} exact leaf pointers")
+            for path, encoding in leaves.items():
+                require(encoding == expected_leaves[path],
+                        f"{where}: {path} expected {expected_leaves[path]}, got {encoding}")
     return replays
+
+
+class InvalidTrace(ValueError):
+    """Preserve backend evidence even when its diagnostics fail roster validation."""
+
+    def __init__(self, problem, replays):
+        super().__init__(str(problem))
+        self.replays = replays
 
 
 def raw_replays(text):
@@ -160,7 +184,11 @@ def raw_replays(text):
     fields(raw["result"], {"passed", "replays"}, "result")
     require(raw["ok"] is True and raw["result"]["passed"] is True,
             "replay execution did not explicitly pass")
-    return validate_replays(raw["result"]["replays"], TICKS)
+    replays = raw["result"]["replays"]
+    try:
+        return validate_replays(replays)
+    except (OSError, ValueError) as exc:
+        raise InvalidTrace(exc, replays) from exc
 
 
 def validate_document(data, *, reference=False):
@@ -173,7 +201,7 @@ def validate_document(data, *, reference=False):
         # A failed comparison still carries a complete trace worth comparing.
         require((data["passed"] is True and data["error"] is None)
                 or (data["passed"] is False and nonempty(data["error"])), "invalid report status")
-    validate_replays(data["replays"], SAMPLES if reference else TICKS)
+    validate_replays(data["replays"], reference=reference)
     return data
 
 
@@ -185,6 +213,7 @@ def read_document(path, *, reference=False):
 
 
 def reference_for(report):
+    validate_document(report)
     sampled = [dict(r, ticks=r["ticks"][::CADENCE]) for r in report["replays"]]
     return validate_document(dict(schema_version=1, cadence=CADENCE, toolchain=report["toolchain"],
                                   replays=sampled), reference=True)
@@ -279,15 +308,17 @@ def verify(backend, update):
                                                       encoding="utf-8").strip()
         report["replays"] = execute(backend)
         report["passed"] = True
-        validate_document(report)
         if update:
             save(EXPECTED, reference_for(report))
         else:
+            validate_document(report)
             expected = read_document(EXPECTED, reference=True)
             error = difference(expected, report)
             if error:
                 raise ValueError(error)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        if isinstance(exc, InvalidTrace) and isinstance(exc.replays, list):
+            report["replays"] = exc.replays
         report.update(passed=False, error=str(exc))
     path = REPORTS / (backend + ".json")
     save(path, report)
@@ -347,9 +378,12 @@ def self_test():
     second = "00000000-0000-0000-0000-000000000002"
     pointer = f"/{uid}/pose/x"
     impulse = f"/{second}/engine.physics_joint_state@1/linear_impulse"
+    position = f"/{second}/engine.physics_joint_state@1/position"
     bogus = f"/{second}/engine.physics_joint_state@1/does_not_exist"
     boosts = f"/$resources/engine.script_state@1/entity_vars/{uid}/boosts"
     age = f"/{uid}/engine.particle_state@1/particles/0/age_ticks"
+    emitted = f"/{uid}/engine.particle_state@1/emitted"
+    expired = f"/{uid}/engine.particle_state@1/expired"
     velocity = f"/{uid}/engine.navigation_agent_state2d@1/sample/velocity/1"
     requested = f"/{uid}/engine.navigation_agent_state@1/sample/requested/2"
 
@@ -362,6 +396,7 @@ def self_test():
         if name == "physics3d":
             groups[second]["engine.physics_joint_state@1"] = digest
             values[impulse] = "f32:0x00000000"
+            values[position] = "f32:0x00000000"
         if name in ("script", "animation", "particles", "mixed"):
             groups[uid]["engine.script@1"] = digest
             groups["$resources"]["engine.script_state@1"] = digest
@@ -369,6 +404,8 @@ def self_test():
                 values[boosts] = "1"
         if name in ("particles", "mixed"):
             groups[uid]["engine.particle_state@1"] = digest
+            values[emitted] = str(tick)
+            values[expired] = "0"
             if tick:
                 values[age] = str(tick - 1)
         if name in ("navigation2d", "navigation3d"):
@@ -393,6 +430,12 @@ def self_test():
             self.temp = tempfile.TemporaryDirectory()
             self.addCleanup(self.temp.cleanup)
             self.root = Path(self.temp.name)
+            fixture = patch.dict(globals(), EXPECTED=self.root / "expected.json")
+            fixture.start()
+            self.addCleanup(fixture.stop)
+            samples = [dict(r, ticks=r["ticks"][::CADENCE]) for r in response()["result"]["replays"]]
+            save(EXPECTED, dict(schema_version=1, toolchain="rustc original", cadence=CADENCE,
+                                replays=samples))
             self.good = dict(schema_version=1, toolchain="rustc synthetic", cadence=CADENCE,
                              platform="test", arch="x86_64", backend="native", passed=True,
                              error=None, replays=raw_replays(json.dumps(response())))
@@ -444,7 +487,21 @@ def self_test():
                 self.assertRaises(ValueError, validate_document, dict(self.good, **bad))
             self.assertRaises(ValueError, validate_document, self.good, reference=True)
 
-        def test_malformed_between_samples(self):
+        def test_integer_boundaries(self):
+            for name, path, lower, upper in (
+                ("particles", age, 0, 2**32 - 1),
+                ("particles", emitted, 0, 2**64 - 1),
+                ("particles", expired, 0, 2**64 - 1),
+                ("script", boosts, -(2**63), 2**63 - 1),
+            ):
+                for value in (lower, upper):
+                    with self.subTest(path=path, value=value):
+                        raw = response()
+                        ticks = raw["result"]["replays"][NAMES.index(name)]["ticks"]
+                        ticks[5]["values"][path] = str(value)
+                        raw_replays(json.dumps(raw))
+
+        def test_malformed_traces(self):
             reference = self.root / "expected.json"
             good, bad = self.root / "good.json", self.root / "bad.json"
             # A rewrite must be observable even when only unsampled ticks changed.
@@ -496,13 +553,36 @@ def self_test():
                     (name, 1, lambda f, p=path: f["values"].pop(p), f"{name} tick 1"),
                     (name, 5, lambda f, p=path: f["values"].update({p: "true"}), f"{name} tick 5"),
                 ])
+
+            def remove_joint(frame):
+                del frame["digests"][second]
+                del frame["values"][impulse], frame["values"][position]
+
+            cases.extend([
+                ("physics3d", None, remove_joint, f"physics3d tick 0.*{second}"),
+                ("physics3d", None, lambda f: f["values"].update({bogus: f["values"].pop(impulse)}),
+                 "physics3d tick 0.*does_not_exist"),
+            ])
+            for name, path, kind, invalid in (
+                ("particles", age, "u32", (-1, 2**32)),
+                ("particles", emitted, "u64", (-1, 2**64)),
+                ("particles", expired, "u64", (-1, 2**64)),
+                ("script", boosts, "i64", (-(2**63) - 1, 2**63)),
+            ):
+                for value in invalid:
+                    cases.append((name, 5, lambda f, p=path, v=value: f["values"].update({p: str(v)}),
+                                  f"{name} tick 5.*{re.escape(path)}.*{kind}"))
             for index, (name, tick, mutate, diagnostic) in enumerate(cases):
                 with self.subTest(mutation=index, replay=name, tick=tick):
                     raw = response()
-                    mutate(raw["result"]["replays"][NAMES.index(name)]["ticks"][tick])
+                    ticks = raw["result"]["replays"][NAMES.index(name)]["ticks"]
+                    for frame in ticks if tick is None else [ticks[tick]]:
+                        mutate(frame)
                     text = json.dumps(raw)
                     self.assertRaisesRegex(ValueError, diagnostic, raw_replays, text)
-                    save(bad, dict(self.good, replays=raw["result"]["replays"]))
+                    report = dict(self.good, replays=raw["result"]["replays"])
+                    self.assertRaisesRegex(ValueError, diagnostic, reference_for, report)
+                    save(bad, report)
                     for pair in ((good, bad), (bad, good), (bad, bad)):
                         with self.assertRaisesRegex(ValueError, diagnostic):
                             main(["--compare", *map(str, pair)])
@@ -519,6 +599,7 @@ def self_test():
                             report = parse((self.root / (backend + ".json")).read_bytes())
                             self.assertFalse(report["passed"])
                             self.assertRegex(report["error"], diagnostic)
+                            self.assertEqual(report["replays"], raw["result"]["replays"])
                         self.assertEqual(before, reference.read_bytes())
 
         def test_guards(self):
@@ -550,8 +631,10 @@ def self_test():
                 self.assertTrue(read_document(wasm)["passed"])
                 with self.assertRaisesRegex(ValueError, "native.json"):
                     main(["--compare", str(wasm), str(native)])
-                save(reference, dict(reference_for(self.good), replays=[]))
+                valid = reference_for(self.good)
+                save(reference, dict(valid, replays=[]))
                 self.assertEqual(main(["--wasm"]), 1)
+                save(reference, valid)
                 failed = read_document(wasm)
                 self.assertFalse(failed["passed"])
                 self.assertIn("expected.json", failed["error"])
