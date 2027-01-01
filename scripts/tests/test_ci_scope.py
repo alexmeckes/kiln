@@ -147,6 +147,34 @@ class ChangeScopeTests(unittest.TestCase):
         job = JOBS["sdk-browser"]
         self.assertEqual(job.count("scripts/browser/run-suite.mjs --tier full"), 1)
         self.assertNotIn("--filter", job)
+        self.assertIn("--shard ${{ matrix.shard }}\n", job)
+        self.assertIn("fail-fast: false", job)
+
+        def listed(*args):
+            output = subprocess.check_output(
+                ["node", "scripts/browser/run-suite.mjs", "--tier", "full", "--list", *args],
+                cwd=ROOT, text=True, timeout=20)
+            return [line.split()[0] for line in output.splitlines()]
+
+        shards = matrix("sdk-browser")
+        halves = [listed("--shard", shard) for shard in shards]
+        self.assertTrue(all(halves))
+        self.assertCountEqual(sum(halves, []), listed())
+        for shard in shards:
+            command = summary.reproduce(f"sdk-browser ({shard})")[0]
+            self.assertTrue(command.endswith(f" --shard {shard}"), command)
+            self.assertIn(command.removesuffix(shard), job)
+        bad = subprocess.run(["node", "scripts/browser/run-suite.mjs", "--list", "--shard", "other"],
+                             cwd=ROOT, capture_output=True, text=True, timeout=20)
+        self.assertEqual(bad.returncode, 2)
+
+    def test_the_sdk_browser_half_that_compiles_rust_saves_the_archive(self):
+        steps = JOBS["sdk-browser"].split("\n      - ")[1:]
+        rest = [step for step in steps if "if: matrix.shard == 'rest'\n" in step]
+        for text in ("check-conformance.mjs", "check-gameplay-contracts.mjs",
+                     "actions/save-compile-cache"):
+            self.assertEqual(sum(text in step for step in rest), 1, text)
+        self.assertTrue(any("build-web.sh" in step for step in steps if step not in rest))
 
     def test_code_moved_to_docs_still_runs(self):
         (self.repo / "code.rs").unlink()
