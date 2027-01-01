@@ -87,6 +87,25 @@ class ReportTests(unittest.TestCase):
                                                     '</testsuite></testsuites>')
         self.assertEqual((flaky, status, summary), ([], "ok", ""))
 
+    def test_invalid_retry_and_outcome_evidence_is_unknown(self):
+        case = '<testcase name="x" classname="pkg"/>'
+        invalid = [case + tag for tag in ("<flakyFailure/>", "<error/>", "<skipped/>")]
+        invalid.extend(f'<testcase name="x" classname="pkg">{tags}</testcase>' for tags in (
+            '<system-out><flakyError/></system-out>',
+            '<failure><rerunError/></failure>',
+            '<rerunFailure/>', '<rerunError/>',
+            '<failure/><error/>', '<skipped/><failure/>',
+            '<skipped/><flakyFailure/>', '<skipped/><rerunError/>',
+            '<failure/><flakyError/><rerunFailure/>',
+        ))
+        for contents in invalid:
+            with self.subTest(contents=contents):
+                flaky, status, log, summary = self.run_report(
+                    f'<testsuites tests="1"><testsuite tests="1">{contents}</testsuite></testsuites>')
+                self.assertEqual((flaky, status), ([], "invalid"))
+                self.assertIn("flaky tests unknown", log)
+                self.assertIn("no usable nextest report", summary)
+
     def test_declared_counts_include_skipped_and_failed_cases(self):
         _, status, _, _ = self.run_report(
             '<testsuites tests="3" failures="1" errors="0"><testsuite name="a" tests="3" '

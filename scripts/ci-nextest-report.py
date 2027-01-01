@@ -23,6 +23,11 @@ MAX_REPORT_BYTES = 64 * 1024 * 1024
 MAX_OUTPUT_CHARS = 16_000  # job outputs are limited to 1 MB per job
 MAX_NAME_CHARS = 500
 MAX_LISTED = 100  # step summaries are limited to 1 MiB
+OUTCOMES = {"failure", "error", "skipped"}
+FLAKY = {"flakyFailure", "flakyError"}
+RERUN = {"rerunFailure", "rerunError"}
+PARENTS = {"testsuite": "testsuites", "testcase": "testsuite",
+           **dict.fromkeys(OUTCOMES | FLAKY | RERUN, "testcase")}
 
 
 def clean(text):
@@ -60,7 +65,9 @@ def read_report(path):
         if event == "start":
             if not open_tags and element.tag != "testsuites":
                 raise ValueError(f"root element is {element.tag!r}, not 'testsuites'")
-            parent = {"testsuite": "testsuites", "testcase": "testsuite"}.get(element.tag)
+            if open_tags and element.tag == "testsuites":
+                raise ValueError("nested testsuites")
+            parent = PARENTS.get(element.tag)
             if parent and open_tags[-1:] != [parent]:
                 raise ValueError(f"{element.tag} outside {parent}")
             open_tags.append(element.tag)
@@ -78,16 +85,23 @@ def read_report(path):
         if not all(key):
             raise ValueError("testcase without classname and name")
         suite["tests"] += 1
-        terminal = next((c for c in element if c.tag in ("failure", "error")), None)
-        if terminal is not None:
+        outcomes = [c for c in element if c.tag in OUTCOMES]
+        retries = sum(c.tag in FLAKY for c in element)
+        rerun = any(c.tag in RERUN for c in element)
+        if len(outcomes) > 1 or (rerun and retries):
+            raise ValueError("conflicting testcase outcomes or retry markers")
+        terminal = outcomes[0] if outcomes else None
+        if terminal is not None and terminal.tag != "skipped":
             suite[terminal.tag] += 1
             failed[key] = terminal.get("type") or terminal.tag
-        elif element.find("skipped") is not None:
+        elif rerun:
+            raise ValueError("rerun without a terminal failure or error")
+        elif terminal is not None:
+            if retries:
+                raise ValueError("skipped testcase with retries")
             suite["skipped"] += 1
-        else:
-            retried = [c for c in element if c.tag in ("flakyFailure", "flakyError")]
-            if retried:
-                flaky[key] = f"passed after {len(retried)} failed attempt(s)"
+        elif retries:
+            flaky[key] = f"passed after {retries} failed attempt(s)"
         element.clear()
     if total["tests"] == total["skipped"]:
         raise ValueError("no executed test cases in nextest report")
