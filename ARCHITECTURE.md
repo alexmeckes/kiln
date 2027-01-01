@@ -3,7 +3,9 @@
 Kiln is a deterministic, safe-Rust 2D & 3D game engine built around a single authoring and verification loop:
 **`discover → inspect → see → guarded-edit → verify → playtest → why → ship`**.
 
-Every transport — CLI (`kiln`), MCP (`kiln mcp`), HTTP (`kiln serve`), and browser **Kiln Studio** — delegates to one shared Rust `Project` service and live component registry. Gameplay runs in fixed 60 Hz CPU ticks that produce **bit-for-bit identical** results across multi-core native desktop and single-threaded browser Wasm.
+Every transport — CLI (`kiln`), MCP (`kiln mcp`), HTTP (`kiln serve`), and browser **Kiln Studio** — delegates to one shared Rust `Project` service and live component registry. Gameplay runs in fixed 60 Hz CPU ticks. The simulation contract requires the same scene, seed and inputs to yield bit-identical state across worker counts and platforms.
+
+[Cross-platform replay CI](docs/guides/testing-and-ci.md#cross-platform-determinism-replays) compares eight fixed runs with one committed set of `Engine::state_hash()` values at ticks 0, 12 and 24. The selected jobs cover native Linux x86-64 and ARM64, Windows x86-64, macOS ARM64 and Wasm under Node. Results establish agreement for those samples on the jobs that ran. Browser engines, physical phones and presentation output remain outside that evidence.
 
 Machine-readable crate dependency policy lives in [`docs/architecture.json`](docs/architecture.json) and is enforced offline in CI by `python3 scripts/check-architecture.py`.
 
@@ -109,8 +111,8 @@ Every PR is gated by automated offline policy checks in CI:
 
 | Invariant | Policy & Enforcement |
 | --- | --- |
-| **Bit-exact cross-platform math** | Simulation crates use `libm` and `glam` (`scalar-math` + `libm`) — never platform `f32::sin`/`cos`/`sqrt` intrinsics that drift by ULPs between x86_64, arm64, and `wasm32`. Enforced by `python3 scripts/check-determinism-math.py`. |
-| **Deterministic parallelism** | All multi-core simulation/asset/render passes use `engine_parallel` with chunked deterministic reduction and strict registration-order commits, producing identical `state_hash()` vs single-threaded native and `wasm32`. |
+| **Bit-exact cross-platform math** | Simulation crates use `libm` and `glam` (`scalar-math` + `libm`). The offline guard `python3 scripts/check-determinism-math.py` checks for platform-dependent transcendental calls such as `f32::sin` and `f32::cos`. |
+| **Deterministic parallelism** | Multi-core passes use `engine_parallel` with chunked deterministic reduction and registration-order commits. Parity tests check simulation hashes across worker counts. The replay matrix separately checks sampled state across targets. |
 | **Strict `#![forbid(unsafe_code)]`** | Every simulation, model, asset, physics, render, and runtime crate forbids `unsafe`. Only 4 explicitly allowlisted OS/FFI/pool crates (`engine_parallel`, `engine_desktop`, `engine_android`, `engine_ios`) may use audited `unsafe`. Enforced by `python3 scripts/check-unsafe-policy.py`. |
 | **Layer & arena isolation** | Crate dependency directions are verified against [`docs/architecture.json`](docs/architecture.json) (`scripts/check-architecture.py`), and `game_arena` is kept out of production dependency graphs (`scripts/check-arena-isolation.py`). |
 | **Vendored physics patches** | `crates/vendor/` holds minimal audited patches on Rapier/Parry/tiny_http and an unmodified copy of `mold-runtime` (excluded from workspace; see [`crates/vendor/README.md`](crates/vendor/README.md)). |
