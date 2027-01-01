@@ -107,9 +107,9 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ~/.cargo/git/db
-        key: cargo-downloads-v4-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+        key: cargo-downloads-v5-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
         restore-keys: |
-          cargo-downloads-v4-${{ runner.os }}-
+          cargo-downloads-v5-${{ runner.os }}-
 
     - name: Restore cached cargo-nextest binary
       if: inputs.with-nextest == 'true' && runner.os != 'Windows'
