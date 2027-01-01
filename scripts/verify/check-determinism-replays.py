@@ -54,17 +54,29 @@ def nonempty(value):
     return isinstance(value, str) and value.strip()
 
 
-def validate_tick(frame, tick, where):
+def check_roster(initial, current, where):
+    if initial.keys() != current.keys():
+        missing = sorted(initial.keys() - current.keys())
+        extra = sorted(current.keys() - initial.keys())
+        raise ValueError(f"{where}: roster changed since tick 0, missing={missing}, extra={extra}")
+
+
+def validate_tick(frame, tick, where, initial):
     fields(frame, {"tick", "state_hash", "digests", "values"}, where)
     require(type(frame["tick"]) is int and frame["tick"] == tick, f"{where}: wrong tick")
     digest = frame["state_hash"]
     require(isinstance(digest, str) and HASH.fullmatch(digest), f"{where}: invalid state_hash")
     groups = frame["digests"]
-    require(isinstance(groups, dict) and {"$resources", "$world"} < groups.keys(),
+    require(isinstance(groups, dict), f"{where}: expected digest groups")
+    if initial is not None:
+        check_roster(initial, groups, f"{where} digest groups")
+    require({"$resources", "$world"} < groups.keys(),
             f"{where}: expected world, resource and entity digests")
     has_component = False
     for entity, components in groups.items():
         require(isinstance(components, dict), f"{where}: invalid digests for {entity}")
+        if initial is not None:
+            check_roster(initial[entity], components, f"{where} entity={entity}")
         if entity == "$world":
             require(components.keys() == {"events", "scene"},
                     f"{where}: expected events and scene world data")
@@ -99,10 +111,10 @@ def validate_replays(replays, schedule):
         ticks = replay["ticks"]
         require(isinstance(ticks, list) and len(ticks) == len(schedule),
                 f"{name}: expected ticks {list(schedule)}")
+        # These scenes keep the same entities, components and resources throughout.
         for tick, frame in zip(schedule, ticks):
-            validate_tick(frame, tick, f"{name} tick {tick}")
-            require(frame["digests"]["$resources"].keys() == ticks[0]["digests"]["$resources"].keys(),
-                    f"{name} tick {tick}: resource roster changed during the run")
+            initial = ticks[0]["digests"] if tick else None
+            validate_tick(frame, tick, f"{name} tick {tick}", initial)
     return replays
 
 
@@ -298,11 +310,13 @@ def self_test():
     from unittest.mock import patch
 
     uid = "00000000-0000-0000-0000-000000000001"
+    second = "00000000-0000-0000-0000-000000000002"
     pointer = f"/{uid}/pose/x"
 
     def frame(tick):
         digest = f"{tick:064x}"
-        groups = {uid: {"$meta": digest, "pose": digest},
+        groups = {uid: {"$meta": digest, "pose": digest, "script": digest},
+                  second: {"$meta": digest, "pose": digest},
                   "$resources": {"clock": digest}, "$world": {"events": digest, "scene": digest}}
         return dict(tick=tick, state_hash=digest, digests=groups, values={pointer: "f32:0x3f800000"})
 
@@ -397,15 +411,24 @@ def self_test():
                 leaf("/$resources/missing/x"),
                 leaf(f"/{uid}/pose"),
             )
-            for index, mutate in enumerate(mutations):
+            extra = "00000000-0000-0000-0000-000000000003"
+            cases = [(mutate, "script tick 5") for mutate in mutations]
+            cases.extend([
+                (lambda frame: frame["digests"][uid].pop("script"), f"script tick 5.*{uid}.*script"),
+                (lambda frame: frame["digests"][uid].update(fake=digest), f"script tick 5.*{uid}.*fake"),
+                (lambda frame: frame["digests"].pop(second), f"script tick 5.*{second}"),
+                (lambda frame: frame["digests"].update({extra: {"$meta": digest, "pose": digest}}),
+                 f"script tick 5.*{extra}"),
+            ])
+            for index, (mutate, diagnostic) in enumerate(cases):
                 with self.subTest(mutation=index):
                     raw = response()
                     mutate(raw["result"]["replays"][0]["ticks"][5])
                     text = json.dumps(raw)
-                    self.assertRaisesRegex(ValueError, "script tick 5", raw_replays, text)
+                    self.assertRaisesRegex(ValueError, diagnostic, raw_replays, text)
                     save(bad, dict(self.good, replays=raw["result"]["replays"]))
                     for pair in ((good, bad), (bad, good)):
-                        with self.assertRaisesRegex(ValueError, "script tick 5"):
+                        with self.assertRaisesRegex(ValueError, diagnostic):
                             main(["--compare", *map(str, pair)])
                     with patch.dict(globals(), EXPECTED=reference, REPORTS=self.root,
                                     execute=lambda backend: raw_replays(text)), \
@@ -418,7 +441,7 @@ def self_test():
                             name = "wasm" if command == "--wasm" else "native"
                             report = parse((self.root / (name + ".json")).read_bytes())
                             self.assertFalse(report["passed"])
-                            self.assertIn("script tick 5", report["error"])
+                            self.assertRegex(report["error"], diagnostic)
                         self.assertEqual(before, reference.read_bytes())
 
         def test_guards(self):
