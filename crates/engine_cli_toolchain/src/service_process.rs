@@ -545,7 +545,9 @@ mod tests {
     #[cfg(unix)]
     use std::sync::mpsc;
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    #[cfg(unix)]
+    use std::time::Duration;
+    use std::time::Instant;
 
     fn capture(bytes: &[u8], limit: usize) -> CapturedOutput {
         capture_stream(bytes, None::<io::Sink>, limit).output

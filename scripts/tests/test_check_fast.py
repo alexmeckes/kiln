@@ -353,7 +353,7 @@ class TestCliAndErrorPropagation(unittest.TestCase):
             self.assertEqual(invoked, [])
             output = buf.getvalue()
             self.assertIn("DRY-RUN", output)
-            self.assertIn("cargo fmt --all -- --check", output)
+            self.assertIn(" ".join(check_fast.FORMAT_CHECK), output)
             self.assertIn("npm run test:host", output)
 
     def test_error_propagation_and_fail_fast(self):

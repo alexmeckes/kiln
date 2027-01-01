@@ -155,6 +155,11 @@ export const browserSuites = [
   },
 ];
 
+// CI runs the suite as two jobs. These checks take about as long as all the others
+// plus the conformance checks that run beside them. A new check joins `rest`.
+const longChecks = ['studio-replay', 'verify-player', 'sprites-browser'];
+export const suiteShards = ['long', 'rest'];
+
 function usage() {
   console.log(`Usage: node scripts/browser/run-suite.mjs [options]
 
@@ -165,6 +170,7 @@ Options:
   --software            Force software SwiftShader WebGL in Chromium and supporting checks
   --headed              Run Chromium headed where supported
   --filter SUBSTR       Run only checks matching SUBSTR in id, script, or label (repeatable/comma)
+  --shard long|rest     Run only one of CI's two halves of the selected checks
   --output-dir DIR      Base directory for per-check evidence subdirectories (retained on exit)
   --static-dir DIR      Start an optional shared static HTTP server exposed via KILN_SHARED_STATIC_URL
   --no-shared-browser   Launch a separate Chromium per check instead of reusing one BrowserServer
@@ -190,6 +196,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
     software: false,
     headed: false,
     filters: [],
+    shard: null,
     outputDir: null,
     staticDir: null,
     sharedBrowser: true,
@@ -229,6 +236,11 @@ export function parseArgs(argv = process.argv.slice(2)) {
       options.backend = argv[++index];
     } else if (arg.startsWith('--backend=')) {
       options.backend = arg.slice('--backend='.length);
+    } else if (arg === '--shard') {
+      if (index + 1 >= argv.length) throw new Error('--shard requires long or rest');
+      options.shard = argv[++index];
+    } else if (arg.startsWith('--shard=')) {
+      options.shard = arg.slice('--shard='.length);
     } else if (arg === '--output-dir') {
       if (index + 1 >= argv.length) throw new Error('--output-dir requires a path');
       options.outputDir = resolve(argv[++index]);
@@ -257,6 +269,9 @@ export function parseArgs(argv = process.argv.slice(2)) {
   if (!['fast', 'full'].includes(options.tier)) {
     throw new Error(`--tier must be "fast" or "full" (received ${JSON.stringify(options.tier)})`);
   }
+  if (options.shard !== null && !suiteShards.includes(options.shard)) {
+    throw new Error(`--shard must be "long" or "rest" (received ${JSON.stringify(options.shard)})`);
+  }
   if (!['webgl', 'webgpu', 'all'].includes(options.backend)) {
     throw new Error(
       `--backend must be "webgl", "webgpu", or "all" (received ${JSON.stringify(options.backend)})`,
@@ -265,8 +280,12 @@ export function parseArgs(argv = process.argv.slice(2)) {
   return options;
 }
 
-export function selectSuites(suites, { tier = 'fast', filters = [] } = {}) {
-  const byTier = tier === 'fast' ? suites.filter((entry) => entry.tier === 'fast') : [...suites];
+export function selectSuites(suites, { tier = 'fast', filters = [], shard = null } = {}) {
+  const byTier = suites.filter(
+    (entry) =>
+      (tier !== 'fast' || entry.tier === 'fast') &&
+      (shard === null || longChecks.includes(entry.id) === (shard === 'long')),
+  );
   if (!filters.length) return byTier;
   const needles = filters.map((item) => item.toLowerCase());
   return byTier.filter((entry) => {
@@ -362,7 +381,7 @@ async function main() {
   const selected = selectSuites(browserSuites, options);
   if (selected.length === 0) {
     console.error(
-      `No browser checks matched tier=${options.tier} filter(s): ${options.filters.map((f) => JSON.stringify(f)).join(', ')}`,
+      `No browser checks matched tier=${options.tier} shard=${options.shard ?? 'all'} filter(s): ${options.filters.map((f) => JSON.stringify(f)).join(', ')}`,
     );
     process.exit(2);
   }

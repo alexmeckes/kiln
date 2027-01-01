@@ -17,6 +17,9 @@ sha2.workspace = true
 toml = { version = "0.9", optional = true }
 uuid = { workspace = true, features = ["v4"] }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 # Match engine_cli's native Apple Silicon SHA-256 acceleration.
 [target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
 sha2 = { workspace = true, features = ["asm"] }

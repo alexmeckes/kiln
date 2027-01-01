@@ -292,6 +292,29 @@ fn doctor_reports_unmapped_product_per_target() {
 }
 
 #[test]
+fn doctor_warns_notifications_off_device() {
+    let mut manifest = empty_manifest();
+    manifest["notification_channels"] = json!([{"key":"reminders","importance":"default"}]);
+    let bindings = json!({
+        "notifications":{"channels":{"reminders":"Reminders"}},
+        "consent":{"sheet_text":"Consent","sheet_regime":"gdpr"}
+    });
+    for target in [ExportTarget::Web, ExportTarget::Macos] {
+        run(manifest.clone(), bindings.clone(), target, |report| {
+            let found = stage(report);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].0, "platform_service_unsupported");
+            assert_eq!(found[0].1, "warning");
+            assert!(found[0].2.ends_with("notification_channels"), "{found:?}");
+            assert_eq!(report["coverage"]["platform"], "passed");
+        });
+    }
+    run(manifest, bindings, ExportTarget::Android, |report| {
+        assert_eq!(stage(report), []);
+    });
+}
+
+#[test]
 fn doctor_without_manifest_is_not_applicable() {
     with_manifest(None, || {
         let dir = tempfile::tempdir().unwrap();
@@ -390,9 +413,14 @@ fn refused(bindings: Value, channel: ReleaseChannel) {
                 },
             )
             .unwrap_err();
-        assert_eq!(error.code, "invalid_platform_bindings", "{error:?}");
         assert_eq!(error.details["target"], "android");
-        assert!(!error.details["issues"].as_array().unwrap().is_empty());
+        if ExportTarget::Android.validate_host().is_ok() {
+            assert_eq!(error.code, "invalid_platform_bindings", "{error:?}");
+            assert!(!error.details["issues"].as_array().unwrap().is_empty());
+        } else {
+            // A host that cannot build Android refuses before reading bindings.
+            assert_eq!(error.code, "export_target_unavailable", "{error:?}");
+        }
         assert!(!output.exists());
         // `stage` creates its directory beside the output; nothing may have been staged.
         assert!(!dir.path().join("exports").exists());

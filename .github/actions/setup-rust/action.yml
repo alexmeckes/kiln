@@ -4,11 +4,35 @@ description: >-
   caches, configure sccache and fast Linux linking (clang + lld), and optionally
   install Node 24, cargo-nextest, wasm-bindgen, and cargo-deny.
 
+# Actions cache budget (GitHub default: 10 GB per repository).
+# These are planning targets, not measurements or enforced limits. Actions has no
+# per-key cap; above 10 GB GitHub evicts the least recently used entries.
+#
+#   Cargo downloads   Linux, macOS, Windows at 0.4 GB each    1.2 GB
+#   npm downloads     Linux, macOS, Windows at 0.15 GB each   0.45 GB
+#   Playwright        Linux Chromium                          0.35 GB
+#   Tool binaries     nextest, wasm-bindgen, cargo-deny       0.1 GB
+#   sccache           ten Linux, one Windows, one macOS         7.5 GB
+#   Rotation headroom for a lockfile or toolchain change      0.4 GB
+#
+# Only successful main pushes save the shared archives; other events restore them.
+# A few jobs own an sccache archive and end with save-compile-cache. Jobs that
+# compile mostly the same crates read it through cache-group. Owners save at most
+# once a day, from main, the nightly run or a manual run. Pull requests only read,
+# so they cannot evict main's. Measured sizes are in docs/guides/testing-and-ci.md.
+# Registry sources and git checkouts are not cached; Cargo recreates them.
+
 inputs:
   with-sccache:
-    description: Configure sccache GitHub Actions cache backend
+    description: Configure sccache with a compile cache archive
     required: false
     default: 'true'
+  cache-group:
+    description: >-
+      Compile cache archive to restore: the ID of the job that saves it. Defaults to
+      this job. Use none when no archive holds enough of what the job compiles.
+    required: false
+    default: ''
   fetch:
     description: Run cargo fetch --locked to pre-populate dependencies
     required: false
@@ -22,7 +46,9 @@ inputs:
     required: false
     default: 'false'
   with-nextest:
-    description: Install cached prebuilt cargo-nextest (graceful fallback on failure)
+    description: >-
+      Install cached prebuilt cargo-nextest. Linux and macOS warn and fall back to
+      cargo test on failure; Windows fails the job.
     required: false
     default: 'false'
   with-wasm-bindgen:
@@ -46,7 +72,21 @@ runs:
       uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
         node-version: '24'
-        cache: npm
+        package-manager-cache: false
+
+    # Restore only: setup-web saves this key after npm ci.
+    - name: Locate npm cache
+      if: inputs.with-node == 'true'
+      id: npm-cache
+      shell: bash
+      run: echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore npm cache
+      if: inputs.with-node == 'true'
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ steps.npm-cache.outputs.dir }}
+        key: npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
 
     - name: Install pinned Rust toolchain
       shell: bash
@@ -60,35 +100,94 @@ runs:
         fi
 
     - name: Restore shared Cargo downloads cache
-      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      id: cargo-cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-        key: cargo-downloads-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: cargo-downloads-v4-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
         restore-keys: |
-          cargo-downloads-v3-${{ runner.os }}-
+          cargo-downloads-v4-${{ runner.os }}-
 
     - name: Restore cached cargo-nextest binary
-      if: inputs.with-nextest == 'true'
-      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      if: inputs.with-nextest == 'true' && runner.os != 'Windows'
+      id: nextest-cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: .tools/bin/cargo-nextest
         key: tools-cargo-nextest-v1-${{ runner.os }}-0.9.154
 
+    # Windows caches the archive, so its digest is checked again on every hit.
+    - name: Restore cached cargo-nextest archive (Windows)
+      if: inputs.with-nextest == 'true' && runner.os == 'Windows'
+      id: nextest-cache-windows
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: .tools/cache/cargo-nextest-0.9.154-x86_64-pc-windows-msvc.tar.gz
+        key: tools-cargo-nextest-archive-v1-${{ runner.os }}-${{ runner.arch }}-0.9.154
+
     - name: Restore cached wasm-bindgen binary
       if: inputs.with-wasm-bindgen == 'true'
-      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      id: wasm-bindgen-cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: .tools/bin/wasm-bindgen
         key: tools-wasm-bindgen-v1-${{ runner.os }}-0.2.129
 
     - name: Restore cached cargo-deny binary
       if: inputs.with-cargo-deny == 'true'
-      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      id: cargo-deny-cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: .tools/bin/cargo-deny
         key: tools-cargo-deny-v1-${{ runner.os }}-0.22.3
+
+    # Archives, not the per-crate GitHub backend: that made thousands of entries, so
+    # uploads were refused and each pull request evicted main's. Must precede the
+    # first compile, which starts the sccache server.
+    - name: Choose the compile cache
+      if: inputs.with-sccache == 'true'
+      id: compile-cache
+      shell: bash
+      env:
+        GROUP: ${{ inputs.cache-group || github.job }}
+        CACHE_ROOT: ${{ runner.temp }}
+      run: |
+        mkdir -p "$CACHE_ROOT/sccache"
+        echo "SCCACHE_DIR=$CACHE_ROOT/sccache" >> "$GITHUB_ENV"
+        # An archive larger than this limit gets no hits at all: each new crate evicts
+        # one that is needed later. Saving trims archives, so leave plenty of room.
+        echo "SCCACHE_CACHE_SIZE=4G" >> "$GITHUB_ENV"
+        echo "group=$GROUP" >> "$GITHUB_OUTPUT"
+        echo "day=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the compile cache
+      if: inputs.with-sccache == 'true' && steps.compile-cache.outputs.group != 'none'
+      id: compile-archive
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-v2-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ steps.compile-cache.outputs.day }}
+        restore-keys: |
+          sccache-v2-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+          sccache-v2-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-
+
+    # Only main, the nightly run and manual runs save, at most once a day. The
+    # save-compile-cache action acts only when this step ran. A matrix job owns groups
+    # named after itself, such as games-other-neon-swarm.
+    - name: Allow this job to save its compile cache
+      if: >-
+        inputs.with-sccache == 'true' && startsWith(steps.compile-cache.outputs.group, github.job) &&
+        steps.compile-archive.outputs.cache-hit != 'true' &&
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      shell: bash
+      env:
+        KEY: ${{ steps.compile-archive.outputs.cache-primary-key }}
+      run: |
+        touch "$SCCACHE_DIR/.job-started"
+        echo "COMPILE_CACHE_KEY=$KEY" >> "$GITHUB_ENV"
 
     - name: Configure sccache
       if: inputs.with-sccache == 'true'
@@ -121,18 +220,32 @@ runs:
         fi
 
     - name: Fetch Cargo dependencies
-      if: inputs.fetch == 'true'
+      if: >-
+        inputs.fetch == 'true' || (github.event_name == 'push' &&
+        github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true')
       shell: bash
       run: cargo fetch --locked
 
+    - name: Save shared Cargo downloads cache
+      if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
     - name: Install prebuilt cargo-nextest (0.9.154)
-      if: inputs.with-nextest == 'true'
+      if: inputs.with-nextest == 'true' && runner.os != 'Windows'
+      id: nextest
       shell: bash
       run: |
         mkdir -p .tools/bin
         VERSION="0.9.154"
         if [[ -x .tools/bin/cargo-nextest ]] && .tools/bin/cargo-nextest --version 2>/dev/null | grep -q "cargo-nextest ${VERSION}"; then
           echo "Using cached cargo-nextest ${VERSION}"
+          echo "installed=true" >> "$GITHUB_OUTPUT"
         else
           case "${RUNNER_OS:-Linux}" in
             Linux)
@@ -156,6 +269,7 @@ runs:
               && tar -xzf "$TMP_TAR" -C .tools/bin cargo-nextest \
               && chmod +x .tools/bin/cargo-nextest; then
               echo "Installed prebuilt cargo-nextest ${VERSION}"
+              echo "installed=true" >> "$GITHUB_OUTPUT"
             else
               rm -f .tools/bin/cargo-nextest
               echo "::warning::Failed to install prebuilt cargo-nextest ${VERSION}; test steps will fall back to cargo test."
@@ -166,6 +280,61 @@ runs:
           fi
         fi
 
+    - name: Save cargo-nextest binary
+      if: >-
+        success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest.outputs.installed == 'true' &&
+        steps.nextest-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: .tools/bin/cargo-nextest
+        key: ${{ steps.nextest-cache.outputs.cache-primary-key }}
+
+    # Digest source: the asset digest and .sha256 file of the upstream release
+    # nextest-rs/nextest cargo-nextest-0.9.154.
+    - name: Install verified cargo-nextest (0.9.154, Windows)
+      if: inputs.with-nextest == 'true' && runner.os == 'Windows'
+      shell: bash
+      run: |
+        VERSION="0.9.154"
+        ARCHIVE="cargo-nextest-${VERSION}-x86_64-pc-windows-msvc.tar.gz"
+        SHA256="f87b8ed439cdcee1a9d623a9535babf964ab02854904c8a25380d8bded267b40"
+        URL="https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${VERSION}/${ARCHIVE}"
+        fail() { echo "::error::$1"; exit 1; }
+        [[ "$RUNNER_ARCH" == "X64" ]] || fail "No pinned Windows cargo-nextest for architecture $RUNNER_ARCH"
+        # Relative paths only: GNU tar reads a drive letter's colon as a remote host.
+        mkdir -p .tools/bin .tools/cache
+        FILE=".tools/cache/$ARCHIVE"
+        verified() { printf '%s  %s\n' "$SHA256" "$FILE" | sha256sum -c - >/dev/null 2>&1; }
+        if [[ -f "$FILE" ]] && ! verified; then
+          echo "::warning::Cached $ARCHIVE failed its SHA-256 check; downloading it again."
+          rm -f "$FILE"
+        fi
+        if [[ ! -f "$FILE" ]]; then
+          curl -fsSL --retry 3 --retry-delay 2 "$URL" -o "$FILE" || fail "Download failed: $URL"
+        fi
+        if ! verified; then
+          rm -f "$FILE"
+          fail "SHA-256 mismatch for $ARCHIVE"
+        fi
+        rm -f .tools/bin/cargo-nextest.exe
+        tar -xzf "$FILE" -C .tools/bin cargo-nextest.exe || fail "Could not extract cargo-nextest.exe"
+        FOUND="$(.tools/bin/cargo-nextest.exe nextest --version)" || fail "cargo-nextest.exe did not run"
+        FOUND="${FOUND%%$'\n'*}"
+        FOUND="${FOUND%$'\r'}"
+        [[ "$FOUND" == "cargo-nextest $VERSION" || "$FOUND" == "cargo-nextest $VERSION "* ]] \
+          || fail "Expected cargo-nextest $VERSION, got: $FOUND"
+        cygpath -w "$PWD/.tools/bin" >> "$GITHUB_PATH"
+        echo "Installed $FOUND"
+
+    - name: Save cargo-nextest archive (Windows)
+      if: >-
+        success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && runner.os == 'Windows' && inputs.with-nextest == 'true' &&
+        steps.nextest-cache-windows.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: .tools/cache/cargo-nextest-0.9.154-x86_64-pc-windows-msvc.tar.gz
+        key: ${{ steps.nextest-cache-windows.outputs.cache-primary-key }}
+
     - name: Install matching Wasm binding generator (0.2.129)
       if: inputs.with-wasm-bindgen == 'true'
       shell: bash
@@ -173,6 +342,13 @@ runs:
         if [[ ! -x .tools/bin/wasm-bindgen ]] || [[ "$(.tools/bin/wasm-bindgen --version)" != "wasm-bindgen 0.2.129" ]]; then
           cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools --force
         fi
+
+    - name: Save wasm-bindgen binary
+      if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.with-wasm-bindgen == 'true' && steps.wasm-bindgen-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: .tools/bin/wasm-bindgen
+        key: ${{ steps.wasm-bindgen-cache.outputs.cache-primary-key }}
 
     - name: Install cargo-deny (0.22.3)
       if: inputs.with-cargo-deny == 'true'
@@ -182,9 +358,32 @@ runs:
           cargo install cargo-deny --version 0.22.3 --locked --root .tools --force
         fi
 
+    - name: Save cargo-deny binary
+      if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.with-cargo-deny == 'true' && steps.cargo-deny-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: .tools/bin/cargo-deny
+        key: ${{ steps.cargo-deny-cache.outputs.cache-primary-key }}
+
     - name: Expose local .tools/bin on PATH
       if: inputs.with-nextest == 'true' || inputs.with-wasm-bindgen == 'true' || inputs.with-cargo-deny == 'true'
       shell: bash
       run: |
         mkdir -p .tools/bin
-        echo "$PWD/.tools/bin" >> "$GITHUB_PATH"
+        if [[ "$RUNNER_OS" == "Windows" ]]; then
+          cygpath -w "$PWD/.tools/bin" >> "$GITHUB_PATH"
+        else
+          echo "$PWD/.tools/bin" >> "$GITHUB_PATH"
+        fi
+
+    - name: Confirm pinned cargo-nextest is on PATH (Windows)
+      if: inputs.with-nextest == 'true' && runner.os == 'Windows'
+      shell: bash
+      run: |
+        FOUND="$(cargo nextest --version)"
+        FOUND="${FOUND%%$'\n'*}"
+        FOUND="${FOUND%$'\r'}"
+        if [[ "$FOUND" != "cargo-nextest 0.9.154" && "$FOUND" != "cargo-nextest 0.9.154 "* ]]; then
+          echo "::error::Pinned cargo-nextest 0.9.154 is not the one on PATH: $FOUND"
+          exit 1
+        fi

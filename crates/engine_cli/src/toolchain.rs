@@ -59,7 +59,7 @@ pub use test_suite::TestOptions;
 
 use crate::{
     Cli, CliError, Command,
-    project::Project,
+    project::{Project, relative_string},
     store::{atomic_write_new, digest, read_bounded},
 };
 use serde_json::{Value, json};
@@ -125,7 +125,7 @@ pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
     };
     let path = fs::canonicalize(scene).ok()?;
     let root = path.parent()?.ancestors().find(|root| has_manifest(root))?;
-    let relative = path.strip_prefix(root).ok()?.to_str()?.to_owned();
+    let relative = relative_string(root, &path).ok()?;
     Some((|| {
         let project = Project::open(root)?;
         match &cli.command {

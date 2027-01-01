@@ -12,9 +12,9 @@ on:
 permissions:
   contents: read
 
-# Hosted runners have limited disk and a 10 GiB repository cache budget.
+# Hosted runners have limited disk and a 10 GB repository cache budget.
 # - Cache Cargo downloads under a single shared OS key (via setup-rust)
-#   so sccache entries are not evicted by duplicate ~1 GiB registry copies.
+#   and compiled crates in a few shared sccache archives.
 # - Cache pinned CLI tools (.tools) by tool version rather than Cargo.lock.
 # - Disable slow cross-crate LTO for disposable CI release/test links while keeping
 #   full opt-level and wasm-release parallel thin LTO (16 CGUs).
@@ -25,13 +25,12 @@ env:
   CARGO_PROFILE_RELEASE_LTO: 'false'
   CARGO_PROFILE_WASM_RELEASE_LTO: 'thin'
   CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: '16'
-  SCCACHE_GHA_ENABLED: 'true'
   RUSTC_WRAPPER: 'sccache'
 
 # Only supersede old PR revisions. A queued push, manual run and nightly
 # run each have their own group, so they cannot displace one another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -43,7 +42,9 @@ jobs:
       started: ${{ steps.filter.outputs.started }}
       full_ci: ${{ steps.filter.outputs.full_ci }}
       games_matrix: ${{ steps.filter.outputs.games_matrix }}
+      other_games: ${{ steps.filter.outputs.other_games }}
       run_heavy_browser: ${{ steps.filter.outputs.run_heavy_browser }}
+      run_windows_cli: ${{ steps.filter.outputs.run_windows_cli }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: github.event_name == 'pull_request'
@@ -68,30 +69,45 @@ jobs:
               'sky-citadel',
           ]
           DOC_RE = re.compile(r'^(docs/|examples/[^/]+/README\.md$|[^/]+\.md$)')
+          # Renderer changes rely on the SDK browser suite, which every code PR
+          # runs in full. Campaign and Lab checks follow on main and nightly.
           HEAVY_PREFIXES = (
               'web/',
               'crates/engine_web/',
-              'crates/engine_render/',
               'scripts/browser/',
               '.github/',
           )
+          # All eleven CLI crates share this prefix. Dependency and toolchain
+          # changes can also break the Windows build.
+          WINDOWS_PREFIXES = (
+              'crates/engine_cli',
+              'scripts/',
+              '.github/',
+              '.config/',
+              'Cargo.',
+              'rust-toolchain',
+          )
 
-          def emit(code, full_ci, games, run_heavy_browser):
+          def emit(code, full_ci, games, run_heavy_browser, run_windows_cli):
               with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
                   out.write(f"code={'true' if code else 'false'}\n")
                   out.write(f"full_ci={'true' if full_ci else 'false'}\n")
                   out.write(f"games_matrix={json.dumps(games, separators=(',', ':'))}\n")
+                  others = [game for game in games if game not in ('action-game', 'engine-lab')]
+                  out.write(f"other_games={json.dumps(others, separators=(',', ':'))}\n")
                   out.write(f"run_heavy_browser={'true' if run_heavy_browser else 'false'}\n")
+                  out.write(f"run_windows_cli={'true' if run_windows_cli else 'false'}\n")
               print(
                   f"CI tier: code={code} full_ci={full_ci} "
-                  f"run_heavy_browser={run_heavy_browser} games={games}"
+                  f"run_heavy_browser={run_heavy_browser} "
+                  f"run_windows_cli={run_windows_cli} games={games}"
               )
 
           event = os.environ['EVENT_NAME']
           if event != 'pull_request' or os.environ.get('PR_FULL_CI_LABEL') == 'true':
               reason = 'full-ci label' if event == 'pull_request' else f'trigger={event}'
               print(f"Full CI requested ({reason}).")
-              emit(True, True, ALL_GAMES, True)
+              emit(True, True, ALL_GAMES, True, True)
               raise SystemExit(0)
 
           base_ok = subprocess.run(
@@ -101,7 +117,7 @@ jobs:
           ).returncode == 0
           if not base_ok:
               print('Base parent unavailable; defaulting to full CI.')
-              emit(True, True, ALL_GAMES, True)
+              emit(True, True, ALL_GAMES, True, True)
               raise SystemExit(0)
 
           # Keep both sides of moves, including code moved into docs. A NUL
@@ -115,13 +131,13 @@ jobs:
           ]
           if not changed:
               print('No diff detected; defaulting to full CI.')
-              emit(True, True, ALL_GAMES, True)
+              emit(True, True, ALL_GAMES, True, True)
               raise SystemExit(0)
 
           non_doc = [p for p in changed if not DOC_RE.match(p)]
           if not non_doc:
               print('Documentation-only PR detected; skipping heavy Rust/browser/game jobs.')
-              emit(False, False, ['action-game'], False)
+              emit(False, False, ['action-game'], False, False)
               raise SystemExit(0)
 
           print('Non-documentation changes detected:')
@@ -146,8 +162,75 @@ jobs:
               games.append('sky-citadel')
 
           run_heavy = any(p.startswith(HEAVY_PREFIXES) for p in changed)
-          emit(True, False, games, run_heavy)
+          run_windows = any(p.startswith(WINDOWS_PREFIXES) for p in changed)
+          emit(True, False, games, run_heavy, run_windows)
           PY
+
+  build-cli:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-group: sdk-tests-cli
+          fetch: 'false'
+      - name: Build shared engine_cli binary
+        run: cargo build -p engine_cli --bin engine --locked
+      - name: Upload shared engine_cli binary
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: engine-cli-linux-x86_64
+          path: target/debug/engine
+          retention-days: 1
+          if-no-files-found: error
+
+  sdk-tests-cli-windows:
+    needs: [changes]
+    if: needs.changes.outputs.run_windows_cli == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      RUST_MIN_STACK: '8388608'
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      flaky: ${{ steps.report.outputs.flaky }}
+      report: ${{ steps.report.outputs.report }}
+      runner: ${{ steps.tests.outputs.runner }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          with-nextest: 'true'
+      - name: CLI crate tests
+        id: tests
+        run: |
+          ARGS=(
+            -p engine_cli
+            -p engine_cli_core
+            -p engine_cli_package
+            -p engine_cli_toolchain
+            -p engine_cli_sim
+            -p engine_cli_playtest
+            -p engine_cli_network
+            -p engine_cli_inspect
+            -p engine_cli_export
+            -p engine_cli_authoring
+            -p engine_cli_changes
+            --locked
+          )
+          echo "runner=nextest" >> "$GITHUB_OUTPUT"
+          cargo nextest run --profile ci --tests "${ARGS[@]}"
+          cargo test --doc "${ARGS[@]}"
+      - name: Report tests that passed only on retry
+        id: report
+        if: always() && steps.tests.outputs.runner == 'nextest'
+        run: py -3 scripts/ci-nextest-report.py --job sdk-tests-cli-windows
+      - uses: ./.github/actions/save-compile-cache
 
   sdk-lint:
     needs: [changes]
@@ -165,27 +248,31 @@ jobs:
           python3 scripts/check-ci-summary.py --self-test
           python3 scripts/check-home-paths.py
           python3 scripts/check-home-paths.py --self-test
+
+  sdk-quality:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
-        if: needs.changes.outputs.code == 'true'
         with:
+          cache-group: sdk-tests-cli
           with-cargo-deny: 'true'
           with-node: 'true'
           with-visual-checks: 'true'
       - name: Record fresh runner disk budget
-        if: needs.changes.outputs.code == 'true'
         run: df -h . "$RUNNER_TEMP"
       - name: Install npm deps and check formatting
-        if: needs.changes.outputs.code == 'true'
         run: |
           npm ci
           npm run format:check
       - name: Example lockfile sync guard
-        if: needs.changes.outputs.code == 'true'
         run: |
           python3 scripts/sync-example-lockfiles.py --check
           python3 scripts/sync-example-lockfiles.py --self-test
       - name: Policy guards and Python script tests
-        if: needs.changes.outputs.code == 'true'
         run: |
           python3 scripts/check-arena-isolation.py
           python3 scripts/check-arena-isolation.py --self-test
@@ -198,12 +285,10 @@ jobs:
           python3 scripts/verify/check-verify-game.py
           python3 scripts/verify/check-build-storage.py
       - name: Workspace and Wasm Clippy
-        if: needs.changes.outputs.code == 'true'
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
       - name: Host, browser unit, and campaign evaluation checks
-        if: needs.changes.outputs.code == 'true'
         run: |
           npm run test:host
           node scripts/verify/check-build-publication.mjs
@@ -213,7 +298,6 @@ jobs:
           node scripts/browser/check-player.mjs
           node scripts/host/check-verify-simulation.mjs
       - name: Debugger workflows and change evaluation guards
-        if: needs.changes.outputs.code == 'true'
         run: |
           cargo build -p engine_cli --example debug_faults --locked
           cargo test -p engine_cli --test it --locked -- changes_evaluation:: --ignored
@@ -229,12 +313,11 @@ jobs:
           python3 scripts/verify/check-debug-workflow.py
           python3 scripts/verify/check-debug-world-workflow.py
       - name: Executable documentation CLI examples
-        if: needs.changes.outputs.code == 'true'
         run: |
           cargo build -p engine_cli --locked
           python3 scripts/check-doc-examples.py --kiln target/debug/kiln
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: always() && needs.changes.outputs.code == 'true'
+        if: always()
         with:
           name: sdk-lint-evidence
           path: |
@@ -250,12 +333,18 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      flaky: ${{ steps.report.outputs.flaky }}
+      report: ${{ steps.report.outputs.report }}
+      runner: ${{ steps.tests.outputs.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
+          cache-group: sdk-tests-cli
           with-nextest: 'true'
       - name: Workspace core tests (excluding CLI, platform_host, and physics3d suites)
+        id: tests
         run: |
           ARGS=(
             --workspace
@@ -275,12 +364,21 @@ jobs:
             --locked
           )
           if command -v cargo-nextest >/dev/null 2>&1; then
+            echo "runner=nextest" >> "$GITHUB_OUTPUT"
             cargo nextest run --profile ci --tests "${ARGS[@]}"
           else
+            echo "runner=cargo" >> "$GITHUB_OUTPUT"
             echo "cargo-nextest unavailable; falling back to cargo test"
             cargo test --tests "${ARGS[@]}"
           fi
           cargo test --doc "${ARGS[@]}"
+      - name: Report tests that passed only on retry
+        id: report
+        if: always() && steps.tests.outputs.runner == 'nextest'
+        run: python3 scripts/ci-nextest-report.py --job sdk-tests-core
+      - name: Record Cargo fallback
+        if: always() && steps.tests.outputs.runner == 'cargo'
+        run: echo 'Cargo fallback ran without nextest retries or JUnit.' >> "$GITHUB_STEP_SUMMARY"
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
@@ -290,6 +388,10 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      flaky: ${{ steps.report.outputs.flaky }}
+      report: ${{ steps.report.outputs.report }}
+      runner: ${{ steps.tests.outputs.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
@@ -297,6 +399,7 @@ jobs:
           with-nextest: 'true'
           with-visual-checks: 'true'
       - name: CLI crate tests
+        id: tests
         run: |
           ARGS=(
             -p engine_cli
@@ -313,24 +416,39 @@ jobs:
             --locked
           )
           if command -v cargo-nextest >/dev/null 2>&1; then
+            echo "runner=nextest" >> "$GITHUB_OUTPUT"
             cargo nextest run --profile ci --tests "${ARGS[@]}"
           else
+            echo "runner=cargo" >> "$GITHUB_OUTPUT"
             echo "cargo-nextest unavailable; falling back to cargo test"
             cargo test --tests "${ARGS[@]}"
           fi
           cargo test --doc "${ARGS[@]}"
+      - name: Report tests that passed only on retry
+        id: report
+        if: always() && steps.tests.outputs.runner == 'nextest'
+        run: python3 scripts/ci-nextest-report.py --job sdk-tests-cli
+      - name: Record Cargo fallback
+        if: always() && steps.tests.outputs.runner == 'cargo'
+        run: echo 'Cargo fallback ran without nextest retries or JUnit.' >> "$GITHUB_STEP_SUMMARY"
       - name: Verify HUD failures, image baselines, watch recovery and reviewed repairs
+        if: "!cancelled() && steps.tests.outcome == 'success'"
         run: |
           cargo test --locked -p engine_cli --test it -- visual_verification::renderer:: --ignored --test-threads=1
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
+      - uses: ./.github/actions/save-compile-cache
 
   sdk-tests-heavy:
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      flaky: ${{ steps.report.outputs.flaky }}
+      report: ${{ steps.report.outputs.report }}
+      runner: ${{ steps.tests.outputs.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
@@ -338,15 +456,25 @@ jobs:
         with:
           with-nextest: 'true'
       - name: Physics tests
+        id: tests
         run: |
           ARGS=(-p engine_physics --locked)
           if command -v cargo-nextest >/dev/null 2>&1; then
+            echo "runner=nextest" >> "$GITHUB_OUTPUT"
             cargo nextest run --profile ci --tests "${ARGS[@]}"
           else
+            echo "runner=cargo" >> "$GITHUB_OUTPUT"
             echo "cargo-nextest unavailable; falling back to cargo test"
             cargo test --tests "${ARGS[@]}"
           fi
           cargo test --doc "${ARGS[@]}"
+      - name: Report tests that passed only on retry
+        id: report
+        if: always() && steps.tests.outputs.runner == 'nextest'
+        run: python3 scripts/ci-nextest-report.py --job sdk-tests-heavy
+      - name: Record Cargo fallback
+        if: always() && steps.tests.outputs.runner == 'cargo'
+        run: echo 'Cargo fallback ran without nextest retries or JUnit.' >> "$GITHUB_STEP_SUMMARY"
       # The platform invariants share 1,000 device schedules in a OnceLock.
       # Running each test in a separate process repeats all 600,000 ticks.
       - name: Platform host tests with shared device schedules
@@ -357,26 +485,7 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
-
-  build-cli:
-    needs: [changes]
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: ./.github/actions/setup-rust
-        with:
-          fetch: 'false'
-      - name: Build shared engine_cli binary
-        run: cargo build -p engine_cli --bin engine --locked
-      - name: Upload shared engine_cli binary
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: engine-cli-linux-x86_64
-          path: target/debug/engine
-          retention-days: 1
-          if-no-files-found: error
+      - uses: ./.github/actions/save-compile-cache
 
   sdk-conformance:
     needs: [changes]
@@ -386,60 +495,46 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [features, core-physics-assets]
+        shard: [features, physics, core-assets, physics2d]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
+          cache-group: ${{ matrix.shard == 'physics' && 'sdk-tests-heavy' || matrix.shard == 'physics2d' && 'action-release' || 'sdk-browser' }}
           with-node: 'true'
           with-wasm-bindgen: 'true'
-      - name: Run native and Wasm example conformance suites (${{ matrix.shard }})
-        env:
-          SHARD: ${{ matrix.shard }}
+      - name: Feature conformance
+        if: matrix.shard == 'features'
+        run: node crates/engine_features/examples/verify_all_features.mjs
+      - name: Physics conformance
+        if: matrix.shard == 'physics'
+        run: node crates/engine_physics/examples/verify_all_physics.mjs
+      - name: Build native and Wasm motion and retarget examples
+        if: matrix.shard == 'core-assets'
+        id: examples
         run: |
-          if [ "$SHARD" = "features" ]; then
-            node crates/engine_features/examples/verify_all_features.mjs
-          else
-            cargo build --locked -p engine_core --example motion_plugin
-            cargo build --locked -p engine_core --example motion_plugin --release --target wasm32-unknown-unknown
-            cargo build --locked -p engine_assets --example retarget_character
-            cargo build --locked -p engine_assets --example retarget_character --release --target wasm32-unknown-unknown
-            cargo build --locked -p engine_physics2d --example physics2d_demo --release
-            cargo build --locked -p engine_physics2d --example physics2d_demo --release --target wasm32-unknown-unknown
-            python3 - <<'PY'
-          import concurrent.futures, subprocess, sys, time
-
-          scripts = [
-              'crates/engine_physics/examples/verify_all_physics.mjs',
-              'crates/engine_core/examples/verify_motion.mjs',
-              'crates/engine_assets/examples/verify_retarget.mjs',
-              'crates/engine_physics2d/examples/verify_physics2d.mjs',
-          ]
-
-          def run_one(script):
-              started = time.monotonic()
-              proc = subprocess.run(['node', script], capture_output=True, text=True)
-              return script, proc.returncode, time.monotonic() - started, proc.stdout, proc.stderr
-
-          failures = []
-          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-              futures = [pool.submit(run_one, script) for script in scripts]
-              for future in concurrent.futures.as_completed(futures):
-                  script, rc, elapsed, out, err = future.result()
-                  status = 'PASS' if rc == 0 else f'FAIL (exit {rc})'
-                  print(f'=== [{status}] {script} ({elapsed:.1f}s) ===', flush=True)
-                  if out:
-                      print(out.rstrip(), flush=True)
-                  if err:
-                      print(err.rstrip(), file=sys.stderr, flush=True)
-                  if rc != 0:
-                      failures.append((script, rc))
-
-          if failures:
-              print('Failed verification scripts:', failures, file=sys.stderr, flush=True)
-              sys.exit(1)
-          PY
-          fi
+          cargo build --locked -p engine_core --example motion_plugin
+          cargo build --locked -p engine_core --example motion_plugin --release --target wasm32-unknown-unknown
+          cargo build --locked -p engine_assets --example retarget_character
+          cargo build --locked -p engine_assets --example retarget_character --release --target wasm32-unknown-unknown
+      - name: Motion conformance
+        if: matrix.shard == 'core-assets'
+        run: node crates/engine_core/examples/verify_motion.mjs
+      - name: Retarget conformance
+        if: "!cancelled() && matrix.shard == 'core-assets' && steps.examples.outcome == 'success'"
+        run: node crates/engine_assets/examples/verify_retarget.mjs
+      - name: Physics 2D conformance
+        if: matrix.shard == 'physics2d'
+        run: |
+          cargo build --locked -p engine_physics2d --example physics2d_demo --release
+          cargo build --locked -p engine_physics2d --example physics2d_demo --release --target wasm32-unknown-unknown
+          node crates/engine_physics2d/examples/verify_physics2d.mjs
+      - &diagnose
+        name: Local reproduction for this matrix row
+        if: failure()
+        env:
+          ROW: ${{ toJSON(matrix) }}
+        run: python3 scripts/check-ci-summary.py --diagnose
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
@@ -455,6 +550,11 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        # `rest` also does everything that compiles Rust, so it saves the archive.
+        shard: [long, rest]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
@@ -474,9 +574,11 @@ jobs:
           chmod +x target/debug/engine
           ln -f target/debug/engine target/debug/kiln
           test -x target/debug/engine && test -x target/debug/kiln
-      - name: Build web bundle and run non-browser conformance checks
+      - name: Build web bundle
+        run: ./scripts/build-web.sh
+      - name: Non-browser conformance checks
+        if: matrix.shard == 'rest'
         run: |
-          ./scripts/build-web.sh
           node scripts/verify/check-character-assets.mjs
           node scripts/verify/check-game-host-view.mjs
           node scripts/verify/check-world-bindings.mjs
@@ -485,20 +587,14 @@ jobs:
           node scripts/verify/check-physics-conformance.mjs
           node scripts/verify/check-ui-conformance.mjs
       - name: Check typed contracts, invariant traces and counterexamples across native and Wasm
+        if: matrix.shard == 'rest'
         run: node scripts/verify/check-gameplay-contracts.mjs
       - name: Browser rendering, UI, Studio, and audio suites
-        env:
-          FULL_BROWSER: ${{ needs.changes.outputs.full_ci == 'true' || needs.changes.outputs.run_heavy_browser == 'true' }}
-        run: |
-          if [ "$FULL_BROWSER" = "true" ]; then
-            node scripts/browser/run-suite.mjs --tier full --backend webgl --software --jobs 2 --output-dir test-results
-          else
-            node scripts/browser/run-suite.mjs --tier full --filter ship-recovery,studio-replay,verify-player,ui-browser --backend webgl --software --jobs 2 --output-dir test-results
-          fi
+        run: node scripts/browser/run-suite.mjs --tier full --backend webgl --software --jobs 2 --output-dir test-results --shard ${{ matrix.shard }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: sdk-evidence
+          name: sdk-evidence-${{ matrix.shard }}
           path: |
             target/*conformance.json
             target/*acceptance.json
@@ -507,6 +603,8 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results 2>/dev/null || true
+      - if: matrix.shard == 'rest'
+        uses: ./.github/actions/save-compile-cache
 
   project-workflow:
     needs: [changes, build-cli]
@@ -539,70 +637,169 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools 2>/dev/null || true
+      - uses: ./.github/actions/save-compile-cache
 
-  games:
+  # Independent producers avoid waiting for the slowest game in a matrix.
+  # Same-run tar files retain hidden status files, native mode bits and paths.
+  action-release:
     needs: [changes, build-cli]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      GAME: action-game
+    steps: &release-steps
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - &producer-rust
+        uses: ./.github/actions/setup-rust
+        with:
+          fetch: 'false'
+          with-wasm-bindgen: 'true'
+          with-node: 'true'
+      - &fresh-disk
+        name: Record fresh runner disk budget
+        run: df -h . "$RUNNER_TEMP"
+      - &download-cli
+        name: Download shared engine_cli binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-cli-linux-x86_64
+          path: target/debug
+      - &prepare-cli
+        name: Prepare shared engine_cli executables
+        run: |
+          chmod +x target/debug/engine
+          ln -f target/debug/engine target/debug/kiln
+          test -x target/debug/engine && test -x target/debug/kiln
+      - name: Build release publication
+        run: python3 scripts/verify/check-ci-game.py --game "$GAME" --shard build
+      - &verify-publication
+        name: Verify selected and retained publications against this checkout
+        id: publication
+        run: &check-build |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { accessSync, constants, readFileSync } from 'node:fs';
+          import { resolve } from 'node:path';
+          import { sha256, verifySelectedBuild } from './scripts/verify/verify-build-publication.mjs';
+          const project = resolve('examples', process.env.GAME);
+          const status = JSON.parse(execFileSync('target/debug/engine',
+            ['build-status', '--project', project], {maxBuffer: 4 * 1024 * 1024}));
+          assert.equal(status.ok, true);
+          const build = status.result;
+          const campaign = process.env.FIXTURE === 'campaign';
+          assert.equal(build.profile, campaign ? 'dev' : 'release');
+          const retained = build.retained_profiles[build.profile];
+          for (const key of ['build_id', 'profile', 'status', 'stale', 'native', 'web',
+                             'source_hash', 'identities', 'provenance']) {
+            assert.deepEqual(retained[key], build[key], 'Selected and retained differ on ' + key);
+          }
+          async function verify(item) {
+            assert.equal(item.source_hash, item.current_source_hash);
+            assert.deepEqual(item.identities, item.current_identities);
+            const publication = await verifySelectedBuild(project, item);
+            accessSync(publication.nativePath, constants.X_OK);
+            return publication;
+          }
+          await verify(build);
+          if (campaign) {
+            const release = build.retained_profiles.release;
+            assert.equal(release.profile, 'release');
+            const publication = await verify(release);
+            const manifest = JSON.parse(readFileSync('test-results/player/export-manifest.json'));
+            assert.equal(manifest.entry_kind, 'world');
+            for (const key of ['build_id', 'source_hash', 'identities', 'provenance']) {
+              assert.deepEqual(manifest.application_build[key], release[key], 'Export differs on ' + key);
+            }
+            for (const path of ['pkg/engine_web.js', 'pkg/engine_web_bg.wasm']) {
+              assert.equal(sha256(readFileSync('test-results/player/' + path)),
+                           sha256(publication.files.get(path)), 'Export differs on ' + path);
+            }
+          }
+          JS
+      - name: Pack release fixture
+        run: tar -cf fixture.tar "examples/$GAME/.engine"/{build-status.json,build-status-release.json,builds}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: fixture-${{ env.GAME }}-release
+          path: fixture.tar
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
+      - &producer-evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: ${{ github.job }}-evidence
+          path: test-results/
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - uses: ./.github/actions/save-compile-cache
+
+  lab-release:
+    needs: [changes, build-cli]
+    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full_ci == 'true' || needs.changes.outputs.run_heavy_browser == 'true' || contains(fromJSON(needs.changes.outputs.games_matrix), 'engine-lab'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GAME: engine-lab
+    steps: *release-steps
+
+  # Job dependencies wait for the entire producer. Use separate test and
+  # export checkouts so a long test cannot delay the player/browser checks.
+  games:
+    needs: [changes, build-cli, action-release]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        game: ${{ fromJSON(needs.changes.outputs.games_matrix) }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        game: [action-game]
+        phase: [test, export]
+    env: &game-env
+      GAME: ${{ matrix.game }}
+    steps: &game-steps
+      - *checkout
       - uses: ./.github/actions/setup-rust
         with:
           fetch: 'false'
           with-wasm-bindgen: 'true'
+          with-node: ${{ matrix.phase == 'test' && 'true' || 'false' }}
+          cache-group: ${{ matrix.phase == 'export' && 'none' || matrix.game == 'engine-lab' && 'lab-release' || matrix.phase == 'test' && 'games' || matrix.game == 'neon-swarm' && 'games-other-neon-swarm' || matrix.game == 'sky-citadel' && 'games-other-sky-citadel' || 'action-release' }}
       - uses: ./.github/actions/setup-web
-      - name: Record fresh runner disk budget
-        run: df -h . "$RUNNER_TEMP"
-      - name: Download shared engine_cli binary
+        if: matrix.phase != 'test'
+      - *fresh-disk
+      - *download-cli
+      - *prepare-cli
+      - name: Download release
+        if: matrix.phase != 'all'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: engine-cli-linux-x86_64
-          path: target/debug
-      - name: Prepare shared engine_cli executables
-        run: |
-          chmod +x target/debug/engine
-          ln -f target/debug/engine target/debug/kiln
-          test -x target/debug/engine && test -x target/debug/kiln
-      - name: Build, test and export the independent game
-        env:
-          GAME: ${{ matrix.game }}
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib, re, subprocess
-          root = pathlib.Path.cwd()
-          project = root / 'examples' / os.environ['GAME']
-          engine = root / 'target/debug/engine'
-          manifest = (project / 'engine.toml').read_text(encoding='utf-8')
-          match = re.search(r'^entry_scene\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
-          assert match, f'Missing entry_scene in {project / "engine.toml"}'
-          scene = match.group(1)
-          for args in [
-              ['build', '--project', str(project), '--profile', 'release'],
-              ['test', '--project', str(project)],
-              ['export', '--project', str(project), '--scene', scene, '--output', str(root / 'test-results/player')],
-          ]:
-              output = subprocess.check_output([str(engine), *args], text=True)
-              print(output)
-              result = json.loads(output)
-              assert result['ok'], result
-              if args[0] == 'test':
-                  assert result['result']['passed'], result
-          PY
+          name: fixture-${{ env.GAME }}-release
+      - name: Extract release
+        if: matrix.phase != 'all'
+        run: tar -xf fixture.tar
+      - name: Build, test and export on a warm runner
+        if: matrix.phase == 'all'
+        run: python3 scripts/verify/check-ci-game.py --game "$GAME"
+      - *verify-publication
+      - name: Full game test
+        if: matrix.phase == 'test'
+        run: python3 scripts/verify/check-ci-game.py --game "$GAME" --shard test
+      - name: Export release for downstream checks
+        if: matrix.phase == 'export'
+        run: python3 scripts/verify/check-ci-game.py --game "$GAME" --shard export
       - name: Verify bot replay, exploration and native save continuation in Wasm
         if: matrix.game == 'sky-citadel'
         run: node scripts/verify/check-playtest-replay.mjs
       - name: Non-browser native and Wasm game conformance suites (parallel)
-        if: matrix.game == 'workshop-game' || matrix.game == 'tactics-game' || matrix.game == 'action-game' || matrix.game == 'engine-lab'
-        env:
-          GAME: ${{ matrix.game }}
+        if: matrix.phase != 'test' && (matrix.game == 'workshop-game' || matrix.game == 'tactics-game' || matrix.game == 'action-game' || matrix.game == 'engine-lab')
         run: |
           python3 - <<'PY'
-          import concurrent.futures, os, pathlib, subprocess, sys, time
+          import concurrent.futures, os, pathlib, shlex, subprocess, sys, time
 
           game = os.environ['GAME']
           pathlib.Path('test-results').mkdir(parents=True, exist_ok=True)
@@ -634,6 +831,7 @@ jobs:
           }[game]
 
           def run_one(name, cmd):
+              print(f'Run locally: {shlex.join(cmd)}', flush=True)
               started = time.monotonic()
               proc = subprocess.run(cmd, capture_output=True, text=True)
               return name, proc.returncode, time.monotonic() - started, proc.stdout, proc.stderr
@@ -653,10 +851,14 @@ jobs:
                       failures.append((name, rc))
 
           if failures:
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as report:
+                  for name, rc in failures:
+                      print(f'- {game} / {name} (exit {rc}) `{shlex.join(dict(suites)[name])}`', file=report)
               print('Failed conformance suites:', failures, file=sys.stderr, flush=True)
               sys.exit(1)
           PY
       - name: Standalone player smoke and measurement artifact
+        if: matrix.phase != 'test'
         run: >-
           node scripts/performance-player.mjs --export test-results/player
           --name '${{ matrix.game }} idle (shared CI CPU, software WebGL)'
@@ -669,160 +871,238 @@ jobs:
           --game tactics
           --output test-results/audio-export --backend webgl --software
       - name: Pinned debugger screenshot and rejection evidence
+        if: matrix.phase != 'test'
         run: >-
           node scripts/browser/performance-capture-check.mjs --project examples/${{ matrix.game }}
           --scene ${{ matrix.game == 'neon-swarm' && 'scenes/arena.scene.json' || matrix.game == 'sky-citadel' && 'scenes/citadel.scene.json' || 'scenes/main.scene.json' }}
           --output test-results/capture --backend webgl --software
+      - *diagnose
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: game-${{ matrix.game }}-evidence
+          name: game-${{ matrix.game }}-${{ matrix.phase }}-evidence
           path: test-results/
+          include-hidden-files: true
           if-no-files-found: ignore
       - name: Record final disk usage
         if: always()
-        run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/${{ matrix.game }}/.engine 2>/dev/null || true
+        run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/$GAME/.engine 2>/dev/null || true
+      - uses: ./.github/actions/save-compile-cache
 
-  action-game-browser:
+  games-lab:
+    needs: [changes, build-cli, lab-release]
+    if: needs.changes.outputs.code == 'true' && contains(fromJSON(needs.changes.outputs.games_matrix), 'engine-lab')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        game: [engine-lab]
+        phase: [test, export]
+    env: *game-env
+    steps: *game-steps
+
+  games-other:
     needs: [changes, build-cli]
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.other_games != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        game: ${{ fromJSON(needs.changes.outputs.other_games) }}
+        phase: [all]
+    env: *game-env
+    steps: *game-steps
+
+  action-fixture:
+    needs: [changes, build-cli, action-release]
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full_ci == 'true' || needs.changes.outputs.run_heavy_browser == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    env:
+      GAME: action-game
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: ./.github/actions/setup-rust
+      - *checkout
+      - *producer-rust
+      - *fresh-disk
+      - *download-cli
+      - *prepare-cli
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          fetch: 'false'
-          with-wasm-bindgen: 'true'
-      - uses: ./.github/actions/setup-web
-      - name: Record fresh runner disk budget
-        run: df -h . "$RUNNER_TEMP"
-      - name: Download shared engine_cli binary
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: engine-cli-linux-x86_64
-          path: target/debug
-      - name: Prepare shared engine_cli executables
-        run: |
-          chmod +x target/debug/engine
-          ln -f target/debug/engine target/debug/kiln
-          test -x target/debug/engine && test -x target/debug/kiln
+          name: fixture-action-game-release
+      - run: tar -xf fixture.tar
+      - *verify-publication
       - name: Build and export action-game for browser suites
-        id: campaign
         run: |
           python3 - <<'PY'
-          import json, pathlib, re, subprocess
+          import json, pathlib, subprocess, tomllib
           root = pathlib.Path.cwd()
           project = root / 'examples' / 'action-game'
           engine = root / 'target/debug/engine'
-          manifest = (project / 'engine.toml').read_text(encoding='utf-8')
-          match = re.search(r'^entry_scene\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
-          assert match, f'Missing entry_scene in {project / "engine.toml"}'
-          scene = match.group(1)
-          for args in [
-              ['build', '--project', str(project), '--profile', 'dev'],
-              ['export', '--project', str(project), '--scene', scene, '--output', str(root / 'test-results/player')],
-          ]:
-              output = subprocess.check_output([str(engine), *args], text=True)
+          scene = tomllib.loads((project / 'engine.toml').read_text(encoding='utf-8'))['entry_scene']
+          def invoke(command, *args):
+              output = subprocess.check_output([engine, command, '--project', project, *args], text=True)
               print(output)
               result = json.loads(output)
-              assert result['ok'], result
+              assert result['ok'] is True, result
+              return result['result']
+          release = invoke('build-status')['build_id']
+          dev = invoke('build', '--profile', 'dev')
+          selected = invoke('build-status')
+          assert selected['profile'] == 'dev' and selected['build_id'] == dev['build_id']
+          retained = selected['retained_profiles']['release']
+          assert retained['status'] == 'ready' and retained['stale'] is False and retained['build_id'] == release
+          receipt = invoke('export', '--scene', scene, '--output', root / 'test-results/player')
+          assert receipt['manifest']['application_build']['build_id'] == release
+          assert receipt['manifest']['source_scene'] == scene
+          assert invoke('build-status')['build_id'] == dev['build_id']
           PY
-      # Each suite launches a real campaign and its own software renderer.
-      # Keep the runner exclusive, and still collect the other suites' evidence
-      # if a sibling fails. A failed export cannot supply any of the fixtures.
+      - name: Verify the dev selection and release export before upload
+        env:
+          FIXTURE: campaign
+        run: *check-build
+      - name: Pack both retained profiles and the exported world
+        run: |
+          tar -cf fixture.tar "examples/$GAME/.engine"/{build-status.json,build-status-dev.json,build-status-release.json,builds} test-results/player
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: fixture-action-game-campaign
+          path: fixture.tar
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
+      - *producer-evidence
+      - uses: ./.github/actions/save-compile-cache
+
+  action-game-browser:
+    needs: [changes, build-cli, action-fixture]
+    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full_ci == 'true' || needs.changes.outputs.run_heavy_browser == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [studio, player]
+    env: &campaign-env
+      GAME: action-game
+      FIXTURE: campaign
+    steps:
+      - *checkout
+      - &browser-rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-group: none
+          fetch: 'false'
+      - uses: ./.github/actions/setup-web
+      - *fresh-disk
+      - *download-cli
+      - *prepare-cli
+      - &download-browser
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fixture-${{ env.GAME }}-${{ env.FIXTURE }}
+      - run: tar -xf fixture.tar
+      - *verify-publication
       - name: Campaign browser lifecycle and save admission
-        if: ${{ !cancelled() && steps.campaign.outcome == 'success' }}
         run: >-
           node scripts/browser/check-world-browser.mjs --project examples/action-game
-          --export test-results/player --output test-results/world-browser --backend webgl --software
+          --export test-results/player --output test-results/world-browser --backend webgl --software --shard ${{ matrix.shard }}
+      - *diagnose
+      - &browser-evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: game-${{ env.GAME }}-browser-${{ matrix.shard }}-evidence
+          path: test-results/
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - &browser-disk
+        name: Record final disk usage
+        if: always()
+        run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/$GAME/.engine 2>/dev/null || true
+
+  action-browser-checks:
+    needs: [changes, build-cli, action-fixture]
+    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full_ci == 'true' || needs.changes.outputs.run_heavy_browser == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        # Reuse each checkout and campaign download for two distinct outputs.
+        shard: [animation-audio, navigation-capture]
+    env: *campaign-env
+    steps:
+      - *checkout
+      - *browser-rust
+      - uses: ./.github/actions/setup-web
+      - *fresh-disk
+      - *download-cli
+      - *prepare-cli
+      - *download-browser
+      - run: tar -xf fixture.tar
+      - *verify-publication
       - name: Signal Run physical animation controls
-        if: ${{ !cancelled() && steps.campaign.outcome == 'success' }}
+        if: matrix.shard == 'animation-audio'
         run: >-
           node scripts/browser/check-animation-controller-browser.mjs
           --output test-results/animation-controller-browser --backend webgl --software
       - name: Navigation controls and overlay
-        if: ${{ !cancelled() && steps.campaign.outcome == 'success' }}
+        if: matrix.shard == 'navigation-capture'
         run: >-
           node scripts/browser/check-navigation-browser.mjs
           --output test-results/navigation-browser --backend webgl --software
+      # Still collect both proofs after a sibling failure, as in the serial suite.
       - name: Standalone audio and saved device lifecycle
-        if: ${{ !cancelled() && steps.campaign.outcome == 'success' }}
+        if: "!cancelled() && steps.publication.outcome == 'success' && matrix.shard == 'animation-audio'"
         run: >-
           node scripts/browser/check-audio-export.mjs --package test-results/player
           --game signal --output test-results/audio-export --backend webgl --software
       - name: Campaign debugger screenshot and rejection evidence
-        if: ${{ !cancelled() && steps.campaign.outcome == 'success' }}
+        if: "!cancelled() && steps.publication.outcome == 'success' && matrix.shard == 'navigation-capture'"
         run: >-
           node scripts/browser/performance-capture-check.mjs --project examples/action-game
           --mode session --scene scenes/hub.scene.json --action mission_district --ticks 8
           --timeout-ms 10000 --output test-results/campaign-capture --backend webgl --software
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: always()
-        with:
-          name: game-action-game-browser-evidence
-          path: test-results/
-          if-no-files-found: ignore
-      - name: Record final disk usage
-        if: always()
-        run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/action-game/.engine 2>/dev/null || true
+      - *diagnose
+      - *browser-evidence
+      - *browser-disk
 
   engine-lab-browser:
-    needs: [changes, build-cli]
+    needs: [changes, build-cli, lab-release]
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full_ci == 'true' || needs.changes.outputs.run_heavy_browser == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [physics, animation, movement, characters, locomotion, collision]
+    env:
+      GAME: engine-lab
+      FIXTURE: release
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: ./.github/actions/setup-rust
-        with:
-          fetch: 'false'
-          with-wasm-bindgen: 'true'
+      - *checkout
+      - *browser-rust
       - uses: ./.github/actions/setup-web
-      - name: Record fresh runner disk budget
-        run: df -h . "$RUNNER_TEMP"
-      - name: Download shared engine_cli binary
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: engine-cli-linux-x86_64
-          path: target/debug
-      - name: Prepare shared engine_cli executables
-        run: |
-          chmod +x target/debug/engine
-          ln -f target/debug/engine target/debug/kiln
-          test -x target/debug/engine && test -x target/debug/kiln
-      - name: Build engine-lab for browser suite
-        run: |
-          python3 - <<'PY'
-          import json, pathlib, subprocess
-          root = pathlib.Path.cwd()
-          project = root / 'examples' / 'engine-lab'
-          engine = root / 'target/debug/engine'
-          output = subprocess.check_output(
-              [str(engine), 'build', '--project', str(project), '--profile', 'release'],
-              text=True,
-          )
-          print(output)
-          result = json.loads(output)
-          assert result['ok'], result
-          PY
+      - *fresh-disk
+      - *download-cli
+      - *prepare-cli
+      - *download-browser
+      - run: tar -xf fixture.tar
+      - *verify-publication
       - name: Engine Lab controls, directional locomotion and save continuation
         run: >-
           node scripts/browser/check-lab-browser.mjs --project examples/engine-lab
-          --output test-results/lab-browser --backend webgl --software
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: always()
-        with:
-          name: game-engine-lab-browser-evidence
-          path: test-results/
-          if-no-files-found: ignore
-      - name: Record final disk usage
-        if: always()
-        run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/engine-lab/.engine 2>/dev/null || true
+          --output test-results/lab-browser --backend webgl --software --shard ${{ matrix.shard }}
+      - *diagnose
+      - *browser-evidence
+      - *browser-disk
 
   verification-summary:
     name: verification-summary
-    needs: [changes, sdk-lint, sdk-tests-core, sdk-tests-cli, sdk-tests-heavy, build-cli, sdk-conformance, sdk-browser, project-workflow, games, action-game-browser, engine-lab-browser]
+    needs: [changes, build-cli, sdk-tests-cli-windows, sdk-lint, sdk-quality, sdk-tests-core, sdk-tests-cli, sdk-tests-heavy, sdk-conformance, sdk-browser, project-workflow, action-release, lab-release, games, games-lab, games-other, action-fixture, action-game-browser, action-browser-checks, engine-lab-browser]
     # Always reports, including after a failed or cancelled job, and is read
     # before merging.
     if: always()
@@ -838,28 +1118,4 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-        run: |
-          {
-            printf '## Verification of `%s`\n\n' "$GITHUB_SHA"
-            echo '| Suite | Result |'
-            echo '| --- | --- |'
-            jq -r 'to_entries[] | "| \(.key) | \(.value.result) |"' <<< "$RESULTS"
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          # Keep the suite table even when optional timing data is unavailable.
-          api="repos/$GITHUB_REPOSITORY/actions"
-          started=$(jq -r '.changes.outputs.started // empty' <<< "$RESULTS")
-          if [[ "$GITHUB_RUN_ATTEMPT" == 1 && -n "$started" ]] &&
-             created=$(gh api "$api/runs/$GITHUB_RUN_ID" | jq -er '.created_at | fromdateiso8601'); then
-            printf 'Time to first check was %d seconds.\n\n' "$((started-created))" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          history="$api/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1"
-          if previous=$(gh api "$history" | jq -er '.workflow_runs[0] | select(.) |
-            "[Last successful main push](\(.html_url)) completed \(((now - (.updated_at | fromdateiso8601)) / 60) | floor) minutes ago."'); then
-            echo "$previous" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'No previous successful main push was available.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-          python3 scripts/check-ci-summary.py --workflow ci
+        run: python3 scripts/check-ci-summary.py --workflow ci

@@ -607,7 +607,10 @@ mod tests {
         let mut corrupted = texture.to_vec();
         *corrupted.last_mut().unwrap() ^= 1;
         fs::write(&path, &corrupted).unwrap();
-        fs::File::open(&path)
+        // Windows only changes timestamps through a handle opened for writing.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
             .unwrap()
             .set_times(
                 fs::FileTimes::new()

@@ -3,6 +3,9 @@ description: >-
   Install Node.js 24, restore npm and Playwright Chromium caches, run npm ci,
   and ensure Playwright Chromium with system dependencies is ready.
 
+# Cache sizes and the repository budget: see ../setup-rust/action.yml.
+# Only successful main pushes save; every other event restores.
+
 inputs:
   with-playwright:
     description: Restore cached Playwright Chromium and run playwright install --with-deps chromium
@@ -16,11 +19,24 @@ runs:
       uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
         node-version: '24'
-        cache: npm
+        package-manager-cache: false
+
+    - name: Locate npm cache
+      id: npm-cache
+      shell: bash
+      run: echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore npm cache
+      id: npm-restore
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ steps.npm-cache.outputs.dir }}
+        key: npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
 
     - name: Restore Playwright Chromium cache
       if: inputs.with-playwright == 'true'
-      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      id: playwright-cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: ~/.cache/ms-playwright
         key: playwright-chromium-v1-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
@@ -31,7 +47,23 @@ runs:
       shell: bash
       run: npm ci
 
+    - name: Save npm cache
+      if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.npm-restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ steps.npm-cache.outputs.dir }}
+        key: ${{ steps.npm-restore.outputs.cache-primary-key }}
+
     - name: Install Playwright Chromium browser
       if: inputs.with-playwright == 'true'
       shell: bash
       run: npx playwright install --with-deps chromium
+
+    - name: Save Playwright Chromium cache
+      if: >-
+        success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && runner.os == 'Linux' && inputs.with-playwright == 'true' &&
+        steps.playwright-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.playwright-cache.outputs.cache-primary-key }}

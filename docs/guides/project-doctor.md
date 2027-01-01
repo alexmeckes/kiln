@@ -95,14 +95,15 @@ before the manifest's event names.
 | `platform_test_unit_on_live_channel` | error | `placements.<key>.<platform>.{internal,store}` holding a published test unit |
 | `platform_unmapped_key` | error | a missing `products.<key>.<platform>`, placement slot, `urls.<key>` or `notifications.channels.<key>` |
 | `platform_binding_invalid` | error | every other issue: empty or over-long ids (checked before the test-unit rule), HTTPS, consent sheet, `first_party` off the browser, `att.usage`, purposes, bounds |
-| `platform_service_unsupported` | error | `/extensions/engine.platform_manifest@1/{products,placements,notification_channels}` on `web` or `desktop` |
+| `platform_service_unsupported` | error | `/extensions/engine.platform_manifest@1/{products,placements}` on `web` or `desktop` |
+| `platform_service_unsupported` | warning | `/extensions/engine.platform_manifest@1/notification_channels` on `web` or `desktop` |
 | `platform_att_markdown_missing` | warning | `att.markdown_usage` absent (`ios`) |
 | `platform_android_verification` | warning | `purchases_require_verification` (`android`); unproven until `licenceTesterPurchaseVerifies` passes on a phone |
 | `platform_fetch_interval_low` | warning | `remote_config.minimum_fetch_interval_s` below 3,600 |
 
-A warning blocks neither the stage nor the report. A manifest with a product, placement or
-notification channel fails plain `engine doctor` (target `web`) with `platform_service_unsupported`
-by design; check such a game with `--target android` or `--target ios`.
+A warning blocks neither the stage nor the report. A manifest with a product or placement fails
+plain `engine doctor` (target `web`) with `platform_service_unsupported` by design; check such a game
+with `--target android` or `--target ios`. A notification channel only warns there.
 `observations.platform` is `{bindings, bindings_sha256, target, manual_release_checks}`; the five
 manual checks are the ones [platform services](../architecture/platform-services.md) lists and no file can prove.
 

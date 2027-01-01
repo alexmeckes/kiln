@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 // so independent harnesses can safely run in a bounded worker pool.
 export const hostChecks = [
   'check-browser-tools.mjs',
+  'check-format-rust.mjs',
   'check-node-fixture-bindings.mjs',
   'check-editor-recovery.mjs',
   'check-studio-controls.mjs',

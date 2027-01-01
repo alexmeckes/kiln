@@ -100,7 +100,9 @@ fn check_inner(
     Ok(())
 }
 
-/// Purchases, ads and notifications have no provider on the browser or desktop hosts.
+/// Purchases, ads and notifications have no provider on the browser or desktop hosts. Products
+/// and placements the game cannot serve are errors. A notification channel only warns: a game
+/// without reminders is complete there, and the capability says so at runtime.
 fn unsupported_services(manifest: &Value, target: Target, report: &mut Report) {
     if !matches!(target, Target::Web | Target::Desktop) {
         return;
@@ -116,15 +118,17 @@ fn unsupported_services(manifest: &Value, target: Target, report: &mut Report) {
             .flatten()
             .filter_map(|row| row["key"].as_str())
             .collect();
-        if !keys.is_empty() {
-            report.finding(
-                STAGE,
-                None,
-                "platform_service_unsupported",
-                &format!("/extensions/engine.platform_manifest@1/{kind}"),
-                &format!("The {} target has no {label} provider", target.name()),
-                json!({"kind":kind,"keys":keys,"target":target.name()}),
-            );
+        if keys.is_empty() {
+            continue;
+        }
+        let code = "platform_service_unsupported";
+        let pointer = format!("/extensions/engine.platform_manifest@1/{kind}");
+        let message = format!("The {} target has no {label} provider", target.name());
+        let details = json!({"kind":kind,"keys":keys,"target":target.name()});
+        if kind == "notification_channels" {
+            report.warning(STAGE, code, &pointer, &message, details);
+        } else {
+            report.finding(STAGE, None, code, &pointer, &message, details);
         }
     }
 }

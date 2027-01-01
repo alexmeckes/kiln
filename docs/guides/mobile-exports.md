@@ -234,6 +234,8 @@ A game may keep `release/release.toml` (`engine.release@1`; schema in `engine sc
 
 On `internal`, `store` and `panel` a `release.toml` game also needs `release/declared-disclosures.json` (`engine.declared-disclosures@1`): `disclosure_file_missing` without it and `disclosure_undeclared` when an enabled module collects a data type or purpose it does not declare. The export writes `THIRD_PARTY_NOTICES`, `disclosures.json` and the declared file beside the package, and `engine verify-package` re-checks their hashes. [`hosts/modules/README.md`](../../hosts/modules/README.md) describes the module format.
 
+For local reminders, enable `["core.router", "notifications.local"]` in `[modules]`, declare the channels in the manifest and name them in `[notifications.channels]` of `platform.toml`. The module adds the `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED` permissions. Modules are merged into template packages only, so reminders do not exist in the development APK.
+
 Android packaging reads the rest of `release.toml`:
 
 - `[art].android_adaptive` is the file form of `--icon DIR` (both fail `release_identity_conflict`); its
