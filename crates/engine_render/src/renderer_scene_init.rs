@@ -1071,9 +1071,13 @@ impl SceneRenderer {
                 0.,
             )
         });
-        let gpu_cull = gpu_cull_caps
-            .supported
-            .then(|| gpu_cull::GpuCuller::new(&device, pipeline_cache.as_ref()));
+        let gpu_cull = gpu_cull_caps.supported.then(|| {
+            gpu_cull::GpuCuller::new(
+                &device,
+                pipeline_cache.as_ref(),
+                gpu_cull_caps.batched_indirect_draws,
+            )
+        });
         let instance_capacity = 256;
         let instance_buffer = instance_buffer(&device, instance_capacity, gpu_cull.is_some());
         let line_buffer = device.create_buffer(&wgpu::BufferDescriptor {

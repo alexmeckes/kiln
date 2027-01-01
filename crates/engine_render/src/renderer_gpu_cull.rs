@@ -82,6 +82,9 @@ pub(super) struct GpuCullCapabilities {
     pub(super) indirect_first_instance: bool,
     pub(super) multi_draw_indirect: bool,
     pub(super) multi_draw_indirect_count: bool,
+    /// Many indirect draws cost the processor about as much as one. Not on Metal, where wgpu
+    /// encodes each of them by itself, nor on WebGPU, where each is a call of its own.
+    pub(super) batched_indirect_draws: bool,
     pub(super) storage_buffers_ok: bool,
     pub(super) workgroup_limits_ok: bool,
     pub(super) supported: bool,
@@ -114,6 +117,7 @@ impl GpuCullCapabilities {
             && indirect_first_instance;
         let multi_draw_indirect_count = multi_draw_indirect
             && adapter_features.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
+        let batched_indirect_draws = multi_draw_indirect && backend != wgpu::Backend::Metal;
         let storage_buffers_ok = device_limits.max_storage_buffers_per_shader_stage >= 6
             && device_limits.max_storage_buffer_binding_size >= MIN_CULL_STORAGE_BINDING_BYTES
             && device_limits.min_uniform_buffer_offset_alignment <= UNIFORM_SLOT_STRIDE as u32;
@@ -132,6 +136,7 @@ impl GpuCullCapabilities {
             indirect_first_instance,
             multi_draw_indirect,
             multi_draw_indirect_count,
+            batched_indirect_draws,
             storage_buffers_ok,
             workgroup_limits_ok,
             supported,
@@ -1742,11 +1747,19 @@ pub(super) struct GpuCuller {
 
     pub(super) enabled: bool,
     pub(super) mdi_enabled: bool,
+    /// Cut large meshes into meshlets that the GPU culls one by one. Every meshlet takes up an
+    /// indirect draw in every pass, seen or not, so only where such draws are batched.
     pub(super) meshlet_cull_enabled: bool,
+    /// Send shadow batches of any size through the GPU to join their draws. As above.
+    pub(super) join_small_shadows: bool,
 }
 
 impl GpuCuller {
-    pub(super) fn new(device: &wgpu::Device, pipeline_cache: Option<&wgpu::PipelineCache>) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+        batched_indirect_draws: bool,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU flat object culling, distance LOD, and ObjectTable admission"),
             source: wgpu::ShaderSource::Wgsl(include_str!("gpu_cull.wgsl").into()),
@@ -1970,7 +1983,8 @@ impl GpuCuller {
             indirect_pipelines,
             enabled: true,
             mdi_enabled: true,
-            meshlet_cull_enabled: true,
+            meshlet_cull_enabled: batched_indirect_draws,
+            join_small_shadows: batched_indirect_draws,
         }
     }
 
@@ -3330,12 +3344,13 @@ impl GpuCuller {
                     && batch.skin.is_none()
                     && batch.morph.is_none()
                     && is_mega_buffer(batch.geometry);
-                let min_batch_instances = if is_mega && self.mdi_enabled {
+                let joined = is_mega && self.mdi_enabled && self.join_small_shadows;
+                let min_batch_instances = if joined {
                     1
                 } else {
                     GPU_CULL_MIN_BATCH_INSTANCES
                 };
-                if is_inside && !has_lod && !(is_mega && self.mdi_enabled) {
+                if is_inside && !has_lod && !joined {
                     continue;
                 }
                 let count = batch.end.saturating_sub(batch.start);
@@ -3751,6 +3766,7 @@ mod tests {
         assert!(metal.indirect_first_instance);
         assert!(metal.multi_draw_indirect);
         assert!(!metal.multi_draw_indirect_count);
+        assert!(!metal.batched_indirect_draws);
 
         let vulkan = GpuCullCapabilities::detect(
             wgpu::Backend::Vulkan,
@@ -3761,6 +3777,7 @@ mod tests {
         assert!(vulkan.supported);
         assert!(vulkan.multi_draw_indirect);
         assert!(vulkan.multi_draw_indirect_count);
+        assert!(vulkan.batched_indirect_draws);
 
         let webgpu = GpuCullCapabilities::detect(
             wgpu::Backend::BrowserWebGpu,
@@ -3770,6 +3787,7 @@ mod tests {
         );
         assert!(webgpu.supported);
         assert!(!webgpu.multi_draw_indirect);
+        assert!(!webgpu.batched_indirect_draws);
 
         // WebGL2 / GL backend must always fall back to CPU BVH / CPU LOD.
         let webgl = GpuCullCapabilities::detect(

@@ -847,7 +847,10 @@ portable WebGL2 fallback behavior intact:
   `ObjectTable` via `object_id`. Large static meshes (`>= 512` triangles) in
   `MegaBuffer` are clustered into 64-triangle meshlets (`MeshletDesc` bounding
   sphere + normal cone) and culled on GPU compute for per-meshlet frustum and
-  normal-cone backface rejection.
+  normal-cone backface rejection. Meshlets, and GPU-joined draws for small
+  shadow batches, are used only where the backend runs many indirect draws from
+  one command (Vulkan and DX12). On Metal and WebGPU each would be encoded as a
+  draw of its own, culled or not, so those backends draw whole meshes.
 - **Depth-bounded 2.5D Forward+, SPD single-pass Hi-Z, LDS compute uber-post, compute Bloom & hardware 3D LUT + fused Tone/FXAA**
   (`crates/engine_render/src/tiled_lighting.rs`,
   `crates/engine_render/src/light_cull.wgsl`,
