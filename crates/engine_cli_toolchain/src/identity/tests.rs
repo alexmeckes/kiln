@@ -872,6 +872,38 @@ fn indexed_includes_use_the_consumers_directory_and_recheck_source_content() {
     assert_eq!(error.code, "build_inputs_changed");
 }
 
+#[cfg(windows)]
+#[test]
+fn absolute_paths_match_canonical_windows_roots_without_escaping_them() {
+    let temporary = tempfile::tempdir().unwrap();
+    for directory in ["game", "sdk/crates/core"] {
+        fs::create_dir_all(temporary.path().join(directory)).unwrap();
+    }
+    let base = fs::canonicalize(temporary.path()).unwrap();
+    let (root, sdk) = (base.join("game"), base.join("sdk"));
+    let plain = base.to_str().unwrap().trim_start_matches(r"\\?\");
+    for spelled in [
+        format!("{}/sdk/crates/core", plain.replace('\\', "/")),
+        format!(r"{plain}\sdk\crates\..\crates\core"),
+    ] {
+        assert_eq!(
+            super::check_path(Path::new(&spelled), &root, &sdk).unwrap(),
+            sdk.join(r"crates\core")
+        );
+    }
+    for outside in ["sdk/../outside", "sdk-other"] {
+        let path = format!("{}/{outside}", plain.replace('\\', "/"));
+        assert_eq!(
+            super::check_path(Path::new(&path), &root, &sdk)
+                .unwrap_err()
+                .code,
+            "source_outside_root"
+        );
+    }
+    let share = super::match_verbatim(Path::new("//server/share/sdk"), &root, &sdk);
+    assert_eq!(share, Path::new(r"\\?\UNC\server\share\sdk"));
+}
+
 #[test]
 fn includes_refuse_external_paths_and_symlinks() {
     let fixture = Fixture::new();
