@@ -44,8 +44,32 @@ struct Cursor {
     runs: u64,
 }
 
+// BatchSource also uses playtest_source_conflict for a manifest mismatch.
+// Preserve a baseline only if we can confirm the observed scene changed.
+fn scene_changed(project: &Project, cause: &CliError) -> Result<bool, CliError> {
+    let (Some(path), Some(revision)) = (
+        cause.details["path"].as_str(),
+        cause.details["document_revision"].as_str(),
+    ) else {
+        return Ok(false);
+    };
+    let _guard = project.observation_guard()?;
+    let store = crate::store::SceneStore::open_for_observation(&project.scene_path(path)?)?;
+    Ok(store.read_revision()? != revision)
+}
+
 impl Cursor {
-    fn poll(&mut self, project: &Project, plan: &Plan) -> Result<Option<Value>, CliError> {
+    fn next(&mut self, project: &Project, plan: &Plan) -> Option<Value> {
+        self.next_with(project, |prior| {
+            evaluate(project, Request::Check(plan.clone()), prior)
+        })
+    }
+
+    fn next_with(
+        &mut self,
+        project: &Project,
+        check: impl FnOnce(Prior) -> Result<Value, CliError>,
+    ) -> Option<Value> {
         self.polls += 1;
         let prior = self
             .previous
@@ -55,14 +79,41 @@ impl Cursor {
                 Some((id.clone(), row["dependency_digest"].as_str()?.to_string()))
             })
             .collect();
-        let mut report = evaluate(project, Request::Check(plan.clone()), prior)?;
+        match check(prior).and_then(|report| self.commit(report)) {
+            Ok(report) => {
+                self.last_error = None;
+                report
+            }
+            Err(cause) => {
+                // Only the last committed rows can be offered to a fresh
+                // evaluation. Its evidence and dependency checks still apply.
+                if cause.code != "playtest_source_conflict"
+                    || !scene_changed(project, &cause).unwrap_or(false)
+                {
+                    self.previous.clear();
+                    self.identity = None;
+                }
+                let error = json!({"passed":false,"error":crate::regression_suite::bound_diagnostic(cause)});
+                if self.last_error.as_ref() == Some(&error) {
+                    return None;
+                }
+                self.last_error = Some(error.clone());
+                Some(error)
+            }
+        }
+    }
+
+    fn commit(&mut self, mut report: Value) -> Result<Option<Value>, CliError> {
         let identity = json_digest(&(
             &report["suite_id"],
             &report["runtime"],
             &report["visual_policy_id"],
         ))?;
-        // An idle poll should not clone or re-encode all retained witnesses.
-        if report["executed"] == 0 && self.identity.as_ref() == Some(&identity) {
+        // An exact revert after an error must still replace the error event.
+        if self.last_error.is_none()
+            && report["executed"] == 0
+            && self.identity.as_ref() == Some(&identity)
+        {
             return Ok(None);
         }
         let mut current = BTreeMap::new();
@@ -96,27 +147,6 @@ impl Cursor {
         self.identity = Some(identity);
         self.runs += 1;
         Ok(Some(report))
-    }
-
-    fn next(&mut self, project: &Project, plan: &Plan) -> Option<Value> {
-        match self.poll(project, plan) {
-            Ok(report) => {
-                self.last_error = None;
-                report
-            }
-            Err(cause) => {
-                // A transient edit or pending recovery invalidates every cached
-                // result. Never leave the last green report as current.
-                self.previous.clear();
-                self.identity = None;
-                let error = json!({"passed":false,"error":crate::regression_suite::bound_diagnostic(cause)});
-                if self.last_error.as_ref() == Some(&error) {
-                    return None;
-                }
-                self.last_error = Some(error.clone());
-                Some(error)
-            }
-        }
     }
 }
 
@@ -267,4 +297,159 @@ pub(crate) fn foreground(
         thread::sleep(Duration::from_millis(watch.interval_ms));
     }
     Ok(json!({"event":"stopped","passed":passed,"runs":cursor.runs,"polls":cursor.polls}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn fixture() -> (tempfile::TempDir, Project, Plan) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("engine.toml"),
+            r#"format_version = 1
+name = "Watch"
+runtime = "scripted"
+entry_scene = "main.scene.json"
+tests = ["main.json", "other.json"]
+"#,
+        )
+        .unwrap();
+        for (name, id) in [("main", 1), ("other", 2)] {
+            let path = format!("{name}.scene.json");
+            let scene = json!({"schema_version":1,"id":format!("baa00000-0000-4000-8000-00000000000{id}"),
+                "label":name,"entities":{}});
+            fs::write(root.join(&path), scene.to_string()).unwrap();
+            let test = json!({"path":path,"ticks":2,
+                "assertions":[{"path":"/scene/label","op":"eq","value":name}]});
+            fs::write(root.join(format!("{name}.json")), test.to_string()).unwrap();
+        }
+        let project = Project::open(root).unwrap();
+        (
+            dir,
+            project,
+            Plan {
+                probes: 0,
+                ..Plan::default()
+            },
+        )
+    }
+
+    // Stage a real poll synchronously at the boundary where run() verifies
+    // every observed source, including those of unchanged cases.
+    fn edit_during_poll(
+        cursor: &mut Cursor,
+        project: &Project,
+        plan: &Plan,
+        edit: impl FnOnce(),
+    ) -> Option<Value> {
+        cursor.next_with(project, |prior| {
+            let policy = visual::Policy::observe(project, &Request::Check(plan.clone()))?;
+            let mut batch = Batch::observe(project, None, policy)?;
+            let report = plan.clone().run(&mut batch, &prior)?;
+            edit();
+            batch.verify()?;
+            bound_report(report)
+        })
+    }
+
+    #[test]
+    fn scene_conflict_reuses_only_committed_results() {
+        let (dir, project, plan) = fixture();
+        let mut cursor = Cursor::default();
+        let initial = cursor.next(&project, &plan).unwrap();
+        assert_eq!(initial["passed"], true);
+        assert_eq!(initial["executed"], 2);
+        let path = dir.path().join("main.scene.json");
+        let original = fs::read_to_string(&path).unwrap();
+        let broken = original.replace("main", "broken");
+        let error = edit_during_poll(&mut cursor, &project, &plan, || {
+            fs::write(&path, &broken).unwrap();
+        })
+        .unwrap();
+        assert_eq!(error["error"]["code"], "playtest_source_conflict");
+        assert_eq!(error["passed"], false);
+        assert!(error.get("cases").is_none());
+        assert_eq!((cursor.polls, cursor.runs), (2, 1));
+        let failed = cursor.next(&project, &plan).unwrap();
+        assert_eq!(failed["executed"], 1);
+        assert_eq!(failed["passed"], false);
+        assert_eq!(failed["cases"][1]["status"], "unchanged");
+        assert_eq!(failed["cases"][1]["result"], initial["cases"][1]["result"]);
+
+        // The speculative fix must not replace the committed failure when
+        // another scene changes before the batch can be verified.
+        fs::write(&path, &original).unwrap();
+        let other = dir.path().join("other.scene.json");
+        let source = fs::read_to_string(&other).unwrap();
+        let error = edit_during_poll(&mut cursor, &project, &plan, || {
+            fs::write(&other, format!("{source}\n")).unwrap();
+        })
+        .unwrap();
+        assert_eq!(error["error"]["code"], "playtest_source_conflict");
+        fs::write(&path, &broken).unwrap();
+        let next = cursor.next(&project, &plan).unwrap();
+        assert_eq!(next["executed"], 1);
+        assert_eq!(next["passed"], false);
+        assert_eq!(next["cases"][0]["status"], "unchanged");
+        assert_eq!(next["cases"][0]["result"], failed["cases"][0]["result"]);
+    }
+
+    #[test]
+    fn reverted_conflict_publishes_recovery_once_but_suite_conflict_forces_full_run() {
+        let (dir, project, plan) = fixture();
+        let mut cursor = Cursor::default();
+        let initial = cursor.next(&project, &plan).unwrap();
+        let scene = dir.path().join("main.scene.json");
+        let original = fs::read_to_string(&scene).unwrap();
+        let edit = || fs::write(&scene, format!("{original}\n")).unwrap();
+        let error = edit_during_poll(&mut cursor, &project, &plan, edit).unwrap();
+        assert_eq!(error["error"]["code"], "playtest_source_conflict");
+        fs::write(&scene, &original).unwrap();
+        assert!(edit_during_poll(&mut cursor, &project, &plan, edit).is_none());
+        fs::write(&scene, &original).unwrap();
+        let recovered = cursor.next(&project, &plan).unwrap();
+        assert_eq!(recovered["executed"], 0);
+        assert_eq!(recovered["unchanged"], 2);
+        assert_eq!(recovered["passed"], true);
+        assert_eq!(recovered["summary"], initial["summary"]);
+        assert!(cursor.next(&project, &plan).is_none());
+        assert_eq!((cursor.polls, cursor.runs), (5, 2));
+
+        let test = dir.path().join("main.json");
+        let source = fs::read_to_string(&test).unwrap();
+        let error = edit_during_poll(&mut cursor, &project, &plan, || {
+            fs::write(&test, format!("{source}\n")).unwrap();
+        })
+        .unwrap();
+        assert_eq!(error["error"]["code"], "test_suite_conflict");
+        fs::write(&test, source).unwrap();
+        assert_eq!(cursor.next(&project, &plan).unwrap()["executed"], 2);
+    }
+
+    #[test]
+    fn manifest_only_source_conflict_invalidates_every_case() {
+        let (dir, project, plan) = fixture();
+        let mut cursor = Cursor::default();
+        assert_eq!(cursor.next(&project, &plan).unwrap()["executed"], 2);
+        let manifest = dir.path().join("engine.toml");
+        let original = fs::read_to_string(&manifest).unwrap();
+        let error = cursor
+            .next_with(&project, |prior| {
+                let policy = visual::Policy::observe(&project, &Request::Check(plan.clone()))?;
+                let mut batch = Batch::observe(&project, None, policy)?;
+                // Only the per-scene guards observe the temporary manifest.
+                fs::write(&manifest, format!("{original}\n")).unwrap();
+                let report = plan.clone().run(&mut batch, &prior)?;
+                fs::write(&manifest, original).unwrap();
+                batch.verify()?;
+                bound_report(report)
+            })
+            .unwrap();
+        assert_eq!(error["error"]["code"], "playtest_source_conflict");
+        assert_eq!(error["passed"], false);
+        assert_eq!(cursor.next(&project, &plan).unwrap()["executed"], 2);
+    }
 }
