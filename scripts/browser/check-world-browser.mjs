@@ -19,6 +19,7 @@ import {
   installStreamObserver,
   assessStreamFailures,
   observeNetwork,
+  markInjectedConsoleErrors,
 } from './browser-stream-evidence.mjs';
 import {
   observePlayerProfileContract,
@@ -679,25 +680,7 @@ async function runMatrix(surface, backend) {
     });
     await check(run, 'No unexpected page errors or production authoring requests', async () => {
       assert.deepEqual(run.errors, []);
-      // A console line has no request object. Exempt only an unambiguous503
-      // response belonging to the exact request intercepted by this harness.
-      for (const error of run.console_errors) {
-        if (!/server responded with a status of 503/.test(error.text)) continue;
-        const responses = run.responses.filter(
-          (response) =>
-            response.url === error.location.url &&
-            response.status === 503 &&
-            Math.abs(response.at_ms - error.at_ms) < 1000,
-        );
-        if (responses.length !== 1) continue;
-        const controlled = run.controlled_requests.find(
-          (entry) => entry.kind === 'unavailable' && entry.request_id === responses[0].request_id,
-        );
-        if (controlled) {
-          error.injected = true;
-          error.injection_id = controlled.injection_id;
-        }
-      }
+      markInjectedConsoleErrors(run);
       assert.deepEqual(
         run.console_errors.filter((entry) => !entry.injected),
         [],

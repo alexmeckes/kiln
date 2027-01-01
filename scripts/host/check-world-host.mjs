@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-import { assessStreamFailures } from '../browser/browser-stream-evidence.mjs';
+import {
+  assessStreamFailures,
+  markInjectedConsoleErrors,
+} from '../browser/browser-stream-evidence.mjs';
 import {
   RuntimeGeneration,
   admitPreparedScene,
@@ -643,6 +646,50 @@ checks.push(
     'Browser delivery evidence retains dirty transport and rejects 14 partial or mismatched observations and any unverified overlapping fetch',
   );
 }
+{
+  const text = 'Failed to load resource: the server responded with a status of 503 ()';
+  const excused = ({ errors, responses, injected }) => {
+    const run = {
+      console_errors: errors.map((at_ms) => ({ text, location: { url: '/a' }, at_ms })),
+      responses: responses.map(([request_id, at_ms]) => ({
+        request_id,
+        url: '/a',
+        status: 503,
+        at_ms,
+      })),
+      controlled_requests: injected.map((request_id) => ({
+        injection_id: `unavailable-${request_id}`,
+        request_id,
+        kind: 'unavailable',
+      })),
+    };
+    markInjectedConsoleErrors(run);
+    return run.console_errors.map((entry) => entry.injection_id);
+  };
+  const both = [
+    [140, 9552],
+    [142, 9996],
+  ];
+  // Times from a hosted run that failed: two injected 503s 444 ms apart.
+  assert.deepEqual(excused({ errors: [9552, 9996], responses: both, injected: [140, 142] }), [
+    'unavailable-140',
+    'unavailable-142',
+  ]);
+  // A 503 the test did not inject could be the one reported.
+  assert.deepEqual(excused({ errors: [9552, 9996], responses: both, injected: [140] }), [
+    undefined,
+    undefined,
+  ]);
+  // One injected response cannot excuse two errors, or a distant one.
+  assert.deepEqual(excused({ errors: [9552, 9560], responses: [both[0]], injected: [140] }), [
+    'unavailable-140',
+    undefined,
+  ]);
+  assert.deepEqual(excused({ errors: [12000], responses: [both[0]], injected: [140] }), [
+    undefined,
+  ]);
+}
+
 console.log(
   JSON.stringify(
     {
