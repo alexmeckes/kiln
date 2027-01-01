@@ -27,6 +27,8 @@ pub const OPENED_LABEL: &str = "70000000-0000-4000-8000-000000000022";
 pub const ALERTS: &str = "fixture.alerts@1";
 const CHANNEL: &str = "reminders";
 const REMINDER_DELAY_MS: u64 = 180_000;
+/// How long after its time the reminder stays in the plan.
+const STATED_AFTER_MS: u64 = 600_000;
 const COINS_PER_REWARD: u64 = 10;
 const MAX_COINS: u64 = 1_000_000_000;
 
@@ -199,11 +201,14 @@ fn play(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         *alerts.entry("opened".into()).or_default() += 1;
     }
     // The plan is stated on every tick (an equal value costs nothing), and before any other
-    // desired value. `plan_at` is not saved, so a new process states nothing new and the host
-    // keeps the plan it stored. A real game rebuilds its plan from saved state at every start.
+    // desired value. The entry stays well past its time: a game that emptied the plan when it
+    // fell due would cancel the host's inexact alarm before the host could drop the entry in
+    // front. `plan_at` is not saved, so a new process states an empty plan, which replaces the
+    // stored one once the host sends it (at the latest when the game leaves the front). A real
+    // game rebuilds its plan from saved state at every start.
     let plan = alerts
         .get("plan_at")
-        .filter(|at| now.is_some_and(|now| **at > now))
+        .filter(|at| now.is_some_and(|now| now < **at + STATED_AFTER_MS))
         .map(|at| PlanEntry {
             key: "fixture_reminder".into(),
             fire: Fire::At { utc_ms: *at },

@@ -323,6 +323,14 @@ def kill_fire_tap(device, result):
     # The same process, so its tape still holds the one event.
     if len(opened_events(device.running('reopened'))) != 1:
         raise AssertionError('the tap was delivered again when the game was reopened')
+    # Killed in front, nothing is saved: the launcher can start the task again with the tap's intent.
+    pid = device.pid()
+    device.adb('shell', 'run-as', device.app, 'kill', '-9', pid)
+    device.until(lambda: device.pid() != pid, 'the kill in front')
+    device.launch()
+    time.sleep(3)
+    if opened_events(device.running('reopened after a kill in front')):
+        raise AssertionError('the tap was delivered again to a new process')
 
 
 def force_stop(device, result):
@@ -358,6 +366,9 @@ def in_front(device, result):
     pressed = device.notify()
     device.wait_alarms(0, 'the alarm in front', LATEST_S)
     result['delay_s'] = device.now() - pressed
+    # An alarm gone before its time was cancelled, not delivered to a game in front.
+    if result['delay_s'] < REMINDER_S:
+        raise AssertionError(f'the alarm was gone {result["delay_s"]} s after Notify, expected at least {REMINDER_S}')
     time.sleep(3)
     if not device.running('still in front'):
         raise AssertionError('the game left the front')
@@ -371,7 +382,7 @@ def reboot(device, result):
     device.adb('install', '-r', device.args.apk, timeout=180)
     device.wait_alarms(1, 'after adb install -r')
     device.launch()
-    # The new process states no plan until asked, so this replaces the stored one.
+    # The new process has no reminder of its own: this one replaces the stored plan.
     pressed = device.notify()
     device.home()
     device.adb('reboot')
