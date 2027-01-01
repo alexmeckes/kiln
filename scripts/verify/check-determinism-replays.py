@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Verify fixed Engine::state_hash replays against one cross-platform reference."""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+EXPECTED = ROOT / "crates/engine_runtime/examples/support/determinism_expected.json"
+REPORTS = ROOT / "test-results/determinism-replays"
+EXAMPLE = "determinism_replays"
+NAMES = ("script", "physics3d", "physics2d", "animation", "navigation2d",
+         "navigation3d", "particles", "mixed")
+CADENCE = 12
+TICKS = range(25)
+SAMPLES = TICKS[::CADENCE]
+HASH = re.compile(r"[0-9a-f]{64}")
+ENTITY = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+LEAF = re.compile(r"f32:0x[0-9a-f]{8}|f64:0x[0-9a-f]{16}|-?(?:0|[1-9][0-9]*)|true|false")
+METADATA = {"schema_version", "toolchain", "cadence", "replays"}
+REPORT = METADATA | {"platform", "arch", "backend", "passed", "error"}
+
+
+def require(condition, problem):
+    if not condition:
+        raise ValueError(problem)
+
+
+def parse(text):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, f"duplicate JSON key {key!r}")
+            result[key] = value
+        return result
+
+    def reject(value):
+        raise ValueError(f"expected exact bits, got JSON number {value}")
+
+    return json.loads(text, object_pairs_hook=unique, parse_float=reject, parse_constant=reject)
+
+
+def fields(data, keys, where):
+    require(isinstance(data, dict), f"{where}: expected an object")
+    require(data.keys() == keys, f"{where}: missing or extra fields {sorted(data.keys() ^ keys)}")
+
+
+def nonempty(value):
+    return isinstance(value, str) and value.strip()
+
+
+def validate_tick(frame, tick, where):
+    fields(frame, {"tick", "state_hash", "digests", "values"}, where)
+    require(type(frame["tick"]) is int and frame["tick"] == tick, f"{where}: wrong tick")
+    digest = frame["state_hash"]
+    require(isinstance(digest, str) and HASH.fullmatch(digest), f"{where}: invalid state_hash")
+    groups = frame["digests"]
+    require(isinstance(groups, dict) and {"$resources", "$world"} < groups.keys(),
+            f"{where}: expected world, resource and entity digests")
+    has_component = False
+    for entity, components in groups.items():
+        require(isinstance(components, dict), f"{where}: invalid digests for {entity}")
+        if entity == "$world":
+            require("events" in components and len(components) >= 2, f"{where}: missing world data")
+        elif entity != "$resources":
+            require(ENTITY.fullmatch(entity) and "$meta" in components,
+                    f"{where}: invalid entity or missing $meta for {entity}")
+            has_component |= len(components) > 1
+        for name, value in components.items():
+            require(nonempty(name) and isinstance(value, str) and HASH.fullmatch(value),
+                    f"{where}: invalid digest for {entity}/{name}")
+    require(has_component, f"{where}: no entity component digests")
+    values = frame["values"]
+    require(isinstance(values, dict) and values, f"{where}: missing exact leaf values")
+    for path, value in values.items():
+        require(path.startswith("/") and len(path) > 1 and not re.search(r"~(?![01])", path)
+                and isinstance(value, str) and LEAF.fullmatch(value),
+                f"{where}: invalid pointer or exact value {path!r}={value!r}")
+
+
+def validate_replays(replays, schedule):
+    require(isinstance(replays, list) and len(replays) == len(NAMES), f"expected replays {NAMES}")
+    for replay, name in zip(replays, NAMES):
+        fields(replay, {"name", "seed", "checkpoint_tick", "ticks"}, name)
+        require(replay["name"] == name, f"expected replay {name}, got {replay['name']!r}")
+        require(replay["seed"] == 42 and replay["checkpoint_tick"] == 12,
+                f"{name}: wrong seed or checkpoint")
+        ticks = replay["ticks"]
+        require(isinstance(ticks, list) and len(ticks) == len(schedule),
+                f"{name}: expected ticks {list(schedule)}")
+        for tick, frame in zip(schedule, ticks):
+            validate_tick(frame, tick, f"{name} tick {tick}")
+    return replays
+
+
+def raw_replays(text):
+    raw = parse(text)
+    if isinstance(raw, dict) and raw.get("ok") is False:
+        raise ValueError(f"replay execution failed: {raw.get('error')}")
+    fields(raw, {"ok", "result"}, "response")
+    fields(raw["result"], {"passed", "replays"}, "result")
+    require(raw["ok"] is True and raw["result"]["passed"] is True,
+            "replay execution did not explicitly pass")
+    return validate_replays(raw["result"]["replays"], TICKS)
+
+
+def validate_document(data, *, reference=False):
+    fields(data, METADATA if reference else REPORT, "reference" if reference else "report")
+    require(type(data["schema_version"]) is int and data["schema_version"] > 0
+            and nonempty(data["toolchain"]) and data["cadence"] == CADENCE, "invalid metadata")
+    if not reference:
+        require(nonempty(data["platform"]) and nonempty(data["arch"])
+                and data["backend"] in ("native", "wasm"), "invalid platform or backend")
+        # A failed comparison still carries a complete trace worth comparing.
+        require((data["passed"] is True and data["error"] is None)
+                or (data["passed"] is False and nonempty(data["error"])), "invalid report status")
+    validate_replays(data["replays"], SAMPLES if reference else TICKS)
+    return data
+
+
+def read_document(path, *, reference=False):
+    try:
+        return validate_document(parse(path.read_bytes()), reference=reference)
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+
+
+def reference_for(report):
+    sampled = [dict(r, ticks=r["ticks"][::CADENCE]) for r in report["replays"]]
+    return validate_document(dict(schema_version=1, cadence=CADENCE, toolchain=report["toolchain"],
+                                  replays=sampled), reference=True)
+
+
+def label(data):
+    if "backend" not in data:
+        return "committed reference"
+    return f"{data['platform']}/{data['arch']} {data['backend']}"
+
+
+def details(left, right):
+    a, b = left["digests"], right["digests"]
+    av, bv = left["values"], right["values"]
+    changed = [key for key in sorted(av.keys() | bv.keys()) if av.get(key) != bv.get(key)]
+    # Prefer an entity with a changed sampled leaf over a related resource.
+    paths = {key: [part.replace("~1", "/").replace("~0", "~") for part in key.split("/")]
+             for key in changed}
+    first = None
+    for entity in sorted(a.keys() | b.keys(), key=lambda key: (key.startswith("$"), key)):
+        x, y = a.get(entity, {}), b.get(entity, {})
+        for component in sorted(x.keys() | y.keys()):
+            desc = f"entity={entity} component={component}"
+            if x.get(component) != y.get(component):
+                desc += (f" digest expected={x.get(component, '<missing>')}"
+                         f" actual={y.get(component, '<missing>')}")
+                first = first or desc
+            for key, parts in paths.items():
+                if entity in parts and component in parts:
+                    return (f"{desc} {key} expected={av.get(key, '<missing>')}"
+                            f" actual={bv.get(key, '<missing>')}")
+    info = first or "no differing component digest"
+    if changed:
+        key = changed[0]
+        info += f" {key} expected={av.get(key, '<missing>')} actual={bv.get(key, '<missing>')}"
+    return info
+
+
+def difference(expected, actual):
+    # Inputs were checked against the same roster. A reference has only three
+    # samples, whereas two uploaded reports can expose even a one-tick drift.
+    pairs = list(zip(expected["replays"], actual["replays"]))
+    for index in range(len(pairs[0][0]["ticks"])):
+        for left, right in pairs:
+            a = left["ticks"][index]
+            b = right["ticks"][a["tick"]]
+            if a != b:
+                return (f"{left['name']} tick {a['tick']}: {label(expected)} vs {label(actual)} "
+                        f"state_hash expected={a['state_hash']} actual={b['state_hash']} "
+                        f"{details(a, b)}")
+    return None
+
+
+def save(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+        temp = Path(scratch) / path.name
+        temp.write_bytes(payload.encode("utf-8"))
+        temp.replace(path)
+
+
+def execute(backend):
+    command = ["cargo", "build", "--locked", "-p", "engine_runtime", "--example", EXAMPLE,
+               "--message-format=json-render-diagnostics"]
+    if backend == "wasm":
+        command += ["--release", "--target", "wasm32-unknown-unknown"]
+    # Cargo resolves target-dir overrides, platform suffixes and profile paths.
+    output = subprocess.check_output(command, cwd=ROOT)
+    artifacts = [json.loads(line) for line in output.splitlines()]
+    paths = [a["executable"] for a in artifacts if a.get("reason") == "compiler-artifact"
+             and a["target"]["name"] == EXAMPLE and a.get("executable")]
+    require(len(paths) == 1, f"Cargo did not identify exactly one {EXAMPLE} executable")
+    run = (["node", "scripts/verify/run-determinism-replays.mjs", paths[0]]
+           if backend == "wasm" else paths)
+    process = subprocess.run(run, cwd=ROOT, stdout=subprocess.PIPE)
+    # A failed example may provide its diagnostic on stdout before exiting.
+    if process.stdout:
+        replays = raw_replays(process.stdout)
+        process.check_returncode()
+        return replays
+    process.check_returncode()
+    raise ValueError("empty replay response")
+
+
+def verify(backend, update):
+    report = dict(schema_version=1, toolchain="unknown", platform=platform.system(),
+                  arch=platform.machine(), backend=backend, cadence=CADENCE,
+                  passed=False, error=None, replays=[])
+    try:
+        report["toolchain"] = subprocess.check_output(["rustc", "--version"], cwd=ROOT,
+                                                      encoding="utf-8").strip()
+        report["replays"] = execute(backend)
+        report["passed"] = True
+        validate_document(report)
+        if update:
+            save(EXPECTED, reference_for(report))
+        else:
+            expected = read_document(EXPECTED, reference=True)
+            error = difference(expected, report)
+            if error:
+                raise ValueError(error)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        report.update(passed=False, error=str(exc))
+    path = REPORTS / (backend + ".json")
+    save(path, report)
+    print(f"{label(report)}: {report['error'] or 'passed'} ({path})", flush=True)
+    return report["passed"]
+
+
+def options(argv):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--native", action="store_true")
+    parser.add_argument("--wasm", action="store_true")
+    parser.add_argument("--update", action="store_true", help="replace reference from native only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--self-test", action="store_true")
+    mode.add_argument("--compare", nargs=2, type=Path, metavar=("A.json", "B.json"))
+    args = parser.parse_args(argv)
+    if args.self_test or args.compare:
+        require(not (args.native or args.wasm or args.update), "standalone mode required")
+    elif args.update:
+        require("CI" not in os.environ, "--update refused when CI is set")
+        require(not args.wasm, "--update requires native alone")
+        args.native = True
+    else:
+        require(args.native or args.wasm, "select --native, --wasm, --self-test or --compare")
+    return args
+
+
+def main(argv):
+    args = options(argv)
+    if args.self_test:
+        return self_test()
+    if args.compare:
+        a, b = [read_document(path) for path in args.compare]
+        error = difference(a, b)
+        print(error or f"All ticks agree: {label(a)} vs {label(b)}")
+        return int(bool(error))
+    failed = False
+    for backend in ("native", "wasm"):
+        if getattr(args, backend):
+            try:
+                if not verify(backend, args.update):
+                    failed = True
+            except OSError as exc:
+                print(f"{backend} report write failed: {exc}", file=sys.stderr)
+                failed = True
+    return int(failed)
+
+
+def self_test():
+    import contextlib
+    import copy
+    import io
+    import unittest
+    from unittest.mock import patch
+
+    uid = "00000000-0000-0000-0000-000000000001"
+    pointer = f"/entities/{uid}/components/pose/x"
+
+    def frame(tick):
+        digest = f"{tick:064x}"
+        groups = {uid: {"$meta": digest, "pose": digest},
+                  "$resources": {"clock": digest}, "$world": {"events": digest, "scene": digest}}
+        return dict(tick=tick, state_hash=digest, digests=groups, values={pointer: "f32:0x3f800000"})
+
+    def response():
+        replays = [dict(name=name, seed=42, checkpoint_tick=12, ticks=[frame(t) for t in TICKS])
+                   for name in NAMES]
+        return dict(ok=True, result=dict(passed=True, replays=replays))
+
+    def perturb(tick):
+        tick["state_hash"] = "a" * 64
+        tick["digests"][uid]["pose"] = "b" * 64
+        tick["values"][pointer] = "f32:0x3f800001"
+
+    class Checks(unittest.TestCase):
+        def setUp(self):
+            self.temp = tempfile.TemporaryDirectory()
+            self.addCleanup(self.temp.cleanup)
+            self.root = Path(self.temp.name)
+            self.good = dict(schema_version=1, toolchain="rustc synthetic", cadence=CADENCE,
+                             platform="test", arch="x86_64", backend="native", passed=True,
+                             error=None, replays=raw_replays(json.dumps(response())))
+
+        def test_transient(self):
+            other = copy.deepcopy(self.good)
+            other.update(arch="arm64", backend="wasm", toolchain="rustc other", schema_version=2)
+            self.assertIsNone(difference(self.good, other))
+            perturb(other["replays"][-1]["ticks"][5])
+            self.assertIsNone(difference(reference_for(self.good), other))
+            perturb(other["replays"][0]["ticks"][12])
+            self.assertIn("script tick 12", difference(reference_for(self.good), other))
+            other.update(passed=False, error="sample mismatch")
+            a, b = self.root / "a.json", self.root / "b.json"
+            save(a, self.good)
+            save(b, other)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["--compare", str(a), str(b)]), 1)
+            for term in ("mixed tick 5", "test/arm64 wasm", uid, "component=pose",
+                         "expected=f32:0x3f800000", "actual=f32:0x3f800001"):
+                self.assertIn(term, output.getvalue())
+
+        def test_invalid(self):
+            for text in ('{"ok":true,"ok":true}', '{"ok":false,"error":"failed"}',
+                         '{"ok":true,"result":{"passed":true,"replays":[]}}', '1.2', 'NaN'):
+                self.assertRaises(ValueError, raw_replays, text)
+            for mutate in (lambda rows: rows.pop(), lambda rows: rows.append(rows[0]),
+                           lambda rows: rows.__setitem__(1, rows[0]),
+                           lambda rows: rows[0].update(seed=0),
+                           lambda rows: rows[0].update(checkpoint_tick=11),
+                           lambda rows: rows[0]["ticks"].pop(),
+                           lambda rows: rows[0]["ticks"].reverse()):
+                raw = response()
+                mutate(raw["result"]["replays"])
+                self.assertRaises(ValueError, raw_replays, json.dumps(raw))
+            for bad in (dict(tick=False), dict(state_hash="A" * 64), dict(state_hash="dead"),
+                        dict(digests={}), dict(values={}), dict(values={pointer: "1.0"})):
+                raw = response()
+                raw["result"]["replays"][0]["ticks"][0].update(bad)
+                self.assertRaises(ValueError, raw_replays, json.dumps(raw))
+            raw = response()
+            raw["result"]["passed"] = False
+            self.assertRaises(ValueError, raw_replays, json.dumps(raw))
+            raw["result"]["passed"] = True
+            raw["ok"] = 1
+            self.assertRaises(ValueError, raw_replays, json.dumps(raw))
+            for bad in (dict(passed=False), dict(backend="other"), dict(toolchain=""),
+                        dict(replays=[]), dict(cadence=1), dict(arch=None)):
+                self.assertRaises(ValueError, validate_document, dict(self.good, **bad))
+            self.assertRaises(ValueError, validate_document, self.good, reference=True)
+
+        def test_guards(self):
+            for ci in ("", "false", "true"):
+                with patch.dict(os.environ, CI=ci):
+                    self.assertRaisesRegex(ValueError, "CI", main, ["--update"])
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertTrue(options(["--update"]).native)
+                self.assertRaises(ValueError, options, ["--update", "--wasm"])
+                self.assertRaises(ValueError, options, ["--self-test", "--native"])
+
+        def test_failure_reports(self):
+            reference = self.root / "expected.json"
+            native, wasm = self.root / "native.json", self.root / "wasm.json"
+            save(reference, reference_for(self.good))
+
+            def run(backend):
+                if backend == "native":
+                    raise subprocess.CalledProcessError(101, ["cargo", "build"])
+                return self.good["replays"]
+
+            with patch.dict(globals(), EXPECTED=reference, REPORTS=self.root, execute=run), \
+                    patch.object(subprocess, "check_output", return_value="rustc synthetic"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--native", "--wasm"]), 1)
+                failed = parse(native.read_bytes())
+                self.assertFalse(failed["passed"])
+                self.assertIn("101", failed["error"])
+                self.assertTrue(read_document(wasm)["passed"])
+                with self.assertRaisesRegex(ValueError, "native.json"):
+                    main(["--compare", str(wasm), str(native)])
+                save(reference, dict(reference_for(self.good), replays=[]))
+                self.assertEqual(main(["--wasm"]), 1)
+                failed = read_document(wasm)
+                self.assertFalse(failed["passed"])
+                self.assertIn("expected.json", failed["error"])
+                self.assertEqual(failed["replays"], self.good["replays"])
+
+        def test_cargo_artifact_and_adapter(self):
+            for backend, suffix in (("native", ".exe"), ("wasm", ".wasm")):
+                path = str(self.root / "shared target" / (EXAMPLE + suffix))
+                artifact = dict(reason="compiler-artifact", target={"name": EXAMPLE}, executable=path)
+                run = subprocess.CompletedProcess([], 0, stdout=json.dumps(response()))
+                with patch.object(subprocess, "check_output", return_value=json.dumps(artifact)) as cargo, \
+                        patch.object(subprocess, "run", return_value=run) as invoke:
+                    self.assertEqual(execute(backend), self.good["replays"])
+                    command = cargo.call_args.args[0]
+                    self.assertIn("--locked", command)
+                    self.assertEqual("--release" in command, backend == "wasm")
+                    self.assertEqual("wasm32-unknown-unknown" in command, backend == "wasm")
+                    prefix = ["node", "scripts/verify/run-determinism-replays.mjs"] if backend == "wasm" else []
+                    self.assertEqual(invoke.call_args.args[0], [*prefix, path])
+                    run.returncode = 1
+                    self.assertRaises(subprocess.CalledProcessError, execute, backend)
+                    run.stdout = '{"ok":false,"error":"restore drift"}'
+                    self.assertRaisesRegex(ValueError, "restore drift", execute, backend)
+
+        def test_independent_reports_and_update(self):
+            reference = self.root / "expected.json"
+            bad = copy.deepcopy(self.good["replays"])
+            perturb(bad[1]["ticks"][24])
+            with patch.dict(globals(), EXPECTED=reference, REPORTS=self.root), \
+                    patch.dict(os.environ), \
+                    patch.object(subprocess, "check_output", return_value="rustc synthetic"), \
+                    patch.dict(globals(), execute=lambda backend: bad if backend == "wasm"
+                               else self.good["replays"]), contextlib.redirect_stdout(io.StringIO()) as output:
+                os.environ.pop("CI", None)
+                self.assertEqual(main(["--update"]), 0, output.getvalue())
+                before = reference.read_bytes()
+                self.assertEqual(parse(before), reference_for(self.good))
+                self.assertEqual(main(["--native", "--wasm"]), 1)
+                for backend in ("native", "wasm"):
+                    doc = validate_document(parse((self.root / (backend + ".json")).read_bytes()))
+                    self.assertEqual(doc["passed"], backend == "native")
+                self.assertEqual(doc["replays"], bad)
+                with patch.dict(globals(), execute=lambda backend: bad if backend == "native"
+                                else self.good["replays"]):
+                    self.assertEqual(main(["--native", "--wasm"]), 1)
+                    self.assertFalse(parse((self.root / "native.json").read_bytes())["passed"])
+                    self.assertTrue(parse((self.root / "wasm.json").read_bytes())["passed"])
+                with patch.dict(globals(), execute=lambda backend: []):
+                    self.assertEqual(main(["--update"]), 1)
+                self.assertEqual(before, reference.read_bytes())
+
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(Checks)
+    return 0 if unittest.TextTestRunner().run(suite).wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

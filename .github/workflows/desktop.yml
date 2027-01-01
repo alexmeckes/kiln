@@ -56,6 +56,23 @@ jobs:
             crates/engine_cli_package/**
             crates/engine_cli_core/**
             crates/engine_platform/**
+            crates/engine_parallel/**
+            crates/engine_assets/**
+            crates/engine_model/**
+            crates/engine_numeric/**
+            crates/engine_core/**
+            crates/engine_ui/**
+            crates/engine_audio/**
+            crates/engine_animation/**
+            crates/engine_navigation/**
+            crates/engine_particles/**
+            crates/engine_script/**
+            crates/engine_features/**
+            crates/engine_physics/**
+            crates/engine_physics2d/**
+            crates/engine_runtime/**
+            crates/engine_legacy/**
+            crates/game_arena/**
             crates/engine_platform_host/**
             web/**
             Cargo.toml
@@ -138,6 +155,8 @@ jobs:
           path: web/pkg
       - name: Native app save, exit, relaunch and exact restore
         run: ${{ matrix.python }} scripts/verify/check-desktop-export.py --output test-results/desktop
+      - name: Check native determinism replays
+        run: ${{ matrix.python }} scripts/verify/check-determinism-replays.py --native
       - name: Local reproduction for this matrix row
         if: failure()
         env:
@@ -147,7 +166,9 @@ jobs:
         if: always()
         with:
           name: desktop-${{ runner.os }}-${{ runner.arch }}
-          path: test-results/desktop/
+          path: |
+            test-results/desktop/
+            test-results/determinism-replays/native.json
           if-no-files-found: warn
       - uses: ./.github/actions/save-compile-cache
 
