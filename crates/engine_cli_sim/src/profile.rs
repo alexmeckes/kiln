@@ -860,8 +860,9 @@ fn check_validator_series(engine: &Engine, options: ProfileOptions) -> Result<()
 }
 
 /// Observe the existing session step and shared scenario activation rule. The
-/// epoch advances on preparation success or failure, but not on unrelated tick
-/// faults. This identifies events even when a clock reports zero duration.
+/// session counts every preparation that reached source admission, including a
+/// refused one, but not unrelated tick faults. This identifies events even when
+/// a clock reports zero duration.
 fn measure_session_step(
     session: &mut WorldSession,
     input: InputState,
@@ -871,7 +872,7 @@ fn measure_session_step(
     validation: &mut ValidationStats,
 ) -> Result<Result<(), Value>, CliError> {
     let receipt = session.active().engine().validation_receipt();
-    let epoch_before = session.status().epoch;
+    let preparations_before = session.preparation_entries();
     check_validator_series(session.active().engine(), location.options)?;
     let (result, profile) = session.step_profiled_with_options(input, clock, location.options);
     let status_after = session.status();
@@ -881,7 +882,7 @@ fn measure_session_step(
     measurements.add("session.context", profile.context_ms)?;
     // Preserve the original per-step series, including zero/no-op samples.
     measurements.add("session.transition_prepare", profile.transition_prepare_ms)?;
-    if status_after.epoch != epoch_before {
+    if session.preparation_entries() != preparations_before {
         measurements
             .transition_events
             .prepare

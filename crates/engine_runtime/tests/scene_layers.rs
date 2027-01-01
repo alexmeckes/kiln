@@ -334,7 +334,16 @@ fn prefetch_includes_eligible_unloaded_layers_without_composition() {
 fn layer_changes_validate_the_source_before_capture_and_retain_policy() {
     use engine_core::{ForcedValidation, SystemDescriptor, ValidationPolicy};
     let policy = ValidationPolicy::Periodic { every: 30 };
-    for mode in ["requested", "streamed", "host", "valid"] {
+    let cases = [
+        ("requested", policy),
+        ("requested", ValidationPolicy::Full),
+        ("streamed", policy),
+        ("streamed", ValidationPolicy::Full),
+        ("host", policy),
+        ("valid", policy),
+    ];
+    let mut faults = std::collections::BTreeMap::new();
+    for (mode, selected) in cases {
         let mut source = bundle();
         if mode == "streamed" {
             source
@@ -368,11 +377,18 @@ fn layer_changes_validate_the_source_before_capture_and_retain_policy() {
             });
         }
         let mut session = WorldSession::from_builder(source, 1, factory).unwrap();
-        session.set_validation_policy(policy).unwrap();
-        let step = session.step(InputState {
-            actions: [("focus".into(), 0.5)].into(),
-            ..Default::default()
-        });
+        session.set_validation_policy(selected).unwrap();
+        let mut now = 0.;
+        let (step, profile) = session.step_profiled(
+            InputState {
+                actions: [("focus".into(), 0.5)].into(),
+                ..Default::default()
+            },
+            &mut || {
+                now += 1.;
+                now
+            },
+        );
         if mode == "valid" {
             step.unwrap();
             for load in [true, false] {
@@ -400,8 +416,17 @@ fn layer_changes_validate_the_source_before_capture_and_retain_policy() {
             error.message.contains("focus incompatible"),
             "{mode}: {error}"
         );
+        if mode != "host" {
+            assert_eq!((session.session_tick(), profile.session_after), (0, 0));
+            let fault = (error.code.clone(), error.details.clone());
+            if let Some(other) = faults.insert(mode, fault.clone()) {
+                assert_eq!(other, fault, "{mode}");
+            }
+        }
         let receipt = session.active().engine().validation_receipt();
-        assert_eq!(receipt.last_reason, ForcedValidation::Admission);
+        if selected == policy {
+            assert_eq!(receipt.last_reason, ForcedValidation::Admission);
+        }
         assert_eq!((receipt.full_steps, receipt.partial_steps), (1, 0));
         let status = session.status();
         assert_eq!(status.phase, SessionPhase::Failed);

@@ -1321,6 +1321,23 @@ fn periodic_faults_at_write_schedule_save_or_source_admission() {
     );
     assert_quarantined(&mut game);
 
+    // The same refused travel leaves the same session clock and fault under either policy.
+    let [full, periodic] = [engine_core::ValidationPolicy::Full, PERIODIC].map(|policy| {
+        let mut game = broken_link_session();
+        game.set_validation_policy(policy).unwrap();
+        let mut now = 0.;
+        let (step, profile) = game.step_profiled(broken(1., 1.), &mut || {
+            now += 1.;
+            now
+        });
+        let error = step.unwrap_err();
+        assert_eq!(game.preparation_entries(), u64::from(policy == PERIODIC));
+        assert_eq!((game.session_tick(), profile.session_after), (0, 0));
+        assert_eq!(error.details["session_tick"], 0);
+        (error.code, error.message, error.details)
+    });
+    assert_eq!(full, periodic);
+
     for gate in ["schedule", "save", "host", "game"] {
         let mut game = broken_link_session();
         let good = game.save_game("good").unwrap();
@@ -1347,6 +1364,15 @@ fn periodic_faults_at_write_schedule_save_or_source_admission() {
             }
         };
         assert!(fault.message.contains("dangling link"), "{fault}");
+        // Only the automatic step's own admission withdraws its tick.
+        let completed = match gate {
+            "game" => 0,
+            "schedule" => 2,
+            _ => 1,
+        };
+        if gate != "schedule" {
+            assert_eq!(game.session_tick(), completed, "{gate}");
+        }
         let receipt = game.active().engine().validation_receipt();
         match gate {
             "game" | "host" => {
@@ -1514,4 +1540,50 @@ fn periodic_platform_steps_keep_their_forced_reason_even_on_travel() {
     assert_eq!((receipt.full_steps, receipt.partial_steps), (2, 0));
     game.activate_pending().unwrap();
     assert_eq!(game.active().engine().validation_policy(), PERIODIC);
+}
+
+#[test]
+fn network_authority_rejects_an_unchecked_fast_restore() {
+    let mut factory = progress_builder('a');
+    factory
+        .add_plugin(engine_runtime::network::NetworkPlugin)
+        .unwrap();
+    factory
+        .register_component::<Link>("test.link@1", json!({}), |_| Ok(()))
+        .unwrap();
+    factory.add_restore_validator(|world| {
+        for (_, link) in world.iter::<Link>() {
+            if !world.contains(&link.target) {
+                return Err("dangling link".into());
+            }
+        }
+        Ok(())
+    });
+    factory
+        .add_system(SystemDescriptor::new("test.unlink"), |world, _| {
+            world.get_mut::<Link>(META).unwrap().target = ALTERNATE.into();
+            Ok(())
+        })
+        .unwrap();
+    let mut scene = bundle().scenes.remove(HUB).unwrap();
+    scene
+        .entities
+        .get_mut(META)
+        .unwrap()
+        .components
+        .insert("test.link@1".into(), json!({"target":META}));
+    let mut simulation = engine_runtime::Simulation::from_builder(factory, scene, 17).unwrap();
+    let engine = simulation.engine_mut();
+    engine.set_validation_policy(PERIODIC).unwrap();
+    engine.step(InputState::default()).unwrap();
+    let unchecked = engine.fast_snapshot().unwrap();
+    engine.fast_restore(&unchecked).unwrap();
+    let error = engine_runtime::network::NetworkServer::new(
+        simulation,
+        "test-session".into(),
+        [("peer".into(), "a".repeat(40))].into(),
+    )
+    .err()
+    .expect("an unchecked restore must not become authority");
+    assert!(error.contains("dangling link"), "{error}");
 }

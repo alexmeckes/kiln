@@ -308,8 +308,9 @@ impl NetworkServer {
                 return Err("Authored owner has no admitted peer slot".into());
             }
         }
-        // An offline player may hand us a world between scheduled checks.
-        simulation.engine_mut().validate_admission()?;
+        // An offline player may hand us a world between scheduled checks, or one
+        // fast-restored from such a point. Only a complete pass proves either.
+        simulation.engine_mut().validate_full()?;
         simulation
             .engine_mut()
             .set_validation_policy(engine_core::ValidationPolicy::Full)?;

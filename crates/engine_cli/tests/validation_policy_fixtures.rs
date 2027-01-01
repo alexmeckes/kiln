@@ -164,10 +164,17 @@ fn profile_request_validation_field() {
 #[test]
 fn session_profile_counts_source_admission_and_keeps_full_reference() {
     const OUT: &str = "be000000-0000-4000-8000-000000000005";
+    static REFUSE_SOURCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     engine_runtime::install_application(|| {
         let mut builder = engine_core::EngineBuilder::new();
         builder.add_plugin(engine_features::FeaturesPlugin)?;
         builder.register_action("go", "Go", 0., 1.)?;
+        builder.add_restore_validator(|world| {
+            if REFUSE_SOURCE.load(std::sync::atomic::Ordering::SeqCst) && world.tick() == 2 {
+                return Err("source deliberately refused".into());
+            }
+            Ok(())
+        });
         builder.add_system(
             engine_core::SystemDescriptor::new("test.travel"),
             |world, tick| {
@@ -213,6 +220,26 @@ fn session_profile_counts_source_admission_and_keeps_full_reference() {
     assert_eq!(stats["full_steps"], 2);
     assert_eq!(stats["partial_steps"], 3);
     assert_eq!(stats["reasons"], json!({"admission":1,"schedule":1}));
+    // A refused source admission is still one measured attempt that failed.
+    let mut refused = body.clone();
+    refused["scenario"]["assertions"] = json!([{"path":"/state_hash","op":"exists"}]);
+    refused["scenario"]["actions"] = json!([{"actions":{}},{"actions":{"go":1}}]);
+    refused["warmup_runs"] = json!(0);
+    REFUSE_SOURCE.store(true, std::sync::atomic::Ordering::SeqCst);
+    let rejected = project.profile(serde_json::from_value(refused).unwrap());
+    REFUSE_SOURCE.store(false, std::sync::atomic::Ordering::SeqCst);
+    let rejected = rejected.unwrap();
+    let stats = &rejected["validation_policy"];
+    assert_eq!(stats["reasons"], json!({"admission":1}), "{rejected}");
+    let events = &rejected["transition_events"];
+    assert_eq!(events["prepare"]["attempted"], 1, "{rejected}");
+    assert_eq!(events["prepare"]["succeeded"], 0);
+    assert_eq!(events["prepare"]["failed"], 1);
+    assert_eq!(events["activation"]["attempted"], 0);
+    assert_eq!(
+        rejected["timings"]["session.transition_prepare_event"]["count"],
+        1
+    );
     body["validation"] = json!("full");
     let full = project
         .profile(serde_json::from_value(body.clone()).unwrap())

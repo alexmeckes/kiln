@@ -382,6 +382,10 @@ pub struct WorldSession {
     pending: Option<TransitionTicket>,
     prepared: Option<PreparedScene>,
     failure: Option<SessionError>,
+    /// An automatic step advanced the session clock and has not passed source admission.
+    step_uncommitted: bool,
+    /// Host diagnostics only: preparations that reached source admission.
+    preparation_entries: u64,
     archives: BTreeMap<String, ArchivedScene>,
     layer_archives: LayerArchives,
 }
@@ -611,6 +615,8 @@ impl WorldSession {
             pending: None,
             prepared: None,
             failure: None,
+            step_uncommitted: false,
+            preparation_entries: 0,
             archives: BTreeMap::new(),
             layer_archives: BTreeMap::new(),
         };
@@ -782,11 +788,22 @@ impl WorldSession {
             .map_err(|e| self.step_failure(e))
     }
 
+    /// Transition and layer preparations that reached source admission, including
+    /// those it refused. Host diagnostics only; never state.
+    pub fn preparation_entries(&self) -> u64 {
+        self.preparation_entries
+    }
+
     fn validate_admission(&mut self) -> Result<(), SessionError> {
-        self.active
-            .engine_mut()
-            .validate_admission()
-            .map_err(|e| self.step_failure(e))
+        self.preparation_entries += 1;
+        self.active.engine_mut().validate_admission().map_err(|e| {
+            // Full faults inside Engine::step, before the session clock advances.
+            // A periodic step refused by its own automatic admission must match.
+            if std::mem::take(&mut self.step_uncommitted) {
+                self.session_tick -= 1;
+            }
+            self.step_failure(e)
+        })
     }
 
     fn step_failure(&mut self, message: String) -> SessionError {
@@ -1136,6 +1153,17 @@ impl WorldSession {
         if !advanced {
             return Ok(());
         }
+        self.step_uncommitted = true;
+        let prepared = self.prepare_requested(profiler);
+        self.step_uncommitted = false;
+        prepared
+    }
+
+    /// Prepare whatever scene or layer change the completed step requested.
+    fn prepare_requested(
+        &mut self,
+        mut profiler: Option<&mut SessionProfiler<'_>>,
+    ) -> Result<(), SessionError> {
         let request = self
             .active
             .engine()
@@ -1717,6 +1745,8 @@ impl WorldSession {
             pending: None,
             prepared: None,
             failure: None,
+            step_uncommitted: false,
+            preparation_entries: 0,
             archives: save.archives,
             layer_archives: save.layer_archives,
         };

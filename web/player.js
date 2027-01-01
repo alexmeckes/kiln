@@ -361,9 +361,8 @@ async function prepareSimulation(json = null, preparationHash = null) {
       throw new Error('Saved game must be a JSON string of at most 8 MiB');
     candidate =
       json === null
-        ? profiler.span(
-            'load.candidate_construct',
-            () => WasmSimulation.player(JSON.stringify(scene), 1),
+        ? profiler.span('load.candidate_construct', () =>
+            WasmSimulation.player(JSON.stringify(scene), 1),
           )
         : preparationHash !== null
           ? profiler.span('load.progress_candidate', () =>
