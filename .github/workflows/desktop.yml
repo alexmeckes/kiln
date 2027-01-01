@@ -84,6 +84,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
+          cache-group: sdk-browser
           with-wasm-bindgen: 'true'
       - name: Build shared web/pkg Wasm bundle
         run: ./scripts/build-web.sh
@@ -115,6 +116,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
+          cache-group: ${{ runner.os == 'Windows' && 'sdk-tests-cli-windows' || github.job }}
           fetch: 'false'
       - uses: ./.github/actions/setup-web
         with:
@@ -147,6 +149,7 @@ jobs:
           name: desktop-${{ runner.os }}-${{ runner.arch }}
           path: test-results/desktop/
           if-no-files-found: warn
+      - uses: ./.github/actions/save-compile-cache
 
   desktop-exports-summary:
     name: desktop-exports-summary

@@ -14,7 +14,7 @@ permissions:
 
 # Hosted runners have limited disk and a 10 GB repository cache budget.
 # - Cache Cargo downloads under a single shared OS key (via setup-rust)
-#   and compiled crates in one capped sccache archive per compiling job.
+#   and compiled crates in a few shared sccache archives.
 # - Cache pinned CLI tools (.tools) by tool version rather than Cargo.lock.
 # - Disable slow cross-crate LTO for disposable CI release/test links while keeping
 #   full opt-level and wasm-release parallel thin LTO (16 CGUs).
@@ -160,6 +160,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
+          cache-group: sdk-tests-cli
           fetch: 'false'
       - name: Build shared engine_cli binary
         run: cargo build -p engine_cli --bin engine --locked
@@ -214,6 +215,7 @@ jobs:
         id: report
         if: always() && steps.tests.outputs.runner == 'nextest'
         run: py -3 scripts/ci-nextest-report.py --job sdk-tests-cli-windows
+      - uses: ./.github/actions/save-compile-cache
 
   sdk-lint:
     needs: [changes]
@@ -309,6 +311,7 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results 2>/dev/null || true
+      - uses: ./.github/actions/save-compile-cache
 
   sdk-tests-core:
     needs: [changes]
@@ -323,6 +326,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
+          cache-group: sdk-tests-cli
           with-nextest: 'true'
       - name: Workspace core tests (excluding CLI, platform_host, and physics3d suites)
         id: tests
@@ -419,6 +423,7 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
+      - uses: ./.github/actions/save-compile-cache
 
   sdk-tests-heavy:
     needs: [changes]
@@ -465,6 +470,7 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
+      - uses: ./.github/actions/save-compile-cache
 
   sdk-conformance:
     needs: [changes]
@@ -479,7 +485,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
         with:
-          cache-group: ${{ github.job }}-${{ matrix.shard }}
+          cache-group: ${{ matrix.shard == 'physics' && 'sdk-tests-heavy' || matrix.shard == 'physics2d' && 'action-release' || 'sdk-browser' }}
           with-node: 'true'
           with-wasm-bindgen: 'true'
       - name: Feature conformance
@@ -581,6 +587,7 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results 2>/dev/null || true
+      - uses: ./.github/actions/save-compile-cache
 
   project-workflow:
     needs: [changes, build-cli]
@@ -613,6 +620,7 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools 2>/dev/null || true
+      - uses: ./.github/actions/save-compile-cache
 
   # Independent producers avoid waiting for the slowest game in a matrix.
   # Same-run tar files retain hidden status files, native mode bits and paths.
@@ -711,6 +719,7 @@ jobs:
           path: test-results/
           include-hidden-files: true
           if-no-files-found: ignore
+      - uses: ./.github/actions/save-compile-cache
 
   lab-release:
     needs: [changes, build-cli]
@@ -742,7 +751,7 @@ jobs:
           fetch: 'false'
           with-wasm-bindgen: 'true'
           with-node: ${{ matrix.phase == 'test' && 'true' || 'false' }}
-          cache-group: ${{ matrix.phase == 'export' && 'none' || github.job }}
+          cache-group: ${{ matrix.phase == 'export' && 'none' || matrix.game == 'engine-lab' && 'lab-release' || 'action-release' }}
       - uses: ./.github/actions/setup-web
         if: matrix.phase != 'test'
       - *fresh-disk
@@ -946,6 +955,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - *producer-evidence
+      - uses: ./.github/actions/save-compile-cache
 
   action-game-browser:
     needs: [changes, build-cli, action-fixture]

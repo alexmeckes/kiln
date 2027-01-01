@@ -281,7 +281,7 @@ against the path list in the workflow and skips the export jobs when none match.
 
 ### Local composite actions
 
-All three workflows share two repository-local composite actions so tool
+All three workflows share three repository-local composite actions so tool
 versions, SHA-pinned third-party actions, and caches stay in one place:
 
 - **`.github/actions/setup-rust`** (`.github/actions/setup-rust/action.yml`):
@@ -293,6 +293,8 @@ versions, SHA-pinned third-party actions, and caches stay in one place:
 - **`.github/actions/setup-web`** (`.github/actions/setup-web/action.yml`):
   Installs pinned Node 24, runs `npm ci`, and restores/installs cached
   Playwright Chromium (`~/.cache/ms-playwright`).
+- **`.github/actions/save-compile-cache`** (`.github/actions/save-compile-cache/action.yml`):
+  The last step of each job that owns a compile cache archive.
 
 ### Cache budget
 
@@ -305,17 +307,37 @@ and individual keys have no enforced cap.
 | npm downloads, three operating systems at 0.15 each | 0.45 |
 | Playwright Chromium on Linux | 0.35 |
 | Pinned nextest, wasm-bindgen and cargo-deny | 0.1 |
-| Compiled crates, one sccache archive per compiling job | 5.9 |
-| Rotation headroom | 2.0 |
+| Compiled crates, in the sccache archives listed below | 6.7 |
+| Rotation headroom | 1.2 |
 | **Total** | **10.0** |
 
 Only successful setup steps on pushes to `main` save shared archives.
-Other events restore them. Each compiling job keeps its compiled crates in
-one sccache archive of at most 500 MB. Main pushes, nightly runs and manual
-runs save it at most once a day. Pull requests only read it, so they cannot
-evict the archives from `main`. Cargo restores downloads and
+Other events restore them. Cargo restores downloads and
 recreates unpacked sources. The one-day CLI and publication artifacts
 travel within a run, outside the cache budget, and exclude Cargo targets.
+
+Compiled crates live in a few sccache archives. Each has one owner, which
+saves it at most once a day from a `main` push, nightly run or manual run.
+Pull requests only read, so they cannot evict the archives from `main`. Jobs
+that compile many of the same crates set `cache-group` to the owner's job ID.
+
+| Archive owner | MB | Also read by |
+| --- | ---: | --- |
+| `sdk-tests-cli` | 446 | `build-cli`, `sdk-tests-core`, `android-dev-apk` |
+| `sdk-tests-heavy` | 261 | physics conformance |
+| `sdk-quality` | 700 (estimate) | |
+| `sdk-browser` | 674 | core asset and feature conformance, desktop `build-web` |
+| `project-workflow` | 1,480 | |
+| `action-release` | 645 | `games`, `games-other`, 2D physics conformance |
+| `lab-release` | 602 | `games-lab` |
+| `action-fixture` | 627 | |
+| `sdk-tests-cli-windows` | 456 | Windows `native-package` |
+| `native-package` (macOS) | 800 (estimate) | `ios-simulator` |
+
+An owner saves only the crates it just compiled or reused, so archives do not
+grow from day to day. Do not set a tight `SCCACHE_CACHE_SIZE`: when a job needs
+more than the limit, each new crate evicts one it needs later and nothing is
+reused. With a 500 MB limit, the release builds reused no crates at all.
 
 ### `cargo-nextest` configuration
 

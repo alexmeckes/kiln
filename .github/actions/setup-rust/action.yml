@@ -12,12 +12,14 @@ description: >-
 #   npm downloads     Linux, macOS, Windows at 0.15 GB each   0.45 GB
 #   Playwright        Linux Chromium                          0.35 GB
 #   Tool binaries     nextest, wasm-bindgen, cargo-deny       0.1 GB
-#   sccache           one archive per compiling job            5.9 GB
-#   Rotation headroom for a lockfile or toolchain change      2.0 GB
+#   sccache           eight Linux, one Windows, one macOS       6.7 GB
+#   Rotation headroom for a lockfile or toolchain change      1.2 GB
 #
 # Only successful main pushes save the shared archives; other events restore them.
-# Each compiling job saves its sccache archive at most once a day, from main, the
-# nightly run or a manual run. Pull requests only read, so they cannot evict main's.
+# A few jobs own an sccache archive and end with save-compile-cache. Jobs that
+# compile mostly the same crates read it through cache-group. Owners save at most
+# once a day, from main, the nightly run or a manual run. Pull requests only read,
+# so they cannot evict main's. Measured sizes are in docs/guides/testing-and-ci.md.
 # Registry sources and git checkouts are not cached; Cargo recreates them.
 
 inputs:
@@ -27,8 +29,8 @@ inputs:
     default: 'true'
   cache-group:
     description: >-
-      Name of the compile cache archive. Defaults to the job ID; matrix jobs that
-      compile different things need one each. Use none for jobs that compile nothing.
+      Compile cache archive to restore: the ID of the job that saves it. Defaults to
+      this job. Use none when no archive holds enough of what the job compiles.
     required: false
     default: ''
   fetch:
@@ -142,45 +144,49 @@ runs:
         path: .tools/bin/cargo-deny
         key: tools-cargo-deny-v1-${{ runner.os }}-0.22.3
 
-    # One size-capped archive per compiling job. The per-crate GitHub backend made
-    # thousands of entries: uploads were refused, and each pull request evicted
-    # main's. Must precede the first compile, which starts the sccache server.
+    # Archives, not the per-crate GitHub backend: that made thousands of entries, so
+    # uploads were refused and each pull request evicted main's. Must precede the
+    # first compile, which starts the sccache server.
     - name: Choose the compile cache
       if: inputs.with-sccache == 'true'
       id: compile-cache
       shell: bash
       env:
         GROUP: ${{ inputs.cache-group || github.job }}
-        WRITER: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         CACHE_ROOT: ${{ runner.temp }}
       run: |
+        mkdir -p "$CACHE_ROOT/sccache"
         echo "SCCACHE_DIR=$CACHE_ROOT/sccache" >> "$GITHUB_ENV"
-        echo "SCCACHE_CACHE_SIZE=500M" >> "$GITHUB_ENV"
-        if [[ "$GROUP" == none ]]; then mode=off; elif [[ "$WRITER" == true ]]; then mode=write; else mode=read; fi
-        echo "mode=$mode" >> "$GITHUB_OUTPUT"
+        # An archive larger than this limit gets no hits at all: each new crate evicts
+        # one that is needed later. Saving trims archives, so leave plenty of room.
+        echo "SCCACHE_CACHE_SIZE=4G" >> "$GITHUB_ENV"
         echo "group=$GROUP" >> "$GITHUB_OUTPUT"
         echo "day=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
 
-    # Saves after a successful job, unless today's archive already exists.
-    - name: Restore and save the compile cache
-      if: steps.compile-cache.outputs.mode == 'write'
-      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-      with:
-        path: ${{ runner.temp }}/sccache
-        key: sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ steps.compile-cache.outputs.day }}
-        restore-keys: |
-          sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
-          sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-
-
     - name: Restore the compile cache
-      if: steps.compile-cache.outputs.mode == 'read'
+      if: inputs.with-sccache == 'true' && steps.compile-cache.outputs.group != 'none'
+      id: compile-archive
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: ${{ runner.temp }}/sccache
-        key: sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ steps.compile-cache.outputs.day }}
+        key: sccache-v2-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ steps.compile-cache.outputs.day }}
         restore-keys: |
-          sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
-          sccache-v1-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-
+          sccache-v2-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+          sccache-v2-${{ runner.os }}-${{ steps.compile-cache.outputs.group }}-
+
+    # Only main, the nightly run and manual runs save, at most once a day. The
+    # save-compile-cache action acts only when this step ran.
+    - name: Allow this job to save its compile cache
+      if: >-
+        inputs.with-sccache == 'true' && steps.compile-cache.outputs.group == github.job &&
+        steps.compile-archive.outputs.cache-hit != 'true' &&
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      shell: bash
+      env:
+        KEY: ${{ steps.compile-archive.outputs.cache-primary-key }}
+      run: |
+        touch "$SCCACHE_DIR/.job-started"
+        echo "COMPILE_CACHE_KEY=$KEY" >> "$GITHUB_ENV"
 
     - name: Configure sccache
       if: inputs.with-sccache == 'true'

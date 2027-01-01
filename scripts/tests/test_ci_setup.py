@@ -17,7 +17,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 ACTIONS = {name: (ROOT / f".github/actions/{name}/action.yml").read_text(encoding="utf-8")
-           for name in ("setup-rust", "setup-web")}
+           for name in ("setup-rust", "setup-web", "save-compile-cache")}
 
 spec = importlib.util.spec_from_file_location("report", ROOT / "scripts/ci-nextest-report.py")
 report = importlib.util.module_from_spec(spec)
@@ -178,7 +178,7 @@ class ActionTests(unittest.TestCase):
     def test_budget_matches_setup_and_guide(self):
         guide = (ROOT / "docs/guides/testing-and-ci.md").read_text(encoding="utf-8")
         budget = guide.split("### Cache budget\n", 1)[1].split("\n### ", 1)[0]
-        amounts = ["1.2", "0.45", "0.35", "0.1", "5.9", "2.0"]
+        amounts = ["1.2", "0.45", "0.35", "0.1", "6.7", "1.2"]
         self.assertEqual(re.findall(r"(?m)^#   .+? ([\d.]+) GB$", ACTIONS["setup-rust"]), amounts)
         self.assertEqual(re.findall(r"(?m)^\| .+? \| ([\d.]+) \|$", budget), amounts)
         self.assertIn("../setup-rust/action.yml", ACTIONS["setup-web"])
@@ -192,9 +192,9 @@ class ActionTests(unittest.TestCase):
 
     def test_only_successful_main_pushes_save(self):
         for action, text in ACTIONS.items():
-            for name, step in steps(action).items():  # it saves on any ref it runs on
-                if "uses: actions/cache@" in step:
-                    self.assertEqual(name, "Restore and save the compile cache")
+            self.assertNotIn("uses: actions/cache@", text)  # it saves on any ref it runs on
+            if action == "save-compile-cache":
+                continue  # covered by the compile archive tests
             saves = [s for s in steps(action).values() if "uses: actions/cache/save@" in s]
             self.assertTrue(saves)
             for step in saves:
@@ -210,7 +210,7 @@ class ActionTests(unittest.TestCase):
             block = step.split("        path:", 1)[1].split("        key:", 1)[0]
             return [line.strip() for line in block.split("\n") if line.strip() not in ("", "|")]
 
-        for action in ACTIONS:
+        for action in ("setup-rust", "setup-web"):
             found = steps(action)
             names = list(found)
             restores = {re.search(r"id: (\S+)", s).group(1): (n, s) for n, s in found.items()
@@ -229,26 +229,51 @@ class ActionTests(unittest.TestCase):
         for unpacked in ("registry/src", "git/checkouts", "~/.cargo/registry\n", "target"):
             self.assertNotIn(unpacked, step.split("path:", 1)[1].split("key:", 1)[0])
 
-    def test_pull_requests_only_read_one_compile_archive_per_job(self):
+    def test_pull_requests_never_save_compile_archives(self):
         found = steps("setup-rust")
-        choose = found["Choose the compile cache"]
-        writer = re.search(r"WRITER: \$\{\{ (.+) \}\}", choose).group(1)
-        self.assertEqual(writer, "github.event_name == 'push' && github.ref == 'refs/heads/main' "
-                                 "|| github.event_name == 'schedule' "
-                                 "|| github.event_name == 'workflow_dispatch'")
-        write, read = found["Restore and save the compile cache"], found["Restore the compile cache"]
-        self.assertIn("outputs.mode == 'write'", write)
-        self.assertIn("outputs.mode == 'read'", read)
-        self.assertIn("uses: actions/cache/restore@", read)
-        self.assertEqual(write.split("with:", 1)[1].strip(), read.split("with:", 1)[1].strip())
+        allow = found["Allow this job to save its compile cache"]
+        condition = " ".join(allow.split("shell:", 1)[0].split())
+        self.assertIn("outputs.group == github.job && "
+                      "steps.compile-archive.outputs.cache-hit != 'true' && "
+                      "(github.event_name == 'push' && github.ref == 'refs/heads/main' "
+                      "|| github.event_name == 'schedule' "
+                      "|| github.event_name == 'workflow_dispatch')", condition)
+        self.assertEqual(ACTIONS["setup-rust"].count("COMPILE_CACHE_KEY="), 1)
+        self.assertIn("COMPILE_CACHE_KEY=", allow)
+        saving = steps("save-compile-cache")
+        self.assertEqual(len(saving), 2)
+        for step in saving.values():
+            self.assertIn("if: success() && env.COMPILE_CACHE_KEY != ''", step)
         names = list(found)
-        for earlier, later in (("Choose the compile cache", "Restore and save the compile cache"),
-                               ("Restore and save the compile cache", "Configure sccache"),
-                               ("Configure sccache", "Fetch Cargo dependencies")):
-            self.assertLess(names.index(earlier), names.index(later))
+        order = ("Choose the compile cache", "Restore the compile cache",
+                 "Allow this job to save its compile cache", "Configure sccache",
+                 "Fetch Cargo dependencies")
+        self.assertEqual(sorted(order, key=names.index), list(order))
+
+    def test_every_compile_archive_has_one_owner_that_saves_it_last(self):
+        owners, readers = set(), set()
         for workflow in ("ci", "desktop", "mobile"):
             text = (ROOT / f".github/workflows/{workflow}.yml").read_text(encoding="utf-8")
             self.assertNotIn("SCCACHE_GHA_ENABLED", text)
+            for job in re.split(r"(?m)^  (?=[a-z][\w-]*:$)", text.split("\njobs:\n", 1)[1]):
+                name = job.split(":", 1)[0]
+                setup = re.search(r"uses: \./\.github/actions/setup-rust\n(?:        with:\n((?:          .*\n)+))?", job)
+                group = re.search(r"cache-group: (.+)", setup.group(1) or "") if setup else None
+                if group:
+                    literals = re.findall(r"'([\w-]+)'", group.group(1)) or [group.group(1)]
+                    readers.update(set(literals) - {"none", "export", "Windows", "engine-lab",
+                                                    "physics", "physics2d"})
+                if "actions/save-compile-cache" in job:
+                    self.assertRegex(job, r"uses: \./\.github/actions/save-compile-cache\s*(#.*\s*)*\Z", name)
+                    self.assertTrue(group is None or "github.job" in group.group(1), name)
+                    owners.add(name)
+                elif setup and "&producer-rust" not in job:
+                    self.assertTrue(group, f"{name} restores an archive that nothing saves")
+        owners.add("lab-release")  # runs action-release's steps
+        self.assertLessEqual(readers, owners)
+        guide = (ROOT / "docs/guides/testing-and-ci.md").read_text(encoding="utf-8")
+        table = guide.split("| Archive owner |", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(set(re.findall(r"(?m)^\| `([\w-]+)`", table)), owners)
 
 
 def find_bash():
@@ -332,6 +357,29 @@ class WindowsNextestInstallTests(unittest.TestCase):
     def test_wrong_version_and_architecture_fail(self):
         self.assert_failed(self.install(self.archive("0.9.1540")), "Expected cargo-nextest")
         self.assert_failed(self.install(arch="ARM64"), "No pinned Windows cargo-nextest")
+
+
+@unittest.skipUnless(find_bash(), "bash is required")
+class SaveCompileCacheTests(unittest.TestCase):
+    def test_only_crates_used_by_this_job_are_kept(self):
+        step = steps("save-compile-cache")["Drop crates this job did not use"]
+        script = textwrap.dedent(step.split("      run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "cache/a/b"
+            cache.mkdir(parents=True)
+            for name, age in (("unused", 50), (".job-started", 30), ("reused", 10), ("new", 0)):
+                file = (cache.parents[1] if name.startswith(".") else cache) / name
+                file.write_text(name)
+                stamp = file.stat().st_mtime - age
+                os.utime(file, (stamp, stamp))
+            script = "sccache() { echo \"sccache $*\"; }\n" + script
+            result = subprocess.run(
+                [find_bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                cwd=directory, capture_output=True, text=True,
+                env={**os.environ, "SCCACHE_DIR": "cache"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            left = {p.name for p in (Path(directory) / "cache").rglob("*") if p.is_file()}
+            self.assertEqual(left, {"reused", "new"})
 
 
 if __name__ == "__main__":
