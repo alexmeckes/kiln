@@ -68,7 +68,7 @@ Measured in `--release` on **Apple M5 Pro (18 cores, Darwin arm64)** with `warmu
 
 ### Shipping Release Validation (`--validation auto` → `periodic:300`)
 
-Matches the validation policy used by Kiln's shipping native desktop and mobile players (`ValidationPolicy::for_build()`):
+The release desktop and standalone browser players use `ValidationPolicy::for_build()` for both scenes and world sessions. Mobile supports scenes only. The results below measure native single scenes. For a campaign use [session profiling](performance-api.md) with `"validation":{"periodic":300}`, verify exact replay against the Full reference and inspect preparation and activation separately. Browser frame and simulation timings require standalone exports measured in Chromium with `scripts/performance-player.mjs`.
 
 | Game | Mode | Entities (`pres_ref`) | Cold Load (ms) | Step P50 (ms) | Step P95 (ms) | Step Mean (ms) | Ticks/s | Allocs/tick | Bytes/tick | Fast Hash (µs) | Full Hash (µs) | Hash Speedup | Snapshot (µs) | Restore (µs) | Deterministic |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |

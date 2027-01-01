@@ -1234,3 +1234,243 @@ fn scripted_destination_registers_one_catalog_before_travel_and_restore() {
     let loaded = WorldSession::from_save(world, game.save_game("after travel").unwrap()).unwrap();
     assert_eq!(loaded.snapshot().unwrap(), game.snapshot().unwrap());
 }
+
+const PERIODIC: engine_core::ValidationPolicy =
+    engine_core::ValidationPolicy::Periodic { every: 3 };
+
+#[derive(Component, Clone, Serialize, Deserialize)]
+struct Link {
+    target: String,
+}
+
+fn broken_link_session() -> WorldSession {
+    let mut source = bundle();
+    source
+        .scenes
+        .get_mut(HUB)
+        .unwrap()
+        .entities
+        .get_mut(META)
+        .unwrap()
+        .components
+        .insert("test.link@1".into(), json!({"target":META}));
+    let mut factory = progress_builder('a');
+    factory
+        .register_component::<Link>("test.link@1", json!({}), |link| {
+            if link.target.is_empty() {
+                Err("empty link".into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+    factory.add_restore_validator(|world| {
+        for (_, link) in world.iter::<Link>() {
+            if !world.contains(&link.target) {
+                return Err("dangling link".into());
+            }
+        }
+        Ok(())
+    });
+    factory
+        .register_action("break", "Break link", 0., 2.)
+        .unwrap();
+    factory
+        .add_system(SystemDescriptor::new("test.link"), |world, tick| {
+            let action = tick.input.action("break");
+            if action > 0. {
+                world.get_mut::<Link>(META).unwrap().target = if action == 1. {
+                    ALTERNATE.into()
+                } else {
+                    String::new()
+                };
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut game = WorldSession::from_builder(source, 17, factory).unwrap();
+    game.set_validation_policy(PERIODIC).unwrap();
+    game
+}
+
+fn assert_quarantined(game: &mut WorldSession) {
+    let status = game.status();
+    assert_eq!(status.phase, SessionPhase::Failed);
+    assert!(status.pending.is_none());
+    assert!(game.take_prepared(status.epoch).is_err());
+    assert!(game.cancel(status.epoch).is_err());
+    assert!(game.save_game("slot").is_err());
+    assert!(game.capture_progress("slot").is_err());
+    assert!(game.active().try_checkpoint().is_err());
+    assert!(game.step(InputState::default()).is_err());
+}
+
+#[test]
+fn periodic_faults_at_write_schedule_save_or_source_admission() {
+    use engine_core::ForcedValidation;
+    let broken = |value, travel| InputState {
+        actions: [("break".into(), value), ("travel".into(), travel)].into(),
+        ..Default::default()
+    };
+    let mut game = broken_link_session();
+    assert!(
+        game.step(broken(2., 0.))
+            .unwrap_err()
+            .message
+            .contains("empty link")
+    );
+    assert_quarantined(&mut game);
+
+    for gate in ["schedule", "save", "host", "game"] {
+        let mut game = broken_link_session();
+        let good = game.save_game("good").unwrap();
+        let step = game.step(broken(1., if gate == "game" { 1. } else { 0. }));
+        let fault = if gate == "game" {
+            step.unwrap_err()
+        } else {
+            step.unwrap();
+            assert!(game.save_game("bad").is_err());
+            assert_eq!(
+                game.capture_progress("bad").unwrap_err().code,
+                "progress_world_invalid"
+            );
+            assert!(game.active().try_checkpoint().is_err());
+            match gate {
+                "schedule" => {
+                    game.step(InputState::default()).unwrap();
+                    game.step(InputState::default()).unwrap_err()
+                }
+                "save" => game.validate_full().unwrap_err(),
+                _ => game
+                    .prepare_transition(OUT, game.status().epoch)
+                    .unwrap_err(),
+            }
+        };
+        assert!(fault.message.contains("dangling link"), "{fault}");
+        let receipt = game.active().engine().validation_receipt();
+        match gate {
+            "game" | "host" => {
+                assert_eq!(receipt.last_reason, ForcedValidation::Admission);
+                assert_eq!((receipt.full_steps, receipt.partial_steps), (1, 0));
+            }
+            "schedule" => assert_eq!(receipt.last_reason, ForcedValidation::Schedule),
+            _ => {}
+        }
+        assert_quarantined(&mut game);
+        game.load_game(good).unwrap();
+        assert_eq!(game.active().engine().validation_policy(), PERIODIC);
+        game.step(InputState::default()).unwrap();
+    }
+}
+
+#[test]
+fn policy_follows_the_owner_across_pages_pause_cancel_and_detached_activation() {
+    use engine_core::{ForcedValidation, ValidationPolicy};
+    let mut factory = builder();
+    factory.enable_player_controls("pause").unwrap();
+    let mut game = WorldSession::from_builder(bundle(), 17, factory).unwrap();
+    assert_eq!(
+        game.active().engine().validation_policy(),
+        ValidationPolicy::Full
+    );
+    assert!(
+        game.set_validation_policy(ValidationPolicy::Periodic { every: 0 })
+            .is_err()
+    );
+    game.set_validation_policy(PERIODIC).unwrap();
+    let pages = BTreeMap::new();
+    let plan = engine_features::chunk_page_plan(game.active().engine()).unwrap();
+    game = game.chunk_page_candidate(&plan, &pages).unwrap();
+    assert_eq!(game.active().engine().validation_policy(), PERIODIC);
+    game.set_player_paused(true).unwrap();
+    game.step(InputState::default()).unwrap();
+    assert_eq!(game.session_tick(), 0);
+    let ticket = game.prepare_transition(OUT, game.status().epoch).unwrap();
+    assert_eq!(
+        game.active().engine().validation_receipt().last_reason,
+        ForcedValidation::Admission
+    );
+    let stale = game.take_prepared(ticket.epoch).unwrap();
+    game.cancel(ticket.epoch).unwrap();
+    assert_eq!(game.active().engine().validation_policy(), PERIODIC);
+    game.set_player_paused(false).unwrap();
+    let save = game.save_game("hub").unwrap();
+    game = game.saved_candidate(save.clone()).unwrap();
+    assert_eq!(game.active().engine().validation_policy(), PERIODIC);
+    let ticket = game.prepare_transition(OUT, game.status().epoch).unwrap();
+    let candidate = game.take_prepared(ticket.epoch).unwrap();
+    let plan = engine_features::chunk_page_plan(candidate.simulation().engine()).unwrap();
+    let candidate = candidate.chunk_page_candidate(&plan, &pages).unwrap();
+    assert_eq!(
+        candidate.simulation().engine().validation_policy(),
+        PERIODIC
+    );
+    let switched = ValidationPolicy::Periodic { every: 7 };
+    game.set_validation_policy(switched).unwrap();
+    assert!(game.activate(stale).is_err());
+    game.activate(candidate).unwrap();
+    assert_eq!(game.active().engine().validation_policy(), switched);
+    assert_eq!(
+        game.saved_candidate(save.clone())
+            .unwrap()
+            .active()
+            .engine()
+            .validation_policy(),
+        switched
+    );
+    game.load_game(save).unwrap();
+    assert_eq!(game.active().engine().validation_policy(), switched);
+}
+
+#[test]
+fn admission_preserves_full_step_reason_and_count() {
+    use engine_core::{ForcedValidation, ValidationPolicy};
+    for (policy, reason) in [
+        (ValidationPolicy::Full, ForcedValidation::Policy),
+        (
+            ValidationPolicy::Periodic { every: 1 },
+            ForcedValidation::Schedule,
+        ),
+        (PERIODIC, ForcedValidation::Admission),
+    ] {
+        let mut game = session();
+        game.set_validation_policy(policy).unwrap();
+        game.step(InputState {
+            actions: [("travel".into(), 1.)].into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let r = game.active().engine().validation_receipt();
+        assert_eq!(
+            (r.full_steps, r.partial_steps, r.last_reason),
+            (1, 0, reason)
+        );
+        game.activate_pending().unwrap();
+        assert_eq!(game.active().engine().validation_policy(), policy);
+    }
+}
+
+#[test]
+fn periodic_platform_steps_keep_their_forced_reason_even_on_travel() {
+    use engine_core::ForcedValidation;
+    let mut game = WorldSession::from_builder(bundle(), 17, platform_builder()).unwrap();
+    game.set_validation_policy(PERIODIC).unwrap();
+    start_platform_session(&mut game, Vec::new());
+    assert_eq!(
+        game.active().engine().validation_receipt().last_reason,
+        ForcedValidation::HostMessage
+    );
+    game.step(InputState {
+        actions: [("ask".into(), 1.), ("travel".into(), 1.)].into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let receipt = game.active().engine().validation_receipt();
+    assert!(matches!(
+        receipt.last_reason,
+        ForcedValidation::Watermark(_)
+    ));
+    assert_eq!((receipt.full_steps, receipt.partial_steps), (2, 0));
+    game.activate_pending().unwrap();
+    assert_eq!(game.active().engine().validation_policy(), PERIODIC);
+}

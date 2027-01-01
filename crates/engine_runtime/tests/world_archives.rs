@@ -394,3 +394,37 @@ fn removals_spawns_scene_resources_and_declared_deliveries_survive_dormancy() {
     restored.step(InputState::default()).unwrap();
     assert_eq!(session.snapshot().unwrap(), restored.snapshot().unwrap());
 }
+
+#[test]
+fn periodic_archive_round_trip_matches_every_tick_and_save_byte() {
+    let new = || WorldSession::from_builder(source(), 41, fixture::builder().unwrap()).unwrap();
+    let mut full = new();
+    let mut periodic = new();
+    let policy = engine_core::ValidationPolicy::Periodic { every: 3 };
+    periodic.set_validation_policy(policy).unwrap();
+    for index in 0..9 {
+        for game in [&mut full, &mut periodic] {
+            game.step(InputState {
+                actions: [("focus".into(), 0.25)].into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        assert_eq!(full.state_hash().unwrap(), periodic.state_hash().unwrap());
+        if index == 1 || index == 5 {
+            for game in [&mut full, &mut periodic] {
+                travel(game, if index == 1 { OUT } else { BACK });
+                assert_eq!(game.snapshot().unwrap().archives.len(), 1);
+            }
+        }
+        assert_eq!(periodic.active().engine().validation_policy(), policy);
+        assert_eq!(full.state_hash().unwrap(), periodic.state_hash().unwrap());
+        let bytes = |game: &WorldSession| {
+            serde_json::to_vec(&game.save_game("round trip").unwrap()).unwrap()
+        };
+        assert_eq!(bytes(&full), bytes(&periodic));
+    }
+    assert_eq!(periodic.active_scene(), BASE);
+    assert_eq!(periodic.transition_sequence(), 2);
+    assert_eq!(full.snapshot().unwrap(), periodic.snapshot().unwrap());
+}

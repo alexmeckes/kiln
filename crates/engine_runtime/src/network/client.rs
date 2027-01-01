@@ -375,7 +375,8 @@ impl PredictedClient {
         for actions in frame.peer_last_actions.values() {
             registered_actions(sim, actions)?;
         }
-        let candidate = sim.engine().restored_candidate(frame.checkpoint.clone())?;
+        let mut candidate = sim.engine().restored_candidate(frame.checkpoint.clone())?;
+        candidate.set_validation_policy(engine_core::ValidationPolicy::Full)?;
         let mut snapshots =
             engine_core::FastSnapshotRing::new((MAX_CONFIGURABLE_FUTURE_TICKS as usize) * 2 + 8);
         let _ = snapshots.capture(&candidate);
@@ -667,11 +668,9 @@ impl PredictedClient {
                 .reload_source
                 .as_ref()
                 .unwrap_or(&frame.checkpoint.scene);
-            let mut candidate =
+            // A hot-reloaded prediction starts with the same Full default as connect.
+            let candidate =
                 Simulation::from_checkpoint(base_scene.clone(), frame.checkpoint.clone())?;
-            candidate
-                .engine_mut()
-                .set_validation_policy(sim.engine().validation_policy())?;
             if NetworkIdentity::of(&candidate) != frame.identity {
                 return Err("Hot-reloaded simulation identity mismatch".into());
             }

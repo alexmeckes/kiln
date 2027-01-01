@@ -202,7 +202,7 @@ pub(super) fn validate_validation<'a>(
     }
     for scenario in scenarios {
         let reason = if scenario.mode == ScenarioMode::Session {
-            "World sessions run full validation only; periodic validation applies to scene scenarios"
+            "World sessions in feedback run full validation only; periodic feedback requires scene scenarios"
         } else if scenario.platform.is_some() {
             "Platform scenarios run full validation only"
         } else {
