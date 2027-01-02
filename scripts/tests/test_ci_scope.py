@@ -603,6 +603,15 @@ class VerificationPolicyTests(unittest.TestCase):
             self.assertIn("if: always()", upload)
             self.assertIn(path, upload)
 
+    def test_webgpu_player_runs_on_every_code_pr(self):
+        # The heavy browser jobs skip renderer-only PRs, so this step must not move there.
+        job = JOBS["games"]
+        self.assertIn("    if: needs.changes.outputs.code == 'true'\n", job)
+        step = job.split("- name: WebGPU player smoke\n", 1)[1].split("\n      - ", 1)[0]
+        command, = summary.reproduce("games (action-game, export)", step="WebGPU player smoke")
+        self.assertIn("--backend webgpu --software", command)
+        self.assertIn(command, " ".join(step.split()))
+
     def test_other_campaign_commands_exactly_once(self):
         job = JOBS["action-browser-checks"]
         self.assertCountEqual(matrix("action-browser-checks"), summary.EXTRA_SHARDS)

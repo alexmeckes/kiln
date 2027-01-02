@@ -289,6 +289,9 @@ def reproduce(name, outputs=None, step=""):
         if game in allowed and step.startswith("Standalone player"):
             return [f"node scripts/performance-player.mjs --export test-results/player --name '{game} idle (shared CI CPU, software WebGL)'"
                     + SOFTWARE + " --runs 1 --warmup 30 --frames 120 --output test-results/performance/player.json"]
+        if game == "action-game" and step == "WebGPU player smoke":
+            return ["node scripts/performance-player.mjs --export test-results/player --name 'action-game idle (software WebGPU)'"
+                    " --backend webgpu --software --runs 1 --warmup 30 --frames 30 --output test-results/performance/player-webgpu.json"]
         if game == "tactics-game" and step.startswith("Standalone audio"):
             return [BROWSER + "check-audio-export.mjs --package test-results/player --game tactics --output test-results/audio-export" + SOFTWARE]
         if step.startswith("Non-browser native and Wasm"):

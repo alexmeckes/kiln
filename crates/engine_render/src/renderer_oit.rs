@@ -129,6 +129,9 @@ pub(super) struct Pipelines {
     hdr: wgpu::RenderPipeline,
 }
 impl Pipelines {
+    /// Number of pipelines in one set.
+    pub const PIPELINES: u32 = 8;
+
     pub fn new(
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,

@@ -77,6 +77,31 @@ impl SceneBuilder {
         &self.material_pipeline_layout
     }
 
+    pub(super) fn build_oit(&self, resolve_layout: &wgpu::BindGroupLayout) -> oit::Pipelines {
+        let cache = self.pipeline_cache.as_ref();
+        oit::Pipelines::new(
+            &self.device,
+            &self.shader,
+            &self.material_pipeline_layout,
+            sprites_gpu::Layouts {
+                camera: &self.camera_layout,
+                texture: &self.texture_layout,
+                material: &self.material_layout,
+                soft: &self.soft_layout,
+                cache,
+            },
+            trails_gpu::Layouts {
+                camera: &self.camera_layout,
+                texture: &self.texture_layout,
+                material: &self.material_layout,
+                soft: &self.soft_layout,
+                cache,
+            },
+            resolve_layout,
+            &self.default_program,
+        )
+    }
+
     pub(super) fn set_pipeline_cache(&mut self, cache: Option<wgpu::PipelineCache>) {
         self.pipeline_cache = cache;
     }
@@ -963,30 +988,6 @@ impl SceneRenderer {
             hdr_supported.then(|| scene_builder.build(wgpu::TextureFormat::Rgba16Float));
         yield_now().await;
         let oit_layout = oit::resolve_layout(&device);
-        let oit = hdr_supported.then(|| {
-            oit::Pipelines::new(
-                &device,
-                &shader,
-                &material_pipeline_layout,
-                sprites_gpu::Layouts {
-                    camera: &camera_layout,
-                    texture: &texture_layout,
-                    material: &material_layout,
-                    soft: &soft_layout,
-                    cache: pipeline_cache.as_ref(),
-                },
-                trails_gpu::Layouts {
-                    camera: &camera_layout,
-                    texture: &texture_layout,
-                    material: &material_layout,
-                    soft: &soft_layout,
-                    cache: pipeline_cache.as_ref(),
-                },
-                &oit_layout,
-                &default_program,
-            )
-        });
-        yield_now().await;
         let shadow_pipeline = geometry_pipeline(
             &device,
             &shader,
@@ -1241,7 +1242,7 @@ impl SceneRenderer {
             scene_hdr,
             scene_srgb: None,
             scene_builder,
-            oit,
+            oit: None,
             shadow_pipeline,
             shadow_depth_only_pipeline,
             shadow_clear_pipeline,

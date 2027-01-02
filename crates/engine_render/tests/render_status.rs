@@ -259,15 +259,28 @@ fn lut_strips_are_listed_as_missing_and_retained_even_when_dormant() {
 }
 
 #[test]
-fn prewarm_compiles_the_srgb_scene_pipelines_once_and_weighted_transparency_is_refused() {
+fn weighted_transparency_pipelines_compile_on_first_use_only() {
+    let mut renderer = native_renderer();
+    configure(&mut renderer, &json!({"hdr": "auto"}).to_string());
+    assert_eq!(counters(&renderer)["pipeline_prepares"], 0);
+    let weighted = json!({"hdr": "auto", "transparency": "weighted"}).to_string();
+    configure(&mut renderer, &weighted);
+    assert_eq!(counters(&renderer)["pipeline_prepares"], 8);
+    configure(&mut renderer, &json!({"hdr": "auto"}).to_string());
+    configure(&mut renderer, &weighted);
+    assert_eq!(counters(&renderer)["pipeline_prepares"], 8);
+}
+
+#[test]
+fn prewarm_compiles_the_lazy_pipelines_once_and_weighted_transparency_is_refused() {
     let mut renderer = native_renderer();
     assert_eq!(counters(&renderer)["pipeline_prepares"], 0);
     let compiled = renderer.prewarm().expect("prewarm");
     // 18 scene pipelines (including the hardware-culled early-Z opaque pipeline,
     // the outline prepass with and without normals and the three cutout
     // pixel-sprite pipelines among them) and the three outline draws (flat,
-    // strength, crease) of the sRGB accumulation.
-    assert_eq!(compiled, 21);
+    // strength, crease) of the sRGB accumulation, then eight for weighted transparency.
+    assert_eq!(compiled, 29);
     assert_eq!(counters(&renderer)["pipeline_prepares"], compiled);
     assert_eq!(renderer.prewarm().expect("second prewarm"), 0);
     assert_eq!(counters(&renderer)["pipeline_prepares"], compiled);

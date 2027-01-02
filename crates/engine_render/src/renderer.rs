@@ -504,6 +504,8 @@ pub struct SceneRenderer {
     /// (`ensure_srgb_pipelines`) and counted in `pipeline_prepares`.
     scene_srgb: Option<ScenePipelines>,
     scene_builder: SceneBuilder,
+    /// Weighted transparency, compiled when a configuration first selects it
+    /// (`ensure_oit_pipelines`) and counted in `pipeline_prepares`.
     oit: Option<oit::Pipelines>,
     shadow_pipeline: pipelines::VertexPipelinePair,
     shadow_depth_only_pipeline: pipelines::VertexPipelinePair,

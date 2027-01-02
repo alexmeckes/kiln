@@ -149,6 +149,17 @@ impl SceneRenderer {
         self.pipeline_prepares += compiled;
         compiled
     }
+    /// Compile the weighted-transparency pipelines once; returns how many it compiled.
+    /// Their mesh shaders are among the slowest to compile on WebGL2, and most games
+    /// never select this mode.
+    pub(super) fn ensure_oit_pipelines(&mut self) -> u32 {
+        if self.oit.is_some() || !self.hdr_supported {
+            return 0;
+        }
+        self.oit = Some(self.scene_builder.build_oit(&self.post_passes.oit_layout));
+        self.pipeline_prepares += oit::Pipelines::PIPELINES;
+        oit::Pipelines::PIPELINES
+    }
     pub fn set_presentation_time(&mut self, seconds: f32) -> Result<(), RenderError> {
         if !seconds.is_finite() || !(0. ..=1_000_000.).contains(&seconds) {
             return Err(error(
@@ -564,9 +575,10 @@ impl SceneRenderer {
     /// pipelines it compiled (each also counts in `pipeline_prepares`). All post
     /// pipelines are created in `create`; the scene pipelines for the sRGB
     /// accumulation (pixel mode, `hdr: off`, `tone_mapping: none`) are compiled here,
-    /// together with the outline dilation pipeline for that format.
+    /// together with the outline dilation pipeline for that format and the
+    /// weighted-transparency pipelines.
     pub fn prewarm(&mut self) -> Result<usize, RenderError> {
-        Ok(self.ensure_srgb_pipelines() as usize)
+        Ok((self.ensure_srgb_pipelines() + self.ensure_oit_pipelines()) as usize)
     }
     pub(super) fn stage_render_pipeline(
         &mut self,
@@ -613,6 +625,9 @@ impl SceneRenderer {
         }
         if key.msaa_samples == 4 {
             self.ensure_msaa_pipelines(key.accumulation);
+        }
+        if key.transparency == engine_model::TransparencyMode::Weighted {
+            self.ensure_oit_pipelines();
         }
         let candidate = post::prepare(
             &self.device,

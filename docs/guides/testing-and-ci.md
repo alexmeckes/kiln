@@ -84,7 +84,7 @@ test, browser, and game jobs:
 | Trigger / scope | Checks |
 | --- | --- |
 | Docs-only PR (`docs/**`, root Markdown or an example README) | `sdk-lint` runs architecture, handbook, documentation, summary and home-path checks without Rust setup. |
-| Standard code PR | Also run `sdk-quality` (including lockfile sync), Rust core, CLI and heavy tests, `build-cli`, four conformance shards, the full SDK browser suite in two halves, and the action game plus changed games. Renderer changes stay in this tier. |
+| Standard code PR | Also run `sdk-quality` (including lockfile sync), Rust core, CLI and heavy tests, `build-cli`, four conformance shards, the full SDK browser suite in two halves, and the action game plus changed games. The action game's export also runs briefly on software WebGPU, which the other browser checks do not use. Renderer changes stay in this tier. |
 | PR touching simulation crates or their fixtures, vendored Rapier, Parry or mold-runtime, simulation manifests, root Cargo files, toolchain, replay runner, Node helper or expected data | Add `determinism-arm` on `ubuntu-24.04-arm`. Unrelated web, renderer and documentation changes leave it off. |
 | PR touching `crates/engine_cli*/**`, `scripts/**`, `.github/**`, `.config/**`, root `Cargo.*` or `rust-toolchain.toml` | Add the advisory Windows CLI tests. |
 | PR touching `web/**`, `crates/engine_web/**`, `scripts/browser/**` or `.github/**` | Add the generated project, campaign and Lab browser checks. Build Lab even if its game tests were not selected. |
