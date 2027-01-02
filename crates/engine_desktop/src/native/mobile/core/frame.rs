@@ -1,5 +1,10 @@
 //! Per-vsync frame pipeline (H1-H17) and GPU device-loss recovery (L8, F2).
 use super::*;
+use std::time::Duration;
+
+/// H6: how long one callback may go on loading while nothing is on screen yet. It leaves part of a
+/// 60 Hz callback free for the platform's own events.
+const FIRST_LOAD_BUDGET: Duration = Duration::from_millis(10);
 
 /// Test probe for H-stage order: stage names in call order.
 macro_rules! stage {
@@ -61,7 +66,7 @@ impl Host {
         // A Skip frame still admits its own elapsed time and runs every stage but H8-H14.
         let skip = matches!(self.pacing.vsync(t), FrameDecision::Skip);
         self.ui_changed = None;
-        self.loading = false;
+        let waited = std::mem::take(&mut self.loading);
         stage!(self, "H3");
         self.services
             .pump(self.runtime.engine().world(), host_ms, &mut self.cb)?;
@@ -112,15 +117,25 @@ impl Host {
         devices
             .resources
             .own_audio(self.runtime.engine(), &devices.audio)?;
-        devices
-            .resources
-            .poll(&mut devices.renderer, &mut devices.audio)?;
-        let poll_settled = devices.resources.settlement_epoch() != settlement_before;
-        if !devices.resources.ready("active")? {
-            self.accumulator = 0.;
-            self.loading = true;
-            return Ok(());
+        // One `poll` starts at most a worker's share of assets and about 2 ms of uploads, which keeps
+        // a running game smooth. Before the first frame of these devices there is nothing to keep
+        // smooth, so from the second waiting callback on, it repeats within the budget.
+        let load_started = Instant::now();
+        loop {
+            devices
+                .resources
+                .poll(&mut devices.renderer, &mut devices.audio)?;
+            if devices.resources.ready("active")? {
+                break;
+            }
+            if devices.admitted || !waited || load_started.elapsed() >= FIRST_LOAD_BUDGET {
+                self.accumulator = 0.;
+                self.loading = true;
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_micros(200));
         }
+        let poll_settled = devices.resources.settlement_epoch() != settlement_before;
         validate(&self.runtime)?;
         let ticking = effective == Effective::Active && devices.admitted;
         if ticking {
