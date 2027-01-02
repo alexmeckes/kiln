@@ -781,7 +781,7 @@ mod tests {
     }
 
     /// `res/values/styles.xml` as main rendered it before `[art]`.
-    const PLAIN_STYLES: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <!-- The window theme after the splash. -->\n    <style name=\"Theme.Engine\" parent=\"android:Theme.Material.NoActionBar\">\n        <item name=\"android:windowActionModeOverlay\">true</item>\n    </style>\n    <!-- The starting theme: the splash is held until the engine presents its first frame (C3). -->\n    <style name=\"Theme.Engine.Starting\" parent=\"Theme.SplashScreen\">\n        <item name=\"windowSplashScreenBackground\">@android:color/black</item>\n        <item name=\"postSplashScreenTheme\">@style/Theme.Engine</item>\n    </style>\n</resources>\n";
+    const PLAIN_STYLES: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <!-- The window theme after the splash. -->\n    <style name=\"Theme.Engine\" parent=\"android:Theme.Material.NoActionBar\">\n        <item name=\"android:windowActionModeOverlay\">true</item>\n    </style>\n    <!-- The starting theme: the activity's cover view takes over from it (C3). -->\n    <style name=\"Theme.Engine.Starting\" parent=\"Theme.SplashScreen\">\n        <item name=\"windowSplashScreenBackground\">@android:color/black</item>\n        <item name=\"postSplashScreenTheme\">@style/Theme.Engine</item>\n    </style>\n</resources>\n";
 
     /// Panel and store are copies of internal under their own names; `--no-debuggable`
     /// flips one line of lab; the splash and backup parameters change only their own files.

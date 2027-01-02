@@ -660,7 +660,7 @@ fn home_round_trip_keeps_the_renderer() {
     unsafe { engine_host_destroy(host) };
 }
 
-/// E2: the renderer opens one slice per callback. A detach or BACKGROUND drops the unfinished one
+/// L6: the renderer opens one slice per callback. A detach or BACKGROUND drops the unfinished one
 /// with its surface, and the next admission opens another.
 #[test]
 fn detach_while_the_renderer_opens() {

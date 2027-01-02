@@ -111,7 +111,11 @@ class EngineActivity : ComponentActivity() {
         val root = FrameLayout(this)
         surfaceView = SurfaceView(this)
         // A gesture that starts on the cover never reaches the surface.
-        cover = View(this).apply { isClickable = true }
+        cover = View(this).apply {
+            isClickable = true
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         faultView = FaultView(this, ::restart, ::exportSaves, ::startNew)
         root.addView(surfaceView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         root.addView(cover, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)

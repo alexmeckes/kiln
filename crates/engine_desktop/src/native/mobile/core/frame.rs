@@ -502,8 +502,9 @@ impl Host {
     fn terminal_loss(&mut self, reason: &str) -> Result<()> {
         // As in `run_transition`: only a Running handle saves. In RECOVERY the runtime is the
         // fresh game and the slot on disk is the one that failed to restore; writing here
-        // would overwrite it with no backup.
+        // would overwrite it with no backup. Before the first tick the slots are newer (L4).
         if self.phase == HandlePhase::Running
+            && self.ticked
             && let Err(error) = self
                 .saves
                 .on_exit_active(&mut self.runtime, &mut self.services)
