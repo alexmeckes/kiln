@@ -112,6 +112,26 @@ Both `periodic:300` and `full` validation runs produce identical final digests a
 
 ---
 
+## Multi-scene validation comparison
+
+One Windows 11 x86-64 PC (24 threads, RTX 5080), the `action-game` campaign, run
+alternately twice per policy. Each cell shows both runs.
+
+| Player | Measurement | Full, every step | `periodic:300` |
+| --- | --- | ---: | ---: |
+| Native `engine profile`, 1,820 ticks, 4 transitions | Step P50 (ms) | 1.52 / 1.60 | 0.31 / 0.36 |
+| | Step P95 (ms) | 1.90 / 2.40 | 0.44 / 0.48 |
+| Chrome 159, WebGL2, 600 idle frames in the hub | Simulation P50 (ms) | 2.2 / 2.3 | 1.0 / 1.0 |
+| | Simulation P95 (ms) | 2.6 / 2.7 | 1.2 / 1.1 |
+| | Total CPU P50 (ms) | 3.6 / 3.7 | 2.4 / 2.5 |
+
+All native runs ended with the same state hash, as did the three browser runs that
+stopped on the same tick. The browser rows compare the exports before and after
+world sessions adopted the release policy. Both held 60 frames per second, so the
+gain is spare frame time. Two runs show direction and rough size, not small
+differences. No phone or slower computer was measured. Scene changes still run a
+full check, and took about 65–90 ms natively.
+
 ## Interpreting Metrics & Guardrails
 
 - **`cold_load_ms`**: End-to-end time to parse the scene JSON, hydrate external rig clip assets, construct `Simulation::new`, apply the validation policy, and execute tick 0 (with the process-wide component registry pre-warmed once so measurements are independent of `--games` ordering).
