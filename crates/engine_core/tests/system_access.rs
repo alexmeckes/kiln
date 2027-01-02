@@ -290,3 +290,30 @@ fn skipping_smoothing_needs_a_transform_write() {
     );
     step(SystemDescriptor::new("good").writes("engine.transform3d@1")).unwrap();
 }
+
+#[test]
+fn a_helper_cannot_emit_an_event_it_did_not_list() {
+    use engine_core::{HelperWorldMut, system_access::CheckedSystemFn};
+    let step = |run: CheckedSystemFn| {
+        let mut b = builder();
+        b.add_checked_system(SystemDescriptor::new("caller").writes(EVENTS), run)
+            .unwrap();
+        b.build(scene(), 2).unwrap().step(InputState::default())
+    };
+    let error = step(|w, _| {
+        let _ignored = w.helper_write(&[], &[], |w| {
+            w.emit("test.ping", ENTITY, None, "ping");
+            Ok(())
+        });
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(error.contains("emitted without listing $events"), "{error}");
+    step(|w, _| {
+        w.helper_write(&[], &[EVENTS], |w| {
+            w.emit("test.ping", ENTITY, None, "ping");
+            Ok(())
+        })
+    })
+    .unwrap();
+}

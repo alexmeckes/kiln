@@ -1,5 +1,5 @@
 //! Lets one engine helper, such as `play_cue`, serve trusted and checked systems.
-use super::SystemWorld;
+use super::{EVENTS, SystemWorld};
 use crate::EngineWorld;
 
 /// A world that an engine helper can read for its caller.
@@ -9,8 +9,8 @@ use crate::EngineWorld;
 /// system to have declared each one, and latches a violation like any other access.
 /// Names that the world never registered are skipped, as they hold no data.
 ///
-/// The list is a promise by the helper, which receives the whole world. Implement
-/// helpers in engine crates and plugins; game rules should use the checked view.
+/// The list is a promise by the helper, which receives the whole world. Only an
+/// unlisted event is caught, after the helper ran. Implement helpers in engine crates and plugins; game rules should use the checked view.
 pub trait HelperWorld {
     fn helper_read<R>(
         &self,
@@ -85,6 +85,11 @@ impl HelperWorldMut for SystemWorld<'_> {
     ) -> Result<R, String> {
         self.permit_helper(reads, false)?;
         self.permit_helper(writes, true)?;
-        run(self.world)
+        let emitted = self.world.events_emitted;
+        let result = run(self.world);
+        if self.world.events_emitted != emitted && !writes.contains(&EVENTS) {
+            return self.denied(format!("a helper emitted without listing {EVENTS}"));
+        }
+        result
     }
 }

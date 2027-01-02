@@ -64,14 +64,15 @@ system they need these declarations, and a missing one fails by name:
 
 | Helper | Reads | Writes |
 | --- | --- | --- |
-| `play_cue`, `set_music_state` | `engine.audio_mixer@1`, `$entities` | `engine.audio_mixer_state@1`, `engine.audio_source_cache@1` |
+| `play_cue` | `engine.audio_mixer@1`, `$entities` | `engine.audio_mixer_state@1`, `engine.audio_source_cache@1`, `$events` |
+| `set_music_state` | `engine.audio_mixer@1`, `$entities` | `engine.audio_mixer_state@1`, `engine.audio_source_cache@1` |
 | `emit_particles`, `try_emit_particles` | `engine.particle_emitter@1`, `engine.transform3d@1`, `$entities` | `engine.particle_state@1` |
 | `navigation_agent_foot` | `engine.transform3d@1`, `engine.rigid_body@1`, `engine.physics.state@1`, `$entities` | |
 | `request_scene_transition` | `engine.session_context@1` | `engine.session_transition@1` |
 
 To write one, take `&impl HelperWorld` or `&mut impl HelperWorldMut` and list
 everything it touches. The helper's body receives the whole world, so that list is
-a promise the engine cannot check. Keep helpers in engine crates and plugins. Game
+a promise. The engine catches only an unlisted event, after the helper ran. Keep helpers in engine crates and plugins. Game
 rules should use the checked view, where every access is enforced.
 
 ## Deferred structural capability

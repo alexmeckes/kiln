@@ -3,7 +3,7 @@
 mod audio;
 #[path = "../examples/support/particles.rs"]
 mod particles;
-use engine_core::system_access::{CheckedSystemFn, ENTITIES};
+use engine_core::system_access::{CheckedSystemFn, ENTITIES, EVENTS};
 use engine_core::{Engine, EngineBuilder, InputState, SystemDescriptor};
 use engine_features::*;
 use engine_model::{Scene, TRANSFORM};
@@ -78,7 +78,7 @@ fn cues_and_music() {
     let engine = needs_every_declaration(
         || (audio::builder().unwrap(), audio::scene()),
         &[AUDIO_MIXER, ENTITIES],
-        &[AUDIO_MIXER_STATE, AUDIO_SOURCE_CACHE],
+        &[AUDIO_MIXER_STATE, AUDIO_SOURCE_CACHE, EVENTS],
         |world, _| {
             set_music_state(world, audio::MIXER, "combat", 1, 0)?;
             assert!(
