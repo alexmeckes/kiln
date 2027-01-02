@@ -1283,7 +1283,7 @@ pub unsafe fn debug_fail_readmissions(host: *mut EngineHost, count: u32) {
 }
 
 /// Test hook (not part of the ABI): whether a window adapter keeps requesting frames, which it
-/// must do while devices are present or a failed re-admission waits for its retry.
+/// must do while devices are present or opening, or a failed re-admission waits for its retry.
 #[doc(hidden)]
 pub unsafe fn debug_has_devices(host: *mut EngineHost) -> bool {
     // SAFETY: a live handle on its engine thread.

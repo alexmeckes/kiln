@@ -317,7 +317,8 @@ impl Harness {
         let status = unsafe { engine_host_prepare(config, &mut host, error.as_mut_ptr(), 256) };
         (status, host, unsafe { text(error.as_ptr()) })
     }
-    /// Prepare, bind with a poll, attach a headless portrait surface and go ACTIVE.
+    /// Prepare, bind with a poll, attach a headless portrait surface, go ACTIVE and run the
+    /// callbacks that open the renderer.
     fn running(&self) -> *mut EngineHost {
         let (status, host, error) = self.prepare();
         assert_eq!(status, EH_OK, "{error}");
@@ -341,6 +342,7 @@ impl Harness {
                 last_error(host)
             );
         }
+        open_renderer(host, 0.);
         host
     }
 }
@@ -364,6 +366,16 @@ fn frames(host: *mut EngineHost, from: f64, count: usize, dt: f64) -> f64 {
 }
 fn report(host: *mut EngineHost) -> Value {
     unsafe { debug_report(host) }.expect("a live host")
+}
+/// Frames until the renderer that an admission started is open (it takes one slice per callback).
+fn open_renderer(host: *mut EngineHost, mut t: f64) -> f64 {
+    for _ in 0..100 {
+        if !report(host)["renderer"].is_null() {
+            return t;
+        }
+        t = frames(host, t, 1, 0.02);
+    }
+    panic!("the renderer never opened");
 }
 /// Frames until a voice plays: clips decode on worker threads, in wall time, not in frames.
 fn frames_until_voices(host: *mut EngineHost, from: f64) -> f64 {
@@ -712,7 +724,8 @@ fn a_grid_ui_reaches_the_last_column_and_takes_its_taps() {
     };
     let harness = Harness::with_content(write_grid_content);
     let host = attach(&harness);
-    let t = frames(host, 10., 4, 0.02);
+    let t = open_renderer(host, 10.);
+    let t = frames(host, t, 4, 0.02);
     let live = report(host);
     assert_eq!(live["ui"]["divisor"], 4, "{live}");
     assert_eq!(live["ui"]["last_dirty"], json!([0, 0, 270, 431]), "{live}");
@@ -728,7 +741,8 @@ fn a_grid_ui_reaches_the_last_column_and_takes_its_taps() {
 
     let harness = Harness::new();
     let host = attach(&harness);
-    frames(host, 10., 4, 0.02);
+    let t = open_renderer(host, 10.);
+    frames(host, t, 4, 0.02);
     let live = report(host);
     assert_eq!(
         live["ui"]["last_dirty"],
@@ -774,7 +788,8 @@ fn shell_call_sequence() {
         assert_eq!(engine_host_lifecycle(host, EH_OBSCURED), EH_ERR); // L1: derived only
         assert_eq!(engine_host_lifecycle(host, EH_ACTIVE), EH_OK);
     }
-    let t = frames(host, 10., 4, 0.02);
+    let t = open_renderer(host, 10.);
+    let t = frames(host, t, 4, 0.02);
     unsafe {
         assert_eq!(engine_host_touch(host, 7, 0, 100., 600.), EH_OK);
         assert_eq!(engine_host_touch(host, 7, 9, 100., 600.), EH_ERR);

@@ -384,6 +384,16 @@ fn frames(host: *mut EngineHost, from: f64, count: usize, dt: f64) -> f64 {
 fn report(host: *mut EngineHost) -> Value {
     unsafe { debug_report(host) }.expect("a live host")
 }
+/// Frames until the renderer that an admission started is open (it takes one slice per callback).
+fn open_renderer(host: *mut EngineHost, mut t: f64) -> f64 {
+    for _ in 0..100 {
+        if !report(host)["renderer"].is_null() {
+            return t;
+        }
+        t = frames(host, t, 1, 0.05);
+    }
+    panic!("the renderer never opened");
+}
 /// Lose the GPU device, then run the two frames a recovery takes (re-admit, then draw) starting
 /// at host time `at` seconds. Returns the time of the last frame.
 fn lose_and_recover(host: *mut EngineHost, at: f64) -> f64 {
@@ -650,6 +660,33 @@ fn home_round_trip_keeps_the_renderer() {
     unsafe { engine_host_destroy(host) };
 }
 
+/// E2: the renderer opens one slice per callback. A detach or BACKGROUND drops the unfinished one
+/// with its surface, and the next admission opens another.
+#[test]
+fn detach_while_the_renderer_opens() {
+    let _serial = serial();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    let host = harness.running();
+    // Past device creation and into the pipeline groups.
+    let t = frames(host, 10., 3, 0.05);
+    let opening = report(host);
+    assert!(opening["renderer"].is_null(), "{opening}");
+    assert!(unsafe { debug_has_devices(host) });
+    detach(host);
+    assert!(!unsafe { debug_has_devices(host) });
+    attach(host, 780, 1688);
+    let t = frames(host, t, 3, 0.05);
+    lifecycle(host, EH_BACKGROUND);
+    assert!(!unsafe { debug_has_devices(host) });
+    lifecycle(host, EH_ACTIVE);
+    frames(host, t, 20, 0.05);
+    let drawn = report(host);
+    assert!(drawn["presented_frames"].as_u64().unwrap() >= 1, "{drawn}");
+    assert_eq!(drawn["renderer_creations"], 1, "{drawn}");
+    assert!(harness.faults().is_empty(), "{:?}", harness.faults());
+    unsafe { engine_host_destroy(host) };
+}
+
 #[test]
 fn leaving_obscured_while_detached_draws_nothing() {
     let _serial = serial();
@@ -732,6 +769,7 @@ fn memory_warning_without_a_surface_releases_devices() {
         assert!(!unsafe { debug_has_devices(host) });
         assert_eq!(invalidations(host), before + 1);
         lifecycle(host, EH_ACTIVE);
+        t = open_renderer(host, t);
         frames(host, t, 2, 0.05);
         let back = report(host);
         assert_eq!(back["renderer_creations"], 2, "{back}");

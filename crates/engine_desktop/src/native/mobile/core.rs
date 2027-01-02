@@ -34,13 +34,16 @@ use crate::{
     native_ui::{NativeUi, TouchPhase},
 };
 use engine_core::ValidationPolicy;
-use engine_render::{RenderStatus, SceneRenderer};
+use engine_render::{RenderError, RenderStatus, SceneRenderer};
 use std::{
     collections::BTreeSet,
     ffi::c_void,
     fs,
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
+    task::{Context, Poll, Waker},
     time::Instant,
 };
 
@@ -222,6 +225,9 @@ pub(super) struct Devices {
     sprite_batches_dirty: bool,
 }
 
+/// A renderer being created, one slice per frame callback (L6). It owns its surface.
+type Opening = Pin<Box<dyn Future<Output = std::result::Result<SceneRenderer, RenderError>>>>;
+
 /// What survives a renderer re-creation (L8): everything but the GPU side of `Devices`. Parked
 /// only between a failed re-admission and its retry.
 struct Kept {
@@ -333,7 +339,8 @@ pub(crate) struct Host {
     /// `UiPaint.changed` of this callback's rendered frame; `None` when it presented nothing (a
     /// Skip frame or an early return). Reset at H2.
     ui_changed: Option<bool>,
-    /// This callback returned at a resource readiness wait (H6 or H8); nothing drew. Reset at H2.
+    /// This callback returned at an opening renderer or a resource readiness wait (H6 or H8);
+    /// nothing drew. Reset at H2.
     loading: bool,
     quality: Quality,
     ui_scale: UiScale,
@@ -343,6 +350,8 @@ pub(crate) struct Host {
     faults: Faults,
     cb: Callbacks,
     devices: Option<Devices>,
+    /// L6: the renderer of the next `devices`. `None` while `devices` is `Some`.
+    opening: Option<Opening>,
     /// L8: audio, UI and input while the renderer could not be re-created.
     parked: Option<Kept>,
     /// BACKGROUND was entered with devices and no admission has run since.
@@ -413,6 +422,7 @@ impl Host {
             faults: faults::shared(),
             cb,
             devices: None,
+            opening: None,
             parked: None,
             suspended: false,
             force_overlay: false,
@@ -480,10 +490,10 @@ impl Host {
     pub fn package(&self) -> &VerifiedPackage {
         &self.package
     }
-    /// Whether the adapter must keep requesting frames: devices are present, or a failed
-    /// re-admission is parked and H5 retries it each frame (L8).
+    /// Whether the adapter must keep requesting frames: devices are present, their renderer is
+    /// opening (L6), or a failed re-admission is parked and H5 retries it each frame (L8).
     pub fn has_devices(&self) -> bool {
-        self.devices.is_some() || self.parked.is_some()
+        self.devices.is_some() || self.opening.is_some() || self.parked.is_some()
     }
     /// Whether the latest `frame` presented: the winit dev route has no display link, so it
     /// bounds callbacks that did not present.
@@ -491,7 +501,8 @@ impl Host {
     pub fn frame_presented(&self) -> bool {
         self.ui_changed.is_some()
     }
-    /// Whether the latest `frame` waited on resource readiness: the dev route follows it at once.
+    /// Whether the latest `frame` waited on the renderer or on resource readiness: the dev route
+    /// follows it at once.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub fn frame_loading(&self) -> bool {
         self.loading
@@ -569,6 +580,7 @@ impl Host {
 
     fn release_devices(&mut self) {
         self.devices = None;
+        self.opening = None;
         self.parked = None;
         self.inactive_frame_pending = false;
     }

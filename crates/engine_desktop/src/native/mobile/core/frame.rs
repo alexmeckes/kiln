@@ -85,6 +85,13 @@ impl Host {
             self.accumulator = 0.;
             return self.recover_devices(host_ms);
         }
+        // L6: a renderer that is opening takes one slice per callback; nothing else draws.
+        if render && self.opening.is_some() {
+            self.accumulator = 0.;
+            self.loading = true;
+            self.poll_opening().map_err(|e| e.message().to_owned())?;
+            return Ok(());
+        }
         if self.devices.is_none() || !render {
             self.accumulator = 0.;
             return Ok(());

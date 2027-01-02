@@ -190,7 +190,12 @@ fn lab_feature_changes_files_not_simulation() {
     let _serial = serial();
     let harness = Harness::new();
     let host = harness.running();
-    let mut t = frames(host, 10., 30);
+    // The renderer opens over the first callbacks; the sequence starts once it is open.
+    let mut t = 10.;
+    while unsafe { debug_report(host) }.expect("a live host")["renderer"].is_null() {
+        t = frames(host, t, 1);
+    }
+    let mut t = frames(host, t, 30);
     unsafe { assert_eq!(engine_host_touch(host, 1, 0, 300., 800.), EH_OK) };
     t = frames(host, t, 30);
     unsafe { assert_eq!(engine_host_touch(host, 1, 1, 320., 820.), EH_OK) };

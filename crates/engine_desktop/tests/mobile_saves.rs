@@ -506,7 +506,7 @@ fn autosave_every_10s_of_active_time() {
     let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
     let host = harness.running();
     // Admit the devices with frames that tick almost nothing, then count ACTIVE time at 0.5 s.
-    let mut t = frames(host, 10., 10, 0.001);
+    let mut t = frames(host, 10., 20, 0.001);
     // 9.5 s of ACTIVE time at 0.5 s frames.
     t = frames(host, t, 19, 0.5);
     // Settle first: an autosave queued too early would otherwise still be on the worker.
