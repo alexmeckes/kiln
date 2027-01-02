@@ -353,6 +353,11 @@ against the path list in the workflow and skips the export jobs when none match.
   and unconditionally on `push` to `main`, nightly schedule (`0 7 * * *`), and
   `workflow_dispatch`. Builds `web/pkg` once on Ubuntu and shares the artifact
   with macOS and Windows jobs.
+- **Performance** ([`.github/workflows/performance.yml`](../../.github/workflows/performance.yml)):
+  runs `scripts/verify/check-perf-smoke.py` in release mode nightly, on manual
+  runs, and on PRs that change the workflow or the script. Other PRs do not run
+  it, so run the script yourself after changing a hot path. It is not part of
+  `verification-summary`.
 - **Mobile game exports** ([`.github/workflows/mobile.yml`](../../.github/workflows/mobile.yml)):
   Exports on PRs touching mobile, desktop, render, web, CLI/export, or workflow
   files, and unconditionally on `push` to `main`, nightly schedule
