@@ -15,7 +15,7 @@ Traditional game engines trap project state inside opaque GUI editors, mix rende
 
 ---
 
-## The Ten Constitutional Articles
+## The Eleven Constitutional Articles
 
 ### Article I — Deterministic, Pure Simulation
 - **Fixed-tick authority**: All gameplay simulation advances in fixed ticks (`TICK_HZ`) on the CPU.
@@ -79,6 +79,17 @@ Traditional game engines trap project state inside opaque GUI editors, mix rende
 - **Visual regression testing** — Compare matched inputs, timing, viewports and rendering conditions against a deliberately reviewed baseline. Preserve the original images, tolerances and differences. A changed image is a reason to investigate. Never silently replace the baseline.
 - **Visual review of repairs** — Show the original and proposed frames together. Require a human or agent to inspect them and record a decision tied to the exact evidence before publishing a player-facing repair. A pixel comparison alone cannot establish clarity or fun. State which devices and backends were actually tested.
 
+### Article XI — Engineering Practice
+
+**How we change Kiln matters as much as what we build.** Small, understood changes keep the other articles affordable.
+
+- **Simplest design that works** — Add an abstraction, option or dependency when a real use needs it. Delete code, tests and documents that no longer earn their upkeep.
+- **Root causes** — Explain a failure before fixing it, and fix the cause in the layer that owns it. A workaround names the problem it hides and what would remove it.
+- **Small, reviewable changes** — One purpose per pull request. Keep refactoring apart from behavior changes, and keep `main` releasable.
+- **Fast, useful CI** — Every check must be able to catch a failure that matters, and must be worth the time it costs every contributor. Prefer one test that fails for a clear reason over several that overlap. Run slow or noisy checks nightly.
+- **Tests that can fail** — Confirm that a new test or rule fails when the behavior it protects is broken.
+- **No unexplained flakes** — Treat an intermittent failure as a bug until its cause is known. A passing rerun is not an explanation.
+
 ---
 
 ## Explicit Non-Goals (What Kiln Is *Not* Trying to Be)
@@ -95,7 +106,7 @@ Staying sharp requires saying **no** clearly. Kiln is **not**:
 
 ## The Alignment Gate (Decision Rubric for Every Feature, Wave & PR)
 
-Before building a feature, subsystem, or optimization, every contributor should answer these eight questions.
+Before building a feature, subsystem, or optimization, every contributor should answer these nine questions.
 
 1. **Purpose**: Does this concretely advance **game-making capability**, **runtime/desktop/web performance**, or the **agent + human edit-to-verify loop**?
 2. **Layering**: Is it placed in the **lowest reusable crate** ([`docs/architecture/architecture.md`](docs/architecture/architecture.md)) with zero game-policy leakage?
@@ -105,6 +116,7 @@ Before building a feature, subsystem, or optimization, every contributor should 
 6. **Proof**: What exact test, GPU/audio check, parity test, or benchmark proves it works—and did we actually run it?
 7. **[Gameplay correctness](#article-ix--verifiable-gameplay-and-continuous-correctness)** — If this change affects gameplay, which rules could it break, when are they checked, and how can a reviewer replay a violation?
 8. **[Visual verification](#article-x--verify-what-players-see)** — What must the player see, which actual game frames demonstrate it, and who reviewed the visual changes?
+9. **[Engineering practice](#article-xi--engineering-practice)** — Is this the smallest change that fixes the cause, and is every check it adds worth its time in CI?
 
 If a proposal fails one of these checks, redesign it before shipping rather than accumulating silent debt.
 
