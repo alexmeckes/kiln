@@ -241,11 +241,12 @@ Android packaging reads the rest of `release.toml`:
 - `[art].android_adaptive` is the file form of `--icon DIR` (both fail `release_identity_conflict`); its
   `monochrome` is optional and without it the icon has no monochrome layer. `[art].splash` sets the
   starting theme's `windowSplashScreenBackground` (a `values/engine_splash.xml` colour) and, with
-  `image`, its animated icon (`drawable-xxxhdpi/engine_splash.png`, a square PNG of 432 to 1152 px). The splash
-  stays until the first frame is presented, and Android shows the middle circle of the image, two thirds of
-  its width. Android 13 and later show the image for every kind of start; on Android 12 a start from a
-  notification can show the background colour alone. A master that is not a square PNG of the right size fails `android_icon` or `android_splash` naming the
-  `art.*` key. `[art].icon` is validated only; the Play listing icon is the developer's Console upload.
+  `image`, its animated icon (`drawable-xxxhdpi/engine_splash.png`, a square PNG of 432 to 1152 px). The
+  splash stays until the first frame is presented, and Android shows the middle circle of the image, two
+  thirds of its width. Android 13 and later show the image for every kind of start; on Android 12 a start
+  from a notification can show the background colour alone. A master that is not a square PNG of the
+  right size fails `android_icon` or `android_splash` naming the `art.*` key. `[art].icon` is validated
+  only; the Play listing icon is the developer's Console upload.
 - `[android].backup {include, exclude}` renders `android:allowBackup="true"` and rewrites both backup
   rule files: one `<include>` or `<exclude>` per directory under `files/`
   (`[A-Za-z0-9_-]+`, else `release_invalid`).
