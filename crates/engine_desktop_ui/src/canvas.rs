@@ -8,9 +8,9 @@ mod text;
 
 #[cfg(test)]
 pub(super) use bands::{blit_quad_band, clear_region_band, fill_rect_band};
+pub(super) use blend::{blend_pixel_unchecked, clear_rgba_buffer, clear_rgba_rect};
 #[cfg(test)]
-pub(super) use blend::{blend_pixel_unchecked, blend_span_constant_alpha, masked_row_span};
-pub(super) use blend::{clear_rgba_buffer, clear_rgba_rect};
+pub(super) use blend::{blend_span_constant_alpha, masked_row_span};
 pub(super) use glyph_cache::{
     CachedGlyphMask, EmbeddedFaces, GlyphCacheKey, Outline, external_font_id,
     rasterize_outline_to_mask, split_subpixel, with_text_scratch,

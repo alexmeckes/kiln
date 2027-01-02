@@ -1339,6 +1339,7 @@ fn wave49_grid_expansion_matches_scalar_reference_across_divisors_and_clipping()
             rgba: src_rgba.clone(),
             raster_scale: 1.,
             paint_key: [0; 32],
+            bleed: None,
             layout: UiLayoutReport {
                 grid: Some(engine_features::UiGridReport {
                     divisor,
@@ -1620,4 +1621,97 @@ fn bench_dirty_ui_canvas_rasterization_before_vs_after_1440p() {
     eprintln!(
         "[native_ui raster bench 1440p] before full: {full_bytes_per_frame} B/frame ({full_ms:.3} ms) | after dirty: {dirty_bytes_per_frame} B/frame ({dirty_ms:.3} ms)"
     );
+}
+
+const BACKDROP: &str = "d7000000-0000-4000-8000-000000000004";
+const OVER: &str = "d7000000-0000-4000-8000-000000000005";
+
+/// A 100% x 100% element of the given colour.
+fn backdrop(background: [f32; 4], z_index: i32) -> Value {
+    let full = json!({"kind":"percent","value":100});
+    json!({"label":"Backdrop","parent":null,"components":{
+        UI:{"kind":"button","text":"","background":background,"z_index":z_index},
+        UI_LAYOUT:{"width":full,"height":full}}})
+}
+
+fn bleeding() -> RasterOptions {
+    RasterOptions {
+        bleed: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_full_viewport_backdrop_fills_the_raster_and_reports_its_colour() {
+    let one = engine(json!({BACKDROP: backdrop([0., 0., 0., 0.55], 0)}));
+    // 160x120 points at 1.31: 209.6x157.2, so the last column and row are partial.
+    let frame = scaled(&mut NativeUi::new(), &one, 1.31, &bleeding());
+    assert_eq!([frame.width, frame.height], [210, 158]);
+    let color = frame.bleed.expect("a bleeding backdrop");
+    assert!(frame.rgba.as_chunks::<4>().0.iter().all(|p| *p == color));
+
+    let plain = scaled(&mut NativeUi::new(), &one, 1.31, &RasterOptions::default());
+    assert_eq!(plain.bleed, None);
+    assert!(plain.rgba[209 * 4 + 3] < color[3]);
+
+    let two = engine(json!({
+        BACKDROP: backdrop([0.8, 0.2, 0.1, 0.4], 2),
+        OVER: backdrop([0.1, 0.3, 0.9, 0.5], 1)}));
+    let frame = scaled(&mut NativeUi::new(), &two, 1.31, &bleeding());
+    assert_eq!(frame.bleed.unwrap(), frame.rgba[..4]);
+}
+
+#[test]
+fn only_an_uncut_solid_backdrop_bleeds() {
+    let solid = backdrop([0., 0., 0., 0.55], 0);
+    let with = |component: &str, field: &str, value: Value| {
+        let mut entity = solid.clone();
+        entity["components"][component][field] = value;
+        json!({BACKDROP: entity})
+    };
+    // A child as large as the viewport, cut by a smaller parent only while that parent clips.
+    let clipped = |overflow: &str| {
+        let px = |value: u32| json!({"kind":"px","value":value});
+        let mut parent = backdrop([0.; 4], 0);
+        parent["components"][UI_LAYOUT] =
+            json!({"width":px(100),"height":px(100),"overflow":overflow});
+        let mut child = solid.clone();
+        child["components"][UI_LAYOUT] = json!({"parent":PANEL,"width":px(160),"height":px(120)});
+        json!({PANEL: parent, BACKDROP: child})
+    };
+    let uncut = scaled(
+        &mut NativeUi::new(),
+        &engine(clipped("visible")),
+        1.31,
+        &bleeding(),
+    );
+    assert!(uncut.bleed.is_some());
+    let mut image = solid.clone();
+    image["components"][UI_IMAGE] =
+        json!({"texture":TEXTURE,"size":[4,4],"source":[0,0,4,4],"insets":[1,1,1,1]});
+    let mut bordered = solid.clone();
+    bordered["components"][UI_STYLE] =
+        json!({"overrides":{"normal":{"border_width":2,"border_color":[1,1,1,1]}}});
+    let narrow = json!({"kind":"px","value":159});
+    for (case, entities) in [
+        ("hidden", with(UI, "visible", json!(false))),
+        ("alpha 0", with(UI, "background", json!([0, 0, 0, 0]))),
+        ("narrower", with(UI_LAYOUT, "width", narrow)),
+        ("clipped", clipped("clip")),
+        ("image", json!({BACKDROP: image})),
+        ("border", json!({BACKDROP: bordered})),
+    ] {
+        let frame = scaled(&mut NativeUi::new(), &engine(entities), 1.31, &bleeding());
+        assert_eq!(frame.bleed, None, "{case}");
+    }
+
+    let ordinary = ui_fixture();
+    let on = scaled(&mut NativeUi::new(), &ordinary, 1.31, &bleeding());
+    let off = scaled(
+        &mut NativeUi::new(),
+        &ordinary,
+        1.31,
+        &RasterOptions::default(),
+    );
+    assert_eq!((on.rgba, on.bleed), (off.rgba, None));
 }

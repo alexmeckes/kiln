@@ -519,6 +519,7 @@ mod tests {
             },
             raster_scale: 3.,
             paint_key: [key; 32],
+            bleed: None,
         }
     }
 

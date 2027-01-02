@@ -16,7 +16,7 @@ mod paint;
 mod raster;
 mod stylized;
 mod widgets;
-use canvas::{Canvas, clear_rgba_buffer, clear_rgba_rect};
+use canvas::{Canvas, blend_pixel_unchecked, clear_rgba_buffer, clear_rgba_rect};
 use engine_features::{
     UiControl, UiControlSample, UiElement, UiInputSample, UiLayout, UiLayoutReport,
     UiLayoutRequest, UiResolvedElement, UiState, UiText, UiTextReport, UiWidget,
@@ -75,6 +75,9 @@ pub struct NativeUiFrame {
     /// Identifies what was painted: equal for two renders of the same state (the second paints
     /// nothing), different after the display list, an image, or the raster parameters changed.
     pub paint_key: [u8; 32],
+    /// What full-viewport backdrops look like with nothing else drawn: straight-alpha sRGB,
+    /// `None` without one or without `RasterOptions.bleed`.
+    pub bleed: Option<[u8; 4]>,
 }
 
 /// How a raster differs from a plain one-pixel-per-point paint. The default is that plain paint.
@@ -87,6 +90,9 @@ pub struct RasterOptions {
     pub nearest_images: BTreeSet<String>,
     /// Snap rect edges, nine-slice borders and text baselines to whole raster pixels.
     pub snap: bool,
+    /// A solid backdrop over the whole viewport fills the raster to its last pixel, and
+    /// `NativeUiFrame.bleed` reports its colour. For hosts whose surface is larger than the UI.
+    pub bleed: bool,
 }
 
 /// A grid frame above this surface is not expanded on the CPU.
@@ -416,6 +422,7 @@ impl NativeUi {
                 },
                 raster_scale: 1.,
                 paint_key: [0; 32],
+                bleed: None,
             },
             world_projections: BTreeMap::new(),
             scroll: BTreeMap::new(),
@@ -884,6 +891,7 @@ static PLAIN_OPTIONS: RasterOptions = RasterOptions {
     aliased_fonts: BTreeSet::new(),
     nearest_images: BTreeSet::new(),
     snap: false,
+    bleed: false,
 };
 #[cfg(test)]
 impl Raster<'static> {

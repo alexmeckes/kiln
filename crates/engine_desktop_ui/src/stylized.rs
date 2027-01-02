@@ -311,6 +311,7 @@ mod tests {
             rgba: vec![255, 0, 0, 255],
             raster_scale: 1.,
             paint_key: [0; 32],
+            bleed: None,
             layout: UiLayoutReport {
                 grid: Some(engine_features::UiGridReport {
                     divisor: 2,
