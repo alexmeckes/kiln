@@ -1,10 +1,14 @@
 //! Sentinel decisions and demo controls. The reusable physics follower owns
 //! routing, progress, blockage detection and capsule displacement submission.
 use crate::{Drone, PLAYER, Phase, SignalState};
+use engine_core::system_access::{ENTITIES, SystemWorld};
 use engine_core::{
     Component, EngineBuilder, EngineWorld, SystemDescriptor, TickContext, Transform,
 };
-use engine_physics::{CharacterMotion, NavigationAgent, NavigationAgentState};
+use engine_physics::{
+    CHARACTER_MOTION, CharacterMotion, NAV_AGENT, NAVIGATION_AGENT_STATE, NavigationAgent,
+    NavigationAgentState, PHYSICS_STATE, RIGID_BODY,
+};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -154,19 +158,33 @@ pub fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     ] {
         builder.register_action(name, description, 0., 1.)?;
     }
-    builder.add_system(
+    builder.add_checked_system(
         SystemDescriptor::new("signal.navigation")
             .after("signal.controls")
             .before("navigation.follow")
-            .writes(engine_physics::NAV_AGENT)
+            .reads(ENTITIES)
+            .reads(crate::STATE)
+            .reads(crate::DRONE)
+            .reads(DRONE_NAVIGATION)
+            .reads(NAVIGATION_DEMO)
+            .reads(RIGID_BODY)
+            .reads(PHYSICS_STATE)
+            // The demonstration moves its own barrier.
+            .writes("engine.transform3d@1")
+            .writes(NAV_AGENT)
             .writes(DRONE_NAVIGATION_STATE)
             .writes(NAVIGATION_DEMO_STATE),
         update,
     )?;
-    builder.add_system(
+    builder.add_checked_system(
         SystemDescriptor::new("signal.navigation_readout")
             .after("navigation.complete")
             .before("features.ui")
+            .reads(ENTITIES)
+            .reads("engine.transform3d@1")
+            .reads(NAVIGATION_DEMO)
+            .reads(NAVIGATION_AGENT_STATE)
+            .reads(CHARACTER_MOTION)
             .writes(NAVIGATION_READOUT),
         readout,
     )?;
@@ -174,13 +192,13 @@ pub fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     Ok(())
 }
 
-fn body_foot(world: &EngineWorld, id: &str, center: Vec3) -> Result<Vec3, String> {
+fn body_foot(world: &SystemWorld<'_>, id: &str, center: Vec3) -> Result<Vec3, String> {
     let height = world.world_matrix(id)?.transform_vector3(Vec3::Y).length();
     Ok(center - Vec3::Y * height * 0.5)
 }
 
-fn local_body_center(world: &EngineWorld, id: &str, point: [f32; 3]) -> Result<Vec3, String> {
-    Ok(if let Some(parent) = world.parent(id) {
+fn local_body_center(world: &SystemWorld<'_>, id: &str, point: [f32; 3]) -> Result<Vec3, String> {
+    Ok(if let Some(parent) = world.parent(id)? {
         world
             .world_matrix(parent)?
             .transform_point3(Vec3::from_array(point))
@@ -189,24 +207,24 @@ fn local_body_center(world: &EngineWorld, id: &str, point: [f32; 3]) -> Result<V
     })
 }
 
-fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+fn update(world: &mut SystemWorld<'_>, context: &TickContext) -> Result<(), String> {
     update_demo(world, context)?;
     let active = world
-        .resource::<SignalState>()
+        .resource::<SignalState>()?
         .is_some_and(|state| state.phase == Phase::Playing);
-    let player = world
-        .get::<Transform>(PLAYER)
-        .map(|_| crate::rules::position(world, PLAYER))
-        .transpose()?;
-    for id in world.query::<DroneNavigation>() {
-        let policy = world.get::<DroneNavigation>(&id).unwrap().clone();
+    let player = match world.get::<Transform>(PLAYER)? {
+        Some(_) => Some(crate::rules::origin(world.world_matrix(PLAYER)?)),
+        None => None,
+    };
+    for id in world.query::<DroneNavigation>()? {
+        let policy = world.get::<DroneNavigation>(&id)?.unwrap().clone();
         let drone = world
-            .get::<Drone>(&id)
+            .get::<Drone>(&id)?
             .ok_or("Navigation policy requires its sentinel")?
             .clone();
-        let current = crate::rules::position(world, &id)?;
+        let current = crate::rules::origin(world.world_matrix(&id)?);
         let mut state = world
-            .get::<DroneNavigationState>(&id)
+            .get::<DroneNavigationState>(&id)?
             .cloned()
             .unwrap_or_default();
         if state.patrol_index as usize >= policy.patrol.len() {
@@ -252,7 +270,7 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
                 .transpose()?
         };
         let agent = world
-            .get_mut::<NavigationAgent>(&id)
+            .get_mut::<NavigationAgent>(&id)?
             .ok_or("Sentinel lacks navigation follower")?;
         agent.destination = destination;
         agent.enabled = destination.is_some();
@@ -267,11 +285,11 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
     Ok(())
 }
 
-fn update_demo(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    for id in world.query::<NavigationDemo>() {
-        let demo = world.get::<NavigationDemo>(&id).unwrap().clone();
+fn update_demo(world: &mut SystemWorld<'_>, context: &TickContext) -> Result<(), String> {
+    for id in world.query::<NavigationDemo>()? {
+        let demo = world.get::<NavigationDemo>(&id)?.unwrap().clone();
         let mut state = world
-            .get::<NavigationDemoState>(&id)
+            .get::<NavigationDemoState>(&id)?
             .cloned()
             .unwrap_or_default();
         let held: BTreeSet<_> = ["nav_detour", "nav_unreachable", "nav_return", "nav_block"]
@@ -286,7 +304,7 @@ fn update_demo(world: &mut EngineWorld, context: &TickContext) -> Result<(), Str
         ] {
             if held.contains(action) && !state.held.contains(action) {
                 let agent = world
-                    .get_mut::<NavigationAgent>(&id)
+                    .get_mut::<NavigationAgent>(&id)?
                     .ok_or("Demonstration lacks navigation follower")?;
                 agent.destination = Some(point);
                 agent.enabled = true;
@@ -295,10 +313,10 @@ fn update_demo(world: &mut EngineWorld, context: &TickContext) -> Result<(), Str
         if held.contains("nav_block") && !state.held.contains("nav_block") {
             state.barrier_closed = !state.barrier_closed;
             world
-                .get_mut::<Transform>(&demo.barrier)
+                .get_mut::<Transform>(&demo.barrier)?
                 .ok_or("Demonstration barrier is missing")?
                 .translation[1] = if state.barrier_closed { 1. } else { 12. };
-            world.mark_presentation_discontinuity();
+            world.mark_presentation_discontinuity()?;
         }
         state.held = held;
         world.insert(&id, state)?;
@@ -306,15 +324,15 @@ fn update_demo(world: &mut EngineWorld, context: &TickContext) -> Result<(), Str
     Ok(())
 }
 
-fn readout(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    let Some(id) = world.query::<NavigationDemo>().into_iter().next() else {
+fn readout(world: &mut SystemWorld<'_>, _: &TickContext) -> Result<(), String> {
+    let Some(id) = world.query::<NavigationDemo>()?.into_iter().next() else {
         return Ok(());
     };
-    let position = crate::rules::position(world, &id)?;
+    let position = crate::rules::origin(world.world_matrix(&id)?);
     let motion = world
-        .get::<CharacterMotion>(&id)
+        .get::<CharacterMotion>(&id)?
         .and_then(|motion| motion.receipt.as_ref());
-    let follower = world.get::<NavigationAgentState>(&id);
+    let follower = world.get::<NavigationAgentState>(&id)?;
     let route = follower.map_or_else(
         || "Waiting for navigation follower".into(),
         |state| {
@@ -351,7 +369,7 @@ fn readout(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
         ),
     };
     *world
-        .resource_mut::<NavigationReadout>()
+        .resource_mut::<NavigationReadout>()?
         .ok_or("Missing navigation readout")? = observation;
     Ok(())
 }

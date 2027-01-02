@@ -2,7 +2,7 @@
 use crate::{CAMERA, Drone, PLAYER, Phase, Relay, SignalState};
 use engine_core::{EngineWorld, TickContext, Transform};
 use engine_physics::CharacterMotor;
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 const RELAY_RANGE: f32 = 2.2;
 const EXTRACTION_RANGE: f32 = 2.5;
@@ -11,7 +11,12 @@ const FALL_MESSAGE: &str = "Lost footing. Returned to the last relay.";
 const HIT_MESSAGE: &str = "Drone strike. Pulse with F or sprint away.";
 
 pub fn position(world: &EngineWorld, id: &str) -> Result<Vec3, String> {
-    Ok(world.world_matrix(id)?.transform_point3(Vec3::ZERO))
+    Ok(origin(world.world_matrix(id)?))
+}
+
+/// The same position for checked systems, which read the matrix themselves.
+pub(crate) fn origin(matrix: Mat4) -> Vec3 {
+    matrix.transform_point3(Vec3::ZERO)
 }
 
 /// Positions in mission state are world coordinates; entity transforms are local.
