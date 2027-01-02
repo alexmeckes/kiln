@@ -130,7 +130,7 @@ pub(super) fn install_systems(builder: &mut EngineBuilder) -> Result<(), String>
             .reads(engine_core::system_access::ENTITIES)
             .reads(AUDIO_MIXER)
             .writes(AUDIO_MIXER_STATE)
-            .writes("engine.audio_source_cache@1"),
+            .writes(engine_audio::AUDIO_SOURCE_CACHE),
         |w, _| w.has_component_type::<AudioMixer>(),
         engine_audio::__audio_internal::mixer_update_parallel,
     )?;

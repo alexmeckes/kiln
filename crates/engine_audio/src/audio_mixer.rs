@@ -35,6 +35,8 @@ pub(crate) use validation::validate_world;
 pub use validation::{audio_mixer_source_hash, validate_audio_mixer, validate_audio_mixer_state};
 pub const AUDIO_MIXER: &str = "engine.audio_mixer@1";
 pub const AUDIO_MIXER_STATE: &str = "engine.audio_mixer_state@1";
+/// Derived from the mixer. Cue and music helpers refresh it when the mixer changed.
+pub const AUDIO_SOURCE_CACHE: &str = "engine.audio_source_cache@1";
 pub const MAX_AUDIO_VOICES: usize = 64;
 pub const MAX_AUDIO_DECISIONS: usize = 128;
 pub const MAX_AUDIO_DURATION: u32 = 216000;
@@ -417,14 +419,12 @@ pub(crate) fn project_voice_acoustics(
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_resource(
-        "engine.audio_source_cache@1",
+        AUDIO_SOURCE_CACHE,
         runtime::AudioSourceCache::default(),
         |_| Ok(()),
     )?;
-    builder.enable_runtime_resource_hash::<runtime::AudioSourceCache>(
-        "engine.audio_source_cache@1",
-        |_| true,
-    )?;
+    builder
+        .enable_runtime_resource_hash::<runtime::AudioSourceCache>(AUDIO_SOURCE_CACHE, |_| true)?;
     environment::register(builder)?;
     rooms::register(builder)?;
     builder.register_component::<AudioMixer>(AUDIO_MIXER,json!({

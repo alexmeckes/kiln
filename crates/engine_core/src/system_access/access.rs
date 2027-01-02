@@ -2,10 +2,10 @@
 //! declared component, resource, and kernel capability access boundaries at runtime.
 
 use super::waves::{
-    CAP_CHANGE_TRACKING, CAP_COMMANDS, CAP_ENTITIES, CAP_JOBS, CAP_RESERVATIONS, CAP_SCOPES,
-    CAP_VALUES,
+    CAP_CHANGE_TRACKING, CAP_COMMANDS, CAP_ENTITIES, CAP_EVENTS, CAP_JOBS, CAP_RESERVATIONS,
+    CAP_SCOPES, CAP_VALUES,
 };
-use super::{AccessIndex, COMMANDS, ENTITIES, JOBS, RESERVATIONS, SCOPES, VALUES};
+use super::{AccessIndex, COMMANDS, ENTITIES, EVENTS, JOBS, RESERVATIONS, SCOPES, VALUES};
 use crate::*;
 use std::cell::RefCell;
 
@@ -1131,5 +1131,43 @@ impl SystemWorld<'_> {
         self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.component::<Transform>(false)?;
         self.world.world_transform(id)
+    }
+
+    pub fn world_matrix(&self, id: &str) -> Result<glam::Mat4, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
+        self.component::<Transform>(false)?;
+        self.world.world_matrix(id)
+    }
+
+    pub fn contains(&self, id: &str) -> Result<bool, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
+        Ok(self.world.contains(id))
+    }
+
+    /// Show this tick's transforms at once instead of smoothing from the last tick,
+    /// as after a teleport. Requires a declared write of `engine.transform3d@1`.
+    pub fn mark_presentation_discontinuity(&mut self) -> Result<(), String> {
+        self.component::<Transform>(true)?;
+        self.world.mark_presentation_discontinuity();
+        Ok(())
+    }
+
+    /// Recent events, oldest first, including earlier ticks. Filter by
+    /// [`GameEvent::tick`] to react once.
+    pub fn events(&self) -> Result<&[GameEvent], String> {
+        self.permit_cap(CAP_EVENTS, EVENTS, false)?;
+        Ok(self.world.events())
+    }
+
+    pub fn emit(
+        &mut self,
+        kind: &str,
+        entity_id: &str,
+        other_id: Option<&str>,
+        message: &str,
+    ) -> Result<(), String> {
+        self.permit_cap(CAP_EVENTS, EVENTS, true)?;
+        self.world.emit(kind, entity_id, other_id, message);
+        Ok(())
     }
 }

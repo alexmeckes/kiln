@@ -35,7 +35,9 @@ enumeration, parent links and incarnation inspection require a read of
 IDs under their component permission. [Typed row queries](typed-queries.md)
 also preflight optional and excluded terms and reuse transient per-world plans. Composed
 world transforms additionally require `engine.transform3d@1` read permission,
-including ancestor transforms. Tick/input data arrives through `TickContext`.
+including ancestor transforms. `mark_presentation_discontinuity`, which skips
+smoothing after a teleport, requires a transform write. Tick/input data arrives
+through `TickContext`.
 
 The view never exposes the underlying world. An undeclared access fails before
 returning the requested reference, even for a missing entity. It also latches a
@@ -45,8 +47,33 @@ rolled back. Failed startup or edited-candidate admission never publishes the
 candidate. Component validators and whole-world invariants continue to apply.
 
 Internal journal bookkeeping is performed by the engine; callers do not declare
-it as a game resource write. Subsystem-specific commands and message APIs still
-use explicitly trusted boundary systems.
+it as a game resource write. Message APIs and subsystem commands without a
+checked form still use explicitly trusted boundary systems.
+
+## Events
+
+Declare a read of `system_access::EVENTS` (`"$events"`) to call `events()`, which
+lists recent `GameEvent`s including earlier ticks. Declare a write to call `emit`
+too. Event access orders checked systems against each other and against parallel
+systems, whose buffers can always emit. Parallel systems cannot declare it.
+
+## Engine helpers
+
+Some engine helpers accept either an `EngineWorld` or a `SystemWorld`. In a checked
+system they need these declarations, and a missing one fails by name:
+
+| Helper | Reads | Writes |
+| --- | --- | --- |
+| `play_cue` | `engine.audio_mixer@1`, `$entities` | `engine.audio_mixer_state@1`, `engine.audio_source_cache@1`, `$events` |
+| `set_music_state` | `engine.audio_mixer@1`, `$entities` | `engine.audio_mixer_state@1`, `engine.audio_source_cache@1` |
+| `emit_particles`, `try_emit_particles` | `engine.particle_emitter@1`, `engine.transform3d@1`, `$entities` | `engine.particle_state@1` |
+| `navigation_agent_foot` | `engine.transform3d@1`, `engine.rigid_body@1`, `engine.physics.state@1`, `$entities` | |
+| `request_scene_transition` | `engine.session_context@1` | `engine.session_transition@1` |
+
+To write one, take `&impl HelperWorld` or `&mut impl HelperWorldMut` and list
+everything it touches. The helper's body receives the whole world, so that list is
+a promise. The engine catches only an unlisted event, after the helper ran. Keep helpers in engine crates and plugins. Game
+rules should use the checked view, where every access is enforced.
 
 ## Deferred structural capability
 

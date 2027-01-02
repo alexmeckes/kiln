@@ -5,7 +5,7 @@
 //! transition requests only after a successful completed simulation tick.
 
 use bevy_ecs::prelude::Component;
-use engine_core::{EngineBuilder, EngineWorld, MAX_TICK};
+use engine_core::{EngineBuilder, EngineWorld, HelperWorldMut, MAX_TICK};
 use engine_model::{Diagnostic, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -175,7 +175,19 @@ pub fn validate_session_transition(request: &SessionTransition) -> Result<(), St
 /// Queue one edge after gameplay intent. Repeating that edge is idempotent;
 /// conflicting requests fail rather than letting system order silently choose.
 /// Graph membership is checked by the session after a successful completed tick.
-pub fn request_scene_transition(world: &mut EngineWorld, edge_uuid: &str) -> Result<(), String> {
+///
+/// A checked system declares a read of `engine.session_context@1` and a write of
+/// `engine.session_transition@1`.
+pub fn request_scene_transition(
+    world: &mut impl HelperWorldMut,
+    edge_uuid: &str,
+) -> Result<(), String> {
+    world.helper_write(&[SESSION_CONTEXT], &[SESSION_TRANSITION], |world| {
+        queue_transition(world, edge_uuid)
+    })
+}
+
+fn queue_transition(world: &mut EngineWorld, edge_uuid: &str) -> Result<(), String> {
     let requested = SessionTransition {
         transition: Some(edge_uuid.into()),
     };

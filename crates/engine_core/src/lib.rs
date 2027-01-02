@@ -165,8 +165,9 @@ pub use sprite_skin2d::{
     sprite_planar_matrix,
 };
 pub use system_access::{
-    ParallelCommandBuffer, ParallelSystemFn, ParallelWave, ParallelWaveStats, ParallelWriteBuffer,
-    ParallelWriteSystemFn, ReadWorld, StagePlan, StagePlanSummary, SystemConflict, SystemMode,
+    HelperWorld, HelperWorldMut, ParallelCommandBuffer, ParallelSystemFn, ParallelWave,
+    ParallelWaveStats, ParallelWriteBuffer, ParallelWriteSystemFn, ReadWorld, StagePlan,
+    StagePlanSummary, SystemConflict, SystemMode,
 };
 pub use system_watch::{
     MAX_SYSTEM_WATCH_POINTER_BYTES, MAX_SYSTEM_WATCH_SELECTORS, MAX_SYSTEM_WATCH_TRACE_BYTES,

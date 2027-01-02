@@ -1,16 +1,22 @@
 //! Commands and fixed-tick state transitions; device projection lives separately.
 use super::{
-    AudioBusState, AudioCueAdmission, AudioDecision, AudioDecisionReason, AudioFade, AudioMixer,
-    AudioMixerState, AudioPlayOptions, AudioVoice, MAX_AUDIO_DECISIONS, MAX_AUDIO_DURATION,
-    MusicState, MusicTransition, SoundCue, audio_mixer_source_hash, validate_audio_mixer,
-    validate_world, validation,
+    AUDIO_MIXER, AUDIO_MIXER_STATE, AUDIO_SOURCE_CACHE, AudioBusState, AudioCueAdmission,
+    AudioDecision, AudioDecisionReason, AudioFade, AudioMixer, AudioMixerState, AudioPlayOptions,
+    AudioVoice, MAX_AUDIO_DECISIONS, MAX_AUDIO_DURATION, MusicState, MusicTransition, SoundCue,
+    audio_mixer_source_hash, validate_audio_mixer, validate_world, validation,
 };
-use engine_core::{EngineWorld, EntityHandle, MAX_TICK, TickContext};
+use engine_core::system_access::{ENTITIES, EVENTS};
+use engine_core::{EngineWorld, EntityHandle, HelperWorldMut, MAX_TICK, TickContext};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::ops::Deref;
 use std::sync::Arc;
+
+const MIXER_READS: &[&str] = &[AUDIO_MIXER, ENTITIES];
+const MIXER_WRITES: &[&str] = &[AUDIO_MIXER_STATE, AUDIO_SOURCE_CACHE];
+/// Playing a cue also emits `audio.cue`.
+const CUE_WRITES: &[&str] = &[AUDIO_MIXER_STATE, AUDIO_SOURCE_CACHE, EVENTS];
 
 const MAX_AUDIO_MIXER_HANDLES_CAP: usize = 64;
 const MAX_FINISHED_VOICES_CAP: usize = 256;
@@ -490,7 +496,22 @@ pub(crate) fn play_cue_on_state(
     Ok((state, decision))
 }
 
+/// Ask the mixer to play a cue. The decision says whether it was admitted.
+///
+/// A checked system declares reads of `engine.audio_mixer@1` and `$entities`, and
+/// writes of `engine.audio_mixer_state@1`, `engine.audio_source_cache@1` and `$events`.
 pub fn play_cue(
+    world: &mut impl HelperWorldMut,
+    id: &str,
+    cue_name: &str,
+    options: AudioPlayOptions,
+) -> Result<AudioDecision, String> {
+    world.helper_write(MIXER_READS, CUE_WRITES, |world| {
+        start_cue(world, id, cue_name, options)
+    })
+}
+
+fn start_cue(
     world: &mut EngineWorld,
     id: &str,
     cue_name: &str,
@@ -614,7 +635,21 @@ fn transition(source: &AudioMixer, state: &mut AudioMixerState, target: &str, fa
         );
     }
 }
+/// Fade the music to another state at the next multiple of `quantize_ticks`.
+/// Checked systems make the same declarations as for [`play_cue`], except `$events`.
 pub fn set_music_state(
+    world: &mut impl HelperWorldMut,
+    id: &str,
+    target: &str,
+    quantize_ticks: u32,
+    fade_ticks: u32,
+) -> Result<(), String> {
+    world.helper_write(MIXER_READS, MIXER_WRITES, |world| {
+        request_music_state(world, id, target, quantize_ticks, fade_ticks)
+    })
+}
+
+fn request_music_state(
     world: &mut EngineWorld,
     id: &str,
     target: &str,

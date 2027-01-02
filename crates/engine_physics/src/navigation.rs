@@ -1,7 +1,10 @@
 //! Optional static-surface route following through the existing capsule controller.
 //! This module owns intent, never body transforms. Game policy owns destinations.
 use crate::{CharacterController, CharacterMotion, CharacterMotionReceipt, CharacterMotor};
-use engine_core::{Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, Transform};
+use engine_core::system_access::ENTITIES;
+use engine_core::{
+    Component, EngineBuilder, EngineWorld, HelperWorld, Plugin, SystemDescriptor, Transform,
+};
 use engine_features::{
     NAVIGATION_MESH, NavigationBake, NavigationCorridorPath, NavigationMesh,
     NavigationPathSmoothing, NavigationQueryProfile, NavigationRoute, PreparedNavigation,
@@ -513,8 +516,20 @@ fn physical_transform(world: &EngineWorld, id: &str) -> Result<Transform, String
         .ok_or("Navigation character has no transform")?;
     crate::observed_physical_transform(world, id, local, crate::physical_parent(world, id)?)
 }
-pub fn navigation_agent_foot(world: &EngineWorld, id: &str) -> Result<[f32; 3], String> {
-    let t = physical_transform(world, id)?;
+/// World position of the bottom of an agent's body.
+///
+/// A checked system declares reads of `engine.transform3d@1`, `engine.rigid_body@1`,
+/// `engine.physics.state@1` and `$entities`.
+pub fn navigation_agent_foot(world: &impl HelperWorld, id: &str) -> Result<[f32; 3], String> {
+    let t = world.helper_read(
+        &[
+            engine_model::TRANSFORM,
+            crate::RIGID_BODY,
+            crate::PHYSICS_STATE,
+            ENTITIES,
+        ],
+        |world| physical_transform(world, id),
+    )?;
     Ok([
         t.translation[0],
         t.translation[1] - t.scale[1] * 0.5,
