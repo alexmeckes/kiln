@@ -209,9 +209,14 @@ def make_scene(scene_id, sound, ramp):
     ui(0,"Title",[20,18,340,32],"SIGNAL / RUN",font=25,background=(0.025,0.06,0.09,0.85))
     ui(1,"Mission counters",[20,54,390,26],field="objective",font=13)
     ui(2,"Integrity and energy",[20,84,390,26],field="vitals",font=13)
-    ui(3,"Mission status",[20,64,640,44],field="status",anchor="bottom_left",background=(0.025,0.06,0.09,0.85))
+    ui(3,"Mission status",[20,64,640,44],field="status",anchor="bottom_left",background=(0.025,0.06,0.09,0.92))
     ui(4,"Controls",[20,32,720,24],"WASD move  ·  SPACE jump  ·  SHIFT sprint  ·  F pulse  ·  C relay  ·  Q/E orbit",anchor="bottom_left",font=12)
     ui(5,"Restart",[20,18,90,32],"Restart / R",anchor="top_right",background=(0.15,0.2,0.27,0.9),action="restart",font=12)
+    # view.rs shows this once the mission is won or lost. The center is the one
+    # gap between the HUD panels on desktop and on phones in either orientation.
+    ui(10,"Mission outcome",[0,8,640,60],field="status",anchor="center",font=24,background=(0.02,0.05,0.08,0.94))
+    entities[uid(610)]["components"]["engine.ui@1"].update(visible=False,z_index=1001)
+    entities[uid(610)]["components"]["engine.ui_text@1"] = dict(align="center",vertical_align="center",wrap="word",max_lines=2,line_height=1.2)
     return compose(dict(schema_version=1,id=scene_id,label="Signal Run · restore the relay district",entities=entities), "signal")
 
 

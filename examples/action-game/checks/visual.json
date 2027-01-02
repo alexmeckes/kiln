@@ -77,6 +77,13 @@
           "rules": [
             {
               "kind": "readable",
+              "entity": "30000000-0000-4000-8000-000000000610",
+              "contains": "SIGNAL LOST",
+              "min_font_px": 20,
+              "min_contrast": 4.5
+            },
+            {
+              "kind": "readable",
               "entity": "30000000-0000-4000-8000-000000000603",
               "contains": "SIGNAL LOST",
               "min_font_px": 12,
@@ -100,6 +107,70 @@
           "name": "complete",
           "when": { "path": "/resources/signal.state@1/phase", "op": "eq", "value": "complete" },
           "rules": [
+            {
+              "kind": "readable",
+              "entity": "30000000-0000-4000-8000-000000000610",
+              "contains": "SIGNAL RESTORED",
+              "min_font_px": 20,
+              "min_contrast": 4.5
+            },
+            { "kind": "unobstructed", "entity": "30000000-0000-4000-8000-000000000610" },
+            {
+              "kind": "readable",
+              "entity": "30000000-0000-4000-8000-000000000603",
+              "contains": "SIGNAL RESTORED",
+              "min_font_px": 12,
+              "min_contrast": 4.5
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "extraction_phone_portrait",
+      "viewport": [390, 844],
+      "scenario": "tests/mission.scenario.json",
+      "checkpoints": [
+        {
+          "name": "complete",
+          "when": { "path": "/resources/signal.state@1/phase", "op": "eq", "value": "complete" },
+          "rules": [
+            {
+              "kind": "readable",
+              "entity": "30000000-0000-4000-8000-000000000610",
+              "contains": "SIGNAL RESTORED",
+              "min_font_px": 20,
+              "min_contrast": 4.5
+            },
+            { "kind": "unobstructed", "entity": "30000000-0000-4000-8000-000000000610" },
+            {
+              "kind": "readable",
+              "entity": "30000000-0000-4000-8000-000000000603",
+              "contains": "SIGNAL RESTORED",
+              "min_font_px": 12,
+              "min_contrast": 4.5
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "extraction_phone_landscape",
+      "viewport": [844, 390],
+      "scenario": "tests/mission.scenario.json",
+      "checkpoints": [
+        {
+          "name": "complete",
+          "when": { "path": "/resources/signal.state@1/phase", "op": "eq", "value": "complete" },
+          "rules": [
+            {
+              "kind": "readable",
+              "entity": "30000000-0000-4000-8000-000000000610",
+              "contains": "SIGNAL RESTORED",
+              "min_font_px": 20,
+              "min_contrast": 4.5
+            },
+            { "kind": "unobstructed", "entity": "30000000-0000-4000-8000-000000000610" },
             {
               "kind": "readable",
               "entity": "30000000-0000-4000-8000-000000000603",

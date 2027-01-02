@@ -24,6 +24,8 @@ pub const PLAYER: &str = "30000000-0000-4000-8000-000000000001";
 pub const RIG: &str = "30000000-0000-4000-8000-000000000002";
 pub const CAMERA: &str = "30000000-0000-4000-8000-000000000003";
 pub const SOUND: &str = "30000000-0000-4000-8000-000000000004";
+/// Large outcome text, shown only after extraction or defeat.
+pub const OUTCOME: &str = "30000000-0000-4000-8000-000000000610";
 pub const EXTRACTION: [f32; 3] = [0., 0.95, -16.];
 pub const SPAWN: [f32; 3] = [0., 0.95, 12.];
 
