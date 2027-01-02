@@ -87,6 +87,9 @@ class FakeHost {
   }
 }
 class FakeSimulation {
+  static player() {
+    return new FakeSimulation();
+  }
   player_controls_json() {
     return JSON.stringify(this.controls ?? null);
   }

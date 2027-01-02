@@ -1651,7 +1651,16 @@ mod tests {
         )
         .unwrap();
 
-        let mut alice = NativeUdpCoopSession::connect(alice_cfg, fixture_simulation()).unwrap();
+        let mut offline = fixture_simulation();
+        offline
+            .engine_mut()
+            .set_validation_policy(engine_core::ValidationPolicy::Periodic { every: 300 })
+            .unwrap();
+        let mut alice = NativeUdpCoopSession::connect(alice_cfg, offline).unwrap();
+        assert_eq!(
+            alice.simulation().engine().validation_policy(),
+            engine_core::ValidationPolicy::Full
+        );
         let mut bob = NativeUdpCoopSession::connect(bob_cfg, fixture_simulation()).unwrap();
         alice.set_desync_tracking(true);
         bob.set_desync_tracking(true);

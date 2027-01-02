@@ -29,7 +29,7 @@ use crate::Simulation;
 use engine_core::profiling::ProfileClock;
 use engine_core::{
     EngineBuilder, InputState, Plugin, ResourceScope, SystemTrace, SystemWatchConfig, TickProfile,
-    canonical_hash,
+    ValidationPolicy, ValidationReceipt, canonical_hash,
 };
 use engine_features::{
     FeaturesPlugin, LAYER_REQUEST, LAYER_STATE, SESSION_CONTEXT, SESSION_TRANSITION,
@@ -382,6 +382,10 @@ pub struct WorldSession {
     pending: Option<TransitionTicket>,
     prepared: Option<PreparedScene>,
     failure: Option<SessionError>,
+    /// An automatic step advanced the session clock and has not passed source admission.
+    step_uncommitted: bool,
+    /// Host diagnostics only: preparations that reached source admission.
+    preparation_entries: u64,
     archives: BTreeMap<String, ArchivedScene>,
     layer_archives: LayerArchives,
 }
@@ -611,6 +615,8 @@ impl WorldSession {
             pending: None,
             prepared: None,
             failure: None,
+            step_uncommitted: false,
+            preparation_entries: 0,
             archives: BTreeMap::new(),
             layer_archives: BTreeMap::new(),
         };
@@ -760,6 +766,54 @@ impl WorldSession {
 
     pub fn active(&self) -> &Simulation {
         &self.active
+    }
+
+    /// Host configuration only. Detached candidates are synchronized at activation.
+    pub fn set_validation_policy(&mut self, policy: ValidationPolicy) -> Result<(), String> {
+        self.active.engine_mut().set_validation_policy(policy)?;
+        if let Some(prepared) = &mut self.prepared {
+            prepared
+                .simulation
+                .engine_mut()
+                .set_validation_policy(policy)?;
+        }
+        Ok(())
+    }
+
+    /// F7: a failed save-time check quarantines the source like a failed step.
+    pub fn validate_full(&mut self) -> Result<ValidationReceipt, SessionError> {
+        self.active
+            .engine_mut()
+            .validate_full()
+            .map_err(|e| self.step_failure(e))
+    }
+
+    /// Transition and layer preparations that reached source admission, including
+    /// those it refused. Host diagnostics only; never state.
+    pub fn preparation_entries(&self) -> u64 {
+        self.preparation_entries
+    }
+
+    fn validate_admission(&mut self) -> Result<(), SessionError> {
+        self.preparation_entries += 1;
+        self.active.engine_mut().validate_admission().map_err(|e| {
+            // Full faults inside Engine::step, before the session clock advances.
+            // A periodic step refused by its own automatic admission must match.
+            if std::mem::take(&mut self.step_uncommitted) {
+                self.session_tick -= 1;
+            }
+            self.step_failure(e)
+        })
+    }
+
+    fn step_failure(&mut self, message: String) -> SessionError {
+        let error = SessionError::new(
+            "session_step",
+            message,
+            json!({"scene":self.active_scene,"session_tick":self.session_tick}),
+        );
+        self.failure = Some(error.clone());
+        error
     }
 
     pub fn set_player_paused(&mut self, paused: bool) -> Result<(), SessionError> {
@@ -1075,15 +1129,7 @@ impl WorldSession {
         } else {
             self.active.engine_mut().step(input)
         };
-        if let Err(error) = stepped {
-            let error = SessionError::new(
-                "session_step",
-                error,
-                json!({"scene":self.active_scene,"session_tick":self.session_tick}),
-            );
-            self.failure = Some(error.clone());
-            return Err(error);
-        }
+        stepped.map_err(|error| self.step_failure(error))?;
         // Pause control input can change checkpointed control state without
         // running a fixed tick. Keep session/composed clocks and travel frozen.
         let advanced = self.active.engine().tick() != tick_before;
@@ -1107,6 +1153,17 @@ impl WorldSession {
         if !advanced {
             return Ok(());
         }
+        self.step_uncommitted = true;
+        let prepared = self.prepare_requested(profiler);
+        self.step_uncommitted = false;
+        prepared
+    }
+
+    /// Prepare whatever scene or layer change the completed step requested.
+    fn prepare_requested(
+        &mut self,
+        mut profiler: Option<&mut SessionProfiler<'_>>,
+    ) -> Result<(), SessionError> {
         let request = self
             .active
             .engine()
@@ -1163,6 +1220,7 @@ impl WorldSession {
             ));
         }
         let next_epoch = self.next_epoch()?;
+        self.validate_admission()?;
         let candidate = (|| {
             self.check_context(
                 self.active.engine(),
@@ -1225,7 +1283,7 @@ impl WorldSession {
             let archives = self.archives_for_transition(&edge.to)?;
             let mut layer_archives = self.layer_archives.clone();
             self.capture_layers(&mut layer_archives, &self.loaded_layers())?;
-            let engine = if let Some(engine) = self
+            let mut engine = if let Some(engine) = self
                 .archived_destination(&edge.to, resources.clone(), retained.clone())
                 .map_err(|error| {
                     SessionError::new("archive_admission", error, json!({"scene":edge.to}))
@@ -1290,6 +1348,10 @@ impl WorldSession {
                         )
                     })?
             };
+            // Keep the destination's own watermark registry and startup baseline.
+            engine
+                .set_validation_policy(self.active.engine().validation_policy())
+                .map_err(|e| SessionError::new("scene_admission", e, json!({})))?;
             Self::check_idle_request(&engine)?;
             self.check_context(&engine, &edge.to, sequence, Some(edge_id))?;
             engine.checkpoint().map_err(|error| {
@@ -1364,7 +1426,7 @@ impl WorldSession {
 
     /// Consume an admitted candidate. Foreign/stale candidates are discarded;
     /// every fallible check precedes replacement of the authoritative source.
-    pub fn activate(&mut self, candidate: PreparedScene) -> Result<(), SessionError> {
+    pub fn activate(&mut self, mut candidate: PreparedScene) -> Result<(), SessionError> {
         if !Arc::ptr_eq(&candidate.owner, &self.owner) {
             return Err(SessionError::new(
                 "candidate_owner",
@@ -1403,6 +1465,12 @@ impl WorldSession {
             candidate.archives.as_ref().unwrap_or(&self.archives),
             &candidate.layer_archives,
         )?;
+        // The host may have changed policy while it owned the detached candidate.
+        candidate
+            .simulation
+            .engine_mut()
+            .set_validation_policy(self.active.engine().validation_policy())
+            .map_err(|e| SessionError::new("scene_admission", e, json!({})))?;
         self.layer_archives = candidate.layer_archives;
         if let Some(archives) = candidate.archives {
             self.archives = archives;
@@ -1638,6 +1706,12 @@ impl WorldSession {
             builder
                 .clone()
                 .restore_checkpoint(bundle.scenes[&save.active_scene].clone(), save.checkpoint)
+                .and_then(|mut engine| {
+                    if let Some(source) = current {
+                        engine.set_validation_policy(source.engine().validation_policy())?;
+                    }
+                    Ok(engine)
+                })
         };
         let engine = restored.map_err(|error| {
             SessionError::new("session_restore", error, json!({"scene":save.active_scene}))
@@ -1671,6 +1745,8 @@ impl WorldSession {
             pending: None,
             prepared: None,
             failure: None,
+            step_uncommitted: false,
+            preparation_entries: 0,
             archives: save.archives,
             layer_archives: save.layer_archives,
         };

@@ -167,14 +167,6 @@ impl ProfileRequest {
                 json!({"maximum":engine_core::validation_policy::MAX_VALIDATION_EVERY}),
             )
         })?;
-        if self.validation != ValidationPolicy::Full && self.scenario.mode == ScenarioMode::Session
-        {
-            return Err(CliError::new(
-                "profile_validation",
-                "World sessions run full validation only; periodic validation profiles a scene",
-                json!({}),
-            ));
-        }
         if self.presentation != PresentationMode::DirtyRows
             && self.scenario.mode == ScenarioMode::Session
         {
@@ -258,7 +250,7 @@ pub fn request_schema() -> Value {
             "world_validation_stages": {"type":"boolean","default":false,"description":"Time the invariants, projection, model and resource stages reached during full world validation."},
             "restore_validators": {"type":"boolean","default":false,"description":"Time each attempted complete-world invariant within the restore validation phase."},
             "validation": {
-                "description": "Validation policy of the warmups and measured runs; the unprofiled reference always runs full. Periodic requires a scene scenario.",
+                "description": "Validation policy of the warmups and measured runs; the unprofiled reference always runs full. Periodic supports scene and session scenarios.",
                 "default": "full",
                 "oneOf": [
                     {"const": "full"},
@@ -474,7 +466,7 @@ impl PresentationStats {
     }
 }
 
-/// Which validation ran on the measured scene steps (additive `validation_policy` report).
+/// Which validation ran on the measured scene or session steps (additive `validation_policy` report).
 #[derive(Default)]
 struct ValidationStats {
     full_steps: u64,
@@ -868,16 +860,19 @@ fn check_validator_series(engine: &Engine, options: ProfileOptions) -> Result<()
 }
 
 /// Observe the existing session step and shared scenario activation rule. The
-/// epoch advances on preparation success or failure, but not on unrelated tick
-/// faults. This identifies events even when a clock reports zero duration.
+/// session counts every preparation that reached source admission, including a
+/// refused one, but not unrelated tick faults. This identifies events even when
+/// a clock reports zero duration.
 fn measure_session_step(
     session: &mut WorldSession,
     input: InputState,
     location: SampleLocation,
     clock: &mut dyn FnMut() -> f64,
     measurements: &mut Measurements,
+    validation: &mut ValidationStats,
 ) -> Result<Result<(), Value>, CliError> {
-    let epoch_before = session.status().epoch;
+    let receipt = session.active().engine().validation_receipt();
+    let preparations_before = session.preparation_entries();
     check_validator_series(session.active().engine(), location.options)?;
     let (result, profile) = session.step_profiled_with_options(input, clock, location.options);
     let status_after = session.status();
@@ -887,7 +882,7 @@ fn measure_session_step(
     measurements.add("session.context", profile.context_ms)?;
     // Preserve the original per-step series, including zero/no-op samples.
     measurements.add("session.transition_prepare", profile.transition_prepare_ms)?;
-    if status_after.epoch != epoch_before {
+    if session.preparation_entries() != preparations_before {
         measurements
             .transition_events
             .prepare
@@ -898,6 +893,12 @@ fn measure_session_step(
         )?;
     }
     if let Some(tick) = &profile.tick {
+        // Admission can upgrade a partial step. Observe the source before activation.
+        validation.observe(
+            (receipt.full_steps, receipt.partial_steps),
+            session.active().engine(),
+            tick,
+        );
         measurements.tick(
             tick,
             location.run,
@@ -970,10 +971,6 @@ fn measure_run(
         check_validator_series(simulation.engine(), options)?;
         simulation
             .engine_mut()
-            .set_validation_policy(request.validation)
-            .map_err(crate::runtime_error)?;
-        simulation
-            .engine_mut()
             .set_presentation_mode(request.presentation);
     }
     measurements.add("outside_tick.initialization", elapsed(initialization))?;
@@ -1024,9 +1021,14 @@ fn measure_run(
                 )?;
                 result.map_err(Value::String)
             }
-            ScenarioRuntime::Session(session) => {
-                measure_session_step(session, input, location, &mut clock, measurements)?
-            }
+            ScenarioRuntime::Session(session) => measure_session_step(
+                session,
+                input,
+                location,
+                &mut clock,
+                measurements,
+                validation,
+            )?,
         };
         let admission = Instant::now();
         let result = result.and_then(|()| run.admit_pages());
@@ -1038,6 +1040,11 @@ fn measure_run(
     let observation = Instant::now();
     if let Some(monitor) = monitor {
         monitor.finish(&prepared.request, &mut run);
+    }
+    if request.validation != ValidationPolicy::Full
+        && matches!(run.runtime, ScenarioRuntime::Session(_))
+    {
+        run.close_validation();
     }
     let result = run.finish_for_profile(
         &prepared.request,
@@ -1095,11 +1102,11 @@ pub fn run_pinned(
     let mut equivalent = true;
     let mut scenario_passed = reference["passed"] == true;
     let mut warmups = Vec::new();
-    let mut warmup_prepared = prepared.clone();
-    warmup_prepared.set_validation(request.validation);
+    let mut policy_prepared = prepared.clone();
+    policy_prepared.set_validation(request.validation);
     let warmup_start = Instant::now();
     for _ in 0..request.warmup_runs {
-        let (result, matches) = warmup_prepared
+        let (result, matches) = policy_prepared
             .execute_against_reference(&reference, reference_presentation_hash.as_deref())?;
         equivalent &= matches;
         scenario_passed &= result["passed"] == true;
@@ -1118,7 +1125,7 @@ pub fn run_pinned(
         let run_wall_start = Instant::now();
         let cpu_before = cpu_time();
         let (result, matches) = measure_run(
-            &prepared,
+            &policy_prepared,
             run_index,
             &request,
             &ReferenceEvidence {
@@ -1380,6 +1387,7 @@ mod tests {
                 },
                 &mut || 0.,
                 &mut measurements,
+                &mut ValidationStats::default(),
             )
             .unwrap()
             .unwrap();

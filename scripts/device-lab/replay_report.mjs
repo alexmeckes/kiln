@@ -38,6 +38,11 @@ try {
       JSON.stringify(report.initial_checkpoint),
     );
     try {
+      assert.equal(
+        simulation.uses_full_validation?.(),
+        true,
+        `${name}: rebuild the package; replay requires Full validation`,
+      );
       for (const input of report.input_frames) simulation.action_step(1, JSON.stringify(input));
       assert.deepEqual(
         JSON.parse(simulation.checkpoint_json()),
