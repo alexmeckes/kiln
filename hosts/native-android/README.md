@@ -104,6 +104,7 @@ type and its signing config (`internal`, `panel` or `store`; a `--package projec
 `true` only when `release.toml` declares `[android].backup` (the export then rewrites both backup rule
 files). `styles.xml.tmpl` takes `{{splash_background}}` (`@android:color/black` without `[art].splash`)
 and the animated icon only with a splash image; the export writes the colour resource
-`engine_splash_background` and `drawable-xxxhdpi/engine_splash.png`. Without `[art]`, `[android].backup`
-and `--no-debuggable` the rendered files are byte-identical to the REL-4 render. The `lab` Cargo feature
+`engine_splash_background` and `drawable-xxxhdpi/engine_splash.png`. `windowSplashScreenBehavior` is always
+`icon_preferred`, so Android 13 and later show the image, or the launcher icon without one, however the app was
+started. The `lab` Cargo feature
 of the native library is not a template parameter: the export builds the library with or without it.

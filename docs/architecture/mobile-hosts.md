@@ -286,7 +286,7 @@ A newly prepared handle starts with OS state INACTIVE and no surface.
 | H3 | `services.pump(world, host_ms)` (`services.rs`) | every frame, every state | queued port events are logged and dropped when no provider is registered |
 | H4 | `saves.poll(world)` (`saves.rs`) | every frame | synchronous slot write on leaving ACTIVE |
 | H5 | `recover_devices` -> `readmit_renderer` / `create_gpu` (`core.rs`): `count_loss` (`core.rs`) -> `DeviceLoss::lost` and `pending()` / `readmitted()` (`device_loss.rs`) keep the 60 s window count and the once-per-loss flag; the renderer and `Resources` are re-created on the retained surface, then `ui_scale.invalidate()`; the fourth loss in the window is terminal (L8) | a loss is pending or a failed re-admission is parked; returns before H6 | — |
-| H6 | resource ownership, poll and readiness (`core.rs`); degraded ids do not block readiness ([F5](#handle-states-and-faults)) | devices present | — |
+| H6 | resource ownership, poll and readiness (`core.rs`); degraded ids do not block readiness ([F5](#handle-states-and-faults)); before the devices' first frame, a callback that follows a waiting one repeats the poll for up to 10 ms | devices present | — |
 | H7 | tick loop: accumulator capped by `pacing.tick_cap()` (default: 4 ticks) | ACTIVE and admitted | — |
 | H7.1 | sample input: `touch.refresh`, `ui.take_input`, `input.sample` (`core.rs`, `touch.rs`) | each tick | standard input sampling |
 | H7.2 | `lab.tape_input(tick, sampled)` | each tick | sampled input unchanged |

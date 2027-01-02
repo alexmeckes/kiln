@@ -8,6 +8,7 @@
     <style name="Theme.Engine.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/engine_splash_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/engine_splash</item>
+        <item name="android:windowSplashScreenBehavior">icon_preferred</item>
         <item name="postSplashScreenTheme">@style/Theme.Engine</item>
     </style>
 </resources>

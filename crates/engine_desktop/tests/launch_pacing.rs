@@ -81,6 +81,17 @@ unsafe extern "C" fn on_wake(_: *mut c_void) {}
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+/// The same picture under another content hash: a private chunk holding `n` before `IEND`.
+fn numbered_png(png: &[u8], n: u8) -> Vec<u8> {
+    let (image, end) = png.split_at(png.len() - 12);
+    let chunk = [b'n', b'u', b'M', b'b', n];
+    let crc = !chunk.iter().fold(!0u32, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            (crc >> 1) ^ (0xedb8_8320 * (crc & 1))
+        })
+    });
+    [image, &1u32.to_be_bytes(), &chunk, &crc.to_be_bytes(), end].concat()
+}
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -90,7 +101,9 @@ fn root() -> PathBuf {
 /// rewrites its collection's price label every tick, and that UI motion holds the pacer Active;
 /// here the priced item is scrolled out of the collection's viewport, so nothing on screen changes
 /// without input (hiding the panel is not enough: hidden nodes still count as a change).
-fn write_content(content: &Path) {
+///
+/// `extra_textures` more boxes each use a texture of their own.
+fn write_content(content: &Path, extra_textures: u8) {
     let player = content.join("player");
     std::fs::create_dir_all(player.join("assets")).unwrap();
     let smallest_glb = std::fs::read_dir(root().join("examples/action-game/assets"))
@@ -126,6 +139,21 @@ fn write_content(content: &Path) {
     }
     let [texture, audio, mesh] = [&ids[0], &ids[1], &ids[2]];
     let mut scene = fixture::scene(audio);
+    for n in 0..extra_textures {
+        let bytes = numbered_png(&std::fs::read(&sources[0].2).unwrap(), n);
+        let id = hash(&bytes);
+        let path = format!("assets/{id}.png");
+        index.push(json!({"asset_id":id,"kind":"texture","path":path,"bytes":bytes.len()}));
+        files.push((path, bytes));
+        scene.entities.insert(
+            format!("cb000000-0000-4000-8000-0000000001{n:02x}"),
+            serde_json::from_value(json!({"label":format!("Extra texture {n}"),"parent":null,"components":{
+                "engine.transform3d@1":{"translation":[f64::from(n),3,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+                "engine.shape@1":{"kind":"box","color":[0.2,0.8,0.3]},
+                "engine.material@1":{"color":[0.2,0.8,0.3],"roughness":0.6,"metallic":0,"color_texture":id}}}))
+            .unwrap(),
+        );
+    }
     // The live price is the second item of a one-row viewport, so it is never on screen.
     let collection = &mut scene
         .entities
@@ -190,11 +218,15 @@ struct Harness {
 impl Harness {
     /// A development build with no lab request.
     fn new() -> Self {
+        Self::with_textures(0)
+    }
+    /// The same with this many textures beside the fixture's own.
+    fn with_textures(extra: u8) -> Self {
         let dir = tempfile::tempdir().unwrap();
         // The package verifier forbids symlinks (/var is one on macOS).
         let base = dir.path().canonicalize().unwrap();
         let content = base.join("content");
-        write_content(&content);
+        write_content(&content, extra);
         let mut harness = Self {
             _dir: dir,
             shell: Box::default(),
@@ -238,7 +270,9 @@ impl Harness {
         let mut error = [0 as c_char; 256];
         let status =
             unsafe { engine_host_prepare(&self.config, &mut host, error.as_mut_ptr(), 256) };
-        assert_eq!(status, EH_OK);
+        let text = error.map(|byte| byte as u8);
+        let text = String::from_utf8_lossy(text.split(|byte| *byte == 0).next().unwrap());
+        assert_eq!(status, EH_OK, "{text}");
         unsafe {
             assert_eq!(engine_host_poll(host), EH_OK);
             assert_eq!(
@@ -350,7 +384,8 @@ fn assert_touch_hold_from(harness: &Harness, host: *mut EngineHost, t: &mut f64,
 #[test]
 fn ei868_launch_is_active_until_the_first_draw() {
     let _serial = serial();
-    let harness = Harness::new();
+    // Enough to load that the second callback cannot finish and draw.
+    let harness = Harness::with_textures(240);
     let live = harness.launched();
     let host = live.0;
     frame(host, 0.0);
@@ -401,6 +436,22 @@ fn ei868_resume_is_active_until_drawn() {
     );
     let resumed = until_drawn(host, &mut t);
     assert_touch_hold_from(&harness, host, &mut t, resumed);
+}
+
+/// Before the first frame a callback keeps loading instead of starting two assets and waiting for
+/// the next vsync: 240 extra textures would take at least 120 callbacks that way.
+#[test]
+fn first_load_is_not_two_assets_per_callback() {
+    let _serial = serial();
+    let harness = Harness::with_textures(240);
+    let live = harness.launched();
+    let host = live.0;
+    let mut callbacks = 0;
+    while presented(host) == 0 {
+        callbacks += 1;
+        assert!(callbacks < 120, "{}", report(host));
+        frame(host, f64::from(callbacks) * STEP);
+    }
 }
 
 // ---- EN-35 dev route (new API below this line) ----
