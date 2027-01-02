@@ -687,6 +687,41 @@ fn detach_while_the_renderer_opens() {
     unsafe { engine_host_destroy(host) };
 }
 
+/// An audio interruption that arrives while the renderer opens silences the stream that opens with
+/// it, unless it ended before.
+#[test]
+fn interruption_while_the_renderer_opens() {
+    let _serial = serial();
+    let plays_after = |events: &dyn Fn(*mut EngineHost)| {
+        let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+        let host = harness.running();
+        let t = frames(host, 10., 3, 0.05);
+        assert!(report(host)["renderer"].is_null());
+        events(host);
+        let t = open_renderer(host, t);
+        // Past the first audio sync (H13).
+        frames(host, t, 5, 0.05);
+        let callbacks = || report(host)["audio"]["callbacks"].as_u64().unwrap();
+        let before = callbacks();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let plays = callbacks() > before;
+        assert!(harness.faults().is_empty(), "{:?}", harness.faults());
+        unsafe { engine_host_destroy(host) };
+        plays
+    };
+    let audio = |host, event| assert_eq!(unsafe { engine_host_audio(host, event) }, EH_OK);
+    assert!(!plays_after(&|host| audio(host, EH_AUDIO_INTERRUPTED)));
+    assert!(plays_after(&|host| {
+        audio(host, EH_AUDIO_INTERRUPTED);
+        audio(host, EH_AUDIO_RESUMED);
+    }));
+    assert!(plays_after(&|host| {
+        audio(host, EH_AUDIO_INTERRUPTED);
+        lifecycle(host, EH_BACKGROUND);
+        lifecycle(host, EH_ACTIVE);
+    }));
+}
+
 #[test]
 fn leaving_obscured_while_detached_draws_nothing() {
     let _serial = serial();

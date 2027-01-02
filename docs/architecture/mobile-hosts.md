@@ -145,7 +145,7 @@ The header is [`hosts/abi/engine_host.h`](../../hosts/abi/engine_host.h). It imp
 | `engine_host_back(host, &consumed)` | RUNNING | [U4](#back). |
 | `engine_host_memory_warning(host, level)` | RUNNING | MobileCore drops rebuildable caches (UI raster cache, idle render targets); never simulation state. While no surface is bound (BACKGROUND, or detached) either level releases the kept GPU and audio devices (L5). |
 | `engine_host_environment(host, env)` | any but FAULTED | [E1](#environment). |
-| `engine_host_audio(host, event)` | RUNNING | `INTERRUPTED` silences the mixer and pauses the stream; `RESUMED` and `ROUTE_CHANGED` restart the output stream on the current route. The shell owns the iOS `AVAudioSession` category and Android audio focus. |
+| `engine_host_audio(host, event)` | RUNNING | `INTERRUPTED` silences the mixer and pauses the stream; `RESUMED` and `ROUTE_CHANGED` restart the output stream on the current route. An `INTERRUPTED` that arrives while no devices exist (a renderer still opening, [L6](#transitions)) is remembered until `RESUMED`, `ROUTE_CHANGED` or BACKGROUND, and the new stream starts silenced. The shell owns the iOS `AVAudioSession` category and Android audio focus. |
 | `engine_host_clock_changed(host)` | RUNNING | The wall clock or time zone changed; MobileCore pulls a sample ([B6](#service-bridge)). |
 | `engine_host_recover(host, action, dir)` | FAULTED or RECOVERY | [F4](#handle-states-and-faults). |
 | `engine_host_lab_event(host, json, len)` | RUNNING; lab builds only | [D4](#diagnostics). `EH_ERR` (`lab_disabled`) without the `lab` feature. |

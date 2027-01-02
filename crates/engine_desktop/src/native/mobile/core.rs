@@ -356,6 +356,9 @@ pub(crate) struct Host {
     parked: Option<Kept>,
     /// BACKGROUND was entered with devices and no admission has run since.
     suspended: bool,
+    /// The last audio event was INTERRUPTED, and the app was not in BACKGROUND since. New devices
+    /// then start silenced.
+    interrupted: bool,
     /// Test hook: an overlay that is open although no provider opened one.
     force_overlay: bool,
     /// Test hook: how many coming re-admissions fail as if the new device could not be created.
@@ -425,6 +428,7 @@ impl Host {
             opening: None,
             parked: None,
             suspended: false,
+            interrupted: false,
             force_overlay: false,
             fail_readmissions: 0,
             surface: Surface {

@@ -13,6 +13,9 @@ impl Host {
     // ---- lifecycle --------------------------------------------------------------------
 
     pub fn lifecycle(&mut self, os: OsState) -> CoreResult<()> {
+        if os == OsState::Background {
+            self.interrupted = false;
+        }
         let transition =
             self.lifecycle
                 .transition(os, self.overlay_open(), self.surface.source.is_some());
@@ -243,10 +246,16 @@ impl Host {
         };
         self.opening = None;
         let (renderer, resources) = self.create_gpu(renderer?)?;
+        let mut audio = NativeAudio::open()?;
+        if self.interrupted
+            && let Err(error) = audio.silence()
+        {
+            self.cb.log(1, &format!("interrupted audio: {error}"));
+        }
         self.devices = Some(Devices {
             resources,
             renderer,
-            audio: NativeAudio::open()?,
+            audio,
             ui: NativeUi::new(),
             input: fresh_input(),
             world_pointer: Default::default(),
@@ -464,12 +473,14 @@ impl Host {
     }
 
     /// Audio session events (the shell owns the OS session). The simulation and its ticks are
-    /// untouched; with no devices the next admission opens a fresh stream anyway, and while
-    /// suspended it restarts the kept one, so nothing may start it before then.
+    /// untouched. With no devices the next admission opens a fresh stream, silenced if the last event
+    /// was an interruption. While suspended it restarts the kept one, so nothing may start it
+    /// before then. BACKGROUND ends an interruption: the return plays again.
     pub fn audio(&mut self, event: u32) -> CoreResult<()> {
         if event > 2 {
             return arg("unknown audio event");
         }
+        self.interrupted = event == AUDIO_INTERRUPTED && self.lifecycle.os() != OsState::Background;
         if self.suspended {
             return Ok(());
         }

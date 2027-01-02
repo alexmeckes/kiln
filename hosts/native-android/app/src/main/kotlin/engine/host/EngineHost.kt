@@ -58,6 +58,9 @@ internal class EngineHost(
     private var insets: Pair<FloatArray, FloatArray>? = null
     private var lifecycle = Eh.INACTIVE
     private var lifecycleSent = -1
+
+    /** The last audio event was an interruption; going to the background gives up the audio focus and ends it. */
+    private var interrupted = false
     private val inbound = RouterQueue(
         deliver = { bytes ->
             when (val status = EngineNative.serviceEvent(handle, bytes)) {
@@ -157,12 +160,13 @@ internal class EngineHost(
         }
         handle = newHandle
         phase = Phase.READY
-        // A9: the binding call first, then insets, the surface and the lifecycle.
+        // A9: the binding call first, then insets, the surface, the lifecycle and an audio interruption.
         EngineNative.poll(handle)
         insets?.let { (safe, gesture) -> EngineNative.insets(handle, safe, gesture) }
         surface?.let { attach(it) }
         lifecycleSent = -1
         sendLifecycle()
+        if (interrupted) EngineNative.audio(handle, Eh.AUDIO_INTERRUPTED)
         // R3: events sent before READY (modules built in onCreate, SDK callbacks) go out now, in order.
         inbound.drain()
     }
@@ -288,6 +292,7 @@ internal class EngineHost(
 
     fun lifecycle(state: Int) {
         lifecycle = state
+        if (state == Eh.BACKGROUND) interrupted = false
         if (phase == Phase.READY) sendLifecycle()
     }
 
@@ -321,6 +326,7 @@ internal class EngineHost(
     }
 
     fun audio(event: Int) {
+        interrupted = event == Eh.AUDIO_INTERRUPTED
         if (phase == Phase.READY) EngineNative.audio(handle, event)
     }
 
