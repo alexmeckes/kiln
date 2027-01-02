@@ -355,6 +355,48 @@ pub(super) enum Layer {
 }
 
 impl NativeUi {
+    /// Whether `node` is a solid backdrop over the whole viewport (points or grid units).
+    fn bleeds(&self, node: &Node, viewport: [u32; 2]) -> bool {
+        // Centre and flex layout leave float noise.
+        const EDGE: f32 = 0.01;
+        let resolved = &node.resolved;
+        if !(resolved.visible && node.ui.background[3] > 0.)
+            || resolved.image.is_some()
+            || resolved.viewport.is_some()
+            || resolved.progress.is_some()
+            || !resolved.clip_masks.is_empty()
+            || node.paint.as_ref().is_some_and(|paint| {
+                paint.face_image.is_some()
+                    || (paint.border_width.unwrap() > 0. && paint.border_color.unwrap()[3] > 0.)
+            })
+        {
+            return false;
+        }
+        let inherited = stylized::inherited_offset(node, &self.nodes);
+        let face = stylized::face_rect(resolved.rect, node.paint.as_ref(), inherited);
+        let clip = resolved.paint_clip.unwrap_or(resolved.clip);
+        let [width, height] = viewport.map(|v| v as f32);
+        intersect_f32_rect(face, clip).is_some_and(|[x, y, w, h]| {
+            x <= EDGE && y <= EDGE && x + w >= width - EDGE && y + h >= height - EDGE
+        })
+    }
+
+    /// The bleeding backdrops composited in paint order.
+    pub(super) fn bleed_color(&self, viewport: [u32; 2]) -> Option<[u8; 4]> {
+        let mut backdrops: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| self.bleeds(node, viewport))
+            .collect();
+        backdrops.sort_by_key(|(id, node)| (node.resolved.z_index, *id));
+        let mut pixel = [0; 4];
+        for (_, node) in backdrops {
+            let color = node.ui.background;
+            blend_pixel_unchecked(&mut pixel, color, color[3]);
+        }
+        (pixel[3] > 0).then_some(pixel)
+    }
+
     pub(super) fn paint_frame_pixels(
         &self,
         world: &EngineWorld,
@@ -472,7 +514,15 @@ impl NativeUi {
             if face_rect[2] <= 0. || face_rect[3] <= 0. {
                 continue;
             }
-            canvas.rect(face_rect, paint_clip, node.ui.background);
+            if options.bleed && self.bleeds(node, [width, height]) {
+                // To the last raster pixel; the extra one keeps float error out of it.
+                let [w, h] =
+                    [raster_width, raster_height].map(|side| (side + 1) as f32 / raster_scale);
+                let full = [0., 0., w, h];
+                canvas.rect(full, full, node.ui.background);
+            } else {
+                canvas.rect(face_rect, paint_clip, node.ui.background);
+            }
             if !face_layers && let Some(image) = &node.resolved.image {
                 canvas.image_layers(image, images, base_rect, paint_clip);
             }

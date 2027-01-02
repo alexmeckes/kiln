@@ -35,7 +35,10 @@ every control stays clear of the cutouts (padding would not move absolutely
 positioned children). There are no scrollbars, no text selection, no pinch zoom
 (`user-scalable=no`, `touch-action: none`, a `gesturestart` cancel for Safari) and
 `overscroll-behavior: none`. A test or wrapper may override an inset with the custom
-properties `--ship-inset-top|right|bottom|left` on `:root`.
+properties `--ship-inset-top|right|bottom|left` on `:root`. Unlike the
+[native mobile hosts](../architecture/mobile-hosts.md#device-scale-ui-rasterization),
+the shell does not yet carry a full-viewport UI backdrop into the insets: a modal's
+dim stops at their edge.
 
 World anchors stay aligned with the full-bleed canvas. The renderer projects an
 `engine.ui_world_anchor@1` target to canvas-normalised coordinates, but the Rust layout

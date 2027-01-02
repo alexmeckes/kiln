@@ -250,6 +250,7 @@ impl NativeUi {
         let raster_unchanged = self.painted_raster.as_ref().is_some_and(|r| {
             r.0 == scale_bits
                 && r.1.snap == effective_snap
+                && r.1.bleed == options.bleed
                 && r.1.aliased_fonts == options.aliased_fonts
                 && r.1.nearest_images == options.nearest_images
                 && r.2 == img_fp
@@ -407,6 +408,11 @@ impl NativeUi {
             }
             self.painted_drag = self.drag.feedback.clone();
             self.frame.bitmap_text = bitmap_text;
+            self.frame.bleed = raster
+                .1
+                .bleed
+                .then(|| self.bleed_color([width, height]))
+                .flatten();
             self.frame.width = raster_width;
             self.frame.height = raster_height;
             self.frame.raster_scale = raster_scale;

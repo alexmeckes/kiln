@@ -28,6 +28,9 @@ pub(super) struct Overlay {
     image: Option<Image>,
     /// `None` stretches the texture over the whole surface (the desktop window).
     placement: Option<Placement>,
+    /// The colour of the surface outside a placed texture, and the 1x1 texture holding it.
+    bleed: Option<[u8; 4]>,
+    bleed_image: Option<Image>,
     max_viewport: u32,
 }
 impl Overlay {
@@ -97,6 +100,8 @@ impl Overlay {
             nearest: false,
             image: None,
             placement: None,
+            bleed: None,
+            bleed_image: None,
             max_viewport: device.limits().max_texture_dimension_2d,
         }
     }
@@ -120,7 +125,7 @@ impl Overlay {
             .as_ref()
             .is_none_or(|image| image.canvas || image.size != size)
         {
-            self.allocate(device, size, false);
+            self.image = Some(self.image(device, size, false));
         }
         let image = self
             .image
@@ -151,7 +156,7 @@ impl Overlay {
         Ok(())
     }
 
-    fn allocate(&mut self, device: &wgpu::Device, size: [u32; 2], canvas: bool) {
+    fn image(&self, device: &wgpu::Device, size: [u32; 2], canvas: bool) -> Image {
         let (format, usage) = if canvas {
             (
                 wgpu::TextureFormat::Rgba8Unorm,
@@ -194,12 +199,12 @@ impl Overlay {
                 ],
             })
         });
-        self.image = Some(Image {
+        Image {
             texture,
             bindings,
             size,
             canvas,
-        });
+        }
     }
 
     /// The overlay as a render target of `size`, and whether it is new (its content undefined).
@@ -215,7 +220,7 @@ impl Overlay {
             .as_ref()
             .is_none_or(|image| !image.canvas || image.size != size);
         if fresh {
-            self.allocate(device, size, true);
+            self.image = Some(self.image(device, size, true));
         }
         self.placement = None;
         let image = self.image.as_ref().expect("UI canvas is allocated");
@@ -273,6 +278,38 @@ impl Overlay {
         });
     }
 
+    /// Continue the overlay over the rest of the surface in one straight-alpha sRGB colour.
+    pub fn set_bleed(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        color: Option<[u8; 4]>,
+    ) {
+        if color != self.bleed
+            && let Some(rgba) = color
+        {
+            if self.bleed_image.is_none() {
+                self.bleed_image = Some(self.image(device, [1, 1], false));
+            }
+            let image = self.bleed_image.as_ref().expect("bleed texel is allocated");
+            queue.write_texture(
+                image.texture.as_image_copy(),
+                &rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4),
+                    rows_per_image: Some(1),
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        self.bleed = color;
+    }
+
     pub fn set_nearest(&mut self, nearest: bool) {
         self.nearest = nearest;
     }
@@ -283,6 +320,7 @@ impl Overlay {
         self.image = None;
         self.nearest = false;
         self.placement = None;
+        self.bleed = None;
     }
 
     pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
@@ -328,6 +366,23 @@ impl Overlay {
         }
         pass.set_bind_group(0, &image.bindings[usize::from(self.nearest)], &[]);
         pass.draw(0..3, 0..1);
+        if let Some(([_, _, w, h], inside)) = placed
+            && w <= self.max_viewport as f32
+            && h <= self.max_viewport as f32
+            && self.bleed.is_some()
+            && let Some(texel) = &self.bleed_image
+        {
+            let size = [target.width(), target.height()];
+            pass.set_pipeline(&self.pipelines[0]);
+            pass.set_bind_group(0, &texel.bindings[1], &[]);
+            pass.set_viewport(0., 0., size[0] as f32, size[1] as f32, 0., 1.);
+            for [x, y, w, h] in bands(size, inside) {
+                if w > 0 && h > 0 {
+                    pass.set_scissor_rect(x, y, w, h);
+                    pass.draw(0..3, 0..1);
+                }
+            }
+        }
     }
 }
 
@@ -392,9 +447,78 @@ fn placed_rect(
     ))
 }
 
+/// The surface outside `inside`: top and bottom (full width), then left and right. May be empty.
+fn bands(target: [u32; 2], inside: [u32; 4]) -> [[u32; 4]; 4] {
+    let ([width, height], [x, y, w, h]) = (target, inside);
+    [
+        [0, 0, width, y],
+        [0, y + h, width, height - y - h],
+        [0, y, x, h],
+        [x + w, y, width - x - w, h],
+    ]
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{placed_rect, validate_image, validate_region};
+    use super::{bands, placed_rect, validate_image, validate_region};
+    #[test]
+    fn bands_tile_the_surface_around_the_placed_overlay() {
+        type Case = ([u32; 2], [u32; 2], [u32; 2], u32, [[u32; 4]; 4]);
+        const NONE: [u32; 4] = [0; 4];
+        let cases: [Case; 4] = [
+            (
+                [1080, 2400],
+                [270, 551],
+                [0, 132],
+                4,
+                [[0, 0, 1080, 132], [0, 2336, 1080, 64], NONE, NONE],
+            ),
+            (
+                [1080, 2400],
+                [1079, 2203],
+                [0, 134],
+                1,
+                [
+                    [0, 0, 1080, 134],
+                    [0, 2337, 1080, 63],
+                    NONE,
+                    [1079, 134, 1, 2203],
+                ],
+            ),
+            (
+                [1080, 2400],
+                [540, 1102],
+                [0, 134],
+                2,
+                [[0, 0, 1080, 134], [0, 2338, 1080, 62], NONE, NONE],
+            ),
+            (
+                [2400, 1080],
+                [2266, 1016],
+                [134, 0],
+                1,
+                [NONE, [0, 1016, 2400, 64], [0, 0, 134, 1016], NONE],
+            ),
+        ];
+        let area = |r: &[u32; 4]| u64::from(r[2]) * u64::from(r[3]);
+        for (target, texture, origin, scale, expected) in cases {
+            let (_, inside) = placed_rect(target, texture, origin, scale).unwrap();
+            let drawn = bands(target, inside);
+            for (band, expected) in drawn.iter().zip(expected) {
+                // An empty band may sit anywhere: it is not drawn.
+                if area(&expected) == 0 {
+                    assert_eq!(area(band), 0);
+                } else {
+                    assert_eq!(*band, expected);
+                }
+            }
+            assert_eq!(
+                drawn.iter().map(area).sum::<u64>() + area(&inside),
+                u64::from(target[0]) * u64::from(target[1])
+            );
+        }
+        assert!(bands([64, 32], [0, 0, 64, 32]).iter().all(|r| area(r) == 0));
+    }
     #[test]
     fn region_outside_the_texture_is_rejected_before_any_device_call() {
         assert!(validate_region([64, 32], [8, 8], [16, 16], 16 * 16 * 4).is_ok());
