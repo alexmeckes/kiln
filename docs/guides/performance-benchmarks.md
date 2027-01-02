@@ -68,7 +68,7 @@ Measured in `--release` on **Apple M5 Pro (18 cores, Darwin arm64)** with `warmu
 
 ### Shipping Release Validation (`--validation auto` → `periodic:300`)
 
-Matches the validation policy used by Kiln's shipping native desktop and mobile players (`ValidationPolicy::for_build()`):
+The release desktop and standalone browser players use `ValidationPolicy::for_build()` for both scenes and world sessions. Mobile supports scenes only. The results below measure native single scenes. For a campaign use [session profiling](performance-api.md) with `"validation":{"periodic":300}`, verify exact replay against the Full reference and inspect preparation and activation separately. Browser frame and simulation timings require standalone exports measured in Chromium with `scripts/performance-player.mjs`.
 
 | Game | Mode | Entities (`pres_ref`) | Cold Load (ms) | Step P50 (ms) | Step P95 (ms) | Step Mean (ms) | Ticks/s | Allocs/tick | Bytes/tick | Fast Hash (µs) | Full Hash (µs) | Hash Speedup | Snapshot (µs) | Restore (µs) | Deterministic |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
@@ -111,6 +111,26 @@ Both `periodic:300` and `full` validation runs produce identical final digests a
 | `neon-swarm` | 7 | `8f26fb23761e1ab4a2a75d2b27f133db0d81021fb10979675cd1ba8ada0cb7ab` | `de695d254e2984a8e921446cd65dcc2b5ca87a37eeda4376dd55e924a3963349` |
 
 ---
+
+## Multi-scene validation comparison
+
+One Windows 11 x86-64 PC (24 threads, RTX 5080), the `action-game` campaign, run
+alternately twice per policy. Each cell shows both runs.
+
+| Player | Measurement | Full, every step | `periodic:300` |
+| --- | --- | ---: | ---: |
+| Native `engine profile`, 1,820 ticks, 4 transitions | Step P50 (ms) | 1.52 / 1.60 | 0.31 / 0.36 |
+| | Step P95 (ms) | 1.90 / 2.40 | 0.44 / 0.48 |
+| Chrome 159, WebGL2, 600 idle frames in the hub | Simulation P50 (ms) | 2.2 / 2.3 | 1.0 / 1.0 |
+| | Simulation P95 (ms) | 2.6 / 2.7 | 1.2 / 1.1 |
+| | Total CPU P50 (ms) | 3.6 / 3.7 | 2.4 / 2.5 |
+
+All native runs ended with the same state hash, as did the three browser runs that
+stopped on the same tick. The browser rows compare the exports before and after
+world sessions adopted the release policy. Both held 60 frames per second, so the
+gain is spare frame time. Two runs show direction and rough size, not small
+differences. No phone or slower computer was measured. Scene changes still run a
+full check, and took about 65–90 ms natively.
 
 ## Interpreting Metrics & Guardrails
 

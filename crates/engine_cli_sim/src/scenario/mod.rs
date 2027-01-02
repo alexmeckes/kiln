@@ -289,8 +289,8 @@ pub struct PreparedScenario {
     source: Arc<ScenarioSource>,
     batch_scene: Option<BatchScene>,
     metadata: Value,
-    /// Validation policy of every scene engine this scenario starts (`Full` unless a
-    /// native feedback request opted in). Never part of the request or its identity.
+    /// Full unless profiling or scene feedback opts in. This host setting
+    /// stays outside the scenario request and its identity.
     validation: ValidationPolicy,
 }
 
@@ -557,13 +557,14 @@ impl PreparedScenario {
             )),
         };
         let mut runtime = runtime;
-        if self.validation != ValidationPolicy::Full
-            && let ScenarioRuntime::Scene(simulation) = &mut runtime
-        {
-            simulation
-                .engine_mut()
-                .set_validation_policy(self.validation)
-                .map_err(crate::runtime_error)?;
+        if self.validation != ValidationPolicy::Full {
+            match &mut runtime {
+                ScenarioRuntime::Scene(sim) => {
+                    sim.engine_mut().set_validation_policy(self.validation)
+                }
+                ScenarioRuntime::Session(session) => session.set_validation_policy(self.validation),
+            }
+            .map_err(crate::runtime_error)?;
         }
         let mut run = ScenarioRun {
             assets: self.assets.clone(),
@@ -1077,19 +1078,26 @@ impl ScenarioRun {
         }
     }
 
-    /// Complete-world check of a non-Full scene run before its result is read: the last
+    /// Complete-world check of a non-Full run before its result is read: the last
     /// steps after a forced point saw only component-local checks. A failure is the
     /// run's fault, as a faulting step records it. Full runs never call this.
     pub fn close_validation(&mut self) {
         if self.fault.is_some() {
             return;
         }
-        if let ScenarioRuntime::Scene(simulation) = &mut self.runtime
-            && simulation.engine().validation_policy() != ValidationPolicy::Full
-            && let Err(error) = simulation.engine_mut().validate_full()
-        {
-            self.fault = Some(Value::String(error));
-        }
+        self.fault = match &mut self.runtime {
+            ScenarioRuntime::Scene(sim)
+                if sim.engine().validation_policy() != ValidationPolicy::Full =>
+            {
+                sim.engine_mut().validate_full().err().map(Value::String)
+            }
+            ScenarioRuntime::Session(session)
+                if session.active().engine().validation_policy() != ValidationPolicy::Full =>
+            {
+                session.validate_full().err().map(session_fault)
+            }
+            _ => None,
+        };
     }
 
     pub fn finish(mut self, request: &ScenarioRequest) -> Result<Value, CliError> {

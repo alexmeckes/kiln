@@ -44,6 +44,10 @@ An inline request uses the existing scenario format:
 }
 ```
 
+For either scenario mode, set `"validation":{"periodic":300}` to measure the release player policy. The interval must be between 1 and 600. Omitting the field or using `"full"` runs complete validation every step. The unprofiled reference remains Full, so check `validation.exact_snapshot_replay` and `passed` before comparing timings. Warmups and measured runs use the requested policy. Session feedback still rejects Periodic, and `presentation: "per_tick"` remains scene-only.
+
+`validation_policy` counts measured steps only. A source step upgraded to Full during preparation counts once under `reasons.admission`. The profiler samples the source receipt before activation, even if the destination starts a new local clock. This extra pass is in `session.step_total`, outside engine validation phases. A source already checked by the schedule or a platform event retains that reason.
+
 For a campaign, use `mode: "session"`, the world root path, session assertions such as `/session_tick`, and the same logical action tape used by a session scenario. Native profiling performs the same successful-tick preparation and immediate activation as native scenario execution. Asset/GPU admission by a browser host is outside this operation.
 
 The operation pins scene bytes or the complete world bundle once, releases cooperative locks before running game code, and creates fresh runtime state for every execution. Scene-local state, session resources, seed, actions, and transition rules are identical to ordinary scenario execution. Empty omitted input frames are expanded to defaults before computing the input digest.

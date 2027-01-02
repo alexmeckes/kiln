@@ -54,7 +54,7 @@ pub struct RollbackSession {
 impl RollbackSession {
     /// Creates a new deterministic rollback session with a bounded `1..=30` tick window.
     pub fn new(
-        simulation: Simulation,
+        mut simulation: Simulation,
         local_peer: String,
         remote_peers: Vec<String>,
         max_rollback_ticks: usize,
@@ -94,6 +94,12 @@ impl RollbackSession {
                 "Rollback session supports at most {MAX_PEERS} total peers"
             ));
         }
+        // As for `NetworkServer`: an offline player may hand us a world between
+        // scheduled checks. Prove it before it is presented, captured or shared.
+        simulation.engine_mut().validate_full()?;
+        simulation
+            .engine_mut()
+            .set_validation_policy(engine_core::ValidationPolicy::Full)?;
         Ok(Self {
             simulation,
             local_peer,
@@ -635,6 +641,37 @@ mod tests {
             alice.simulation().try_checkpoint().unwrap(),
             truth.try_checkpoint().unwrap()
         );
+    }
+
+    #[test]
+    fn rollback_session_checks_an_offline_simulation_and_runs_full() {
+        use engine_core::{InputState, ValidationPolicy};
+        let offline = || {
+            let mut b = EngineBuilder::new();
+            b.add_plugin(NetworkPlugin).unwrap();
+            b.add_restore_validator(|world| {
+                if world.tick() == 1 {
+                    return Err("invalid offline world".into());
+                }
+                Ok(())
+            });
+            let mut sim = Simulation::from_builder(b, fixture_scene(), 42).unwrap();
+            sim.engine_mut()
+                .set_validation_policy(ValidationPolicy::Periodic { every: 300 })
+                .unwrap();
+            sim
+        };
+        let connect = |sim| RollbackSession::new(sim, "alice".into(), vec!["bob".into()], 4);
+        let session = connect(offline()).unwrap();
+        assert_eq!(
+            session.simulation().engine().validation_policy(),
+            ValidationPolicy::Full
+        );
+        // A partial step leaves the broken world unnoticed until it is handed over.
+        let mut broken = offline();
+        broken.engine_mut().step(InputState::default()).unwrap();
+        let error = connect(broken).err().unwrap();
+        assert!(error.contains("invalid offline world"), "{error}");
     }
 
     #[test]

@@ -44,15 +44,11 @@ impl WasmSimulation {
         self.require_progress_owner()?;
         let save = ProgressSave::from_json(save_json).map_err(error)?;
         let seed = u64::from(save.seed);
-        let runtime = match &self.runtime {
+        let mut runtime = match &self.runtime {
             BrowserRuntime::Scene(_) => {
                 let scene = engine_runtime::parse_scene(&self.scene_json).map_err(scene_error)?;
-                let mut simulation =
+                let simulation =
                     progress::candidate_scene(scene, save, preparation_hash).map_err(error)?;
-                simulation
-                    .engine_mut()
-                    .set_validation_policy(self.simulation().engine().validation_policy())
-                    .map_err(error)?;
                 BrowserRuntime::Scene(Box::new(simulation))
             }
             BrowserRuntime::World(_) => {
@@ -64,6 +60,7 @@ impl WasmSimulation {
             }
             BrowserRuntime::Prepared(_) => unreachable!("Owner checked before admission"),
         };
+        runtime.set_validation_policy(self.simulation().engine().validation_policy())?;
         let mut candidate = Self {
             runtime,
             scene_json: std::sync::Arc::clone(&self.scene_json),

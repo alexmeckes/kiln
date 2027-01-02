@@ -1818,8 +1818,23 @@ impl Engine {
     /// Complete-world validation now (F7), before a host writes a save. Unlike
     /// `checkpoint`, a failure quarantines the session exactly as a faulting step does.
     pub fn validate_full(&mut self) -> Result<ValidationReceipt, String> {
+        self.validate_complete(false)?;
+        self.validation.explicit(self.world.tick);
+        Ok(self.validation.receipt())
+    }
+
+    /// F5: before transferring source state, finish validation of the latest step
+    /// unless this exact state already passed a complete check.
+    pub fn validate_admission(&mut self) -> Result<(), String> {
+        self.validate_complete(true)
+    }
+
+    fn validate_complete(&mut self, admission: bool) -> Result<(), String> {
         if let Some(fault) = &self.fault {
             return Err(format!("Session is faulted: {fault}"));
+        }
+        if admission && !self.validation.begin_admission(self.world.tick) {
+            return Ok(());
         }
         let validated = (|| -> Result<(), String> {
             self.world.invalidate_validation_cache();
@@ -1834,8 +1849,7 @@ impl Engine {
             self.fault = Some(error.clone());
             return Err(error);
         }
-        self.validation.explicit(self.world.tick);
-        Ok(self.validation.receipt())
+        Ok(())
     }
     /// What the latest component-local pass checked (O1 measurements). Diagnostics only.
     #[doc(hidden)]

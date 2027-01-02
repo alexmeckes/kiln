@@ -66,7 +66,7 @@ impl From<ValidationPolicy> for PolicyWire {
 
 impl ValidationPolicy {
     /// `Full` when built with `debug_assertions`, else `Periodic { every: 300 }`. Only a
-    /// release host calls this (MobileCore); tools and tests keep the `Full` default.
+    /// release player calls this; tools and tests keep the `Full` default.
     pub fn for_build() -> Self {
         if cfg!(debug_assertions) {
             Self::Full
@@ -124,7 +124,7 @@ pub enum ForcedValidation {
     HostMessage,
     /// A registered watermark changed during the step (F4).
     Watermark(String),
-    /// World admission (F5; reserved: world sessions are Full-only).
+    /// World transition or layer admission (F5).
     Admission,
     /// Engine construction and startup.
     Startup,
@@ -164,6 +164,8 @@ pub(crate) struct ValidationSchedule {
     partial_steps: u64,
     skipped_since_full: u32,
     last_reason: ForcedValidation,
+    // Tick equality cannot prove freshness. Paused calls can write at the same tick.
+    partial_pending: bool,
 }
 
 impl ValidationSchedule {
@@ -180,6 +182,7 @@ impl ValidationSchedule {
             partial_steps: 0,
             skipped_since_full: 0,
             last_reason: ForcedValidation::Startup,
+            partial_pending: false,
         }
     }
     /// Record a complete validation outside a step (startup, restore, candidates,
@@ -191,6 +194,7 @@ impl ValidationSchedule {
         self.last_full_tick = world.tick();
         self.skipped_since_full = 0;
         self.last_reason = reason;
+        self.partial_pending = false;
     }
     /// The schedule a replacement engine starts with: the same policy and watermarks,
     /// cumulative counters, a reset schedule state.
@@ -257,10 +261,21 @@ impl ValidationSchedule {
         self.skipped_since_full = 0;
         self.last_full_tick = tick_after;
         self.last_reason = reason;
+        self.partial_pending = false;
     }
     pub(crate) fn begin_partial(&mut self) {
+        self.partial_pending = true;
         self.partial_steps += 1;
         self.skipped_since_full += 1;
+    }
+    /// Upgrade the latest partial step in place, including a failing admission.
+    pub(crate) fn begin_admission(&mut self, tick: u64) -> bool {
+        if !self.partial_pending {
+            return false;
+        }
+        self.partial_steps -= 1;
+        self.begin_full(ForcedValidation::Admission, tick);
+        true
     }
     /// The step completed: swap inline scratch into baseline marks with zero allocation.
     pub(crate) fn finish_step(&mut self) {
@@ -271,6 +286,7 @@ impl ValidationSchedule {
     pub(crate) fn explicit(&mut self, tick: u64) {
         self.last_full_tick = tick;
         self.last_reason = ForcedValidation::Explicit;
+        self.partial_pending = false;
     }
     pub(crate) fn receipt(&self) -> ValidationReceipt {
         ValidationReceipt {
