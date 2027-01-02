@@ -943,6 +943,15 @@ jobs:
           --name '${{ matrix.game }} idle (shared CI CPU, software WebGL)'
           --backend webgl --software --runs 1 --warmup 30 --frames 120
           --output test-results/performance/player.json
+      # Players get WebGPU by default, and its stricter validation can stop a game that
+      # WebGL draws. Runs on every code PR, unlike the heavy browser jobs.
+      - name: WebGPU player smoke
+        if: "!cancelled() && matrix.game == 'action-game' && matrix.phase == 'export'"
+        run: >-
+          node scripts/performance-player.mjs --export test-results/player
+          --name 'action-game idle (software WebGPU)'
+          --backend webgpu --software --runs 1 --warmup 30 --frames 30
+          --output test-results/performance/player-webgpu.json
       - name: Standalone audio and saved device lifecycle
         if: matrix.game == 'tactics-game'
         run: >-

@@ -77,6 +77,18 @@ try {
       executable: options.get('executable'),
       software: options.has('software'),
       headed: options.has('headed'),
+      args:
+        options.has('software') && backend === 'webgpu'
+          ? [
+              '--enable-unsafe-webgpu',
+              '--use-webgpu-adapter=swiftshader',
+              // Without Vulkan, Chromium on Linux cannot create the canvas image, so
+              // the browser drops the GPU device after a few frames.
+              ...(process.platform === 'linux'
+                ? ['--enable-features=Vulkan', '--use-vulkan=swiftshader']
+                : []),
+            ]
+          : [],
     });
     try {
       const context = await browser.newContext({
@@ -105,11 +117,17 @@ try {
         120000,
         'Player startup',
       );
-      await page.waitForFunction(
-        (count) => window.enginePlayer.progress().frames >= count,
+      // A stopped game never reaches the frame count, so report its error at once.
+      const stopped = await page.waitForFunction(
+        (count) => {
+          const error = document.querySelector('#error');
+          if (error?.checkVisibility()) return error.textContent || 'unknown error';
+          return window.enginePlayer.progress().frames >= count && 'running';
+        },
         warmup,
         { timeout: 120000 },
       );
+      assert.equal(await stopped.jsonValue(), 'running', 'Player stopped during warmup');
       const before = await cdp.send('Performance.getMetrics');
       // Only a hang guard: shared CI CPUs can need over three minutes for software frames.
       await page
