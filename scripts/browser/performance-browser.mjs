@@ -237,6 +237,22 @@ export async function withPageStartup(page, load, milliseconds, label) {
   }
 }
 
+// A freshly started Chromium sometimes has no picture to return and answers with
+// this exact error. It says nothing about the page, so ask again. Every other
+// failure is reported at once. Returns the number of retries for the caller's report.
+export async function captureScreenshot(page, options, { retries = 2, delay = 1000 } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await page.screenshot(options);
+      return attempt;
+    } catch (error) {
+      if (attempt >= retries || !String(error).includes('Unable to capture screenshot'))
+        throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 export async function withTimeout(promise, milliseconds, label) {
   let timer;
   try {
