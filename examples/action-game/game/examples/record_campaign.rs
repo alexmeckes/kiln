@@ -1,4 +1,6 @@
 //! Record one genuine input-driven two-mission campaign, preserving legacy tapes.
+#[path = "../test_support/rules.rs"]
+mod rules;
 #[path = "../test_support/campaign.rs"]
 mod support;
 use serde_json::json;
@@ -9,6 +11,7 @@ fn main() {
     game.complete_campaign();
     let report = json!({
         "mode":"session","path":"scenes/hub.scene.json","seed":17,"ticks":game.tape.len(),"checkpoint_at":game.tape.len()/2,"actions":game.tape,
+        "invariants":rules::invariants("/active"),
         "assertions":[
             {"path":"/transition_sequence","op":"eq","value":4},
             {"path":"/active/resources/signal.progression@1/clears/district","op":"eq","value":1},

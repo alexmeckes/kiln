@@ -11,7 +11,7 @@ required-features = ["full-cli"]
 
 [features]
 default = ["full-cli"]
-full-cli = ["engine_cli/full-cli"]
+full-cli = ["engine_cli/full-cli", "engine_cli/native-capture"]
 engine-feedback-worker = []
 
 [[example]]
