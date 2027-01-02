@@ -116,7 +116,8 @@ rather than editing the JSON.
 pulse on the way, which would hide a one-pulse kill.
 
 [`checks/visual.json`](checks/visual.json) renders real frames and checks that
-the pulse state, the first hit, defeat and extraction can be read on the HUD:
+the pulse state, the first hit, defeat and extraction can be read on the HUD. It
+also checks the large win/lose banner, including on phones in both orientations:
 
 ```sh
 target/debug/kiln build --project examples/action-game --profile dev --native-only

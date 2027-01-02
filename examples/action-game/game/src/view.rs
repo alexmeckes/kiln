@@ -1,6 +1,7 @@
 //! Presentation follows checkpointed rules. Mesh proportions never affect collision.
-use crate::{Drone, PLAYER, RIG, Relay, SignalState};
+use crate::{Drone, OUTCOME, PLAYER, Phase, RIG, Relay, SignalState};
 use engine_core::{EngineBuilder, EngineWorld, Material, SystemDescriptor, TickContext, Transform};
+use engine_features::UiElement;
 use engine_physics::CharacterMotor;
 use glam::{Mat4, Quat, Vec3};
 use std::collections::BTreeSet;
@@ -25,10 +26,12 @@ pub fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             .before("features.animation_machine")
             .before("features.animation_blend")
             .before("features.rig")
+            .before("features.ui")
             .reads(engine_physics::CHARACTER_MOTOR)
             .writes(crate::animation::ANIMATION_STATE)
             .writes("engine.transform3d@1")
-            .writes("engine.animation_parameters@1"),
+            .writes("engine.animation_parameters@1")
+            .writes("engine.ui@1"),
         update,
     )?;
     Ok(())
@@ -120,6 +123,13 @@ fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
             rotation = (parent_rotation.inverse() * rotation).normalize();
         }
         world.get_mut::<Transform>(RIG).unwrap().rotation = rotation.to_array();
+    }
+    let ended = state.phase != Phase::Playing;
+    if world
+        .get::<UiElement>(OUTCOME)
+        .is_some_and(|banner| banner.visible != ended)
+    {
+        world.get_mut::<UiElement>(OUTCOME).unwrap().visible = ended;
     }
     let motor = world.get::<CharacterMotor>(PLAYER).unwrap().clone();
     let clip = crate::animation::update_inputs(world, &state, &motor)?;
