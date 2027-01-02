@@ -502,8 +502,8 @@ as its opaque or tinted plate without adding a second entity. Because
 HP or XP bar with both a nine-slice image and a progress component on the same
 element displays its fill cleanly on top of the frame plate.
 
-On a phone, the UI stays inside the safe area, with one exception for what is drawn
-there: an element whose solid `background` covers the whole UI viewport (a modal's
+In the native Android and iOS apps (not yet in the [browser shell](../guides/web-shipping.md)),
+the UI stays inside the safe area, with one exception for what is drawn there: an element whose solid `background` covers the whole UI viewport (a modal's
 backdrop, for example) also tints the status bar and home indicator areas. It does
 not do so while hidden, fully transparent, clipped by a parent, or drawing an image,
 embedded view, progress fill or border. To keep such an element inside the safe area,
