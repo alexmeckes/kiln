@@ -79,7 +79,15 @@ try {
       headed: options.has('headed'),
       args:
         options.has('software') && backend === 'webgpu'
-          ? ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader']
+          ? [
+              '--enable-unsafe-webgpu',
+              '--use-webgpu-adapter=swiftshader',
+              // Without Vulkan, Chromium on Linux cannot create the canvas image, so
+              // the browser drops the GPU device after a few frames.
+              ...(process.platform === 'linux'
+                ? ['--enable-features=Vulkan', '--use-vulkan=swiftshader']
+                : []),
+            ]
           : [],
     });
     try {
