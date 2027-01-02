@@ -506,7 +506,7 @@ On a phone, the UI stays inside the safe area, with one exception for what is dr
 there: an element whose solid `background` covers the whole UI viewport (a modal's
 backdrop, for example) also tints the status bar and home indicator areas. It does
 not do so while hidden, fully transparent, clipped by a parent, or drawing an image,
-viewport, progress fill or border. To keep such an element inside the safe area,
+embedded view, progress fill or border. To keep such an element inside the safe area,
 make it one unit smaller than the viewport.
 
 > **Upgrade note (intra-element paint order):** `engine.ui_progress@1` fills

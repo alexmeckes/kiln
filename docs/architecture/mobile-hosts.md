@@ -360,7 +360,7 @@ Each frame, `UiWorldAnchor` targets are projected with `renderer.project_world_p
 - A content key over the resolved display list, projections, image revisions and time-dependent widget state skips painting and upload when unchanged. Changed frames upload only the dirty rectangle at the viewport origin.
 - Bounds hold within the painter's 8 M pixel limit (a 1290×2796 phone is about 3.6 M; a 2048×2732 tablet about 5.6 M).
 - Native offscreen capture takes the same scale so evidence screenshots match devices.
-- Layout, text and touch stay in the safe area, but a modal's backdrop also dims the insets. A backdrop is a visible element with a solid background that covers the whole UI viewport with no clip or mask, and draws no image, viewport, progress fill or border. The painter fills it to the last raster pixel (the safe area is whole points, so the last column or row can be partial) and reports the colour of all backdrops blended in paint order. The overlay pass draws that colour over every surface pixel outside the raster, with the same blending as inside. A frame without a backdrop costs no upload and no extra draw.
+- Layout, text and touch stay in the safe area, but a modal's backdrop also dims the insets. A backdrop is a visible element with a solid background that covers the whole UI viewport with no clip or mask, and draws no image, embedded view, progress fill or border. The painter fills it to the last raster pixel (the safe area is whole points, so the last column or row can be partial) and reports the colour of all backdrops blended in paint order. The overlay pass draws that colour over every surface pixel outside the raster, with the same blending as inside. A frame without a backdrop costs no upload and no extra draw.
 
 ### Back
 
