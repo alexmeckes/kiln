@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXPECTED = ROOT / "crates/engine_runtime/examples/support/determinism_expected.json"
 REPORTS = ROOT / "test-results/determinism-replays"
 EXAMPLE = "determinism_replays"
+PACKAGES = ("-p", "engine_runtime")
 NAMES = ("script", "physics3d", "physics2d", "animation", "navigation2d",
          "navigation3d", "particles", "mixed")
 CADENCE = 12
@@ -283,11 +284,12 @@ def save(path, data):
         temp.replace(path)
 
 
-def execute(backend, new_roster=False):
-    command = ["cargo", "build", "--locked", "-p", "engine_runtime", "--example", EXAMPLE,
+def execute(backend, new_roster=False, packages=PACKAGES):
+    command = ["cargo", "build", "--locked", *packages, "--example", EXAMPLE,
                "--message-format=json-render-diagnostics"]
     if backend == "wasm":
-        command += ["--release", "--target", "wasm32-unknown-unknown"]
+        # The profile that exported browser games ship with.
+        command += ["--profile", "wasm-release", "--target", "wasm32-unknown-unknown"]
     # Cargo resolves target-dir overrides, platform suffixes and profile paths.
     output = subprocess.check_output(command, cwd=ROOT)
     artifacts = [json.loads(line) for line in output.splitlines()]
@@ -306,14 +308,14 @@ def execute(backend, new_roster=False):
     raise ValueError("empty replay response")
 
 
-def verify(backend, update, new_roster=False):
+def verify(backend, update, new_roster=False, packages=PACKAGES):
     report = dict(schema_version=1, toolchain="unknown", platform=platform.system(),
                   arch=platform.machine(), backend=backend, cadence=CADENCE,
                   passed=False, error=None, replays=[])
     try:
         report["toolchain"] = subprocess.check_output(["rustc", "--version"], cwd=ROOT,
                                                       encoding="utf-8").strip()
-        report["replays"] = execute(backend, new_roster)
+        report["replays"] = execute(backend, new_roster, packages)
         report["passed"] = True
         if update:
             save(EXPECTED, reference_for(report, new_roster))
@@ -347,7 +349,11 @@ def options(argv):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--self-test", action="store_true")
     mode.add_argument("--compare", nargs=2, type=Path, metavar=("A.json", "B.json"))
-    args = parser.parse_args(argv)
+    # Cargo picks features for the packages it is given, so a CI job that names the
+    # packages it has already built gets this example without compiling them again.
+    cut = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:cut])
+    args.packages = tuple(argv[cut + 1:]) or PACKAGES
     require(args.update or not args.allow_roster_change, "--allow-roster-change requires --update")
     if args.self_test or args.compare:
         require(not (args.native or args.wasm or args.update), "standalone mode required")
@@ -373,7 +379,7 @@ def main(argv):
     for backend in ("native", "wasm"):
         if getattr(args, backend):
             try:
-                if not verify(backend, args.update, args.allow_roster_change):
+                if not verify(backend, args.update, args.allow_roster_change, args.packages):
                     failed = True
             except OSError as exc:
                 print(f"{backend} report write failed: {exc}", file=sys.stderr)
@@ -604,7 +610,7 @@ def self_test():
                         with self.assertRaisesRegex(ValueError, diagnostic):
                             main(["--compare", *map(str, pair)])
                     with patch.dict(globals(), EXPECTED=reference, REPORTS=self.root,
-                                    execute=lambda backend, new_roster: raw_replays(text, new_roster)), \
+                                    execute=lambda backend, new_roster, _: raw_replays(text, new_roster)), \
                             patch.object(subprocess, "check_output", return_value="rustc synthetic"), \
                             patch.dict(os.environ), \
                             contextlib.redirect_stdout(io.StringIO()):
@@ -628,7 +634,7 @@ def self_test():
                 frame["digests"][second]["added"] = "b" * 64
             text = json.dumps(raw)
             with patch.dict(globals(), EXPECTED=reference, REPORTS=self.root,
-                            execute=lambda backend, new_roster: raw_replays(text, new_roster)), \
+                            execute=lambda backend, new_roster, _: raw_replays(text, new_roster)), \
                     patch.object(subprocess, "check_output", return_value="rustc synthetic"), \
                     patch.dict(os.environ), contextlib.redirect_stdout(io.StringIO()) as output:
                 os.environ.pop("CI", None)
@@ -652,13 +658,16 @@ def self_test():
                 self.assertRaises(ValueError, options, ["--update", "--wasm"])
                 self.assertRaises(ValueError, options, ["--self-test", "--native"])
                 self.assertRaises(ValueError, options, ["--native", "--allow-roster-change"])
+                self.assertEqual(options(["--native"]).packages, PACKAGES)
+                chosen = ["--workspace", "--exclude", "engine_cli"]
+                self.assertEqual(options(["--native", "--", *chosen]).packages, tuple(chosen))
 
         def test_failure_reports(self):
             reference = self.root / "expected.json"
             native, wasm = self.root / "native.json", self.root / "wasm.json"
             save(reference, reference_for(self.good))
 
-            def run(backend, _):
+            def run(backend, *_):
                 if backend == "native":
                     raise subprocess.CalledProcessError(101, ["cargo", "build"])
                 return self.good["replays"]
@@ -692,7 +701,8 @@ def self_test():
                     self.assertEqual(execute(backend), self.good["replays"])
                     command = cargo.call_args.args[0]
                     self.assertIn("--locked", command)
-                    self.assertEqual("--release" in command, backend == "wasm")
+                    self.assertEqual("wasm-release" in command, backend == "wasm")
+                    self.assertIn("engine_runtime", command)
                     self.assertEqual("wasm32-unknown-unknown" in command, backend == "wasm")
                     prefix = ["node", "scripts/verify/run-determinism-replays.mjs"] if backend == "wasm" else []
                     self.assertEqual(invoke.call_args.args[0], [*prefix, path])
@@ -708,7 +718,7 @@ def self_test():
             with patch.dict(globals(), EXPECTED=reference, REPORTS=self.root), \
                     patch.dict(os.environ), \
                     patch.object(subprocess, "check_output", return_value="rustc synthetic"), \
-                    patch.dict(globals(), execute=lambda backend, _: bad if backend == "wasm"
+                    patch.dict(globals(), execute=lambda backend, *_: bad if backend == "wasm"
                                else self.good["replays"]), contextlib.redirect_stdout(io.StringIO()) as output:
                 os.environ.pop("CI", None)
                 self.assertEqual(main(["--update"]), 0, output.getvalue())
@@ -719,12 +729,12 @@ def self_test():
                     doc = validate_document(parse((self.root / (backend + ".json")).read_bytes()))
                     self.assertEqual(doc["passed"], backend == "native")
                 self.assertEqual(doc["replays"], bad)
-                with patch.dict(globals(), execute=lambda backend, _: bad if backend == "native"
+                with patch.dict(globals(), execute=lambda backend, *_: bad if backend == "native"
                                 else self.good["replays"]):
                     self.assertEqual(main(["--native", "--wasm"]), 1)
                     self.assertFalse(parse((self.root / "native.json").read_bytes())["passed"])
                     self.assertTrue(parse((self.root / "wasm.json").read_bytes())["passed"])
-                with patch.dict(globals(), execute=lambda backend, _: []):
+                with patch.dict(globals(), execute=lambda backend, *_: []):
                     self.assertEqual(main(["--update"]), 1)
                 self.assertEqual(before, reference.read_bytes())
 

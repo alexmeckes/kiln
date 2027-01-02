@@ -563,18 +563,26 @@ class VerificationPolicyTests(unittest.TestCase):
         self.assertNotIn("save-compile-cache", arm)
         self.assertIn("python3 " + runner + "\n", arm)
         self.assertEqual(summary.reproduce("determinism-arm"), ["python3 " + runner])
-        conformance = JOBS["sdk-conformance"]
-        self.assertEqual(conformance.count(runner), 1)
-        self.assertIn("if: matrix.shard == 'core-assets'\n        run: python3 " + runner + " --wasm",
-                      conformance)
+        # Each replay runs in a job that has already compiled the same packages.
+        core, browser = JOBS["sdk-tests-core"], JOBS["sdk-browser"]
+        self.assertEqual(core.count(runner), 1)
+        self.assertIn(runner + " -- ${{ steps.tests.outputs.packages }}\n", core)
+        self.assertIn('echo "packages=${ARGS[*]/--locked/}" >> "$GITHUB_OUTPUT"\n', core)
+        wasm = runner.replace("--native", "--wasm")
+        self.assertEqual(browser.count(wasm), 1)
+        self.assertIn("if: matrix.shard == 'rest'\n        run: python3 " + wasm
+                      + " -- -p engine_runtime -p engine_web --features engine_web/webgl\n", browser)
+        for name, step, command in (
+                ("sdk-tests-core", "Check Linux native determinism replays", runner),
+                ("sdk-browser (rest)", "Check Wasm determinism replays", wasm)):
+            self.assertIn("- name: " + step + "\n", JOBS[name.split()[0]])
+            self.assertIn("python3 " + command, summary.reproduce(name))
+            self.assertEqual(summary.reproduce(name, step=step), ["python3 " + command])
+        self.assertNotIn("python3 " + wasm, summary.reproduce("sdk-browser (long)"))
         for shard in summary.CONFORMANCE:
             commands = summary.reproduce(f"sdk-conformance ({shard})")
-            self.assertEqual("python3 " + runner + " --wasm" in commands, shard == "core-assets")
             for script in summary.CONFORMANCE[shard]:
                 self.assertIn(f"node crates/{script}.mjs", commands)
-        self.assertEqual(summary.reproduce("sdk-conformance (core-assets)",
-                                           step="Check native and Wasm determinism replays"),
-                         ["python3 " + runner + " --wasm"])
         desktop = WORKFLOW.with_name("desktop.yml").read_text(encoding="utf-8")
         package = desktop.split("\n  native-package:", 1)[1].split("\n  desktop-exports-summary:", 1)[0]
         self.assertEqual(package.count(runner), 1)
@@ -586,11 +594,14 @@ class VerificationPolicyTests(unittest.TestCase):
                              [python + " " + runner])
             self.assertIn("check-desktop-export.py", summary.reproduce(name)[0])
             self.assertIn(python + " " + runner, summary.reproduce(name))
-        for job in (package, conformance, arm):
+        for job in (package, arm):
             self.assertIn("scripts/check-ci-summary.py --diagnose", job)
+        for job, path in ((package, "test-results/determinism-replays/"), (browser, "test-results/"),
+                          (core, "test-results/determinism-replays/"),
+                          (arm, "test-results/determinism-replays/")):
             upload = job.split("uses: actions/upload-artifact@", 1)[1]
             self.assertIn("if: always()", upload)
-            self.assertIn("test-results/determinism-replays/", upload)
+            self.assertIn(path, upload)
 
     def test_other_campaign_commands_exactly_once(self):
         job = JOBS["action-browser-checks"]

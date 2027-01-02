@@ -115,7 +115,8 @@ version describe the file and do not enter the simulation comparison.
 
 | Workflow row | Replay coverage |
 | --- | --- |
-| Engine verification, `sdk-conformance (core-assets)` | Linux x86-64 native and `wasm32-unknown-unknown` under Node |
+| Engine verification, `sdk-tests-core` | Linux x86-64 native |
+| Engine verification, `sdk-browser (rest)` | `wasm32-unknown-unknown` under Node |
 | Engine verification, `determinism-arm` | Linux ARM64 native on selected PRs and every full run, including the unknown-diff fallback |
 | Desktop exports, `native-package` | Windows x86-64 and macOS ARM64 native on `main`, nightly and PRs that already select packaging |
 
@@ -125,8 +126,10 @@ outside this check. Existing conformance suites retain their own fixtures
 and assertions. Replay comparisons are required, including on Windows.
 
 Use `py -3` in place of `python3` on Windows. The self-test needs only Python.
-The runner uses locked Cargo builds in the configured target directory,
-native dev and Wasm release. For Wasm, use the pinned Rust target, Node
+The runner uses locked Cargo builds in the configured target directory: dev
+for native and `wasm-release`, the profile of exported games, for Wasm. Cargo
+arguments after `--` replace the default `-p engine_runtime`. CI passes the
+packages the job has already built so they are not compiled again. For Wasm, use the pinned Rust target, Node
 and wasm-bindgen 0.2.129 in `.tools/bin` or point `WASM_BINDGEN` at it.
 
 ```sh
@@ -137,8 +140,8 @@ python3 scripts/verify/check-determinism-replays.py --native --wasm
 python3 scripts/verify/check-determinism-replays.py --compare A.json B.json
 ```
 
-Download the matching revision's reports from the conformance, ARM or
-desktop artifacts. Each backend writes `test-results/determinism-replays/native.json`
+Download the matching revision's reports from the `determinism-linux-x86_64`,
+`sdk-evidence-rest`, ARM or desktop artifacts. Each backend writes `test-results/determinism-replays/native.json`
 or `wasm.json` with ticks 0 through 24, even on a reference mismatch. A build
 failure leaves an error report without a complete trace. Pass two complete
 reports to `--compare` to find the earliest differing tick across all replays,
@@ -198,7 +201,7 @@ was not cancelled. A failed shard leaves siblings running. Look for per-shard
 evidence even on failure.
 `python3 scripts/tests/test_ci_scope.py` checks the matrices against the
 runners' JSON manifests. The conformance matrix covers `features`, `physics`,
-`core-assets` (motion, retarget and determinism replays) and `physics2d`.
+`core-assets` (motion and retarget) and `physics2d`.
 
 Run `python3 scripts/verify/check-project-workflow.py` end to end. Later edits,
 stale builds, recovery, old checkpoints and the cold dev watcher depend on
@@ -206,18 +209,18 @@ earlier steps in the same project.
 
 ### Timing estimates and capacity
 
-Replay budgets below are **estimated added runner-minutes** pending hosted
-measurements. Existing rows reuse their Cargo builds and cache groups. The
-one new ARM job uses no compile archive. Targets are at most 2 extra minutes
-per existing row, under 8 minutes total on ARM and under 30 seconds of native
-replay execution. Parallel jobs can queue and cold builds can exceed estimates.
+Replays add one job, `determinism-arm`, which uses no compile archive. The other
+rows run them after their own builds. The ARM and desktop figures come from one
+hosted run of PR #476. The `sdk-tests-core` and `sdk-browser (rest)` figures are
+**estimates**. The Wasm replay compiles more crates until a `main` run has saved
+them in that job's archive.
 
-| Trigger | Added replay runner-minutes |
+| Row | Replay time in minutes |
 | --- | --- |
-| Ordinary docs-only PR | 0 |
-| Ordinary code PR | 1–2 Linux x86-64, plus 0.5–1.5 per selected desktop row and 5–7 for simulation-sensitive ARM |
-| `full-ci` PR | 6–9 plus selected desktop rows. Labeling alone does not trigger desktop packaging. |
-| Main push, nightly or manual full runs with both workflows | 7–12 across the workflows |
+| `determinism-arm`, whole job | 2.2, in parallel with the other jobs |
+| `native-package`, Windows and macOS | 3.5–4.3 each |
+| `sdk-tests-core` | under 1 |
+| `sdk-browser (rest)` | 2–5, less once the archive holds the build |
 
 The desktop workflow's PR paths are unchanged, so a PR that only touches
 simulation crates gets Linux x86-64, Linux ARM64 and Wasm replays. Windows and

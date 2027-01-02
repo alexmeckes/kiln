@@ -197,6 +197,7 @@ EXTRA_SHARDS = {
     "navigation-capture": ("navigation", "capture"),
 }
 REPLAY = "python3 scripts/verify/check-determinism-replays.py --native"
+WASM_REPLAY = REPLAY.replace("--native", "--wasm")
 CONFORMANCE = {
     "features": ["engine_features/examples/verify_all_features"],
     "physics": ["engine_physics/examples/verify_all_physics"],
@@ -247,6 +248,8 @@ def reproduce(name, outputs=None, step=""):
         "Workspace and Wasm Clippy": "python3 scripts/check-fast.py --only clippy",
         "Executable documentation CLI examples": "python3 scripts/check-doc-examples.py --kiln target/debug/kiln",
         "Debugger workflows and change evaluation guards": "cargo build -p engine_cli --example debug_faults --locked && cargo test -p engine_cli --test it --locked -- changes_evaluation:: --ignored && python3 scripts/verify/check-debug-workflow.py && python3 scripts/verify/check-debug-world-workflow.py",
+        "Check Linux native determinism replays": REPLAY,
+        "Check Wasm determinism replays": WASM_REPLAY,
         "Verify bot replay, exploration and native save continuation in Wasm": "node scripts/verify/check-playtest-replay.mjs",
         "Check typed contracts, invariant traces and counterexamples across native and Wasm": "node scripts/verify/check-gameplay-contracts.mjs",
     }
@@ -265,17 +268,14 @@ def reproduce(name, outputs=None, step=""):
             packages = "-p engine_physics"
         commands = [f"cargo nextest run --profile ci --tests {packages} --locked",
                     f"cargo test --doc {packages} --locked"]
+        if job == "sdk-tests-core":
+            commands.append(REPLAY)
         if job == "sdk-tests-heavy":
             commands += ["cargo test --tests -p engine_platform_host --locked", "cargo test --doc -p engine_platform_host --locked"]
         return commands
     if job == "sdk-conformance":
-        commands = ["node crates/" + script + ".mjs" for key, scripts in CONFORMANCE.items()
-                    if not shard or shard == key for script in scripts]
-        if not shard or shard == "core-assets":
-            if step == "Check native and Wasm determinism replays":
-                return [REPLAY + " --wasm"]
-            commands.append(REPLAY + " --wasm")
-        return commands
+        return ["node crates/" + script + ".mjs" for key, scripts in CONFORMANCE.items()
+                if not shard or shard == key for script in scripts]
     if job in ("games", "games-lab", "games-other"):
         game, _, phase = shard.partition(", ")
         allowed = {"games": ["action-game"], "games-lab": ["engine-lab"],
@@ -303,7 +303,8 @@ def reproduce(name, outputs=None, step=""):
     if job == "action-browser-checks":
         return [EXTRAS[key] + SOFTWARE for key in EXTRA_SHARDS.get(shard, EXTRAS)]
     if job == "sdk-browser" and shard in ("long", "rest"):
-        return [COMMANDS[job] + " --shard " + shard]
+        suites = [COMMANDS[job] + " --shard " + shard]
+        return suites + [WASM_REPLAY] if shard == "rest" else suites
     if job in ("engine-lab-browser", "action-game-browser"):
         command = LAB_CHECK if job == "engine-lab-browser" else WORLD
         return [command + (" --shard " + shard if re.fullmatch("[a-z]+", shard) else "")]
