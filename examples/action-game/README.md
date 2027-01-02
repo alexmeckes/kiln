@@ -105,6 +105,29 @@ Mission tests and recorders load the current authored scenes from disk through
 `game/test_support/scene.rs`. Editing mission geometry or HUD data can reuse the
 compiled native and Wasm players.
 
+## Rules and visual checks
+
+Every recorded tape except the HUD sample also checks the rules in
+`game/test_support/rules.rs` after each input. For example, the player has
+health while the mission is running, and the first kill takes two pulses. The
+recorders write the rules into the tapes, so edit that file and record again
+rather than editing the JSON.
+`duel.scenario.json` pulses only when a drone is in range. The longer tapes also
+pulse on the way, which would hide a one-pulse kill.
+
+[`checks/visual.json`](checks/visual.json) renders real frames and checks that
+the pulse state, the first hit, defeat and extraction can be read on the HUD:
+
+```sh
+target/debug/kiln build --project examples/action-game --profile dev --native-only
+target/debug/kiln loop --project examples/action-game --request-json '{"operation":"check","probes":0,"declared":false}' --compact
+```
+
+This needs a graphics adapter and takes a few minutes, mostly replaying the
+defeat and mission tapes. Omit `"declared":false` to run the gameplay tapes too.
+CI runs the tapes and their rules but not the visual checks. See
+[visual verification](../../docs/guides/visual-verification.md).
+
 `game/test_support/mod.rs` drives logical inputs and records the acceptance route.
 `game/examples/record_scenarios.rs` writes the reviewed scenario tapes. Both
 recorders set a save boundary halfway through each tape so the verifier can

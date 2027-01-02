@@ -14330,6 +14330,92 @@
     }
   ],
   "checkpoint_at": 910,
+  "invariants": [
+    {
+      "check": {
+        "op": "eq",
+        "path": "/active/fault",
+        "value": null
+      },
+      "name": "no_fault"
+    },
+    {
+      "check": {
+        "op": "gt",
+        "path": "/active/resources/signal.state@1/health",
+        "value": 0
+      },
+      "name": "playing_means_alive",
+      "when": {
+        "op": "eq",
+        "path": "/active/resources/signal.state@1/phase",
+        "value": "playing"
+      }
+    },
+    {
+      "check": {
+        "op": "gt",
+        "path": "/active/resources/signal.state@1/health",
+        "value": 0
+      },
+      "name": "extraction_requires_survival",
+      "when": {
+        "op": "eq",
+        "path": "/active/resources/signal.state@1/phase",
+        "value": "complete"
+      }
+    },
+    {
+      "check": {
+        "op": "gt",
+        "path": "/active/resources/signal.state@1/pulse_cooldown",
+        "value": 0
+      },
+      "name": "pulse_always_has_cooldown",
+      "when": {
+        "op": "gt",
+        "path": "/active/resources/signal.state@1/pulse_ticks",
+        "value": 0
+      }
+    },
+    {
+      "check": {
+        "op": "gte",
+        "path": "/active/resources/signal.state@1/attacks",
+        "value": 2
+      },
+      "name": "first_kill_takes_two_pulses",
+      "when": {
+        "op": "gt",
+        "path": "/active/resources/signal.state@1/kills",
+        "value": 0
+      }
+    },
+    {
+      "check": {
+        "op": "eq",
+        "path": "/active/resources/signal.state@1/phase",
+        "value": "playing"
+      },
+      "name": "respawn_only_while_playing",
+      "when": {
+        "op": "eq",
+        "path": "/active/resources/signal.state@1/respawn_pending",
+        "value": true
+      }
+    },
+    {
+      "check": {
+        "op": "exists",
+        "path": "/active/resources/signal.progression@1/clears/district"
+      },
+      "name": "yard_requires_district",
+      "when": {
+        "op": "exists",
+        "path": "/active/resources/signal.progression@1/clears/relay_yard"
+      }
+    }
+  ],
   "mode": "session",
   "path": "scenes/hub.scene.json",
   "seed": 17,

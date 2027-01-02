@@ -1,0 +1,789 @@
+{
+  "actions": [
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "move_x": 0.257815420627594,
+        "move_z": -0.9661941528320312
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.25673386454582214,
+        "move_z": -0.9664821028709412
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.25563961267471313,
+        "move_z": -0.9667721390724182
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.25453242659568787,
+        "move_z": -0.9670642614364624
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.25341200828552246,
+        "move_z": -0.9673584699630737
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2522781193256378,
+        "move_z": -0.967654824256897
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2511303722858429,
+        "move_z": -0.9679532647132874
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.24996857345104218,
+        "move_z": -0.9682539105415344
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.24879233539104462,
+        "move_z": -0.968556821346283
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.24760133028030396,
+        "move_z": -0.9688619375228882
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.24639533460140228,
+        "move_z": -0.9691693782806396
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2451738566160202,
+        "move_z": -0.9694791436195374
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.24393664300441742,
+        "move_z": -0.9697911739349365
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2426833063364029,
+        "move_z": -0.9701055884361267
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.241413414478302,
+        "move_z": -0.9704223275184631
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.24012665450572968,
+        "move_z": -0.9707415699958801
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2388225793838501,
+        "move_z": -0.9710631966590881
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23750080168247223,
+        "move_z": -0.9713873863220215
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23616081476211548,
+        "move_z": -0.9717140197753906
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23480220139026642,
+        "move_z": -0.9720431566238403
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23342452943325043,
+        "move_z": -0.9723748564720154
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2320273071527481,
+        "move_z": -0.9727092385292053
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23060999810695648,
+        "move_z": -0.9730462431907654
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23090022802352905,
+        "move_z": -0.9729774594306946
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23119592666625977,
+        "move_z": -0.9729072451591492
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23149734735488892,
+        "move_z": -0.9728354811668396
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23180469870567322,
+        "move_z": -0.9727623462677002
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23211807012557983,
+        "move_z": -0.9726876020431519
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23243780434131622,
+        "move_z": -0.9726112484931946
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23276403546333313,
+        "move_z": -0.9725332260131836
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23309704661369324,
+        "move_z": -0.9724534749984741
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23343709111213684,
+        "move_z": -0.9723718762397766
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23378442227840424,
+        "move_z": -0.9722884297370911
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2341395765542984,
+        "move_z": -0.9722029566764832
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23450231552124023,
+        "move_z": -0.9721155762672424
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2348729968070984,
+        "move_z": -0.9720260500907898
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23529061675071716,
+        "move_z": -0.9719250202178955
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23567909002304077,
+        "move_z": -0.9718309640884399
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23607677221298218,
+        "move_z": -0.9717344045639038
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.23793593049049377,
+        "move_z": -0.9712808132171631
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.24415066838264465,
+        "move_z": -0.9697373509407043
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2502936124801636,
+        "move_z": -0.9681699872016907
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.25615212321281433,
+        "move_z": -0.9666364192962646
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.26111215353012085,
+        "move_z": -0.9653084874153137
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2644253373146057,
+        "move_z": -0.9644061326980591
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.26811596751213074,
+        "move_z": -0.9633866548538208
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2721485495567322,
+        "move_z": -0.9622552394866943
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2763391435146332,
+        "move_z": -0.9610601663589478
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2806714177131653,
+        "move_z": -0.9598039388656616
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2851782441139221,
+        "move_z": -0.9584744572639465
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.289853572845459,
+        "move_z": -0.9570710062980652
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.2947273254394531,
+        "move_z": -0.9555814266204834
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.29979005455970764,
+        "move_z": -0.954005241394043
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3050593137741089,
+        "move_z": -0.9523333311080933
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3105471730232239,
+        "move_z": -0.9505579471588135
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.31625810265541077,
+        "move_z": -0.9486731290817261
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3222326338291168,
+        "move_z": -0.9466605186462402
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3284621238708496,
+        "move_z": -0.9445170760154724
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3349592089653015,
+        "move_z": -0.9422326683998108
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3417416214942932,
+        "move_z": -0.9397939443588257
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3461790382862091,
+        "move_z": -0.938168466091156
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3478114604949951,
+        "move_z": -0.937564492225647
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3495060205459595,
+        "move_z": -0.9369341731071472
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.351267009973526,
+        "move_z": -0.9362753629684448
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.35309913754463196,
+        "move_z": -0.9355858564376831
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3550076484680176,
+        "move_z": -0.9348633885383606
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3569982349872589,
+        "move_z": -0.9341050982475281
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3590773642063141,
+        "move_z": -0.9333077669143677
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.36125215888023376,
+        "move_z": -0.9324681758880615
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.36353060603141785,
+        "move_z": -0.9315822720527649
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3659217357635498,
+        "move_z": -0.9306456446647644
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3684355914592743,
+        "move_z": -0.9296532869338989
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3710837960243225,
+        "move_z": -0.9285994172096252
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.3738795220851898,
+        "move_z": -0.927477240562439
+      }
+    },
+    {
+      "actions": {
+        "attack": 1.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 0.0
+      }
+    },
+    {
+      "actions": {
+        "attack": 1.0
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/signal.state@1/kills",
+      "value": 1
+    },
+    {
+      "op": "eq",
+      "path": "/resources/signal.state@1/attacks",
+      "value": 2
+    }
+  ],
+  "checkpoint_at": 63,
+  "invariants": [
+    {
+      "check": {
+        "op": "eq",
+        "path": "/fault",
+        "value": null
+      },
+      "name": "no_fault"
+    },
+    {
+      "check": {
+        "op": "gt",
+        "path": "/resources/signal.state@1/health",
+        "value": 0
+      },
+      "name": "playing_means_alive",
+      "when": {
+        "op": "eq",
+        "path": "/resources/signal.state@1/phase",
+        "value": "playing"
+      }
+    },
+    {
+      "check": {
+        "op": "gt",
+        "path": "/resources/signal.state@1/health",
+        "value": 0
+      },
+      "name": "extraction_requires_survival",
+      "when": {
+        "op": "eq",
+        "path": "/resources/signal.state@1/phase",
+        "value": "complete"
+      }
+    },
+    {
+      "check": {
+        "op": "gt",
+        "path": "/resources/signal.state@1/pulse_cooldown",
+        "value": 0
+      },
+      "name": "pulse_always_has_cooldown",
+      "when": {
+        "op": "gt",
+        "path": "/resources/signal.state@1/pulse_ticks",
+        "value": 0
+      }
+    },
+    {
+      "check": {
+        "op": "gte",
+        "path": "/resources/signal.state@1/attacks",
+        "value": 2
+      },
+      "name": "first_kill_takes_two_pulses",
+      "when": {
+        "op": "gt",
+        "path": "/resources/signal.state@1/kills",
+        "value": 0
+      }
+    },
+    {
+      "check": {
+        "op": "eq",
+        "path": "/resources/signal.state@1/phase",
+        "value": "playing"
+      },
+      "name": "respawn_only_while_playing",
+      "when": {
+        "op": "eq",
+        "path": "/resources/signal.state@1/respawn_pending",
+        "value": true
+      }
+    }
+  ],
+  "path": "scenes/main.scene.json",
+  "seed": 17,
+  "ticks": 126
+}
