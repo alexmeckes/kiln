@@ -240,3 +240,7 @@ target/debug/kiln cache prune --project . --shared --max-gb 6 --dry-run --compac
 python3 scripts/check-fast.py --changed
 python3 scripts/sync-example-lockfiles.py --check
 ```
+
+## License
+
+Kiln is released under the [MIT License](LICENSE). Third-party parts keep their own licenses: the patched crates in [`crates/vendor`](crates/vendor), the bundled fonts, and the example assets listed in each example's `CREDITS.md`.

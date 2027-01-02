@@ -3,6 +3,7 @@ name = "engine_numeric"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "Deterministic non-negative decimal big number (BigNum) for incremental-game economies"
 
