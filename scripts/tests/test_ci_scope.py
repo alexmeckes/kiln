@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from unittest.mock import patch
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
 ROOT = WORKFLOW.parents[2]
+SIMULATION = runpy.run_path(str(ROOT / "scripts/check-determinism-math.py"))["SIMULATION_CRATES"]
 SUMMARY_PATH = ROOT / "scripts/check-ci-summary.py"
 SPEC = importlib.util.spec_from_file_location("check_ci_summary", SUMMARY_PATH)
 summary = importlib.util.module_from_spec(SPEC)
@@ -74,15 +76,66 @@ class ChangeScopeTests(unittest.TestCase):
 
     def test_docs_and_full_triggers(self):
         self.assertTrue(self.scope()["full_ci"])  # A missing base cannot skip checks.
+        self.assertTrue(self.scope()["run_determinism_arm"])
+        self.git("commit", "--allow-empty", "-qm", "empty")
+        self.assertTrue(self.scope()["run_determinism_arm"])
         self.commit("docs/résumé.md")
         self.assertFalse(self.scope()["code"])
+        self.assertFalse(self.scope()["run_determinism_arm"])
         for event in ("push", "schedule", "workflow_dispatch", "pull_request"):
             result = self.scope(event, full=event == "pull_request")
             self.assertTrue(result["full_ci"] and result["code"] and result["run_heavy_browser"]
-                            and result["run_windows_cli"])
+                            and result["run_windows_cli"] and result["run_determinism_arm"])
             self.assertEqual(len(result["games_matrix"]), 6)
             self.assertCountEqual(["action-game", "engine-lab", *result["other_games"]],
                                   result["games_matrix"])
+
+    def test_arm_simulation_inputs_and_renames(self):
+        for path in (
+            *(f"crates/{crate}/src/lib.rs" for crate in SIMULATION),
+            "crates/engine_model/Cargo.toml", "crates/engine_features/tests/fixtures/game.json",
+            "crates/engine_ui/build.rs", "crates/engine_features/assets/fonts/Roboto.ttf",
+            "crates/engine_runtime/examples/determinism_replays.rs",
+            "crates/engine_runtime/examples/support/determinism_physics.rs",
+            "crates/engine_runtime/examples/support/determinism_expected.json",
+            "crates/vendor/rapier3d-0.36.0/src/lib.rs", "crates/vendor/rapier2d-0.36.0/Cargo.toml",
+            "crates/vendor/parry3d-0.31.1/src/lib.rs", "crates/vendor/mold-runtime-0.1.0/src/lib.rs",
+            "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml",
+            "scripts/node-fixture-bindings.mjs", "scripts/verify/check-determinism-replays.py",
+            "scripts/verify/run-determinism-replays.mjs",
+        ):
+            self.commit(path)
+            self.assertTrue(self.scope()["run_determinism_arm"], path)
+        for path in ("web/app/edit.js", "crates/engine_render/src/lib.rs",
+                     "crates/engine_cli/src/lib.rs", "crates/engine_web/Cargo.toml",
+                     "crates/engine_assets/examples/bench.rs", "crates/engine_core/tests/it.rs",
+                     "crates/engine_core/Cargo.toml.bak", "crates/engine_core/build.rs.txt",
+                     "crates/vendor/tiny_http-0.12.0/src/lib.rs", "crates/engine_core/README.md",
+                     "scripts/check-docs.py", "docs/ci.md"):
+            self.commit(path)
+            self.assertFalse(self.scope()["run_determinism_arm"], path)
+        source = self.repo / "crates/engine_model/src/lib.rs"
+        moved = self.repo / "docs/part one.md"
+        for old, new in ((source, moved), (moved, source)):
+            old.rename(new)
+            self.git("add", "-A")
+            self.git("commit", "-qm", "rename")
+            self.assertTrue(self.scope()["run_determinism_arm"])
+
+    def test_arm_tracks_external_replay_inputs(self):
+        source = self.repo / "crates/engine_runtime/examples/support/determinism_animation.rs"
+        source.parent.mkdir(parents=True)
+        source.write_text('include_str!(\n    "../../../../examples/rig.scene.json"\n);\n'
+                          'include_bytes!("../../../../test-assets/rig.bin");\n')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "reuse external fixture")
+        self.assertTrue(self.scope()["run_determinism_arm"])
+        self.commit("examples/rig.scene.json")
+        self.assertTrue(self.scope()["run_determinism_arm"])
+        self.commit("test-assets/rig.bin")
+        self.assertTrue(self.scope()["run_determinism_arm"])
+        self.commit("examples/unrelated.scene.json")
+        self.assertFalse(self.scope()["run_determinism_arm"])
 
     def test_lab_scope(self):
         self.commit("web/app/edit.js")
@@ -498,6 +551,46 @@ class VerificationPolicyTests(unittest.TestCase):
         self.assertIn("verify_retarget", summary.reproduce("sdk-conformance (core-assets)")[1])
         self.assertIn("cargo check", summary.reproduce(
             "ios-simulator", step="Check iOS scene host crate and build kiln CLI")[0])
+
+    def test_replay_jobs_reports_and_reproduction(self):
+        runner = "scripts/verify/check-determinism-replays.py --native"
+        self.assertIn("run_determinism_arm: ${{ steps.filter.outputs.run_determinism_arm }}",
+                      JOBS["changes"])
+        arm = JOBS["determinism-arm"]
+        self.assertIn("needs: [changes]", arm)
+        self.assertIn("runs-on: ubuntu-24.04-arm", arm)
+        self.assertIn("cache-group: none", arm)
+        self.assertNotIn("save-compile-cache", arm)
+        self.assertIn("python3 " + runner + "\n", arm)
+        self.assertEqual(summary.reproduce("determinism-arm"), ["python3 " + runner])
+        conformance = JOBS["sdk-conformance"]
+        self.assertEqual(conformance.count(runner), 1)
+        self.assertIn("if: matrix.shard == 'core-assets'\n        run: python3 " + runner + " --wasm",
+                      conformance)
+        for shard in summary.CONFORMANCE:
+            commands = summary.reproduce(f"sdk-conformance ({shard})")
+            self.assertEqual("python3 " + runner + " --wasm" in commands, shard == "core-assets")
+            for script in summary.CONFORMANCE[shard]:
+                self.assertIn(f"node crates/{script}.mjs", commands)
+        self.assertEqual(summary.reproduce("sdk-conformance (core-assets)",
+                                           step="Check native and Wasm determinism replays"),
+                         ["python3 " + runner + " --wasm"])
+        desktop = WORKFLOW.with_name("desktop.yml").read_text(encoding="utf-8")
+        package = desktop.split("\n  native-package:", 1)[1].split("\n  desktop-exports-summary:", 1)[0]
+        self.assertEqual(package.count(runner), 1)
+        self.assertIn("${{ matrix.python }} " + runner + "\n", package)
+        self.assertIn("test-results/desktop/", package)
+        for row, python in (("windows-2025", "py -3"), ("macos-15", "python3")):
+            name = f"native-package ({row})"
+            self.assertEqual(summary.reproduce(name, step="Check native determinism replays"),
+                             [python + " " + runner])
+            self.assertIn("check-desktop-export.py", summary.reproduce(name)[0])
+            self.assertIn(python + " " + runner, summary.reproduce(name))
+        for job in (package, conformance, arm):
+            self.assertIn("scripts/check-ci-summary.py --diagnose", job)
+            upload = job.split("uses: actions/upload-artifact@", 1)[1]
+            self.assertIn("if: always()", upload)
+            self.assertIn("test-results/determinism-replays/", upload)
 
     def test_other_campaign_commands_exactly_once(self):
         job = JOBS["action-browser-checks"]

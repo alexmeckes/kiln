@@ -85,6 +85,7 @@ test, browser, and game jobs:
 | --- | --- |
 | Docs-only PR (`docs/**`, root Markdown or an example README) | `sdk-lint` runs architecture, handbook, documentation, summary and home-path checks without Rust setup. |
 | Standard code PR | Also run `sdk-quality` (including lockfile sync), Rust core, CLI and heavy tests, `build-cli`, four conformance shards, the full SDK browser suite in two halves, and the action game plus changed games. Renderer changes stay in this tier. |
+| PR touching simulation crates or their fixtures, vendored Rapier, Parry or mold-runtime, simulation manifests, root Cargo files, toolchain, replay runner, Node helper or expected data | Add `determinism-arm` on `ubuntu-24.04-arm`. Unrelated web, renderer and documentation changes leave it off. |
 | PR touching `crates/engine_cli*/**`, `scripts/**`, `.github/**`, `.config/**`, root `Cargo.*` or `rust-toolchain.toml` | Add the advisory Windows CLI tests. |
 | PR touching `web/**`, `crates/engine_web/**`, `scripts/browser/**` or `.github/**` | Add the generated project, campaign and Lab browser checks. Build Lab even if its game tests were not selected. |
 | Push to `main`, nightly cron (`0 7 * * *` UTC), `workflow_dispatch` or PR labeled `full-ci` | Run every suite and all six games (action, workshop, tactics, Lab, Neon Swarm and Sky Citadel). |
@@ -99,6 +100,61 @@ runs code checks. Changes to the playtest runner, project bridge, scenario
 runner, Studio replay module or replay conformance script also select Sky Citadel
 to verify the game's native and Wasm runtimes. Both CI browser tiers exercise
 recovery across IndexedDB connections and [Studio replay and regression review](playtest-recording.md).
+
+### Cross-platform determinism replays
+
+The `engine_runtime` example `determinism_replays` runs eight recorded input
+tapes with seed 42. They cover scripted gameplay, 3D and 2D physics, skeletal
+animation, 2D and 3D navigation, particles and a mixed scene. Each exercises
+changing state and checks continuation from a fresh world restored at tick 12.
+Each backend checks the full `Engine::state_hash()` at ticks 0, 12 and 24 against
+the same file, `crates/engine_runtime/examples/support/determinism_expected.json`.
+Entity, component, resource and world digests help locate changes. Selected
+leaf values preserve exact float bits. The recorded toolchain and schema
+version describe the file and do not enter the simulation comparison.
+
+| Workflow row | Replay coverage |
+| --- | --- |
+| Engine verification, `sdk-conformance (core-assets)` | Linux x86-64 native and `wasm32-unknown-unknown` under Node |
+| Engine verification, `determinism-arm` | Linux ARM64 native on selected PRs and every full run, including the unknown-diff fallback |
+| Desktop exports, `native-package` | Windows x86-64 and macOS ARM64 native on `main`, nightly and PRs that already select packaging |
+
+A passing comparison covers those inputs and sampled states on the rows
+that ran. Physical phones, browser Wasm engines, pixels and audio output are
+outside this check. Existing conformance suites retain their own fixtures
+and assertions. Replay comparisons are required, including on Windows.
+
+Use `py -3` in place of `python3` on Windows. The self-test needs only Python.
+The runner uses locked Cargo builds in the configured target directory,
+native dev and Wasm release. For Wasm, use the pinned Rust target, Node
+and wasm-bindgen 0.2.129 in `.tools/bin` or point `WASM_BINDGEN` at it.
+
+```sh
+python3 scripts/verify/check-determinism-replays.py --self-test
+python3 scripts/verify/check-determinism-replays.py --native
+python3 scripts/verify/check-determinism-replays.py --wasm
+python3 scripts/verify/check-determinism-replays.py --native --wasm
+python3 scripts/verify/check-determinism-replays.py --compare A.json B.json
+```
+
+Download the matching revision's reports from the conformance, ARM or
+desktop artifacts. Each backend writes `test-results/determinism-replays/native.json`
+or `wasm.json` with ticks 0 through 24, even on a reference mismatch. A build
+failure leaves an error report without a complete trace. Pass two complete
+reports to `--compare` to find the earliest differing tick across all replays,
+including drift that disappears before the next sample. The self-test
+perturbs one bit at tick 5 to test this case offline.
+
+**Update only for an intentional, reviewed change to simulation or fixtures.**
+Inspect the first difference and explain the changed state in the PR. Run
+`python3 scripts/verify/check-determinism-replays.py --update` once on a single
+native host, review the JSON diff, then verify the same file on every target.
+The update is atomic and refused when `CI` is set or `--wasm` is selected.
+If the change adds or removes entities, components or resources in a replay,
+the update stops and names the first one. Add `--allow-roster-change` once
+you have confirmed that the change is intended.
+Fix a platform-specific difference at its source. Never record a separate
+answer for that platform.
 
 ### Reproduce a shard
 
@@ -142,13 +198,32 @@ was not cancelled. A failed shard leaves siblings running. Look for per-shard
 evidence even on failure.
 `python3 scripts/tests/test_ci_scope.py` checks the matrices against the
 runners' JSON manifests. The conformance matrix covers `features`, `physics`,
-`core-assets` (motion and retarget) and `physics2d`.
+`core-assets` (motion, retarget and determinism replays) and `physics2d`.
 
 Run `python3 scripts/verify/check-project-workflow.py` end to end. Later edits,
 stale builds, recovery, old checkpoints and the cold dev watcher depend on
 earlier steps in the same project.
 
 ### Timing estimates and capacity
+
+Replay budgets below are **estimated added runner-minutes** pending hosted
+measurements. Existing rows reuse their Cargo builds and cache groups. The
+one new ARM job uses no compile archive. Targets are at most 2 extra minutes
+per existing row, under 8 minutes total on ARM and under 30 seconds of native
+replay execution. Parallel jobs can queue and cold builds can exceed estimates.
+
+| Trigger | Added replay runner-minutes |
+| --- | --- |
+| Ordinary docs-only PR | 0 |
+| Ordinary code PR | 1–2 Linux x86-64, plus 0.5–1.5 per selected desktop row and 5–7 for simulation-sensitive ARM |
+| `full-ci` PR | 6–9 plus selected desktop rows. Labeling alone does not trigger desktop packaging. |
+| Main push, nightly or manual full runs with both workflows | 7–12 across the workflows |
+
+The desktop workflow's PR paths are unchanged, so a PR that only touches
+simulation crates gets Linux x86-64, Linux ARM64 and Wasm replays. Windows and
+macOS replays then run on `main` and nightly. Selecting them on every such PR
+would also start the shared web build and both packages. To check them before
+merging, run the Desktop game exports workflow on the branch.
 
 The PR target is about 15 minutes. Historical medians in minutes came from
 different runs. The end-to-end median can be below a job median because

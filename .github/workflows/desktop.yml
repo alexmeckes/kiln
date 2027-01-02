@@ -138,6 +138,8 @@ jobs:
           path: web/pkg
       - name: Native app save, exit, relaunch and exact restore
         run: ${{ matrix.python }} scripts/verify/check-desktop-export.py --output test-results/desktop
+      - name: Check native determinism replays
+        run: ${{ matrix.python }} scripts/verify/check-determinism-replays.py --native
       - name: Local reproduction for this matrix row
         if: failure()
         env:
@@ -147,7 +149,9 @@ jobs:
         if: always()
         with:
           name: desktop-${{ runner.os }}-${{ runner.arch }}
-          path: test-results/desktop/
+          path: |
+            test-results/desktop/
+            test-results/determinism-replays/native.json
           if-no-files-found: warn
       - uses: ./.github/actions/save-compile-cache
 
