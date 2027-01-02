@@ -1,5 +1,6 @@
 use engine_core::{
-    EngineBuilder, InputState, SystemDescriptor, Transform, system_access::ENTITIES,
+    EngineBuilder, InputState, SystemDescriptor, Transform,
+    system_access::{ENTITIES, EVENTS},
 };
 use engine_model::Scene;
 use serde::{Deserialize, Serialize};
@@ -211,4 +212,81 @@ fn checked_mode_participates_in_checkpoint_identity() {
     let legacy = legacy.build(scene(), 1).unwrap();
     assert!(legacy.restored_candidate(e.checkpoint().unwrap()).is_err());
     assert!(legacy.catalog().get("system_access").is_none());
+}
+
+#[test]
+fn events_need_their_own_declaration() {
+    let stepped = |system: SystemDescriptor, run: engine_core::system_access::CheckedSystemFn| {
+        let mut b = builder();
+        b.add_checked_system(system, run).unwrap();
+        let mut e = b.build(scene(), 2).unwrap();
+        e.step(InputState::default()).map(|_| e)
+    };
+    let refused = |system, run, access: &str| {
+        let error = stepped(system, run).err().unwrap();
+        assert!(error.contains(access), "{error}");
+    };
+    refused(
+        SystemDescriptor::new("bad"),
+        |w, _| w.events().map(|_| ()),
+        "undeclared read of $events",
+    );
+    refused(
+        SystemDescriptor::new("bad").reads(EVENTS),
+        |w, _| {
+            let _ignored = w.emit("test.ping", ENTITY, None, "ping");
+            Ok(())
+        },
+        "undeclared write of $events",
+    );
+    let e = stepped(SystemDescriptor::new("good").writes(EVENTS), |w, tick| {
+        w.emit("test.ping", ENTITY, None, "ping")?;
+        assert_eq!(w.events()?.last().unwrap().tick, tick.tick);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(e.world().events().last().unwrap().kind, "test.ping");
+    assert!(e.tick_effects()["good"].emits.contains("event"));
+}
+
+#[test]
+fn parallel_events_conflict_with_checked_event_access() {
+    let waves = |checked: SystemDescriptor| {
+        let mut b = builder();
+        b.add_parallel_system(SystemDescriptor::new("parallel"), |_, _, _| Ok(()))
+            .unwrap();
+        b.add_checked_system(checked, |_, _| Ok(())).unwrap();
+        b.tick_stage_plan().unwrap().summary().waves.len()
+    };
+    assert_eq!(waves(SystemDescriptor::new("checked")), 1);
+    assert_eq!(waves(SystemDescriptor::new("checked").reads(EVENTS)), 2);
+
+    let mut b = builder();
+    b.add_parallel_system(
+        SystemDescriptor::new("parallel").reads(EVENTS),
+        |_, _, _| Ok(()),
+    )
+    .unwrap();
+    assert!(
+        b.build(scene(), 1)
+            .err()
+            .unwrap()
+            .contains("cannot declare $events")
+    );
+}
+
+#[test]
+fn skipping_smoothing_needs_a_transform_write() {
+    let step = |system: SystemDescriptor| {
+        let mut b = builder();
+        b.add_checked_system(system, |w, _| w.mark_presentation_discontinuity())
+            .unwrap();
+        b.build(scene(), 2).unwrap().step(InputState::default())
+    };
+    let error = step(SystemDescriptor::new("bad").reads("engine.transform3d@1")).unwrap_err();
+    assert!(
+        error.contains("undeclared write of engine.transform3d@1"),
+        "{error}"
+    );
+    step(SystemDescriptor::new("good").writes("engine.transform3d@1")).unwrap();
 }

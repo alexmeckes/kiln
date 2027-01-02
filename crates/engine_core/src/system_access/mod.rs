@@ -5,6 +5,7 @@
 //! Rust, not a sandbox for globals, unsafe code or interior-mutability tricks.
 
 mod access;
+mod helpers;
 #[cfg(test)]
 mod stage_plan_tests;
 #[cfg(test)]
@@ -12,6 +13,7 @@ mod tests_waves;
 mod waves;
 
 pub use access::{ReadWorld, SystemWorld};
+pub use helpers::{HelperWorld, HelperWorldMut};
 pub(crate) use waves::{AccessIndex, descriptor, include_catalog, validate};
 pub use waves::{ParallelWave, StagePlan, StagePlanSummary, SystemConflict, SystemMode};
 
@@ -31,6 +33,8 @@ pub const SCOPES: &str = "$scopes";
 pub const VALUES: &str = "$values";
 /// Scene-local capacity pools, requests and terminal receipts.
 pub const RESERVATIONS: &str = "$reservations";
+/// The world's recent [`GameEvent`]s. Reads list them; writes also emit.
+pub const EVENTS: &str = "$events";
 pub type CheckedSystemFn = fn(&mut SystemWorld<'_>, &TickContext) -> Result<(), String>;
 /// Read-only parallel system callback receiving an access-checked immutable world view
 /// and a private per-system [`ParallelCommandBuffer`] merged in strict registration order.

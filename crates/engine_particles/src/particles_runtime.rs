@@ -1,5 +1,8 @@
 use super::*;
-use engine_core::{EngineWorld, EntityHandle, ParallelWriteBuffer, ReadWorld, TickContext};
+use engine_core::system_access::ENTITIES;
+use engine_core::{
+    EngineWorld, EntityHandle, HelperWorldMut, ParallelWriteBuffer, ReadWorld, TickContext,
+};
 use glam::{Mat4, Vec3};
 
 pub(super) fn initial_state(
@@ -132,8 +135,11 @@ pub(crate) fn emit_particles_on_state(
 
 /// Queue an event burst at this command's emitter frame or explicit world origin.
 /// It resumes the particle clock, but does not enable continuous emission.
+///
+/// A checked system declares reads of `engine.particle_emitter@1`,
+/// `engine.transform3d@1` and `$entities`, and a write of `engine.particle_state@1`.
 pub fn emit_particles(
-    world: &mut EngineWorld,
+    world: &mut impl HelperWorldMut,
     id: &str,
     count: u32,
     world_position: Option<[f32; 3]>,
@@ -147,8 +153,22 @@ pub fn emit_particles(
 
 /// Queue a visual burst if capacity permits. `false` is ordinary overload, not
 /// a system failure. Invalid arguments/state still return an error. A rejected
-/// burst consumes neither sampler serials nor simulation clocks.
+/// burst consumes neither sampler serials nor simulation clocks. Checked systems
+/// make the same declarations as for [`emit_particles`].
 pub fn try_emit_particles(
+    world: &mut impl HelperWorldMut,
+    id: &str,
+    count: u32,
+    world_position: Option<[f32; 3]>,
+) -> Result<bool, String> {
+    world.helper_write(
+        &[PARTICLE_EMITTER, engine_model::TRANSFORM, ENTITIES],
+        &[PARTICLE_STATE],
+        |world| queue_burst(world, id, count, world_position),
+    )
+}
+
+fn queue_burst(
     world: &mut EngineWorld,
     id: &str,
     count: u32,

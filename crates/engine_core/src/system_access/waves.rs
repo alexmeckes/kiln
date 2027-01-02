@@ -2,7 +2,7 @@
 //! `EngineBuilder` system registration, validation, and catalog descriptors.
 
 use super::{
-    COMMANDS, CheckedSystemFn, ENTITIES, JOBS, ParallelOutput, ParallelSystemFn,
+    COMMANDS, CheckedSystemFn, ENTITIES, EVENTS, JOBS, ParallelOutput, ParallelSystemFn,
     ParallelWriteSystemFn, RESERVATIONS, ReadWorld, SCOPES, SystemActiveCheckFn, SystemRunner,
     SystemWorld, VALUES,
 };
@@ -16,6 +16,7 @@ pub(super) const CAP_SCOPES: u8 = 1 << 3;
 pub(super) const CAP_VALUES: u8 = 1 << 4;
 pub(super) const CAP_RESERVATIONS: u8 = 1 << 5;
 pub(super) const CAP_CHANGE_TRACKING: u8 = 1 << 6;
+pub(super) const CAP_EVENTS: u8 = 1 << 7;
 
 #[inline]
 fn capability_bit(name: &str) -> u8 {
@@ -27,6 +28,7 @@ fn capability_bit(name: &str) -> u8 {
         VALUES => CAP_VALUES,
         RESERVATIONS => CAP_RESERVATIONS,
         change_tracking::CHANGE_TRACKING => CAP_CHANGE_TRACKING,
+        EVENTS => CAP_EVENTS,
         _ => 0,
     }
 }
@@ -258,14 +260,18 @@ impl StagePlan {
         let b_access = b.access.as_ref().expect("Checked system AccessIndex");
         // Parallel systems replay buffered deferred commands onto `$commands` in strict wave
         // order, so they never conflict with each other, but conflict with Checked systems
-        // touching `$commands` or `$scopes` writes.
+        // touching `$commands` or `$scopes` writes. Their buffered events conflict the
+        // same way with Checked systems touching `$events`.
+        let touches_replayed = |access: &AccessIndex| {
+            access.allows_cap(CAP_COMMANDS | CAP_EVENTS, false)
+                || access.allows_cap(CAP_SCOPES, true)
+        };
         if (a.mode == SystemMode::Parallel
             && b.mode == SystemMode::Checked
-            && (b_access.allows_cap(CAP_COMMANDS, false) || b_access.allows_cap(CAP_SCOPES, true)))
+            && touches_replayed(b_access))
             || (b.mode == SystemMode::Parallel
                 && a.mode == SystemMode::Checked
-                && (a_access.allows_cap(CAP_COMMANDS, false)
-                    || a_access.allows_cap(CAP_SCOPES, true)))
+                && touches_replayed(a_access))
         {
             return true;
         }
@@ -888,6 +894,15 @@ pub(crate) fn validate(registry: &Registry, systems: &[RegisteredSystem]) -> Res
                 {
                     return Err(format!(
                         "System {} declares {COMMANDS} without DeferredCommandsPlugin",
+                        d.name
+                    ));
+                }
+                continue;
+            }
+            if name == EVENTS {
+                if !matches!(system.run, SystemRunner::Checked(_)) {
+                    return Err(format!(
+                        "Parallel system {} cannot declare {EVENTS}; its buffer emits without a declaration and it cannot read events",
                         d.name
                     ));
                 }

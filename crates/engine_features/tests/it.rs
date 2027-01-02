@@ -46,6 +46,8 @@ pub mod behavior_tree;
 pub mod blend_2d;
 #[path = "camera_composition.rs"]
 pub mod camera_composition;
+#[path = "checked_helpers.rs"]
+pub mod checked_helpers;
 #[path = "chunked_tiles.rs"]
 pub mod chunked_tiles;
 #[path = "controller_conformance.rs"]

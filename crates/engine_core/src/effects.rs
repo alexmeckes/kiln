@@ -102,7 +102,11 @@ fn registered(systems: &[crate::RegisteredSystem]) -> BTreeMap<String, Effects> 
             let mut effects = system.descriptor.declared_effects();
             match system.run {
                 SystemRunner::Trusted(_) => effects.opaque = true,
-                SystemRunner::Checked(_) => {}
+                SystemRunner::Checked(_) => {
+                    if effects.writes.contains(crate::system_access::EVENTS) {
+                        effects.emit("event");
+                    }
+                }
                 SystemRunner::Parallel(_, check) | SystemRunner::ParallelWrite(_, check) => {
                     // Both buffers allow commands and events irrespective of direct
                     // writes. A dormancy predicate receives the full immutable world.

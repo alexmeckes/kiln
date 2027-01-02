@@ -366,3 +366,41 @@ fn moving_an_arrived_body_outside_its_goal_replans_from_the_new_pose() {
     let foot = engine_physics::navigation_agent_foot(engine.world(), demo::ACTOR).unwrap();
     assert!((foot[0] - goal[0]).abs() <= 0.101);
 }
+
+#[test]
+fn checked_systems_read_an_agent_foot_with_every_declaration() {
+    use engine_core::system_access::ENTITIES;
+    let reads = [
+        "engine.transform3d@1",
+        engine_physics::RIGID_BODY,
+        engine_physics::PHYSICS_STATE,
+        ENTITIES,
+    ];
+    let step = |reads: &[&str]| {
+        let mut system = SystemDescriptor::new("game.checked").after("physics.step");
+        for name in reads {
+            system = system.reads(*name);
+        }
+        let mut builder = demo::builder().unwrap();
+        builder
+            .add_checked_system(system, |world, _| {
+                let foot = engine_physics::navigation_agent_foot(world, demo::ACTOR)?;
+                assert!(foot.iter().all(|value| value.is_finite()));
+                Ok(())
+            })
+            .unwrap();
+        let mut engine = builder
+            .build(demo::scene(false, false, demo::GOAL), 53)
+            .unwrap();
+        engine.step(InputState::default()).map(|_| ())
+    };
+    step(&reads).unwrap();
+    for name in reads {
+        let others: Vec<_> = reads.into_iter().filter(|other| *other != name).collect();
+        let error = step(&others).unwrap_err();
+        assert!(
+            error.contains(&format!("undeclared read of {name}")),
+            "{error}"
+        );
+    }
+}
