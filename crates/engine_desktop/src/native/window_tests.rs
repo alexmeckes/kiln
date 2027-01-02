@@ -197,6 +197,54 @@ fn scene_binds_escape_detects_escape_keyboard_binding() {
 }
 
 #[test]
+fn fullscreen_action_recovers_after_an_input_context_reset() {
+    use super::super::HOST_FULLSCREEN_EVENT as FULLSCREEN;
+    use engine_core::input_contexts::{InputContext, InputContextsPlugin, capture_reset_message};
+    let scene = || {
+        serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "label": "Fullscreen",
+            "entities": {}
+        }))
+        .unwrap()
+    };
+    let plain = engine_core::EngineBuilder::new().build(scene(), 1).unwrap();
+    assert!(!reports_fullscreen(plain.world()));
+
+    let mut builder = engine_core::EngineBuilder::new();
+    builder
+        .register_action(FULLSCREEN, "Fullscreen", 0., 1.)
+        .unwrap();
+    builder
+        .add_plugin(InputContextsPlugin {
+            default_context: "game".into(),
+            contexts: vec![InputContext {
+                name: "game".into(),
+                actions: [FULLSCREEN.to_owned()].into(),
+                modal: false,
+                buffer_samples: 0,
+            }],
+        })
+        .unwrap();
+    let mut engine = builder.build(scene(), 1).unwrap();
+    let mut seen = Vec::new();
+    for tick in 0..6 {
+        let mut input = engine_core::InputState::default();
+        if tick == 2 {
+            input.messages.push(capture_reset_message());
+        }
+        if reports_fullscreen(engine.world()) {
+            input.actions.insert(FULLSCREEN.into(), 1.);
+        }
+        engine.step(input).unwrap();
+        let state = engine.world().action_state("game", FULLSCREEN).unwrap();
+        seen.push(state.value);
+    }
+    assert_eq!(seen, [1., 1., 0., 0., 1., 1.]);
+}
+
+#[test]
 fn window_title_omits_escape_pause_hint_when_game_owns_escape() {
     assert_eq!(
         window_title_for_controls("Fixture", false, true, None),

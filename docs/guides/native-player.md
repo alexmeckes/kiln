@@ -167,8 +167,8 @@ See [storage and envelopes](desktop-exports.md#saves-and-runtime-boundaries).
 
 ### Game-raised desktop host requests
 
-Deterministic game systems cannot open files directly, so the native desktop player
-processes two opt-in post-tick `GameEvent` requests (up to 8 per tick) strictly
+Deterministic game systems cannot open files or reach the window directly, so the
+native desktop player processes four opt-in post-tick `GameEvent` requests (up to 8 per tick) strictly
 after simulation stepping without mutating world or checkpoint state:
 
 - **`host.save`**: emit `world.emit("host.save", entity_id, None, message)` where
@@ -182,9 +182,20 @@ after simulation stepping without mutating world or checkpoint state:
   `[A-Za-z0-9._-]` stem with path traversal and Windows reserved names rejected) to
   `<data_dir>/documents/<name>.json` via `SaveStore::write_document`, isolated from
   the 64 checkpoint save slots.
+- **`host.quit`**: closes the player as if its window had been closed. The message is ignored.
+- **`host.fullscreen`**: message `on` or `off` enters or leaves borderless fullscreen. A game
+  that registers an input action named `host.fullscreen` reads 1 from it while the window is
+  fullscreen, including after Alt+Enter or `--fullscreen`. If an input context routes the
+  action, it reads 0 for two ticks after a focus loss, pause or context change. On Linux,
+  fullscreen changes made by the window manager are not seen.
 
-Both requests run in interactive windowed play and in `--offscreen` runs when
-`--data-dir` is explicitly supplied; offscreen runs without `--data-dir` remain
+`host.quit` and `host.fullscreen` act only on the interactive single-player window:
+`--script`, `--offscreen` and co-op runs accept them without effect, since a co-op peer also
+simulates the other players' requests. The `host.fullscreen` action stays 0 in those runs.
+While `--async-sim` is active no host request is processed and the action stays 0.
+
+`host.save` and `host.write_document` run in interactive windowed play and in
+`--offscreen` runs when `--data-dir` is explicitly supplied; offscreen runs without `--data-dir` remain
 read-only with respect to save storage. Invalid requests increment
 `host_requests.failed` in the report without corrupting simulation state.
 

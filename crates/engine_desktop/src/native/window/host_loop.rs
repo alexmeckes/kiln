@@ -552,6 +552,9 @@ impl HostLoop {
                 }
                 self.player.step(false, None, Vec::new())?;
                 self.accumulator -= dt;
+                if self.player.host_requests.quit {
+                    return Ok(true);
+                }
                 if self.player.pending.is_some() {
                     self.reset_clock(now);
                     break;

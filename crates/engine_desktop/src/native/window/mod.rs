@@ -119,6 +119,14 @@ fn escape_priority(down: bool, repeat: bool, pending: bool, paused: bool) -> Esc
     EscapePriority::Ui
 }
 
+/// Whether this tick's input should carry [`HOST_FULLSCREEN_EVENT`](super::HOST_FULLSCREEN_EVENT)
+/// for a fullscreen window. Input contexts mute a held action after a focus loss or pause until it
+/// is released, which a window state never is, so it is left out for one sample then.
+fn reports_fullscreen(world: &engine_core::EngineWorld) -> bool {
+    world.has_action(super::HOST_FULLSCREEN_EVENT)
+        && !world.action_awaits_release(super::HOST_FULLSCREEN_EVENT)
+}
+
 fn scene_binds_escape(world: &engine_core::EngineWorld) -> bool {
     world.iter::<engine_features::InputMap>().any(|(_, map)| {
         map.bindings.iter().any(|binding| {

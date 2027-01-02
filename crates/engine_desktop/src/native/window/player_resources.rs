@@ -183,12 +183,14 @@ impl Player {
     }
 
     pub(super) fn toggle_fullscreen(&mut self) {
-        if self.window.fullscreen().is_some() {
-            self.window.set_fullscreen(None);
-        } else {
-            self.window
-                .set_fullscreen(Some(Fullscreen::Borderless(None)));
-        }
+        self.set_fullscreen(self.window.fullscreen().is_none());
+    }
+
+    pub(super) fn set_fullscreen(&mut self, on: bool) {
+        // Not skipped when the window already seems to be so: on macOS the last request made
+        // during a transition is the one that counts.
+        self.window
+            .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
     }
 
     pub(super) fn reset_capture(&mut self) {
@@ -312,6 +314,18 @@ impl Player {
             ui,
             self.ui.input_captured(),
         )?);
+        // Never in evidence scripts, whose input must not depend on the window, nor in co-op,
+        // where input is sent to the other players.
+        if !self.strict_trace
+            && !self.runtime.is_coop()
+            && self.window.fullscreen().is_some()
+            && reports_fullscreen(self.runtime.engine().world())
+            && let Some(input) = &mut mapped
+        {
+            input
+                .actions
+                .insert(super::super::HOST_FULLSCREEN_EVENT.into(), 1.);
+        }
         let skipped = !self.runtime.is_coop()
             && self.host_paused
             && self.runtime.engine().player_controls().is_none();
@@ -343,6 +357,16 @@ impl Player {
                 &mut self.host_requests,
                 self.strict_trace,
             )?;
+            if self.runtime.is_coop() {
+                // Every peer simulates every player, so a request may be somebody else's.
+                self.host_requests.quit = false;
+                self.host_requests.fullscreen = None;
+            }
+            if let Some(on) = self.host_requests.fullscreen.take()
+                && !self.strict_trace
+            {
+                self.set_fullscreen(on);
+            }
             self.activate_pending_world()?;
             if !self.runtime.is_coop() {
                 self.interpolator.observe(self.runtime.engine());
