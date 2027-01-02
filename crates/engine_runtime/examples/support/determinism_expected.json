@@ -1,0 +1,1493 @@
+{
+  "cadence": 12,
+  "replays": [
+    {
+      "checkpoint_tick": 12,
+      "name": "script",
+      "seed": 42,
+      "ticks": [
+        {
+          "digests": {
+            "$resources": {
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.previous_actions@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.script_state@1": "76a10ed0ee1bb4d3411f33d3e1bc7adc3fd269f4b73c0aab1b64b0019e56ef20"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "d9cf818d07d5ee6f58270c78fb78c01c2bee9c7410ba3f58e8ca893a2bbbd4b1"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.script@1": "cea80de6c7b4e51076a8a87fa639007fc0568c897ee2f21ca4ec13c802e9ec78",
+              "engine.transform3d@1": "2aaf54f696b27502fbce1a61614073270c9bf164867fd57de0a7ca01aa4ab031"
+            }
+          },
+          "state_hash": "c32b4a8a3ae022b7f112bd37101d90d3d6f6f66b70e28ec18cacb15ad3461d46",
+          "tick": 0,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f000000"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.previous_actions@1": "e894457ba6081cc051fe5867b94229f226921e5de07a9f3b9fa757fb4e343df0",
+              "engine.script_state@1": "18806c74cad31a21584fc352011e16e26049e2746d82be516dda8e96d776d037"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "d9cf818d07d5ee6f58270c78fb78c01c2bee9c7410ba3f58e8ca893a2bbbd4b1"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.script@1": "cea80de6c7b4e51076a8a87fa639007fc0568c897ee2f21ca4ec13c802e9ec78",
+              "engine.transform3d@1": "7afea8d125044b3193a2d7eafc0a6fd185ca73dbbf023331feda4f5362143c70"
+            }
+          },
+          "state_hash": "c2ba33a9800e0f4bee5a12fab24d02beba694d1bbbf70f270809a645f39486a2",
+          "tick": 12,
+          "values": {
+            "/$resources/engine.script_state@1/entity_vars/dc020000-0000-4000-8000-000000000001/boosts": "3",
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f480000"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.previous_actions@1": "72cf05fb1151eb291182169c73d53951f55aeddb63fdcba28d67fe0c81d378e1",
+              "engine.script_state@1": "764ff36e1979c4318d351efe01cf58fbce57ffba578b8d109651075e6b24269f"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "d9cf818d07d5ee6f58270c78fb78c01c2bee9c7410ba3f58e8ca893a2bbbd4b1"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.script@1": "cea80de6c7b4e51076a8a87fa639007fc0568c897ee2f21ca4ec13c802e9ec78",
+              "engine.transform3d@1": "49e24559ca3556039ef2a692e3848b2ffc5ca2aed56037c671c5fd35eb84f517"
+            }
+          },
+          "state_hash": "55398bb7b1e26db448ee51e1b8f3c75d59d4f514c59a83a5fbee3cc0234e72fc",
+          "tick": 24,
+          "values": {
+            "/$resources/engine.script_state@1/entity_vars/dc020000-0000-4000-8000-000000000001/boosts": "5",
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f800000"
+          }
+        }
+      ]
+    },
+    {
+      "checkpoint_tick": 12,
+      "name": "physics3d",
+      "seed": 42,
+      "ticks": [
+        {
+          "digests": {
+            "$resources": {
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.physics.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics.contacts@1": "83b12c6e572f15d410d1849499dea19806abe972c169c4a240c1d60f1e6ff869",
+              "engine.physics.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.settings@1": "63a272b02b2fb313655f2d22a4df40fe39956b4fd187aff1eb2a2dd12a8aa02e",
+              "engine.physics.state@1": "26f74d4b2b33a3085ba64243256704a5ff4ef2f67f8bfb3ac305fa29bf674f95"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "1521bac35bdef925214f23d904f7f479866af2883e0557dc0a84dc64d0129d6d"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider@1": "834d8cd5f2291cfc9e7e618258aee1a58012b143e1fb4cde27129585852db5a1",
+              "engine.rigid_body@1": "be6fcbb3f7c951b1c389b8fa3f93addc491e94e0dd79df1506f1ca704831efd4",
+              "engine.transform3d@1": "1b4e2fce363d97fb15a03f548b742c63069745413de8d63a394a3b8cd3741b16"
+            },
+            "dc020000-0000-4000-8000-000000000011": {
+              "$meta": "c782bf9bde398df28abf91c138e1f9846e07f17b964efa14a9aee01b9d4aa338",
+              "engine.collider@1": "834d8cd5f2291cfc9e7e618258aee1a58012b143e1fb4cde27129585852db5a1",
+              "engine.rigid_body@1": "349f18ce8754adc4c5fee683cbf624cddb035d78352eec766d16b238ce507db8",
+              "engine.transform3d@1": "47483754ba15ef4e8b058a09d8bd83037cd8c0aa3596c576ac42af388bac664a"
+            },
+            "dc020000-0000-4000-8000-000000000012": {
+              "$meta": "57e94f026748b2b42b44fc5b953967fcfc2ce2d5db47890ea90266eb46b58fae",
+              "engine.character_controller@1": "a570285a485d68ad1023cb591267040d2c52c760f0e7259c6ec49d06acf74806",
+              "engine.character_motor@1": "35ed201bac36df594de8158cda898293f415e317963d6cc7494bf6cb6f92640a",
+              "engine.collider@1": "5f2bc6be74e540b58983547db605b9e1a98f39f2e111f938c928f2b044fd9331",
+              "engine.rigid_body@1": "c35db929f0932fb1885e9bea1460e2595d22c3da74a483d670feec00000dbc27",
+              "engine.transform3d@1": "85957f59411d3997e45e2e117da737495d733ad5917f30f819e5ab48dd534e5f"
+            },
+            "dc020000-0000-4000-8000-000000000013": {
+              "$meta": "22c05dc60760b43b9b822120ce92c84a38db7ffcba2842b12fef3ddfa80e4989",
+              "engine.collider@1": "2445504e45fc1f6b4cc7b6cf21ccc09b71081e1b045f1386a8bdb3c022906065",
+              "engine.rigid_body@1": "628d87ac5c3f0a501ccaa11a5ee43caac27e6a328eecd15a71785e187335546c",
+              "engine.transform3d@1": "9636a5363a493f7647692b960dbb7c298c442eb235a1c70fe14d28d401a46655"
+            },
+            "dc020000-0000-4000-8000-000000000014": {
+              "$meta": "3b677585b23af2ae9633462df5d4db031528cfdf8bed630b4f6c23b742f73800",
+              "engine.physics_joint@1": "fdadda6182355f878a34a4e002e46d8d36c46d7e4a0e2e16c3314aad66629ad9",
+              "engine.physics_joint_state@1": "6731c8d20d78c34d878a2053be5ed155e5121c913445eae363ec3882d5831491"
+            }
+          },
+          "state_hash": "d162876e03163e436309af0c4351a66b406c7900f75080be8cd546ba64c94364",
+          "tick": 0,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body@1/velocity/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body@1/velocity/1": "f32:0xbf800000",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/1": "f32:0x3f19999a",
+            "/dc020000-0000-4000-8000-000000000012/engine.character_motor@1/applied_velocity/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000012/engine.character_motor@1/grounded": "false",
+            "/dc020000-0000-4000-8000-000000000012/engine.transform3d@1/translation/0": "f32:0xc0400000",
+            "/dc020000-0000-4000-8000-000000000012/engine.transform3d@1/translation/2": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000013/engine.rigid_body@1/velocity/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000013/engine.rigid_body@1/velocity/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000013/engine.transform3d@1/translation/0": "f32:0x40000000",
+            "/dc020000-0000-4000-8000-000000000013/engine.transform3d@1/translation/1": "f32:0x40000000",
+            "/dc020000-0000-4000-8000-000000000014/engine.physics_joint_state@1/linear_impulse": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000014/engine.physics_joint_state@1/position": "f32:0x00000000"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.physics.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics.contacts@1": "2b7664231a60ac92b4cc3a00b7400229dc29f3957479455ccf9eb80947733b05",
+              "engine.physics.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.settings@1": "63a272b02b2fb313655f2d22a4df40fe39956b4fd187aff1eb2a2dd12a8aa02e",
+              "engine.physics.state@1": "13c488007a7f46c17f057ec64ab3035a7cff6dffe30b2dbc22acf884241a00f8"
+            },
+            "$world": {
+              "events": "baaa4c9f740c3e79d0bb1f7239b8efa013299e8293b02e8b58601de3573f694f",
+              "scene": "1521bac35bdef925214f23d904f7f479866af2883e0557dc0a84dc64d0129d6d"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider@1": "834d8cd5f2291cfc9e7e618258aee1a58012b143e1fb4cde27129585852db5a1",
+              "engine.rigid_body@1": "be6fcbb3f7c951b1c389b8fa3f93addc491e94e0dd79df1506f1ca704831efd4",
+              "engine.transform3d@1": "1b4e2fce363d97fb15a03f548b742c63069745413de8d63a394a3b8cd3741b16"
+            },
+            "dc020000-0000-4000-8000-000000000011": {
+              "$meta": "c782bf9bde398df28abf91c138e1f9846e07f17b964efa14a9aee01b9d4aa338",
+              "engine.collider@1": "834d8cd5f2291cfc9e7e618258aee1a58012b143e1fb4cde27129585852db5a1",
+              "engine.rigid_body@1": "54937c1db360761569428dcae9d85af5e345a9ba51fcd90beb8d1448d313d61c",
+              "engine.transform3d@1": "21dbe24266cff58761bbf39406157dd0b22d61ab53020b61ef7125d74af9a97c"
+            },
+            "dc020000-0000-4000-8000-000000000012": {
+              "$meta": "57e94f026748b2b42b44fc5b953967fcfc2ce2d5db47890ea90266eb46b58fae",
+              "engine.character_controller@1": "a570285a485d68ad1023cb591267040d2c52c760f0e7259c6ec49d06acf74806",
+              "engine.character_motor@1": "972d5c01c1f15fecbd472f97c7e119ff88345caa02256388e9884b8865de3d14",
+              "engine.collider@1": "5f2bc6be74e540b58983547db605b9e1a98f39f2e111f938c928f2b044fd9331",
+              "engine.rigid_body@1": "0ee287f388e087ed083f65c8ac489657122ece6b86e42fd5d69627fc92abb136",
+              "engine.transform3d@1": "d640d61c7aee4e371dad6b71251040718b337ef671b720e9bf601b6e8ca04dbe"
+            },
+            "dc020000-0000-4000-8000-000000000013": {
+              "$meta": "22c05dc60760b43b9b822120ce92c84a38db7ffcba2842b12fef3ddfa80e4989",
+              "engine.collider@1": "2445504e45fc1f6b4cc7b6cf21ccc09b71081e1b045f1386a8bdb3c022906065",
+              "engine.rigid_body@1": "2f41eb1246558bad4007337a4dd646b40e7a18bb6e81fffe7e40839e403b46f3",
+              "engine.transform3d@1": "ab4c429fd38842b9866f59d3c3153e45ce23cbe4c79085001f98f0cc96d2de45"
+            },
+            "dc020000-0000-4000-8000-000000000014": {
+              "$meta": "3b677585b23af2ae9633462df5d4db031528cfdf8bed630b4f6c23b742f73800",
+              "engine.physics_joint@1": "fdadda6182355f878a34a4e002e46d8d36c46d7e4a0e2e16c3314aad66629ad9",
+              "engine.physics_joint_state@1": "8140c718497044300c4972342851579614f3623e860704f1952bcc6abb5433ed"
+            }
+          },
+          "state_hash": "970895d3b6bb86e704933aa68a4f467d2e605a81254e67be9dc8660275cff318",
+          "tick": 12,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body@1/velocity/0": "f32:0xba0f815c",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body@1/velocity/1": "f32:0xb7ebd600",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/0": "f32:0xbbe56e9d",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/1": "f32:0x3efff8a1",
+            "/dc020000-0000-4000-8000-000000000012/engine.character_motor@1/applied_velocity/0": "f32:0x40400000",
+            "/dc020000-0000-4000-8000-000000000012/engine.character_motor@1/grounded": "true",
+            "/dc020000-0000-4000-8000-000000000012/engine.transform3d@1/translation/0": "f32:0xc0240001",
+            "/dc020000-0000-4000-8000-000000000012/engine.transform3d@1/translation/2": "f32:0x3e4ccccd",
+            "/dc020000-0000-4000-8000-000000000013/engine.rigid_body@1/velocity/0": "f32:0x3f67633a",
+            "/dc020000-0000-4000-8000-000000000013/engine.rigid_body@1/velocity/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000013/engine.transform3d@1/translation/0": "f32:0x4007faba",
+            "/dc020000-0000-4000-8000-000000000013/engine.transform3d@1/translation/1": "f32:0x40000000",
+            "/dc020000-0000-4000-8000-000000000014/engine.physics_joint_state@1/linear_impulse": "f32:0x3d28f7ee",
+            "/dc020000-0000-4000-8000-000000000014/engine.physics_joint_state@1/position": "f32:0x3dff5740"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.physics.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics.contacts@1": "b0090fe289cf5b63bfbfebf96dc1355147f4f171fb98fbb537124281ee1a4a67",
+              "engine.physics.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.settings@1": "63a272b02b2fb313655f2d22a4df40fe39956b4fd187aff1eb2a2dd12a8aa02e",
+              "engine.physics.state@1": "3e2b9579adba6d4e1b60f44a4f1f232337ac9433b47a5ffc0a47ae78c1aac637"
+            },
+            "$world": {
+              "events": "c9bced508e6b6a545bd2f2dcc674d9dba2ed5dc02483d49cc8fa804fb2f6226e",
+              "scene": "1521bac35bdef925214f23d904f7f479866af2883e0557dc0a84dc64d0129d6d"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider@1": "834d8cd5f2291cfc9e7e618258aee1a58012b143e1fb4cde27129585852db5a1",
+              "engine.rigid_body@1": "be6fcbb3f7c951b1c389b8fa3f93addc491e94e0dd79df1506f1ca704831efd4",
+              "engine.transform3d@1": "1b4e2fce363d97fb15a03f548b742c63069745413de8d63a394a3b8cd3741b16"
+            },
+            "dc020000-0000-4000-8000-000000000011": {
+              "$meta": "c782bf9bde398df28abf91c138e1f9846e07f17b964efa14a9aee01b9d4aa338",
+              "engine.collider@1": "834d8cd5f2291cfc9e7e618258aee1a58012b143e1fb4cde27129585852db5a1",
+              "engine.rigid_body@1": "422aa47408387ab890349b36838085980369933fa8747291f81a3082400a2fda",
+              "engine.transform3d@1": "92a0cfd03ebf525c58883f81b82ed4cf6cfee5b0675aff7b35cd849eb9fd41c4"
+            },
+            "dc020000-0000-4000-8000-000000000012": {
+              "$meta": "57e94f026748b2b42b44fc5b953967fcfc2ce2d5db47890ea90266eb46b58fae",
+              "engine.character_controller@1": "a570285a485d68ad1023cb591267040d2c52c760f0e7259c6ec49d06acf74806",
+              "engine.character_motor@1": "c6852c3f9944afc5deb3788ed448ba0a00dc470fff7834793487eea681ab6b71",
+              "engine.collider@1": "5f2bc6be74e540b58983547db605b9e1a98f39f2e111f938c928f2b044fd9331",
+              "engine.rigid_body@1": "9482b7ebdd877bf91d17aeab699b7541d24c29c56d942ffa8ff592665c5f9769",
+              "engine.transform3d@1": "dd01f965dbde3331ccb25321a16b63071fb8daba11dfae2fb503c3bdb7c17f5a"
+            },
+            "dc020000-0000-4000-8000-000000000013": {
+              "$meta": "22c05dc60760b43b9b822120ce92c84a38db7ffcba2842b12fef3ddfa80e4989",
+              "engine.collider@1": "2445504e45fc1f6b4cc7b6cf21ccc09b71081e1b045f1386a8bdb3c022906065",
+              "engine.rigid_body@1": "f7efe1a7c03240fde4d79729a48a52e6527f9621c1e4bc9364b5227960b502eb",
+              "engine.transform3d@1": "a9809dda21ba76f821959b77b95ef1f77d0369bd1c31d97c322d736bb13630ed"
+            },
+            "dc020000-0000-4000-8000-000000000014": {
+              "$meta": "3b677585b23af2ae9633462df5d4db031528cfdf8bed630b4f6c23b742f73800",
+              "engine.physics_joint@1": "fdadda6182355f878a34a4e002e46d8d36c46d7e4a0e2e16c3314aad66629ad9",
+              "engine.physics_joint_state@1": "1698caabae0519f12c3c5655b52441873fbab6f79ec54246dd28efdbcb1388a4"
+            }
+          },
+          "state_hash": "4008d7f462524807d5568701904f516e326f4b232ec4a5778d53e7b8289b2a9c",
+          "tick": 24,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body@1/velocity/0": "f32:0xb50cd01a",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body@1/velocity/1": "f32:0x36051000",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/0": "f32:0xbbe573e7",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/1": "f32:0x3efff6fa",
+            "/dc020000-0000-4000-8000-000000000012/engine.character_motor@1/applied_velocity/0": "f32:0x400fffc0",
+            "/dc020000-0000-4000-8000-000000000012/engine.character_motor@1/grounded": "true",
+            "/dc020000-0000-4000-8000-000000000012/engine.transform3d@1/translation/0": "f32:0xc008888b",
+            "/dc020000-0000-4000-8000-000000000012/engine.transform3d@1/translation/2": "f32:0x3ecccccf",
+            "/dc020000-0000-4000-8000-000000000013/engine.rigid_body@1/velocity/0": "f32:0x3f7da23c",
+            "/dc020000-0000-4000-8000-000000000013/engine.rigid_body@1/velocity/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000013/engine.transform3d@1/translation/0": "f32:0x401450e2",
+            "/dc020000-0000-4000-8000-000000000013/engine.transform3d@1/translation/1": "f32:0x40000000",
+            "/dc020000-0000-4000-8000-000000000014/engine.physics_joint_state@1/linear_impulse": "f32:0x3d277038",
+            "/dc020000-0000-4000-8000-000000000014/engine.physics_joint_state@1/position": "f32:0x3ea28710"
+          }
+        }
+      ]
+    },
+    {
+      "checkpoint_tick": 12,
+      "name": "physics2d",
+      "seed": 42,
+      "ticks": [
+        {
+          "digests": {
+            "$resources": {
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.physics2d.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics2d.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics2d.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics2d.contacts@1": "83b12c6e572f15d410d1849499dea19806abe972c169c4a240c1d60f1e6ff869",
+              "engine.physics2d.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.settings@1": "9884be81bfcd8d179efda2930334d08081522b5105e85aefb644fe47abda236d",
+              "engine.physics2d.state@1": "4d71de3efdac18b59bc4e0ce90734b756950f78ef73c7a49e3439b3ffa9bce88"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "93db9ce03a115eaa2858c765664833423f871de8196d480adbe166c383ee3310"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider2d@1": "fd3abb0eb8a2aedaa60b7597f0af9e34c92bf419e4964cdbdf449b6c85a99e39",
+              "engine.rigid_body2d@1": "ef3840b6ed460ad3250a62ca67cfe9a0085db1ba8a44365a6e0e6e04be4533cb",
+              "engine.transform3d@1": "be4c4e8a13d26fd944961d4f4e663352a83d6e1d0768adc5a2712fe3fa8e6226"
+            },
+            "dc020000-0000-4000-8000-000000000011": {
+              "$meta": "876f38c93d5d92ca1d910a116c8842d9dd6604d29c614ef52484005e6d8c6f26",
+              "engine.collider2d@1": "f159822cff171903c4d624641e64c785dee8e0e0a52348051626bb8c3073ff82",
+              "engine.rigid_body2d@1": "68b02a610051b02dfa2406da35aa6585590e3f4138009e1df9d2a634d9c72228",
+              "engine.transform3d@1": "47483754ba15ef4e8b058a09d8bd83037cd8c0aa3596c576ac42af388bac664a"
+            }
+          },
+          "state_hash": "c5cc5e39bd892ee93cfcf99d6545347e7da938b4dc278a999821e5dd7ac00b0a",
+          "tick": 0,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/0": "f32:0x40400000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/1": "f32:0xbf800000",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/1": "f32:0x3f19999a"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.physics2d.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics2d.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics2d.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics2d.contacts@1": "f4ec032a2da5676ca2cfc8d09edc45c70230e93d3cf2fc0373e0db82f5b91211",
+              "engine.physics2d.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.settings@1": "9884be81bfcd8d179efda2930334d08081522b5105e85aefb644fe47abda236d",
+              "engine.physics2d.state@1": "6830c2b2c436099465adf41423ecb06571c22f5ead432bf3405d95a9255e7ca5"
+            },
+            "$world": {
+              "events": "c9b5228cf859860bf06ae50c8327162f85cdea1a62109214b5e93d58b48ed005",
+              "scene": "93db9ce03a115eaa2858c765664833423f871de8196d480adbe166c383ee3310"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider2d@1": "fd3abb0eb8a2aedaa60b7597f0af9e34c92bf419e4964cdbdf449b6c85a99e39",
+              "engine.rigid_body2d@1": "ef3840b6ed460ad3250a62ca67cfe9a0085db1ba8a44365a6e0e6e04be4533cb",
+              "engine.transform3d@1": "be4c4e8a13d26fd944961d4f4e663352a83d6e1d0768adc5a2712fe3fa8e6226"
+            },
+            "dc020000-0000-4000-8000-000000000011": {
+              "$meta": "876f38c93d5d92ca1d910a116c8842d9dd6604d29c614ef52484005e6d8c6f26",
+              "engine.collider2d@1": "f159822cff171903c4d624641e64c785dee8e0e0a52348051626bb8c3073ff82",
+              "engine.rigid_body2d@1": "6e8aaba8b5fbdb1e50c005c2c714191c4e94da1acb460c94a1bf7f7738520c8f",
+              "engine.transform3d@1": "dca3afacdbe0d5296265cd122744718f85201e5b3cbf35969d30a6ad6a8d9750"
+            }
+          },
+          "state_hash": "cba534a5b13227e7ef54fb1659c30eabe89a4d525ddfa4e6d731779f2baa07c5",
+          "tick": 12,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/0": "f32:0x3ff0de02",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/0": "f32:0x3ef92868",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/1": "f32:0x3efffd53"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.physics2d.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics2d.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics2d.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics2d.contacts@1": "db75ba55dae24cb76ac1d88e40b474bb22e9e429d67cfe5963d44b4afe2d0192",
+              "engine.physics2d.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.settings@1": "9884be81bfcd8d179efda2930334d08081522b5105e85aefb644fe47abda236d",
+              "engine.physics2d.state@1": "72b2d0def8d5e668e6266077a175b6d2134df2ad29c3081a856da97ca4996c37"
+            },
+            "$world": {
+              "events": "c9b5228cf859860bf06ae50c8327162f85cdea1a62109214b5e93d58b48ed005",
+              "scene": "93db9ce03a115eaa2858c765664833423f871de8196d480adbe166c383ee3310"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider2d@1": "fd3abb0eb8a2aedaa60b7597f0af9e34c92bf419e4964cdbdf449b6c85a99e39",
+              "engine.rigid_body2d@1": "ef3840b6ed460ad3250a62ca67cfe9a0085db1ba8a44365a6e0e6e04be4533cb",
+              "engine.transform3d@1": "be4c4e8a13d26fd944961d4f4e663352a83d6e1d0768adc5a2712fe3fa8e6226"
+            },
+            "dc020000-0000-4000-8000-000000000011": {
+              "$meta": "876f38c93d5d92ca1d910a116c8842d9dd6604d29c614ef52484005e6d8c6f26",
+              "engine.collider2d@1": "f159822cff171903c4d624641e64c785dee8e0e0a52348051626bb8c3073ff82",
+              "engine.rigid_body2d@1": "2bd6178fc27b98395adeed8f972d6ee6888a013b0754f02145759c8bcb016155",
+              "engine.transform3d@1": "9cb491423fe8a81d3330751d2e27fdf774fdfa4ac071932dacf9a288f8549eff"
+            }
+          },
+          "state_hash": "6915bb560778d1b95ef3658e6b5834f8526b8ba1f7f2ff478fa730d2716d2d91",
+          "tick": 24,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/0": "f32:0x3f94226a",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/0": "f32:0x3f4a1160",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/1": "f32:0x3efffba7"
+          }
+        }
+      ]
+    },
+    {
+      "checkpoint_tick": 12,
+      "name": "animation",
+      "seed": 42,
+      "ticks": [
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.previous_actions@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.script_state@1": "76a10ed0ee1bb4d3411f33d3e1bc7adc3fd269f4b73c0aab1b64b0019e56ef20",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "d88093cb69a54b85acc9d6ec6e7d96f5cec333bd222e9e6805ac66f28f2942dd"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.script@1": "cea80de6c7b4e51076a8a87fa639007fc0568c897ee2f21ca4ec13c802e9ec78",
+              "engine.transform3d@1": "2aaf54f696b27502fbce1a61614073270c9bf164867fd57de0a7ca01aa4ab031"
+            },
+            "dc020000-0000-4000-8000-000000000020": {
+              "$meta": "a132cbdb33240fe59b9fd96cea10899e5d98086ea1f2c5235667d412b5f375f8",
+              "engine.animation_blend_graph@1": "dec17479bf1e84eb8b54e6700475a746a6ec1c1dc5e28bcd476148a584675318",
+              "engine.animation_blend_state@1": "72e47283c690b87726956140e1c2029f35f874a1e7ae33370510dd898705d0a0",
+              "engine.animation_parameters@1": "04c96d044d49a3db3aa5fc474b64343cdd0b4bd0a5c52b2a95ceac610fc4a86a",
+              "engine.rig@1": "767412f1a0580e6cd44d6187f29b398da4ada674a5cb668dbe11f98b4db0f910",
+              "engine.transform3d@1": "c942f6c85c320f7fc21d5c2ff32e43ecaad99c3cba895c336fec4e3ef68bd4f6"
+            },
+            "dc020000-0000-4000-8000-000000000021": {
+              "$meta": "d0248f110b5394051a5d03f8a367c47b402e003fcdaab02b0ec9422ce1a6da82",
+              "engine.joint@1": "0a09a4bfe196dd6fdaf3b058639bc07dc7457a870b265e3c532511e49f0208c6",
+              "engine.transform3d@1": "289b4c410eb7b011fd38d72cc9a11d9c53d1290dde49fe5b4bc358abbcf7118b"
+            },
+            "dc020000-0000-4000-8000-000000000022": {
+              "$meta": "14d96c48e8036c22b0be36a8586f8831fd703f5d14f5d16802e3861572b2293d",
+              "engine.joint@1": "da55739974fc5f10e6f8f3f54ca2ec9a9b07ce1c966ab74987195d8cd3af3138",
+              "engine.transform3d@1": "5d7b009cb20722db0c860be41b387423f3cb0ffa1bea706bc5caf54d83dd9ba9"
+            },
+            "dc020000-0000-4000-8000-000000000023": {
+              "$meta": "033ab7f0c16a9357de36bb41f6d38a1898fb2c158f4d776365914ae1cf7f3d92",
+              "engine.joint@1": "e488c71dafb18deec19849509902355ecd368b4fbdc582943bb5196c54dc0739",
+              "engine.transform3d@1": "c7e1b337830d0e58d6488369b9692a73c459b153ecf75c25ac55106a8398edd0"
+            },
+            "dc020000-0000-4000-8000-000000000024": {
+              "$meta": "b5e5b4fb2bd4450cd6cb0aba13701084d772eb363eeaee766d4b9d35b8a3d909",
+              "engine.transform3d@1": "c1ec238e0998288ace0d0e67c1fa52b96f4277a6c16485b8a22901d9b3b43aca",
+              "engine.two_bone_ik@1": "29ba17b52087c8931c2c75df3b9003ae7a70685c20d185a07acc6754bec61403",
+              "engine.two_bone_ik_state@1": "992be0f448459dccd48b11a791e543774976ef204f5fbf0c579727c1aadaed10"
+            }
+          },
+          "state_hash": "67eca96c2915bc21abf498154f17129620f868d6d269886c2cc96688afab94f1",
+          "tick": 0,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f000000",
+            "/dc020000-0000-4000-8000-000000000020/engine.animation_blend_state@1/weights/move/run": "f32:0x3f200000",
+            "/dc020000-0000-4000-8000-000000000020/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000020/engine.transform3d@1/translation/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000021/engine.transform3d@1/rotation/0": "f32:0x3e9ae036",
+            "/dc020000-0000-4000-8000-000000000021/engine.transform3d@1/translation/2": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000022/engine.transform3d@1/rotation/0": "f32:0xbf0ba9b3",
+            "/dc020000-0000-4000-8000-000000000022/engine.transform3d@1/translation/2": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000023/engine.transform3d@1/rotation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000023/engine.transform3d@1/translation/2": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000024/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000024/engine.transform3d@1/translation/1": "f32:0x3f800000",
+            "/dc020000-0000-4000-8000-000000000024/engine.two_bone_ik_state@1/error": "f32:0x3e6dc877",
+            "/dc020000-0000-4000-8000-000000000024/engine.two_bone_ik_state@1/tip_in_rig/0": "f32:0x3efafa6a"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.previous_actions@1": "e894457ba6081cc051fe5867b94229f226921e5de07a9f3b9fa757fb4e343df0",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.script_state@1": "18806c74cad31a21584fc352011e16e26049e2746d82be516dda8e96d776d037",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "d88093cb69a54b85acc9d6ec6e7d96f5cec333bd222e9e6805ac66f28f2942dd"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.script@1": "cea80de6c7b4e51076a8a87fa639007fc0568c897ee2f21ca4ec13c802e9ec78",
+              "engine.transform3d@1": "7afea8d125044b3193a2d7eafc0a6fd185ca73dbbf023331feda4f5362143c70"
+            },
+            "dc020000-0000-4000-8000-000000000020": {
+              "$meta": "a132cbdb33240fe59b9fd96cea10899e5d98086ea1f2c5235667d412b5f375f8",
+              "engine.animation_blend_graph@1": "dec17479bf1e84eb8b54e6700475a746a6ec1c1dc5e28bcd476148a584675318",
+              "engine.animation_blend_state@1": "4ab250a6676b37120a9289f0d0e0773fc17c47c08d42deafc6a8bc7e1cdf50dc",
+              "engine.animation_parameters@1": "04c96d044d49a3db3aa5fc474b64343cdd0b4bd0a5c52b2a95ceac610fc4a86a",
+              "engine.rig@1": "767412f1a0580e6cd44d6187f29b398da4ada674a5cb668dbe11f98b4db0f910",
+              "engine.transform3d@1": "c942f6c85c320f7fc21d5c2ff32e43ecaad99c3cba895c336fec4e3ef68bd4f6"
+            },
+            "dc020000-0000-4000-8000-000000000021": {
+              "$meta": "d0248f110b5394051a5d03f8a367c47b402e003fcdaab02b0ec9422ce1a6da82",
+              "engine.joint@1": "0a09a4bfe196dd6fdaf3b058639bc07dc7457a870b265e3c532511e49f0208c6",
+              "engine.transform3d@1": "60fe38cc58818b8384684995604d189c5f48732df09790006ee34b75bf332c75"
+            },
+            "dc020000-0000-4000-8000-000000000022": {
+              "$meta": "14d96c48e8036c22b0be36a8586f8831fd703f5d14f5d16802e3861572b2293d",
+              "engine.joint@1": "da55739974fc5f10e6f8f3f54ca2ec9a9b07ce1c966ab74987195d8cd3af3138",
+              "engine.transform3d@1": "5cf2cbd87d0366c104d939f43af1d3f1e73dd9fbe97edc908662b56d12bedf86"
+            },
+            "dc020000-0000-4000-8000-000000000023": {
+              "$meta": "033ab7f0c16a9357de36bb41f6d38a1898fb2c158f4d776365914ae1cf7f3d92",
+              "engine.joint@1": "e488c71dafb18deec19849509902355ecd368b4fbdc582943bb5196c54dc0739",
+              "engine.transform3d@1": "c7e1b337830d0e58d6488369b9692a73c459b153ecf75c25ac55106a8398edd0"
+            },
+            "dc020000-0000-4000-8000-000000000024": {
+              "$meta": "b5e5b4fb2bd4450cd6cb0aba13701084d772eb363eeaee766d4b9d35b8a3d909",
+              "engine.transform3d@1": "c1ec238e0998288ace0d0e67c1fa52b96f4277a6c16485b8a22901d9b3b43aca",
+              "engine.two_bone_ik@1": "29ba17b52087c8931c2c75df3b9003ae7a70685c20d185a07acc6754bec61403",
+              "engine.two_bone_ik_state@1": "2a007ddf18957fe7da60416bb4bbfedfd189a8ad3913e32a74075e078e114279"
+            }
+          },
+          "state_hash": "15733c5b673b2677b7d2a5ad20f42f2c1b11dc225210b57f1c9499a0c3473fea",
+          "tick": 12,
+          "values": {
+            "/$resources/engine.script_state@1/entity_vars/dc020000-0000-4000-8000-000000000001/boosts": "3",
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f480000",
+            "/dc020000-0000-4000-8000-000000000020/engine.animation_blend_state@1/weights/move/run": "f32:0x3f200000",
+            "/dc020000-0000-4000-8000-000000000020/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000020/engine.transform3d@1/translation/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000021/engine.transform3d@1/rotation/0": "f32:0x3e606978",
+            "/dc020000-0000-4000-8000-000000000021/engine.transform3d@1/translation/2": "f32:0x3e200000",
+            "/dc020000-0000-4000-8000-000000000022/engine.transform3d@1/rotation/0": "f32:0xbeebd086",
+            "/dc020000-0000-4000-8000-000000000022/engine.transform3d@1/translation/2": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000023/engine.transform3d@1/rotation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000023/engine.transform3d@1/translation/2": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000024/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000024/engine.transform3d@1/translation/1": "f32:0x3f800000",
+            "/dc020000-0000-4000-8000-000000000024/engine.two_bone_ik_state@1/error": "f32:0x3e7a139f",
+            "/dc020000-0000-4000-8000-000000000024/engine.two_bone_ik_state@1/tip_in_rig/0": "f32:0x3f3eaa91"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.previous_actions@1": "72cf05fb1151eb291182169c73d53951f55aeddb63fdcba28d67fe0c81d378e1",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.script_state@1": "764ff36e1979c4318d351efe01cf58fbce57ffba578b8d109651075e6b24269f",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "d88093cb69a54b85acc9d6ec6e7d96f5cec333bd222e9e6805ac66f28f2942dd"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.script@1": "cea80de6c7b4e51076a8a87fa639007fc0568c897ee2f21ca4ec13c802e9ec78",
+              "engine.transform3d@1": "49e24559ca3556039ef2a692e3848b2ffc5ca2aed56037c671c5fd35eb84f517"
+            },
+            "dc020000-0000-4000-8000-000000000020": {
+              "$meta": "a132cbdb33240fe59b9fd96cea10899e5d98086ea1f2c5235667d412b5f375f8",
+              "engine.animation_blend_graph@1": "dec17479bf1e84eb8b54e6700475a746a6ec1c1dc5e28bcd476148a584675318",
+              "engine.animation_blend_state@1": "d411b87f796e79da6ad76bf2e3c1ba1e3e101580b6dd4b18515a0e468a9a132b",
+              "engine.animation_parameters@1": "04c96d044d49a3db3aa5fc474b64343cdd0b4bd0a5c52b2a95ceac610fc4a86a",
+              "engine.rig@1": "767412f1a0580e6cd44d6187f29b398da4ada674a5cb668dbe11f98b4db0f910",
+              "engine.transform3d@1": "c942f6c85c320f7fc21d5c2ff32e43ecaad99c3cba895c336fec4e3ef68bd4f6"
+            },
+            "dc020000-0000-4000-8000-000000000021": {
+              "$meta": "d0248f110b5394051a5d03f8a367c47b402e003fcdaab02b0ec9422ce1a6da82",
+              "engine.joint@1": "0a09a4bfe196dd6fdaf3b058639bc07dc7457a870b265e3c532511e49f0208c6",
+              "engine.transform3d@1": "5406da351c1f5293a19a3fe44bf32f3917d00bba5a5af8eb85b38600da66bebc"
+            },
+            "dc020000-0000-4000-8000-000000000022": {
+              "$meta": "14d96c48e8036c22b0be36a8586f8831fd703f5d14f5d16802e3861572b2293d",
+              "engine.joint@1": "da55739974fc5f10e6f8f3f54ca2ec9a9b07ce1c966ab74987195d8cd3af3138",
+              "engine.transform3d@1": "78ad929eacace439d9702178d8ac8aa26ecaa76cb766a7e33db34f33de8bb99d"
+            },
+            "dc020000-0000-4000-8000-000000000023": {
+              "$meta": "033ab7f0c16a9357de36bb41f6d38a1898fb2c158f4d776365914ae1cf7f3d92",
+              "engine.joint@1": "e488c71dafb18deec19849509902355ecd368b4fbdc582943bb5196c54dc0739",
+              "engine.transform3d@1": "c7e1b337830d0e58d6488369b9692a73c459b153ecf75c25ac55106a8398edd0"
+            },
+            "dc020000-0000-4000-8000-000000000024": {
+              "$meta": "b5e5b4fb2bd4450cd6cb0aba13701084d772eb363eeaee766d4b9d35b8a3d909",
+              "engine.transform3d@1": "c1ec238e0998288ace0d0e67c1fa52b96f4277a6c16485b8a22901d9b3b43aca",
+              "engine.two_bone_ik@1": "29ba17b52087c8931c2c75df3b9003ae7a70685c20d185a07acc6754bec61403",
+              "engine.two_bone_ik_state@1": "c8864d9e62759a48d509539c6922d5d19882ffcf1f4f510c319aa8627195283c"
+            }
+          },
+          "state_hash": "556a3a027cd52de928fbb9d8b7dedabbfacbd02f5e3aa0808198211a2a28f623",
+          "tick": 24,
+          "values": {
+            "/$resources/engine.script_state@1/entity_vars/dc020000-0000-4000-8000-000000000001/boosts": "5",
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f800000",
+            "/dc020000-0000-4000-8000-000000000020/engine.animation_blend_state@1/weights/move/run": "f32:0x3f200000",
+            "/dc020000-0000-4000-8000-000000000020/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000020/engine.transform3d@1/translation/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000021/engine.transform3d@1/rotation/0": "f32:0x3e0f02b5",
+            "/dc020000-0000-4000-8000-000000000021/engine.transform3d@1/translation/2": "f32:0x3ea00000",
+            "/dc020000-0000-4000-8000-000000000022/engine.transform3d@1/rotation/0": "f32:0xbec874a7",
+            "/dc020000-0000-4000-8000-000000000022/engine.transform3d@1/translation/2": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000023/engine.transform3d@1/rotation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000023/engine.transform3d@1/translation/2": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000024/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000024/engine.transform3d@1/translation/1": "f32:0x3f800000",
+            "/dc020000-0000-4000-8000-000000000024/engine.two_bone_ik_state@1/error": "f32:0x3e8a35f9",
+            "/dc020000-0000-4000-8000-000000000024/engine.two_bone_ik_state@1/tip_in_rig/0": "f32:0x3f6dacc3"
+          }
+        }
+      ]
+    },
+    {
+      "checkpoint_tick": 12,
+      "name": "navigation2d",
+      "seed": 42,
+      "ticks": [
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.navigation_cache2d@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.navigation_carving2d@1": "658de85672aae2900b6ab7dbb2047699509026aa04375a65fd3daa026e2a21e4",
+              "engine.navigation_ownership2d@1": "bccdd5de7434f61563b8333c6b50942dd4dc70ea8c0f7bcd528debb4b808d902",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.physics2d.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics2d.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics2d.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics2d.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.settings@1": "9884be81bfcd8d179efda2930334d08081522b5105e85aefb644fe47abda236d",
+              "engine.physics2d.state@1": "d606834395e96089a02d38cb4d3c5ef7c9a1b6d0ddabf6f08d075fa18032a0c1",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "41e931c51345a2587c2889ef8d629f2890af3aadefdbc3aa25b747ce6d749b83"
+            },
+            "dc020000-0000-4000-8000-000000000030": {
+              "$meta": "7840c71db6d8adc9167f42f0af15f0e3a79b3f9838fab749ed83d28f7136b9ee",
+              "engine.grid_map@1": "da8f21dafe448bef964296466d2a38ad044be66b4af49e9b48b9a3a5483a7db8",
+              "engine.navigation_grid2d@1": "c0ee2810fac5acb20154d775e61444c400ff45bdb00577c866bf6a11cf39d0c9"
+            },
+            "dc020000-0000-4000-8000-000000000031": {
+              "$meta": "cc1bf5d03f98f0c2968a23f32bd657e6f9f4af1145d2e0127560c9a0050864eb",
+              "engine.collider2d@1": "91dd65680a8e3dbbf5e700b82400d4bf64ef9832d691f66009c27bfd4e53f547",
+              "engine.navigation_agent2d@1": "52fd16940c42b94bdb4b50154f7b1ffa045cff8f658a767179a1556a9811b40e",
+              "engine.navigation_agent_state2d@1": "857c9fb664a220efc08be94b3c4394f672e7bb07951f979024da7d16ce4c1547",
+              "engine.navigation_crowd2d@1": "8e7a79488c7e4062cc8b0991f8a9d4f4b8dc19a394f44c99d231a5bbf5acdbbd",
+              "engine.rigid_body2d@1": "aa002e385471a480e1f400157bd94ff0b556927c614b537ab1b41506691bc910",
+              "engine.top_down_controller2d@1": "3f5e8206dca5fc2fec477c5fe70cfd666b1176c172aafaf982bdf50593016f48",
+              "engine.top_down_motor2d@1": "b7ee82c2203a7e61e5d017ae6df0009e8dd8ca82925acc1855a54f8c1e7633d1",
+              "engine.transform3d@1": "128d9f5a8c44e276d787e0c1e0bcc8fdae722c7e30591326706b72f20d743fd4"
+            },
+            "dc020000-0000-4000-8000-000000000032": {
+              "$meta": "cc1bf5d03f98f0c2968a23f32bd657e6f9f4af1145d2e0127560c9a0050864eb",
+              "engine.collider2d@1": "91dd65680a8e3dbbf5e700b82400d4bf64ef9832d691f66009c27bfd4e53f547",
+              "engine.navigation_agent2d@1": "48b1d2505d49a1d1323961eb45d4536734cb5f2398f54d92c47c74eb21e39fcc",
+              "engine.navigation_agent_state2d@1": "857c9fb664a220efc08be94b3c4394f672e7bb07951f979024da7d16ce4c1547",
+              "engine.navigation_crowd2d@1": "8e7a79488c7e4062cc8b0991f8a9d4f4b8dc19a394f44c99d231a5bbf5acdbbd",
+              "engine.rigid_body2d@1": "aa002e385471a480e1f400157bd94ff0b556927c614b537ab1b41506691bc910",
+              "engine.top_down_controller2d@1": "3f5e8206dca5fc2fec477c5fe70cfd666b1176c172aafaf982bdf50593016f48",
+              "engine.top_down_motor2d@1": "b7ee82c2203a7e61e5d017ae6df0009e8dd8ca82925acc1855a54f8c1e7633d1",
+              "engine.transform3d@1": "5af548b58e85e6840b99e5e499d51373f01500b419c559771ce083c7d84f0216"
+            }
+          },
+          "state_hash": "98e5fe2993f077a06bec2da3d28e79f557bccc87d68edb4fd35e36cbd9fe915b",
+          "tick": 0,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/0": "f32:0x40200000",
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/1": "f32:0x40200000",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/0": "f32:0x40b00000",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/1": "f32:0x40200000"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.navigation_cache2d@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.navigation_carving2d@1": "0371e2eeae43662687e1b81d4cb321244cca78f0b94bf685dd2d0191a455101b",
+              "engine.navigation_ownership2d@1": "bccdd5de7434f61563b8333c6b50942dd4dc70ea8c0f7bcd528debb4b808d902",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.physics2d.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics2d.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics2d.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics2d.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.settings@1": "9884be81bfcd8d179efda2930334d08081522b5105e85aefb644fe47abda236d",
+              "engine.physics2d.state@1": "3067ec3a18134979d2911803ad789a9bd9184126b8bd15976fdb44a318d4a045",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "41e931c51345a2587c2889ef8d629f2890af3aadefdbc3aa25b747ce6d749b83"
+            },
+            "dc020000-0000-4000-8000-000000000030": {
+              "$meta": "7840c71db6d8adc9167f42f0af15f0e3a79b3f9838fab749ed83d28f7136b9ee",
+              "engine.grid_map@1": "da8f21dafe448bef964296466d2a38ad044be66b4af49e9b48b9a3a5483a7db8",
+              "engine.navigation_grid2d@1": "c0ee2810fac5acb20154d775e61444c400ff45bdb00577c866bf6a11cf39d0c9"
+            },
+            "dc020000-0000-4000-8000-000000000031": {
+              "$meta": "cc1bf5d03f98f0c2968a23f32bd657e6f9f4af1145d2e0127560c9a0050864eb",
+              "engine.collider2d@1": "91dd65680a8e3dbbf5e700b82400d4bf64ef9832d691f66009c27bfd4e53f547",
+              "engine.navigation_agent2d@1": "f9821158dd1a40ea568b9c929009646675ebc74ab07d52082a5008cbb1e21d0d",
+              "engine.navigation_agent_state2d@1": "00ee7ac0a1236d683b9f11bca44a56d769294aba2433546873af944906af97c8",
+              "engine.navigation_crowd2d@1": "8e7a79488c7e4062cc8b0991f8a9d4f4b8dc19a394f44c99d231a5bbf5acdbbd",
+              "engine.rigid_body2d@1": "6e341b816d9756b0b081d09b41ef389aebc6799cbbef748b1e1f66cd7ccb5f58",
+              "engine.top_down_controller2d@1": "3f5e8206dca5fc2fec477c5fe70cfd666b1176c172aafaf982bdf50593016f48",
+              "engine.top_down_motor2d@1": "7ad93e7fd8261cf714084feb9dbe0cb692885ec5479cb1ff4c9b4688ff57d742",
+              "engine.transform3d@1": "70071a4e4ed9346aaea01f1c1b9d031b1ea25fa1df2d3339e75e4b29414e66d6"
+            },
+            "dc020000-0000-4000-8000-000000000032": {
+              "$meta": "cc1bf5d03f98f0c2968a23f32bd657e6f9f4af1145d2e0127560c9a0050864eb",
+              "engine.collider2d@1": "91dd65680a8e3dbbf5e700b82400d4bf64ef9832d691f66009c27bfd4e53f547",
+              "engine.navigation_agent2d@1": "48b1d2505d49a1d1323961eb45d4536734cb5f2398f54d92c47c74eb21e39fcc",
+              "engine.navigation_agent_state2d@1": "930174adb2647e3f597529d341c8a7d56d83e4ce1b56a717fb42a24d7ef5a2f2",
+              "engine.navigation_crowd2d@1": "8e7a79488c7e4062cc8b0991f8a9d4f4b8dc19a394f44c99d231a5bbf5acdbbd",
+              "engine.rigid_body2d@1": "f5e418e6cae889d1ef62c1817144480cf03fcf118a69ff25a1384c89c70dc519",
+              "engine.top_down_controller2d@1": "3f5e8206dca5fc2fec477c5fe70cfd666b1176c172aafaf982bdf50593016f48",
+              "engine.top_down_motor2d@1": "8ad819db7ebc22442cafd9370083f4213731521e16a2d939aa0c7be6df85d6a4",
+              "engine.transform3d@1": "f71decd7a2c57dc96743707ce58f781f4dd6491dfb68e1bcefcbea829442b31d"
+            }
+          },
+          "state_hash": "c7e274b56b6541897eb149e32dd0af921fad505a7e7e379f75b9b082356886d3",
+          "tick": 12,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000031/engine.navigation_agent_state2d@1/sample/velocity/1": "f32:0xc068f825",
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/0": "f32:0x404a9ee6",
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/1": "f32:0x401bac34",
+            "/dc020000-0000-4000-8000-000000000032/engine.navigation_agent_state2d@1/sample/velocity/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/0": "f32:0x40977779",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/1": "f32:0x40200000"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.navigation_cache2d@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.navigation_carving2d@1": "e3a1613afde906dc72d1adbe638dbc828eb7c27725d0d44dc3e9718a93b1c4d5",
+              "engine.navigation_ownership2d@1": "bccdd5de7434f61563b8333c6b50942dd4dc70ea8c0f7bcd528debb4b808d902",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.physics2d.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics2d.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics2d.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics2d.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.settings@1": "9884be81bfcd8d179efda2930334d08081522b5105e85aefb644fe47abda236d",
+              "engine.physics2d.state@1": "c318dc68b6138d61e9158d7ab7f760541e55e739152627336088c676f15bb445",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "41e931c51345a2587c2889ef8d629f2890af3aadefdbc3aa25b747ce6d749b83"
+            },
+            "dc020000-0000-4000-8000-000000000030": {
+              "$meta": "7840c71db6d8adc9167f42f0af15f0e3a79b3f9838fab749ed83d28f7136b9ee",
+              "engine.grid_map@1": "da8f21dafe448bef964296466d2a38ad044be66b4af49e9b48b9a3a5483a7db8",
+              "engine.navigation_grid2d@1": "c0ee2810fac5acb20154d775e61444c400ff45bdb00577c866bf6a11cf39d0c9"
+            },
+            "dc020000-0000-4000-8000-000000000031": {
+              "$meta": "cc1bf5d03f98f0c2968a23f32bd657e6f9f4af1145d2e0127560c9a0050864eb",
+              "engine.collider2d@1": "91dd65680a8e3dbbf5e700b82400d4bf64ef9832d691f66009c27bfd4e53f547",
+              "engine.navigation_agent2d@1": "403d3770184e923457cec09f2f5d238bab3c37ece5c2fdc9a0e259e02e0c0b39",
+              "engine.navigation_agent_state2d@1": "c1eac352d50dc1f1a8077334ba7921a2bf9f7c2fe4b4c54caa1f370119bf66bb",
+              "engine.navigation_crowd2d@1": "8e7a79488c7e4062cc8b0991f8a9d4f4b8dc19a394f44c99d231a5bbf5acdbbd",
+              "engine.rigid_body2d@1": "0e0a06f0cf9a146e978f13279cdf3cce412f400c9837935429e3986142e816a4",
+              "engine.top_down_controller2d@1": "3f5e8206dca5fc2fec477c5fe70cfd666b1176c172aafaf982bdf50593016f48",
+              "engine.top_down_motor2d@1": "de92ed5cda21047580c1dd13d27c8edd5340a1ba681e1c6f1e75e9323865a399",
+              "engine.transform3d@1": "d99f6d471373df2a4309b36690d458175b999d5d8015e0f0936afa727b283465"
+            },
+            "dc020000-0000-4000-8000-000000000032": {
+              "$meta": "cc1bf5d03f98f0c2968a23f32bd657e6f9f4af1145d2e0127560c9a0050864eb",
+              "engine.collider2d@1": "91dd65680a8e3dbbf5e700b82400d4bf64ef9832d691f66009c27bfd4e53f547",
+              "engine.navigation_agent2d@1": "48b1d2505d49a1d1323961eb45d4536734cb5f2398f54d92c47c74eb21e39fcc",
+              "engine.navigation_agent_state2d@1": "a0f52a220e143b6a9baea3d76468707e59804e2b16ca109a556c2f42ff89a5fd",
+              "engine.navigation_crowd2d@1": "8e7a79488c7e4062cc8b0991f8a9d4f4b8dc19a394f44c99d231a5bbf5acdbbd",
+              "engine.rigid_body2d@1": "f5e418e6cae889d1ef62c1817144480cf03fcf118a69ff25a1384c89c70dc519",
+              "engine.top_down_controller2d@1": "3f5e8206dca5fc2fec477c5fe70cfd666b1176c172aafaf982bdf50593016f48",
+              "engine.top_down_motor2d@1": "bc466b8d69ac80eac6c57f7ae493378de2682f6feb7144dde540680cda7da585",
+              "engine.transform3d@1": "aab84e1bca1d5334262f4157d8bbe6ac885e09c6b0ece1af43d902f647dd060d"
+            }
+          },
+          "state_hash": "28dd9d999660b3f38666fa341165d941bec6d2ef095c3d55b71e16aec1e8403b",
+          "tick": 24,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000031/engine.navigation_agent_state2d@1/sample/velocity/1": "f32:0x4080253b",
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/0": "f32:0x40590b34",
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/1": "f32:0x40233553",
+            "/dc020000-0000-4000-8000-000000000032/engine.navigation_agent_state2d@1/sample/velocity/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/0": "f32:0x407ddde0",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/1": "f32:0x40200000"
+          }
+        }
+      ]
+    },
+    {
+      "checkpoint_tick": 12,
+      "name": "navigation3d",
+      "seed": 42,
+      "ticks": [
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.navigation_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.physics.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.settings@1": "63a272b02b2fb313655f2d22a4df40fe39956b4fd187aff1eb2a2dd12a8aa02e",
+              "engine.physics.state@1": "6e53ec0f4933780b4b76c0ec6e4106cc8775ab16c216dfbbb3df89eb79b821fe",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "5c057b029f885b94c66f088b3ecc06ffdb152fbff44108cec8f3847cb447e941"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider@1": "834d8cd5f2291cfc9e7e618258aee1a58012b143e1fb4cde27129585852db5a1",
+              "engine.rigid_body@1": "be6fcbb3f7c951b1c389b8fa3f93addc491e94e0dd79df1506f1ca704831efd4",
+              "engine.transform3d@1": "1b4e2fce363d97fb15a03f548b742c63069745413de8d63a394a3b8cd3741b16"
+            },
+            "dc020000-0000-4000-8000-000000000030": {
+              "$meta": "f10e842eee54b1dd5416b9a7c7b423aeacafe3521c4752b604a2d71368072afd",
+              "engine.navigation_mesh@1": "f18b2360e7ebc98da7bce8fc1017cb0803b1a69a91b28a3f8bdd2401348e026a"
+            },
+            "dc020000-0000-4000-8000-000000000031": {
+              "$meta": "57e94f026748b2b42b44fc5b953967fcfc2ce2d5db47890ea90266eb46b58fae",
+              "engine.character_controller@1": "a570285a485d68ad1023cb591267040d2c52c760f0e7259c6ec49d06acf74806",
+              "engine.character_motion@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.character_motor@1": "35ed201bac36df594de8158cda898293f415e317963d6cc7494bf6cb6f92640a",
+              "engine.collider@1": "5f2bc6be74e540b58983547db605b9e1a98f39f2e111f938c928f2b044fd9331",
+              "engine.navigation_agent@1": "b66b9a411efc66282fadc5e2b7194bbaf7329ddcdfdc2fd8fb2a3589ffcc1237",
+              "engine.navigation_agent_state@1": "4a83cffd2fcaf9d87601c57f6822ec4e5a9593a0647aaeafb9f4b00779b19945",
+              "engine.rigid_body@1": "c35db929f0932fb1885e9bea1460e2595d22c3da74a483d670feec00000dbc27",
+              "engine.transform3d@1": "4bd4ec757da9f378f737f4f3fa779be8a5ce21e3b8cc34cbe0783c30e4aeb709"
+            },
+            "dc020000-0000-4000-8000-000000000032": {
+              "$meta": "57e94f026748b2b42b44fc5b953967fcfc2ce2d5db47890ea90266eb46b58fae",
+              "engine.character_controller@1": "a570285a485d68ad1023cb591267040d2c52c760f0e7259c6ec49d06acf74806",
+              "engine.character_motion@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.character_motor@1": "35ed201bac36df594de8158cda898293f415e317963d6cc7494bf6cb6f92640a",
+              "engine.collider@1": "5f2bc6be74e540b58983547db605b9e1a98f39f2e111f938c928f2b044fd9331",
+              "engine.navigation_agent@1": "4e0af85bd6427a4992898868c7baa1d5cf5db2a80d77cd94cedea71fe6477332",
+              "engine.navigation_agent_state@1": "4a83cffd2fcaf9d87601c57f6822ec4e5a9593a0647aaeafb9f4b00779b19945",
+              "engine.rigid_body@1": "c35db929f0932fb1885e9bea1460e2595d22c3da74a483d670feec00000dbc27",
+              "engine.transform3d@1": "0e767d44b5ba80ae0d8547fe985d6dc0d2d357dfa43137b73b3983b66ae42459"
+            }
+          },
+          "state_hash": "aa3a5acd2e516582c6a72e1b99a5bb2a30311b4d5df909a065fa606ef098c198",
+          "tick": 0,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000031/engine.character_motor@1/applied_velocity/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000031/engine.character_motor@1/grounded": "false",
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/0": "f32:0xbfc00000",
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/2": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000032/engine.character_motor@1/applied_velocity/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000032/engine.character_motor@1/grounded": "false",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/0": "f32:0x3fc00000",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/2": "f32:0x00000000"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.navigation_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.physics.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.settings@1": "63a272b02b2fb313655f2d22a4df40fe39956b4fd187aff1eb2a2dd12a8aa02e",
+              "engine.physics.state@1": "c9747ce356ce472d29ebee81c2dc1ec8d3558d79e7ba903c3a2b2e807752599d",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "4142832c30e96a2d7a24e42951fea62352cf96f5daafd3165119d2b861c33596",
+              "scene": "5c057b029f885b94c66f088b3ecc06ffdb152fbff44108cec8f3847cb447e941"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider@1": "834d8cd5f2291cfc9e7e618258aee1a58012b143e1fb4cde27129585852db5a1",
+              "engine.rigid_body@1": "be6fcbb3f7c951b1c389b8fa3f93addc491e94e0dd79df1506f1ca704831efd4",
+              "engine.transform3d@1": "1b4e2fce363d97fb15a03f548b742c63069745413de8d63a394a3b8cd3741b16"
+            },
+            "dc020000-0000-4000-8000-000000000030": {
+              "$meta": "f10e842eee54b1dd5416b9a7c7b423aeacafe3521c4752b604a2d71368072afd",
+              "engine.navigation_mesh@1": "f18b2360e7ebc98da7bce8fc1017cb0803b1a69a91b28a3f8bdd2401348e026a"
+            },
+            "dc020000-0000-4000-8000-000000000031": {
+              "$meta": "57e94f026748b2b42b44fc5b953967fcfc2ce2d5db47890ea90266eb46b58fae",
+              "engine.character_controller@1": "a570285a485d68ad1023cb591267040d2c52c760f0e7259c6ec49d06acf74806",
+              "engine.character_motion@1": "053b9989fd7dd95ee5251229eb829225c33e3bf75e60e643bbfadc4d813ac390",
+              "engine.character_motor@1": "16e8797b0218755752936913f82bff3be57b31598a640d6190d899f3f8ddc966",
+              "engine.collider@1": "5f2bc6be74e540b58983547db605b9e1a98f39f2e111f938c928f2b044fd9331",
+              "engine.navigation_agent@1": "1861d8b283b6f565305fc40645c0d2fec8e43bd80c9c2ec206347cf791a8da72",
+              "engine.navigation_agent_state@1": "4294ae720b6fc0c535d657c455a5965f2dd9a1a70b4e4d8a71ce75e68795253b",
+              "engine.rigid_body@1": "e967e5e328d49c98ccdad2a7fe609d6cb4e47205c4669a29214b546ec7f43062",
+              "engine.transform3d@1": "b18b2d6625d9908e4624d21de230b788414483f63bb35dffd1ff3c694a8dc5f7"
+            },
+            "dc020000-0000-4000-8000-000000000032": {
+              "$meta": "57e94f026748b2b42b44fc5b953967fcfc2ce2d5db47890ea90266eb46b58fae",
+              "engine.character_controller@1": "a570285a485d68ad1023cb591267040d2c52c760f0e7259c6ec49d06acf74806",
+              "engine.character_motion@1": "60536993d008df0e63f72636d68ebc5f723d5b3e68e45a350f91e3b04be9c6c5",
+              "engine.character_motor@1": "0ba3298f9be3ece990a6a3981bbd778e06cf0574f189510c6b67868abfe7aa99",
+              "engine.collider@1": "5f2bc6be74e540b58983547db605b9e1a98f39f2e111f938c928f2b044fd9331",
+              "engine.navigation_agent@1": "4e0af85bd6427a4992898868c7baa1d5cf5db2a80d77cd94cedea71fe6477332",
+              "engine.navigation_agent_state@1": "a40f91459956fcef12f24b5fdcb8a23e8ae23dab9cfcddef07a335ec0c272a2e",
+              "engine.rigid_body@1": "92ba707f0b0627b792f481cf7c203a21cf0733e45189568b23d9ed6a3168a7f6",
+              "engine.transform3d@1": "3d248fe9a1ebfc1fb72b42c62a09ebec1cbac8c33e93e99309723d2cc8b5dee3"
+            }
+          },
+          "state_hash": "837c704b25f614073ddad3fe9444276d776ba5cfa01b36ef70ad4e20396838c2",
+          "tick": 12,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000031/engine.character_motor@1/applied_velocity/0": "f32:0x40456b80",
+            "/dc020000-0000-4000-8000-000000000031/engine.character_motor@1/grounded": "true",
+            "/dc020000-0000-4000-8000-000000000031/engine.navigation_agent_state@1/sample/requested/2": "f32:0x3c8bb81d",
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/0": "f32:0xbf6e1a9f",
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/2": "f32:0x3e5c5c98",
+            "/dc020000-0000-4000-8000-000000000032/engine.character_motor@1/applied_velocity/0": "f32:0xc0362f04",
+            "/dc020000-0000-4000-8000-000000000032/engine.character_motor@1/grounded": "true",
+            "/dc020000-0000-4000-8000-000000000032/engine.navigation_agent_state@1/sample/requested/2": "f32:0xbc814b1c",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/0": "f32:0x3f7061b6",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/2": "f32:0xbe595720"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.navigation_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.physics.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics.settings@1": "63a272b02b2fb313655f2d22a4df40fe39956b4fd187aff1eb2a2dd12a8aa02e",
+              "engine.physics.state@1": "c0c44b89739041da4f8a5b3920c518e6593b130563362df6160b0a5ce5fc9548",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "53f39b8afcb35efe5a114f31f0272c7293a9020d8fc2cb1ae2a84b7a03a630eb",
+              "scene": "5c057b029f885b94c66f088b3ecc06ffdb152fbff44108cec8f3847cb447e941"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider@1": "834d8cd5f2291cfc9e7e618258aee1a58012b143e1fb4cde27129585852db5a1",
+              "engine.rigid_body@1": "be6fcbb3f7c951b1c389b8fa3f93addc491e94e0dd79df1506f1ca704831efd4",
+              "engine.transform3d@1": "1b4e2fce363d97fb15a03f548b742c63069745413de8d63a394a3b8cd3741b16"
+            },
+            "dc020000-0000-4000-8000-000000000030": {
+              "$meta": "f10e842eee54b1dd5416b9a7c7b423aeacafe3521c4752b604a2d71368072afd",
+              "engine.navigation_mesh@1": "f18b2360e7ebc98da7bce8fc1017cb0803b1a69a91b28a3f8bdd2401348e026a"
+            },
+            "dc020000-0000-4000-8000-000000000031": {
+              "$meta": "57e94f026748b2b42b44fc5b953967fcfc2ce2d5db47890ea90266eb46b58fae",
+              "engine.character_controller@1": "a570285a485d68ad1023cb591267040d2c52c760f0e7259c6ec49d06acf74806",
+              "engine.character_motion@1": "4f1c4285fee53ee087ea8e2c8087e7acabdb982920a14d2f9cd4ed0fad5bb299",
+              "engine.character_motor@1": "b6344219c07067fd3b85882449d67fac25f4545787880df8dc6ca696283c14f7",
+              "engine.collider@1": "5f2bc6be74e540b58983547db605b9e1a98f39f2e111f938c928f2b044fd9331",
+              "engine.navigation_agent@1": "2d796a00ae6173213a90cacdfd62475a4bcecb3e602d6a9834eccf56885b725b",
+              "engine.navigation_agent_state@1": "3aa5ee13775df9b3190ff24a0fdea028aa6a89f72a8f5790da4804cb7aabaf97",
+              "engine.rigid_body@1": "4a13187a30cabaecada29d040027b62bc5050320d762c5e330c45e3f8a1db05a",
+              "engine.transform3d@1": "5fd736c2a9f9672bc4333079bf0a3b0f60a3e9cb7ac318d574ce211970023daa"
+            },
+            "dc020000-0000-4000-8000-000000000032": {
+              "$meta": "57e94f026748b2b42b44fc5b953967fcfc2ce2d5db47890ea90266eb46b58fae",
+              "engine.character_controller@1": "a570285a485d68ad1023cb591267040d2c52c760f0e7259c6ec49d06acf74806",
+              "engine.character_motion@1": "a7fbd7ffd507a6d451c2090a270acf2993542a2c581053bf3f84851dcbc06ed8",
+              "engine.character_motor@1": "d15fa1162b3dcf6efa479d35b13c0b3834f7831301e8efb41a29afd54cf296c6",
+              "engine.collider@1": "5f2bc6be74e540b58983547db605b9e1a98f39f2e111f938c928f2b044fd9331",
+              "engine.navigation_agent@1": "4e0af85bd6427a4992898868c7baa1d5cf5db2a80d77cd94cedea71fe6477332",
+              "engine.navigation_agent_state@1": "4fbdf154597fea09354524ace50c040816a0e20dc0244ad1d67822a6ec3441f0",
+              "engine.rigid_body@1": "5154284e21c13b1565213a5d4ca4039e9f3971cdd1702a5c97fc7eac30ede33c",
+              "engine.transform3d@1": "23800921107cb39054d82148e368b8a53d794cbe27e5f12519eb1f95ec1d00d1"
+            }
+          },
+          "state_hash": "98df1740de063c7cc2e8644227d4ee4edd4f78f09dcdc7746b869d6ae7da6488",
+          "tick": 24,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000031/engine.character_motor@1/applied_velocity/0": "f32:0x3fbf4b24",
+            "/dc020000-0000-4000-8000-000000000031/engine.character_motor@1/grounded": "true",
+            "/dc020000-0000-4000-8000-000000000031/engine.navigation_agent_state@1/sample/requested/2": "f32:0x3bb6294b",
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/0": "f32:0xbef6135a",
+            "/dc020000-0000-4000-8000-000000000031/engine.transform3d@1/translation/2": "f32:0x3ebe22bc",
+            "/dc020000-0000-4000-8000-000000000032/engine.character_motor@1/applied_velocity/0": "f32:0xbf9bf0b1",
+            "/dc020000-0000-4000-8000-000000000032/engine.character_motor@1/grounded": "true",
+            "/dc020000-0000-4000-8000-000000000032/engine.navigation_agent_state@1/sample/requested/2": "f32:0xbc6ef565",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/0": "f32:0x3eff7dbf",
+            "/dc020000-0000-4000-8000-000000000032/engine.transform3d@1/translation/2": "f32:0xbec08142"
+          }
+        }
+      ]
+    },
+    {
+      "checkpoint_tick": 12,
+      "name": "particles",
+      "seed": 42,
+      "ticks": [
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.previous_actions@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.script_state@1": "76a10ed0ee1bb4d3411f33d3e1bc7adc3fd269f4b73c0aab1b64b0019e56ef20",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "cf0c014a4518fa2427f31e9c0c81207ae09bdad84ddc4f2bf7152467ed1f103a"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.particle_emitter@1": "149bf357eb0d8a9ed4acc53bf3a8d2bc4dbebebbc4c18b01177afb75d0ac31b7",
+              "engine.particle_state@1": "f90fc0601bc2fe14a3c7b3a6fa8ecce4acc25b9c3d0462c4c97210b4bcb46204",
+              "engine.script@1": "cea80de6c7b4e51076a8a87fa639007fc0568c897ee2f21ca4ec13c802e9ec78",
+              "engine.transform3d@1": "2aaf54f696b27502fbce1a61614073270c9bf164867fd57de0a7ca01aa4ab031"
+            }
+          },
+          "state_hash": "d8233a426b73d7837d69f5ed38f7d7f3140f7407c62e26b9e7627de4cbe9d78c",
+          "tick": 0,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/emitted": "0",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/expired": "0",
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f000000"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.previous_actions@1": "e894457ba6081cc051fe5867b94229f226921e5de07a9f3b9fa757fb4e343df0",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.script_state@1": "18806c74cad31a21584fc352011e16e26049e2746d82be516dda8e96d776d037",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "cf0c014a4518fa2427f31e9c0c81207ae09bdad84ddc4f2bf7152467ed1f103a"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.particle_emitter@1": "149bf357eb0d8a9ed4acc53bf3a8d2bc4dbebebbc4c18b01177afb75d0ac31b7",
+              "engine.particle_state@1": "9ef577c40568f5d4846b24a966c2dc69f36618c3093c6dfb23eb44a74f59ef6f",
+              "engine.script@1": "cea80de6c7b4e51076a8a87fa639007fc0568c897ee2f21ca4ec13c802e9ec78",
+              "engine.transform3d@1": "7afea8d125044b3193a2d7eafc0a6fd185ca73dbbf023331feda4f5362143c70"
+            }
+          },
+          "state_hash": "d164c97fe1ba482eabdbaa757539e50642e13ab51a1f4f2a8e47a77903da501e",
+          "tick": 12,
+          "values": {
+            "/$resources/engine.script_state@1/entity_vars/dc020000-0000-4000-8000-000000000001/boosts": "3",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/emitted": "12",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/expired": "4",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/particles/0/age_ticks": "8",
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f480000"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.previous_actions@1": "72cf05fb1151eb291182169c73d53951f55aeddb63fdcba28d67fe0c81d378e1",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.script_state@1": "764ff36e1979c4318d351efe01cf58fbce57ffba578b8d109651075e6b24269f",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "cf0c014a4518fa2427f31e9c0c81207ae09bdad84ddc4f2bf7152467ed1f103a"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.particle_emitter@1": "149bf357eb0d8a9ed4acc53bf3a8d2bc4dbebebbc4c18b01177afb75d0ac31b7",
+              "engine.particle_state@1": "e0938a18e8b2df5804d4fa3a3a48677b96a4b4e599d34edacf4f92eea2fe2194",
+              "engine.script@1": "cea80de6c7b4e51076a8a87fa639007fc0568c897ee2f21ca4ec13c802e9ec78",
+              "engine.transform3d@1": "49e24559ca3556039ef2a692e3848b2ffc5ca2aed56037c671c5fd35eb84f517"
+            }
+          },
+          "state_hash": "ae721f02fef553c5015daffa86045a1f7054570a3e5d3dd300baea28b2fc0cfa",
+          "tick": 24,
+          "values": {
+            "/$resources/engine.script_state@1/entity_vars/dc020000-0000-4000-8000-000000000001/boosts": "5",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/emitted": "24",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/expired": "18",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/particles/0/age_ticks": "5",
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f800000"
+          }
+        }
+      ]
+    },
+    {
+      "checkpoint_tick": 12,
+      "name": "mixed",
+      "seed": 42,
+      "ticks": [
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.physics2d.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics2d.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics2d.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics2d.contacts@1": "83b12c6e572f15d410d1849499dea19806abe972c169c4a240c1d60f1e6ff869",
+              "engine.physics2d.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.settings@1": "9884be81bfcd8d179efda2930334d08081522b5105e85aefb644fe47abda236d",
+              "engine.physics2d.state@1": "4d71de3efdac18b59bc4e0ce90734b756950f78ef73c7a49e3439b3ffa9bce88",
+              "engine.previous_actions@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.script_state@1": "76a10ed0ee1bb4d3411f33d3e1bc7adc3fd269f4b73c0aab1b64b0019e56ef20",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "6f519d4ee98566ba4206cb9b5acd5fed10b6e2e77fc0209e43ea55684db69c07",
+              "scene": "17684c980624962cefc0a0aaec9be4017ac278f40270865c2a0af1fb4af2ec5c"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.particle_emitter@1": "149bf357eb0d8a9ed4acc53bf3a8d2bc4dbebebbc4c18b01177afb75d0ac31b7",
+              "engine.particle_state@1": "f90fc0601bc2fe14a3c7b3a6fa8ecce4acc25b9c3d0462c4c97210b4bcb46204",
+              "engine.script@1": "2ec9511e7e93fbcfa0d5f793478b6df1fbe89cf49e7340b30d888da33e3515ca",
+              "engine.transform3d@1": "2aaf54f696b27502fbce1a61614073270c9bf164867fd57de0a7ca01aa4ab031"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider2d@1": "fd3abb0eb8a2aedaa60b7597f0af9e34c92bf419e4964cdbdf449b6c85a99e39",
+              "engine.rigid_body2d@1": "ef3840b6ed460ad3250a62ca67cfe9a0085db1ba8a44365a6e0e6e04be4533cb",
+              "engine.transform3d@1": "be4c4e8a13d26fd944961d4f4e663352a83d6e1d0768adc5a2712fe3fa8e6226"
+            },
+            "dc020000-0000-4000-8000-000000000011": {
+              "$meta": "876f38c93d5d92ca1d910a116c8842d9dd6604d29c614ef52484005e6d8c6f26",
+              "engine.collider2d@1": "f159822cff171903c4d624641e64c785dee8e0e0a52348051626bb8c3073ff82",
+              "engine.rigid_body2d@1": "68b02a610051b02dfa2406da35aa6585590e3f4138009e1df9d2a634d9c72228",
+              "engine.transform3d@1": "47483754ba15ef4e8b058a09d8bd83037cd8c0aa3596c576ac42af388bac664a"
+            }
+          },
+          "state_hash": "7b7e64555a63a87ccd48ebaf042936d0396879e75235ac488afefd95c1dda45b",
+          "tick": 0,
+          "values": {
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/emitted": "0",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/expired": "0",
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/0": "f32:0x40400000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/1": "f32:0xbf800000",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/1": "f32:0x3f19999a"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.physics2d.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics2d.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics2d.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics2d.contacts@1": "f4ec032a2da5676ca2cfc8d09edc45c70230e93d3cf2fc0373e0db82f5b91211",
+              "engine.physics2d.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.settings@1": "9884be81bfcd8d179efda2930334d08081522b5105e85aefb644fe47abda236d",
+              "engine.physics2d.state@1": "6830c2b2c436099465adf41423ecb06571c22f5ead432bf3405d95a9255e7ca5",
+              "engine.previous_actions@1": "e894457ba6081cc051fe5867b94229f226921e5de07a9f3b9fa757fb4e343df0",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.script_state@1": "5ed5481c8e5c0e0ed47fd69ec9a23e16509b5b3e2cf6fecb70949ce8490117b1",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "c9b5228cf859860bf06ae50c8327162f85cdea1a62109214b5e93d58b48ed005",
+              "scene": "17684c980624962cefc0a0aaec9be4017ac278f40270865c2a0af1fb4af2ec5c"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.particle_emitter@1": "149bf357eb0d8a9ed4acc53bf3a8d2bc4dbebebbc4c18b01177afb75d0ac31b7",
+              "engine.particle_state@1": "431c7db8dba9997c81874912db7ee7318de937aeac88ad7acdd0f7263e15690b",
+              "engine.script@1": "2ec9511e7e93fbcfa0d5f793478b6df1fbe89cf49e7340b30d888da33e3515ca",
+              "engine.transform3d@1": "9ac392afd39253876b0d0b4e1eb7582b433e11821c6c2dac64ea502030cf965e"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider2d@1": "fd3abb0eb8a2aedaa60b7597f0af9e34c92bf419e4964cdbdf449b6c85a99e39",
+              "engine.rigid_body2d@1": "ef3840b6ed460ad3250a62ca67cfe9a0085db1ba8a44365a6e0e6e04be4533cb",
+              "engine.transform3d@1": "be4c4e8a13d26fd944961d4f4e663352a83d6e1d0768adc5a2712fe3fa8e6226"
+            },
+            "dc020000-0000-4000-8000-000000000011": {
+              "$meta": "876f38c93d5d92ca1d910a116c8842d9dd6604d29c614ef52484005e6d8c6f26",
+              "engine.collider2d@1": "f159822cff171903c4d624641e64c785dee8e0e0a52348051626bb8c3073ff82",
+              "engine.rigid_body2d@1": "6e8aaba8b5fbdb1e50c005c2c714191c4e94da1acb460c94a1bf7f7738520c8f",
+              "engine.transform3d@1": "dca3afacdbe0d5296265cd122744718f85201e5b3cbf35969d30a6ad6a8d9750"
+            }
+          },
+          "state_hash": "9be3ae74b899d1020701f1b3892ed5e0020d84dc3f844239e93b39f45f49ede8",
+          "tick": 12,
+          "values": {
+            "/$resources/engine.script_state@1/entity_vars/dc020000-0000-4000-8000-000000000001/boosts": "3",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/emitted": "12",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/expired": "4",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/particles/0/age_ticks": "8",
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f480000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/0": "f32:0x3ff0de02",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/0": "f32:0x3ef92868",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/1": "f32:0x3efffd53"
+          }
+        },
+        {
+          "digests": {
+            "$resources": {
+              "engine.animation_lod_focus@1": "599c2afe28bfff0e4b945f759866f7cc299038f3da5c9286d9edf6f8ed4782c0",
+              "engine.audio_source_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.background_state@1": "de4a046e23d40a011900b29bbb8b5b41834ca11d976546412ef9e8bf79d8eceb",
+              "engine.behavior_signals@1": "e851f3e9f3bbd455d76d218cebe7a234529d3881239e8d273d5bab5d450283f8",
+              "engine.entity_lifecycle@1": "2e6280d8622e8f67bc02a83f6c6b6876d936a0b71eb15e9b8da38e377f7d9fae",
+              "engine.path_cache@1": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+              "engine.perception_sounds@1": "8cc1617c3029cf58397818634a286df391824b462559592c5517d561e6426467",
+              "engine.physics2d.body_controls@1": "71a306dc52d6f8d5fa3402a415f7e5749676280e0cc2dbc7343b9c6dfd622001",
+              "engine.physics2d.body_influences@1": "4e4932d415b5ee08f43a3105e04cb32b2d2c7db4ff5d3adfbcf3c59bae63dc09",
+              "engine.physics2d.collision_exceptions@1": "72e88d2a74dfe703402cb32af15ded3b2db1f2c0dc300cf3d9bb1532bb1febf7",
+              "engine.physics2d.contacts@1": "db75ba55dae24cb76ac1d88e40b474bb22e9e429d67cfe5963d44b4afe2d0192",
+              "engine.physics2d.kinematic_batches@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.kinematic_commands@1": "36ec229af13d3dd359b8aad2a9603e38d09e4d6f3bdbf7c3b0cb3d84b7fef1f5",
+              "engine.physics2d.settings@1": "9884be81bfcd8d179efda2930334d08081522b5105e85aefb644fe47abda236d",
+              "engine.physics2d.state@1": "72b2d0def8d5e668e6266077a175b6d2134df2ad29c3081a856da97ca4996c37",
+              "engine.previous_actions@1": "72cf05fb1151eb291182169c73d53951f55aeddb63fdcba28d67fe0c81d378e1",
+              "engine.runtime_tweens@1": "ae1ef52d72a650828d5c10257fea412fb21fcdb360b9d49754a36c2a44bc172a",
+              "engine.scene_layer_request@1": "42833defe13cac274393bda7d5cd2a76d86a74c38a8ab71b2519c4d8c58d3621",
+              "engine.scene_layer_state@1": "4249540e11f422212b0bf8b3e15c61c17c3a63483ea91a0cca470ef9ada07c35",
+              "engine.script_state@1": "50307b97dda646b53df9341acce0f6516bfdcf8e1fde493c69a3816e3405d58e",
+              "engine.sequence_cues@1": "c2ffa8eb81c867d56f256ed6854a93b91a8f50ef2db717611fa1929fd87487f4",
+              "engine.session_context@1": "347a2f2180f34b55f0b199ff8058f85b25a243cdaf047716d3ff859c35552824",
+              "engine.session_transition@1": "f9818d7c7cb4d37426afaec7cada083b92e1b17757524146c7eebe958ed428e7",
+              "engine.ui_collection_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143",
+              "engine.ui_drag_events@1": "a0f54affd1258c4b06c670d0018ee8c59e6d8add076a5920776e1e4944df0143"
+            },
+            "$world": {
+              "events": "c9b5228cf859860bf06ae50c8327162f85cdea1a62109214b5e93d58b48ed005",
+              "scene": "17684c980624962cefc0a0aaec9be4017ac278f40270865c2a0af1fb4af2ec5c"
+            },
+            "dc020000-0000-4000-8000-000000000001": {
+              "$meta": "e024a0b45c31951d477b1780b6555f274ec9bc111f088d2b9a084326c322cf8c",
+              "engine.particle_emitter@1": "149bf357eb0d8a9ed4acc53bf3a8d2bc4dbebebbc4c18b01177afb75d0ac31b7",
+              "engine.particle_state@1": "29761f4481601e7e8d3d3d0ffa9d01398ab6851582ff30a734b269724e7de895",
+              "engine.script@1": "2ec9511e7e93fbcfa0d5f793478b6df1fbe89cf49e7340b30d888da33e3515ca",
+              "engine.transform3d@1": "5e34a38bfab0be3fd5edb092bf6800d000f275ecc41e7aa7f7aa353f08539987"
+            },
+            "dc020000-0000-4000-8000-000000000010": {
+              "$meta": "6907ee2e85b315aaf3040df62ed1e83eb64a1a6f69f1eb77dc46a16e3d0e0b75",
+              "engine.collider2d@1": "fd3abb0eb8a2aedaa60b7597f0af9e34c92bf419e4964cdbdf449b6c85a99e39",
+              "engine.rigid_body2d@1": "ef3840b6ed460ad3250a62ca67cfe9a0085db1ba8a44365a6e0e6e04be4533cb",
+              "engine.transform3d@1": "be4c4e8a13d26fd944961d4f4e663352a83d6e1d0768adc5a2712fe3fa8e6226"
+            },
+            "dc020000-0000-4000-8000-000000000011": {
+              "$meta": "876f38c93d5d92ca1d910a116c8842d9dd6604d29c614ef52484005e6d8c6f26",
+              "engine.collider2d@1": "f159822cff171903c4d624641e64c785dee8e0e0a52348051626bb8c3073ff82",
+              "engine.rigid_body2d@1": "2bd6178fc27b98395adeed8f972d6ee6888a013b0754f02145759c8bcb016155",
+              "engine.transform3d@1": "9cb491423fe8a81d3330751d2e27fdf774fdfa4ac071932dacf9a288f8549eff"
+            }
+          },
+          "state_hash": "4ad8819938ed05cd37b8f8a326a8cea4d548ab3ad5ab1b96dd776db5e02ffbd0",
+          "tick": 24,
+          "values": {
+            "/$resources/engine.script_state@1/entity_vars/dc020000-0000-4000-8000-000000000001/boosts": "5",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/emitted": "24",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/expired": "18",
+            "/dc020000-0000-4000-8000-000000000001/engine.particle_state@1/particles/0/age_ticks": "5",
+            "/dc020000-0000-4000-8000-000000000001/engine.transform3d@1/translation/0": "f32:0x3f800000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/0": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000010/engine.transform3d@1/translation/1": "f32:0xbf000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/0": "f32:0x3f94226a",
+            "/dc020000-0000-4000-8000-000000000011/engine.rigid_body2d@1/velocity/1": "f32:0x00000000",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/0": "f32:0x3f4a1160",
+            "/dc020000-0000-4000-8000-000000000011/engine.transform3d@1/translation/1": "f32:0x3efffba7"
+          }
+        }
+      ]
+    }
+  ],
+  "schema_version": 1,
+  "toolchain": "rustc 1.98.1 (48a229cea 2026-09-01)"
+}

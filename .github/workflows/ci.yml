@@ -45,6 +45,7 @@ jobs:
       other_games: ${{ steps.filter.outputs.other_games }}
       run_heavy_browser: ${{ steps.filter.outputs.run_heavy_browser }}
       run_windows_cli: ${{ steps.filter.outputs.run_windows_cli }}
+      run_determinism_arm: ${{ steps.filter.outputs.run_determinism_arm }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: github.event_name == 'pull_request'
@@ -59,6 +60,7 @@ jobs:
           echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
           python3 - <<'PY'
           import json, os, re, subprocess
+          from pathlib import Path
 
           ALL_GAMES = [
               'action-game',
@@ -88,7 +90,33 @@ jobs:
               'rust-toolchain',
           )
 
-          def emit(code, full_ci, games, run_heavy_browser, run_windows_cli):
+          # Keep this dependency-free classifier in sync with SIMULATION_CRATES
+          # in check-determinism-math.py (checked by test_ci_scope.py).
+          SIMULATION = (
+              'engine_parallel', 'engine_assets', 'engine_model', 'engine_numeric',
+              'engine_core', 'engine_ui', 'engine_audio', 'engine_animation',
+              'engine_navigation', 'engine_particles', 'engine_script', 'engine_features',
+              'engine_physics', 'engine_physics2d', 'engine_platform', 'engine_runtime',
+              'engine_legacy', 'game_arena',
+          )
+          ARM_PREFIXES = tuple(
+              f'crates/{crate}/{part}' for crate in SIMULATION
+              for part in ('src/', 'assets/', 'fixtures/', 'tests/fixtures/')
+          ) + (
+              'crates/engine_runtime/examples/support/determinism_',
+              'crates/vendor/rapier', 'crates/vendor/parry', 'crates/vendor/mold-runtime-',
+          )
+          ARM_FILES = {
+              f'crates/{crate}/{part}' for crate in SIMULATION for part in ('build.rs', 'Cargo.toml')
+          } | {
+              'crates/engine_runtime/examples/determinism_replays.rs',
+              'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml',
+              '.cargo/config', '.cargo/config.toml', 'scripts/node-fixture-bindings.mjs',
+              'scripts/verify/check-determinism-replays.py',
+              'scripts/verify/run-determinism-replays.mjs',
+          }
+
+          def emit(code, full_ci, games, run_heavy_browser, run_windows_cli, run_arm):
               with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
                   out.write(f"code={'true' if code else 'false'}\n")
                   out.write(f"full_ci={'true' if full_ci else 'false'}\n")
@@ -97,17 +125,18 @@ jobs:
                   out.write(f"other_games={json.dumps(others, separators=(',', ':'))}\n")
                   out.write(f"run_heavy_browser={'true' if run_heavy_browser else 'false'}\n")
                   out.write(f"run_windows_cli={'true' if run_windows_cli else 'false'}\n")
+                  out.write(f"run_determinism_arm={'true' if run_arm else 'false'}\n")
               print(
                   f"CI tier: code={code} full_ci={full_ci} "
                   f"run_heavy_browser={run_heavy_browser} "
-                  f"run_windows_cli={run_windows_cli} games={games}"
+                  f"run_windows_cli={run_windows_cli} run_determinism_arm={run_arm} games={games}"
               )
 
           event = os.environ['EVENT_NAME']
           if event != 'pull_request' or os.environ.get('PR_FULL_CI_LABEL') == 'true':
               reason = 'full-ci label' if event == 'pull_request' else f'trigger={event}'
               print(f"Full CI requested ({reason}).")
-              emit(True, True, ALL_GAMES, True, True)
+              emit(True, True, ALL_GAMES, True, True, True)
               raise SystemExit(0)
 
           base_ok = subprocess.run(
@@ -117,7 +146,7 @@ jobs:
           ).returncode == 0
           if not base_ok:
               print('Base parent unavailable; defaulting to full CI.')
-              emit(True, True, ALL_GAMES, True, True)
+              emit(True, True, ALL_GAMES, True, True, True)
               raise SystemExit(0)
 
           # Keep both sides of moves, including code moved into docs. A NUL
@@ -131,13 +160,13 @@ jobs:
           ]
           if not changed:
               print('No diff detected; defaulting to full CI.')
-              emit(True, True, ALL_GAMES, True, True)
+              emit(True, True, ALL_GAMES, True, True, True)
               raise SystemExit(0)
 
           non_doc = [p for p in changed if not DOC_RE.match(p)]
           if not non_doc:
               print('Documentation-only PR detected; skipping heavy Rust/browser/game jobs.')
-              emit(False, False, ['action-game'], False, False)
+              emit(False, False, ['action-game'], False, False, False)
               raise SystemExit(0)
 
           print('Non-documentation changes detected:')
@@ -163,7 +192,16 @@ jobs:
 
           run_heavy = any(p.startswith(HEAVY_PREFIXES) for p in changed)
           run_windows = any(p.startswith(WINDOWS_PREFIXES) for p in changed)
-          emit(True, False, games, run_heavy, run_windows)
+          # Reused scenes may live outside the simulation crates. Track literal
+          # Rust fixture includes without compiling or running the example here.
+          examples = Path('crates/engine_runtime/examples')
+          for source in [examples / 'determinism_replays.rs', *examples.glob('support/determinism_*.rs')]:
+              if source.is_file() and not source.is_symlink():
+                  for path in re.findall(r'include(?:_str|_bytes)?!\(\s*"([^"]+)"', source.read_text('utf-8')):
+                      ARM_FILES.add(Path(os.path.normpath(source.parent / path)).as_posix())
+          run_arm = any(p in ARM_FILES or (p.startswith(ARM_PREFIXES) and not p.endswith('.md'))
+                        for p in changed)
+          emit(True, False, games, run_heavy, run_windows, run_arm)
           PY
 
   build-cli:
@@ -246,6 +284,7 @@ jobs:
           python3 scripts/check-docs.py --self-test
           python3 scripts/check-doc-examples.py --self-test
           python3 scripts/check-ci-summary.py --self-test
+          python3 scripts/verify/check-determinism-replays.py --self-test
           python3 scripts/check-home-paths.py
           python3 scripts/check-home-paths.py --self-test
 
@@ -363,6 +402,7 @@ jobs:
             --exclude engine_cli_changes
             --locked
           )
+          echo "packages=${ARGS[*]/--locked/}" >> "$GITHUB_OUTPUT"
           if command -v cargo-nextest >/dev/null 2>&1; then
             echo "runner=nextest" >> "$GITHUB_OUTPUT"
             cargo nextest run --profile ci --tests "${ARGS[@]}"
@@ -372,6 +412,16 @@ jobs:
             cargo test --tests "${ARGS[@]}"
           fi
           cargo test --doc "${ARGS[@]}"
+      # The same packages as the tests, so only the example itself compiles.
+      - name: Check Linux native determinism replays
+        if: "!cancelled() && steps.tests.outputs.packages != ''"
+        run: python3 scripts/verify/check-determinism-replays.py --native -- ${{ steps.tests.outputs.packages }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: determinism-linux-x86_64
+          path: test-results/determinism-replays/native.json
+          if-no-files-found: ignore
       - name: Report tests that passed only on retry
         id: report
         if: always() && steps.tests.outputs.runner == 'nextest'
@@ -545,6 +595,31 @@ jobs:
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools 2>/dev/null || true
 
+  determinism-arm:
+    needs: [changes]
+    if: needs.changes.outputs.run_determinism_arm == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-group: none
+          fetch: 'false'
+      - name: Check native determinism replays
+        run: python3 scripts/verify/check-determinism-replays.py --native
+      - name: Local reproduction for ARM64
+        if: failure()
+        env:
+          ROW: '{}'
+        run: python3 scripts/check-ci-summary.py --diagnose
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: determinism-linux-arm64
+          path: test-results/determinism-replays/native.json
+          if-no-files-found: error
+
   sdk-browser:
     needs: [changes, build-cli]
     if: needs.changes.outputs.code == 'true'
@@ -589,6 +664,10 @@ jobs:
       - name: Check typed contracts, invariant traces and counterexamples across native and Wasm
         if: matrix.shard == 'rest'
         run: node scripts/verify/check-gameplay-contracts.mjs
+      # Here because this job saves the archive that holds Wasm builds.
+      - name: Check Wasm determinism replays
+        if: matrix.shard == 'rest'
+        run: python3 scripts/verify/check-determinism-replays.py --wasm -- -p engine_runtime -p engine_web --features engine_web/webgl
       - name: Browser rendering, UI, Studio, and audio suites
         run: node scripts/browser/run-suite.mjs --tier full --backend webgl --software --jobs 2 --output-dir test-results --shard ${{ matrix.shard }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -1102,7 +1181,7 @@ jobs:
 
   verification-summary:
     name: verification-summary
-    needs: [changes, build-cli, sdk-tests-cli-windows, sdk-lint, sdk-quality, sdk-tests-core, sdk-tests-cli, sdk-tests-heavy, sdk-conformance, sdk-browser, project-workflow, action-release, lab-release, games, games-lab, games-other, action-fixture, action-game-browser, action-browser-checks, engine-lab-browser]
+    needs: [changes, build-cli, sdk-tests-cli-windows, sdk-lint, sdk-quality, sdk-tests-core, sdk-tests-cli, sdk-tests-heavy, sdk-conformance, determinism-arm, sdk-browser, project-workflow, action-release, lab-release, games, games-lab, games-other, action-fixture, action-game-browser, action-browser-checks, engine-lab-browser]
     # Always reports, including after a failed or cancelled job, and is read
     # before merging.
     if: always()
