@@ -64,14 +64,17 @@ impl BundlePassMode {
     }
 
     pub(super) fn depth_stencil(self) -> Option<wgpu::RenderBundleDepthStencil> {
+        let format = if self.is_shadow() {
+            wgpu::TextureFormat::Depth32Float
+        } else {
+            wgpu::TextureFormat::Depth24Plus
+        };
         Some(wgpu::RenderBundleDepthStencil {
-            format: if self.is_shadow() {
-                wgpu::TextureFormat::Depth32Float
-            } else {
-                wgpu::TextureFormat::Depth24Plus
-            },
+            format,
             depth_read_only: false,
-            stencil_read_only: false,
+            // A pass without stencil operations is stencil read-only. Browsers reject a
+            // bundle that disagrees, even when the format has no stencil.
+            stencil_read_only: !format.has_stencil_aspect(),
         })
     }
 }
@@ -372,6 +375,21 @@ mod tests {
                 .format,
             wgpu::TextureFormat::Depth32Float
         );
+        // Every pass that executes bundles sets `stencil_ops: None`.
+        for mode in [
+            BundlePassMode::Color(post::Accumulation::Rgba16Float),
+            BundlePassMode::ColorDepthEqual(post::Accumulation::Rgba16Float),
+            BundlePassMode::DepthPrepass,
+            BundlePassMode::SoftDepth,
+            BundlePassMode::Outline { normals: true },
+            BundlePassMode::Shadow(ShadowBundleSlot::DirectionalCascade0),
+        ] {
+            let depth = mode.depth_stencil().unwrap();
+            assert!(
+                depth.stencil_read_only && !depth.depth_read_only,
+                "{mode:?}"
+            );
+        }
         assert!(BundlePassMode::Shadow(ShadowBundleSlot::DirectionalCascade1).is_shadow());
         assert!(!BundlePassMode::Color(post::Accumulation::Rgba8Unorm).is_shadow());
     }
