@@ -1,8 +1,12 @@
 //! Signal Run's campaign rules. The SDK owns scene admission and save transport;
 //! this game decides mission unlocks, completion credit, entry placement and exits.
 use crate::{PLAYER, Phase, RIG, SignalState};
+use engine_core::system_access::{EVENTS, SystemWorld};
 use engine_core::{Component, EngineBuilder, EngineWorld, SystemDescriptor, TickContext};
-use engine_features::{SessionContext, SessionTransition, request_scene_transition};
+use engine_features::{
+    SESSION_CONTEXT, SESSION_TRANSITION, SessionContext, SessionTransition,
+    request_scene_transition,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -196,13 +200,17 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             .before("features.initialize"),
         initialize,
     )?;
-    builder.add_system(
+    builder.add_checked_system(
         SystemDescriptor::new("signal.campaign")
             .after("signal.mission")
             .before("features.ui")
             .writes(PROGRESSION)
             .writes(STATE)
-            .writes(engine_features::SESSION_TRANSITION),
+            .reads(SETTINGS)
+            .reads(crate::STATE)
+            .reads(SESSION_CONTEXT)
+            .writes(EVENTS)
+            .writes(SESSION_TRANSITION),
         update,
     )?;
     builder.add_named_restore_validator("signal.campaign", |world| {
@@ -323,22 +331,23 @@ fn hub_message(progression: &Progression) -> String {
     }
 }
 
-fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    let Some(settings) = settings(world) else {
+fn update(world: &mut SystemWorld<'_>, context: &TickContext) -> Result<(), String> {
+    let settings = world.iter::<CampaignSettings>()?.next();
+    let Some(settings) = settings.map(|(_, settings)| settings.clone()) else {
         return Ok(());
     };
     if world
-        .resource::<SessionContext>()
+        .resource::<SessionContext>()?
         .is_none_or(|context| context.world_id.is_empty())
     {
         return Ok(());
     }
     let mission = world
-        .resource::<SignalState>()
+        .resource::<SignalState>()?
         .ok_or("Missing mission state")?
         .clone();
-    let mut state = world.resource::<CampaignState>().unwrap().clone();
-    let mut progression = world.resource::<Progression>().unwrap().clone();
+    let mut state = world.resource::<CampaignState>()?.unwrap().clone();
+    let mut progression = world.resource::<Progression>()?.unwrap().clone();
     if settings.role == CampaignRole::Mission && mission.phase == Phase::Complete && !state.credited
     {
         let id = settings.mission.ok_or("Missing campaign mission ID")?;
@@ -354,7 +363,7 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
             PLAYER,
             None,
             &format!("{id:?} completion recorded"),
-        );
+        )?;
     }
     state.progress = progress_label(&progression);
     if settings.role == CampaignRole::Hub {
@@ -386,7 +395,7 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
         break;
     }
     state.held = held;
-    *world.resource_mut::<Progression>().unwrap() = progression;
-    *world.resource_mut::<CampaignState>().unwrap() = state;
+    *world.resource_mut::<Progression>()?.unwrap() = progression;
+    *world.resource_mut::<CampaignState>()?.unwrap() = state;
     Ok(())
 }

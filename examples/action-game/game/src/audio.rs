@@ -1,7 +1,11 @@
 //! Signal Run chooses sounds from mission facts; the engine owns mixing and clocks.
+use engine_core::system_access::{ENTITIES, EVENTS, SystemWorld};
 use engine_core::{EngineBuilder, EngineWorld, SystemDescriptor, TickContext};
-use engine_features::{AudioMixer, AudioPlayOptions, play_cue, set_music_state};
-use engine_physics::CharacterMotor;
+use engine_features::{
+    AUDIO_MIXER, AUDIO_MIXER_STATE, AUDIO_SOURCE_CACHE, AudioMixer, AudioPlayOptions, play_cue,
+    set_music_state,
+};
+use engine_physics::{CHARACTER_MOTOR, CharacterMotor};
 
 use crate::{Drone, PLAYER, Phase, SignalState};
 
@@ -20,21 +24,27 @@ pub fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             None,
         )?;
     builder.add_named_restore_validator("signal.audio", validate_world)?;
-    builder.add_system(
+    builder.add_checked_system(
         SystemDescriptor::new("signal.audio")
             .after("signal.mission")
             .before("features.audio_mixer")
             .reads(crate::STATE)
             .reads(crate::DRONE)
-            .writes("engine.audio_mixer_state@1"),
+            .reads(ENTITIES)
+            .writes(EVENTS)
+            .reads(CHARACTER_MOTOR)
+            .reads("engine.transform3d@1")
+            .reads(AUDIO_MIXER)
+            .writes(AUDIO_MIXER_STATE)
+            .writes(AUDIO_SOURCE_CACHE),
         update,
     )?;
     Ok(())
 }
 
-fn cue(world: &mut EngineWorld, name: &str, position: [f32; 3]) -> Result<(), String> {
+fn cue(world: &mut SystemWorld<'_>, name: &str, position: [f32; 3]) -> Result<(), String> {
     let spatial = world
-        .get::<AudioMixer>(MIXER)
+        .get::<AudioMixer>(MIXER)?
         .and_then(|mixer| mixer.cues.get(name))
         .is_some_and(|cue| cue.spatial.is_some());
     play_cue(
@@ -49,23 +59,25 @@ fn cue(world: &mut EngineWorld, name: &str, position: [f32; 3]) -> Result<(), St
     Ok(())
 }
 
-fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+fn update(world: &mut SystemWorld<'_>, context: &TickContext) -> Result<(), String> {
     // Partial and older scenes retain their existing single-source behavior.
-    if world.get::<AudioMixer>(MIXER).is_none() || !world.contains(PLAYER) {
+    if world.get::<AudioMixer>(MIXER)?.is_none() || !world.contains(PLAYER)? {
         return Ok(());
     }
     let state = world
-        .resource::<SignalState>()
+        .resource::<SignalState>()?
         .ok_or("Missing mission state")?;
     let active = state.phase == Phase::Playing;
     let phase = state.phase.clone();
-    let player = crate::rules::position(world, PLAYER)?;
-    let nearby_threat = world.query::<Drone>().into_iter().any(|id| {
-        world
-            .get::<Drone>(&id)
-            .is_some_and(|drone| drone.health > 0)
-            && crate::rules::position(world, &id).is_ok_and(|at| at.distance(player) < 9.)
-    });
+    let player = crate::rules::origin(world.world_matrix(PLAYER)?);
+    let mut nearby_threat = false;
+    for id in world.query::<Drone>()? {
+        let alive = world
+            .get::<Drone>(&id)?
+            .is_some_and(|drone| drone.health > 0);
+        nearby_threat |=
+            alive && crate::rules::origin(world.world_matrix(&id)?).distance(player) < 9.;
+    }
     let music = match phase {
         Phase::Complete => "victory",
         Phase::Defeat => "quiet",
@@ -76,7 +88,7 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
 
     // Clone the observed decisions before cue playback appends its own receipts.
     let events: Vec<_> = world
-        .events()
+        .events()?
         .iter()
         .filter(|event| event.tick == context.tick)
         .cloned()
@@ -91,10 +103,15 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
             "signal.restarted" => "ui",
             _ => continue,
         };
-        let position = crate::rules::position(world, &event.entity_id).unwrap_or(player);
+        // The entity may be gone by now.
+        let position = if world.contains(&event.entity_id)? {
+            crate::rules::origin(world.world_matrix(&event.entity_id)?)
+        } else {
+            player
+        };
         cue(world, sound, position.to_array())?;
     }
-    let moving = world.get::<CharacterMotor>(PLAYER).is_some_and(|motor| {
+    let moving = world.get::<CharacterMotor>(PLAYER)?.is_some_and(|motor| {
         motor.grounded
             && motor.applied_velocity[0] * motor.applied_velocity[0]
                 + motor.applied_velocity[2] * motor.applied_velocity[2]
