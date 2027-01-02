@@ -88,7 +88,7 @@ Staying sharp requires saying **no** clearly. Kiln is **not**:
 - **An AI-at-runtime engine or natural-language prompt DSL**: Coding agents author real Rust and deterministic `engine.script@1` scripts *during development*. Shipped games never require an LLM, API key, or inference service to run.
 - **A photorealistic AAA cinematic suite**: Kiln targets crisp, expressive, high-framerate 2D and stylized/PBR 3D games—not ray-traced Hollywood film pipelines, multi-gigabyte shader monoliths, or closed console SDK lock-in.
 - **A GUI-only black-box editor**: Kiln Studio is a fast, visual client of the structured project service—never a walled garden of opaque binary scenes or click-only workflows.
-- **A hosted cloud/MMO platform**: Hosted accounts, matchmaking servers, NAT-traversal relays, asset marketplaces, and built-in TLS termination stay outside core engine scope (bounded loopback/LAN authoritative co-op remains supported via [`docs/architecture/multiplayer.md`](docs/architecture/multiplayer.md)).
+- **A hosted cloud/MMO platform**: Hosted accounts, matchmaking servers, asset marketplaces, built-in TLS termination, and any network service operated by the project stay outside scope. Kiln supports bounded authoritative co-op over loopback and LAN, plus small room-code relays that users run themselves to reach each other across NAT ([`docs/architecture/multiplayer.md`](docs/architecture/multiplayer.md), [`deploy/collab-relay-worker`](deploy/collab-relay-worker/README.md)). A relay must stay optional, bounded, and limited to forwarding: it never holds game authority, and no game or project may require one.
 - **A kitchen-sink crate aggregator**: Every dependency must earn its compile time, binary size, and maintenance cost.
 
 ---

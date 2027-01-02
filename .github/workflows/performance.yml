@@ -1,0 +1,35 @@
+name: Performance
+
+# Release timing budgets for the simulation hot paths (Article III of
+# CONSTITUTION.md). Hosted runners are noisy, so this runs nightly and on PRs
+# that change the gate itself rather than on every code PR.
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/performance.yml
+      - scripts/verify/check-perf-smoke.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  perf-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      # Time the repository's real release profile, without the disposable-build
+      # overrides that ci.yml sets.
+      - uses: ./.github/actions/setup-rust
+        with:
+          with-sccache: 'false'
+          fetch: 'false'
+      - name: Check release performance budgets
+        run: python3 scripts/verify/check-perf-smoke.py --jobs 4 --check-script-vm --check-canonical-hash

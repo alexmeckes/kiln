@@ -100,9 +100,10 @@ provides `NativeNetworkHost` and `NativeNetworkClient` over persistent
   Private invitation tickets never appear in bootstrap payloads, checkpoints,
   `Debug` formatting, error messages, logs, or CLI receipts.
 - **Scope limits**: native TCP transport is intended for loopback and trusted
-  LAN sessions. It does **not** terminate TLS or provide NAT traversal,
-  hole-punching, accounts, matchmaking, or relay servers; cross-Internet hosting
-  still requires an external encrypted tunnel/VPN or the HTTPS proxy mode below.
+  LAN sessions. It does **not** terminate TLS or provide hole-punching, accounts,
+  or matchmaking. To cross NAT, run the optional
+  [room-code relay](#room-code-wan-co-op-relay) yourself. Internet hosting still
+  needs an external encrypted tunnel/VPN or the HTTPS proxy mode below.
 
 ### Native desktop host and CLI workflow
 
@@ -493,8 +494,8 @@ per-peer authentication. Provision them outside game content. Host-only
 `replace_ticket(peer, replacement)` revokes the existing connection and pending
 inputs immediately; joining with the replacement creates a new generation.
 Replacement tickets must be distinct printable ASCII, 32–256 bytes. This does
-not add accounts, matchmaking, a relay or WebSocket transport. HTTP polling is the
-supported transport, including over HTTPS.
+not add accounts, matchmaking, a relay or WebSocket transport to this HTTP path.
+HTTP polling is its supported transport, including over HTTPS.
 
 `python3 scripts/check-network-https.py --output test-results/NEW` exercises a real
 certificate-verified TLS connection through the authenticated proxy into the

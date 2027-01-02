@@ -35,7 +35,7 @@ CLI (`kiln`), MCP (`kiln mcp`), HTTP (`kiln serve`), and Kiln Studio share one R
 
 - **Bit-exact determinism (`native == wasm32`):** use `libm` and `glam` (`scalar-math` + `libm`), never platform transcendentals. Exact checkpoints bind to `identities.simulation` ([`docs/architecture/build-identities.md`](docs/architecture/build-identities.md)); durable progress uses versioned migrations ([`docs/architecture/progress-saves.md`](docs/architecture/progress-saves.md)).
 - **Single worker pool:** use `engine_parallel` (`engine_model::parallel` / `engine_assets::parallel`) with deterministic registration-order commits and automatic `wasm32` fallback. Zero external threadpool or networking crates.
-- **Strict `#![forbid(unsafe_code)]`:** enforced across all simulation, model, asset, physics, render, and runtime crates; `unsafe` is quarantined to 4 allowlisted crates (`engine_parallel`, `engine_desktop`, `engine_android`, `engine_ios`).
+- **Strict `#![forbid(unsafe_code)]`:** enforced across all simulation, model, asset, physics, render, and runtime crates; `unsafe` is quarantined to 5 allowlisted crates (`engine_parallel`, `engine_desktop`, `engine_ios_scene`, `engine_cli`, and `engine_android` only for its C ABI macro).
 - **Read-only presentation & strict layers:** `engine_render` and hosts never mutate simulation state; crate edges follow [`docs/architecture.json`](docs/architecture.json) without widening allowlists casually.
 
 ## Gameplay and verification
