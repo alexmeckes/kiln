@@ -1397,6 +1397,13 @@ impl SceneRenderer {
         self.ui_overlay.set_placement(origin_px, scale);
     }
 
+    /// Fill the surface around a placed overlay with one straight-alpha sRGB colour (`None`:
+    /// leave it). Kept until changed or the overlay is cleared.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_ui_overlay_bleed(&mut self, color: Option<[u8; 4]>) {
+        self.ui_overlay.set_bleed(&self.device, &self.queue, color);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     /// Device-only sampling policy. Hosts select nearest for bitmap-containing
     /// frames; the default remains linear for legacy vector/text UI.
