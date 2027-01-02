@@ -31,6 +31,24 @@ pub(super) fn surface_config(
     Ok((config, present_modes))
 }
 
+/// Give the thread back once between groups of pipelines, so a caller that polls the creation
+/// once per frame is never held for all of it. A caller that blocks on it only loops again. The
+/// web build compiles through without yielding.
+async fn yield_now() {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut yielded = false;
+        std::future::poll_fn(|context| {
+            if std::mem::replace(&mut yielded, true) {
+                return std::task::Poll::Ready(());
+            }
+            context.waker().wake_by_ref();
+            std::task::Poll::Pending
+        })
+        .await;
+    }
+}
+
 /// Everything needed to compile a [`ScenePipelines`] for one scene format. The sRGB set
 /// is built on first use (pixel mode with `tone_mapping: none`), so the inputs are kept.
 pub(super) struct SceneBuilder {
@@ -650,6 +668,7 @@ impl SceneRenderer {
             })
             .await
             .map_err(error)?;
+        yield_now().await;
         let pipeline_cache_attachment = pipeline_cache_hook(&device, &info);
         let pipeline_cache_os_managed = pipeline_cache_attachment.os_managed;
         let pipeline_cache_loaded_bytes = pipeline_cache_attachment.loaded_bytes;
@@ -939,8 +958,10 @@ impl SceneRenderer {
             pipeline_cache: pipeline_cache.clone(),
         };
         let scene_ldr = scene_builder.build(wgpu::TextureFormat::Rgba8Unorm);
+        yield_now().await;
         let scene_hdr =
             hdr_supported.then(|| scene_builder.build(wgpu::TextureFormat::Rgba16Float));
+        yield_now().await;
         let oit_layout = oit::resolve_layout(&device);
         let oit = hdr_supported.then(|| {
             oit::Pipelines::new(
@@ -965,6 +986,7 @@ impl SceneRenderer {
                 &default_program,
             )
         });
+        yield_now().await;
         let shadow_pipeline = geometry_pipeline(
             &device,
             &shader,
@@ -997,6 +1019,7 @@ impl SceneRenderer {
             false,
             pipeline_cache.as_ref(),
         );
+        yield_now().await;
         let trail_capacity = 256;
         let trail_buffer = trails_gpu::vertex_buffer(&device, trail_capacity);
         let particle_capacity = 256;
@@ -1074,6 +1097,7 @@ impl SceneRenderer {
         let gpu_cull = gpu_cull_caps
             .supported
             .then(|| gpu_cull::GpuCuller::new(&device, pipeline_cache.as_ref()));
+        yield_now().await;
         let instance_capacity = 256;
         let instance_buffer = instance_buffer(&device, instance_capacity, gpu_cull.is_some());
         let line_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1123,6 +1147,7 @@ impl SceneRenderer {
         let ui_views = ui_views::Views::new(&device, config.format, pipeline_cache.as_ref());
         #[cfg(not(target_arch = "wasm32"))]
         let ui_overlay = ui_overlay::Overlay::new(&device, config.format, pipeline_cache.as_ref());
+        yield_now().await;
         #[cfg(not(target_arch = "wasm32"))]
         let offscreen_output = surface
             .is_none()
@@ -1137,6 +1162,7 @@ impl SceneRenderer {
             1,
         );
         let sky_pass = sky::Sky::new(&device, hdr_supported, pipeline_cache.as_ref());
+        yield_now().await;
         let mut hi_z = hi_z::HiZPyramid::new(hi_z_supported);
         hi_z.set_pipeline_cache(pipeline_cache.clone());
         let mut gpu_mipmaps = crate::gpu_mipmaps::GpuMipmapGenerator::new();

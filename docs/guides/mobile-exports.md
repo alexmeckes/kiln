@@ -243,7 +243,11 @@ Android packaging reads the rest of `release.toml`:
   starting theme's `windowSplashScreenBackground` (a `values/engine_splash.xml` colour) and, with
   `image`, its animated icon (`drawable-xxxhdpi/engine_splash.png`, a square PNG of 432 to 1152 px). A
   master that is not a square PNG of the right size fails `android_icon` or `android_splash` naming the
-  `art.*` key. `[art].icon` is validated only; the Play listing icon is the developer's Console upload.
+  `art.*` key. At the app's first draw the system splash gives way to a cover over the surface with the
+  same colour and picture in the same place, which stays until the game's first frame after a tick or an
+  exact restore. The app draws the cover itself, so it shows the picture also where the system shows the
+  colour only (a start from a notification). Without `image` the cover is the colour alone (black without
+  `[art].splash`), so the launcher icon of the system splash disappears at that hand-over. `[art].icon` is validated only; the Play listing icon is the developer's Console upload.
 - `[android].backup {include, exclude}` renders `android:allowBackup="true"` and rewrites both backup
   rule files: one `<include>` or `<exclude>` per directory under `files/`
   (`[A-Za-z0-9_-]+`, else `release_invalid`).

@@ -126,7 +126,7 @@ typedef enum EhHostStateFlags {
     EH_STATE_WANTS_BACK = 1u << 0,      /* enable the Android back callback */
     EH_STATE_KEEP_SCREEN_ON = 1u << 1,  /* disable the idle timer (v1: lab runs only) */
     EH_STATE_SAVE_IN_FLIGHT = 1u << 2,  /* hold an iOS background task until cleared */
-    EH_STATE_PRESENTED = 1u << 3        /* a frame was presented since the last attach (splash) */
+    EH_STATE_PRESENTED = 1u << 3        /* a frame after a tick or exact restore was presented since the last attach */
 } EhHostStateFlags;
 
 /* fault callback recovery options, and engine_host_recover actions [F2], [F4]. */

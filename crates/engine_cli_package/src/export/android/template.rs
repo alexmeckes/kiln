@@ -781,7 +781,7 @@ mod tests {
     }
 
     /// `res/values/styles.xml` as main rendered it before `[art]`.
-    const PLAIN_STYLES: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <!-- The window theme after the splash. -->\n    <style name=\"Theme.Engine\" parent=\"android:Theme.Material.NoActionBar\">\n        <item name=\"android:windowActionModeOverlay\">true</item>\n    </style>\n    <!-- The starting theme: the splash is held until the engine presents its first frame (C3). -->\n    <style name=\"Theme.Engine.Starting\" parent=\"Theme.SplashScreen\">\n        <item name=\"windowSplashScreenBackground\">@android:color/black</item>\n        <item name=\"postSplashScreenTheme\">@style/Theme.Engine</item>\n    </style>\n</resources>\n";
+    const PLAIN_STYLES: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <!-- The window theme after the splash. -->\n    <style name=\"Theme.Engine\" parent=\"android:Theme.Material.NoActionBar\">\n        <item name=\"android:windowActionModeOverlay\">true</item>\n    </style>\n    <!-- The starting theme: the activity's cover view takes over from it (C3). -->\n    <style name=\"Theme.Engine.Starting\" parent=\"Theme.SplashScreen\">\n        <item name=\"windowSplashScreenBackground\">@android:color/black</item>\n        <item name=\"postSplashScreenTheme\">@style/Theme.Engine</item>\n    </style>\n</resources>\n";
 
     /// Panel and store are copies of internal under their own names; `--no-debuggable`
     /// flips one line of lab; the splash and backup parameters change only their own files.
@@ -857,6 +857,31 @@ mod tests {
         assert_eq!(
             colour_only,
             PLAIN_STYLES.replace("@android:color/black", "@color/engine_splash_background")
+        );
+
+        // The cover repeats the splash's colour and picture.
+        let cover = |background, image| {
+            let rendered = render(
+                &template_dir(),
+                &Params {
+                    splash_background: background,
+                    splash_image: image,
+                    ..params(ReleaseChannel::Lab)
+                },
+            )
+            .unwrap();
+            text(&rendered, "app/src/main/res/drawable/engine_cover.xml")
+        };
+        let with_image = cover(true, true);
+        golden("engine_cover.xml", with_image.as_bytes());
+        let colour_only = cover(true, false);
+        assert!(
+            colour_only.contains("<item android:drawable=\"@color/engine_splash_background\" />")
+        );
+        assert!(!colour_only.contains("engine_splash\"") && !colour_only.contains("oval"));
+        assert_eq!(
+            cover(false, false),
+            colour_only.replace("@color/engine_splash_background", "@android:color/black")
         );
 
         let backup = render(
@@ -1129,6 +1154,10 @@ mod tests {
                 "{path}"
             );
         }
+        assert!(
+            lab.files
+                .contains_key(Path::new("app/src/main/res/drawable/engine_cover.xml"))
+        );
         assert!(
             !lab.files
                 .keys()

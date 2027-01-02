@@ -85,6 +85,13 @@ impl Host {
             self.accumulator = 0.;
             return self.recover_devices(host_ms);
         }
+        // L6: a renderer that is opening takes one slice per callback; nothing else draws.
+        if render && self.opening.is_some() {
+            self.accumulator = 0.;
+            self.loading = true;
+            self.poll_opening().map_err(|e| e.message().to_owned())?;
+            return Ok(());
+        }
         if self.devices.is_none() || !render {
             self.accumulator = 0.;
             return Ok(());
@@ -118,8 +125,8 @@ impl Host {
             .resources
             .own_audio(self.runtime.engine(), &devices.audio)?;
         // One `poll` starts at most a worker's share of assets and about 2 ms of uploads, which keeps
-        // a running game smooth. Before the first frame of these devices there is nothing to keep
-        // smooth, so from the second waiting callback on, it repeats within the budget.
+        // a running game smooth. Until a frame is presented there is nothing to keep smooth, so from
+        // the second waiting callback on, it repeats within the budget.
         let load_started = Instant::now();
         loop {
             devices
@@ -128,7 +135,7 @@ impl Host {
             if devices.resources.ready("active")? {
                 break;
             }
-            if devices.admitted || !waited || load_started.elapsed() >= FIRST_LOAD_BUDGET {
+            if self.presented || !waited || load_started.elapsed() >= FIRST_LOAD_BUDGET {
                 self.accumulator = 0.;
                 self.loading = true;
                 return Ok(());
@@ -186,6 +193,7 @@ impl Host {
                 self.services.step_failed();
                 return Err(error);
             }
+            self.ticked = true;
             devices.sprite_batches_dirty = true;
             if self.runtime.paused() != paused {
                 touch::cancel_all(devices);
@@ -440,7 +448,7 @@ impl Host {
         lab.time(Phase::Render, t);
         devices.admitted = true;
         self.ui_scale.after_draw(&devices.renderer);
-        self.presented = true;
+        self.presented = self.ticked;
         self.inactive_frame_pending = false;
         stage!(self, "H14");
         self.share
@@ -494,8 +502,9 @@ impl Host {
     fn terminal_loss(&mut self, reason: &str) -> Result<()> {
         // As in `run_transition`: only a Running handle saves. In RECOVERY the runtime is the
         // fresh game and the slot on disk is the one that failed to restore; writing here
-        // would overwrite it with no backup.
+        // would overwrite it with no backup. Before the first tick the slots are newer (L4).
         if self.phase == HandlePhase::Running
+            && self.ticked
             && let Err(error) = self
                 .saves
                 .on_exit_active(&mut self.runtime, &mut self.services)

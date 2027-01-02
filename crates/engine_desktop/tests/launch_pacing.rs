@@ -34,6 +34,7 @@ const EH_INACTIVE: u32 = 1;
 const EH_BACKGROUND: u32 = 3;
 const EH_SURFACE_HEADLESS: u32 = 3;
 const EH_FLAG_DEV_DIAGNOSTICS: u32 = 1;
+const EH_STATE_PRESENTED: u32 = 8;
 const APP: &str = "com.engine.launch-pacing";
 const MESH_ENTITY: &str = "cb000000-0000-4000-8000-000000000050";
 const TEXTURE_ENTITY: &str = "cb000000-0000-4000-8000-000000000051";
@@ -41,17 +42,24 @@ const TEXTURE_ENTITY: &str = "cb000000-0000-4000-8000-000000000051";
 /// binary.
 const STEP: f64 = 17_477. / 1_048_576.;
 
-/// Every `set_frame_rate` triple the host sent, in order.
+/// Every `set_frame_rate` triple and `host_state` flag set the host sent, in order.
 #[derive(Default)]
 struct Shell {
     rates: Mutex<Vec<[f32; 3]>>,
+    host_states: Mutex<Vec<u32>>,
 }
 unsafe fn shell<'a>(user: *mut c_void) -> &'a Shell {
     unsafe { &*(user as *const Shell) }
 }
 unsafe extern "C" fn on_log(_: *mut c_void, _: u32, _: *const c_char) {}
 unsafe extern "C" fn on_fault(_: *mut c_void, _: *const c_char, _: *const c_char, _: u32) {}
-unsafe extern "C" fn on_host_state(_: *mut c_void, _: u32) {}
+unsafe extern "C" fn on_host_state(user: *mut c_void, flags: u32) {
+    unsafe { shell(user) }
+        .host_states
+        .lock()
+        .unwrap()
+        .push(flags);
+}
 unsafe extern "C" fn on_rate(user: *mut c_void, min: f32, max: f32, preferred: f32) {
     unsafe {
         shell(user)
@@ -299,6 +307,15 @@ impl Harness {
     fn rate(&self) -> f32 {
         self.shell.rates.lock().unwrap().last().unwrap()[2]
     }
+    /// Whether any flag set so far held `EH_STATE_PRESENTED`.
+    fn ever_presented(&self) -> bool {
+        self.shell
+            .host_states
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|flags| flags & EH_STATE_PRESENTED != 0)
+    }
     fn rates_sent(&self) -> usize {
         self.shell.rates.lock().unwrap().len()
     }
@@ -452,6 +469,47 @@ fn first_load_is_not_two_assets_per_callback() {
         assert!(callbacks < 120, "{}", report(host));
         frame(host, f64::from(callbacks) * STEP);
     }
+}
+
+/// C3: the first frame of a fresh runtime is drawn without `EH_STATE_PRESENTED`, which the first
+/// frame after a step sets; an INACTIVE start draws and does not set it until ACTIVE has stepped.
+#[test]
+fn presented_waits_for_a_tick() {
+    let _serial = serial();
+    {
+        let harness = Harness::new();
+        let live = harness.launched();
+        let host = live.0;
+        let mut t = 0.;
+        frame(host, t);
+        until_drawn(host, &mut t);
+        assert_eq!(report(host)["tick"], 0);
+        assert!(!harness.ever_presented(), "{}", report(host));
+        t += STEP;
+        frame(host, t);
+        assert_eq!(report(host)["tick"], 1);
+        assert!(harness.ever_presented(), "{}", report(host));
+    }
+    let harness = Harness::new();
+    let live = harness.attached();
+    let host = live.0;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut t = 0.;
+    while presented(host) == 0 {
+        assert!(Instant::now() < deadline, "the INACTIVE start never drew");
+        t += STEP;
+        frame(host, t);
+    }
+    frames_until(host, &mut t, 1.);
+    assert!(!harness.ever_presented(), "{}", report(host));
+    lifecycle(host, EH_ACTIVE);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !harness.ever_presented() {
+        assert!(Instant::now() < deadline, "{}", report(host));
+        t += STEP;
+        frame(host, t);
+    }
+    assert!(report(host)["tick"].as_u64().unwrap() > 0);
 }
 
 // ---- EN-35 dev route (new API below this line) ----

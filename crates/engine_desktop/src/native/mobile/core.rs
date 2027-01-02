@@ -34,13 +34,16 @@ use crate::{
     native_ui::{NativeUi, TouchPhase},
 };
 use engine_core::ValidationPolicy;
-use engine_render::{RenderStatus, SceneRenderer};
+use engine_render::{RenderError, RenderStatus, SceneRenderer};
 use std::{
     collections::BTreeSet,
     ffi::c_void,
     fs,
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
+    task::{Context, Poll, Waker},
     time::Instant,
 };
 
@@ -222,6 +225,9 @@ pub(super) struct Devices {
     sprite_batches_dirty: bool,
 }
 
+/// A renderer being created, one slice per frame callback (L6). It owns its surface.
+type Opening = Pin<Box<dyn Future<Output = std::result::Result<SceneRenderer, RenderError>>>>;
+
 /// What survives a renderer re-creation (L8): everything but the GPU side of `Devices`. Parked
 /// only between a failed re-admission and its retry.
 struct Kept {
@@ -333,7 +339,8 @@ pub(crate) struct Host {
     /// `UiPaint.changed` of this callback's rendered frame; `None` when it presented nothing (a
     /// Skip frame or an early return). Reset at H2.
     ui_changed: Option<bool>,
-    /// This callback returned at a resource readiness wait (H6 or H8); nothing drew. Reset at H2.
+    /// This callback returned at an opening renderer or a resource readiness wait (H6 or H8);
+    /// nothing drew. Reset at H2.
     loading: bool,
     quality: Quality,
     ui_scale: UiScale,
@@ -343,10 +350,15 @@ pub(crate) struct Host {
     faults: Faults,
     cb: Callbacks,
     devices: Option<Devices>,
+    /// L6: the renderer of the next `devices`. `None` while `devices` is `Some`.
+    opening: Option<Opening>,
     /// L8: audio, UI and input while the renderer could not be re-created.
     parked: Option<Kept>,
     /// BACKGROUND was entered with devices and no admission has run since.
     suspended: bool,
+    /// The last audio event was INTERRUPTED, and the app was not in BACKGROUND since. New devices
+    /// then start silenced.
+    interrupted: bool,
     /// Test hook: an overlay that is open although no provider opened one.
     force_overlay: bool,
     /// Test hook: how many coming re-admissions fail as if the new device could not be created.
@@ -361,7 +373,11 @@ pub(crate) struct Host {
     touch_ids: BTreeSet<u64>,
     /// INACTIVE renders one frame, then asks for none (L3 table).
     inactive_frame_pending: bool,
+    /// `EH_STATE_PRESENTED`: a frame of a `ticked` runtime was presented since the last attach.
     presented: bool,
+    /// The runtime holds the state of a tick: an exact restore, or a step of the world. A paused
+    /// world steps without advancing its tick, so the tick number alone does not tell.
+    ticked: bool,
     environment: EhEnvironment,
     probe: Option<Vec<&'static str>>,
     /// F3: the quarantine came from a panic, so `poll` no longer pumps the services.
@@ -393,6 +409,7 @@ impl Host {
         let mut host = Self {
             platform: config.platform,
             package,
+            ticked: runtime.engine().tick() > 0,
             runtime,
             saves,
             services,
@@ -408,8 +425,10 @@ impl Host {
             faults: faults::shared(),
             cb,
             devices: None,
+            opening: None,
             parked: None,
             suspended: false,
+            interrupted: false,
             force_overlay: false,
             fail_readmissions: 0,
             surface: Surface {
@@ -475,10 +494,10 @@ impl Host {
     pub fn package(&self) -> &VerifiedPackage {
         &self.package
     }
-    /// Whether the adapter must keep requesting frames: devices are present, or a failed
-    /// re-admission is parked and H5 retries it each frame (L8).
+    /// Whether the adapter must keep requesting frames: devices are present, their renderer is
+    /// opening (L6), or a failed re-admission is parked and H5 retries it each frame (L8).
     pub fn has_devices(&self) -> bool {
-        self.devices.is_some() || self.parked.is_some()
+        self.devices.is_some() || self.opening.is_some() || self.parked.is_some()
     }
     /// Whether the latest `frame` presented: the winit dev route has no display link, so it
     /// bounds callbacks that did not present.
@@ -486,7 +505,8 @@ impl Host {
     pub fn frame_presented(&self) -> bool {
         self.ui_changed.is_some()
     }
-    /// Whether the latest `frame` waited on resource readiness: the dev route follows it at once.
+    /// Whether the latest `frame` waited on the renderer or on resource readiness: the dev route
+    /// follows it at once.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub fn frame_loading(&self) -> bool {
         self.loading
@@ -564,6 +584,7 @@ impl Host {
 
     fn release_devices(&mut self) {
         self.devices = None;
+        self.opening = None;
         self.parked = None;
         self.inactive_frame_pending = false;
     }

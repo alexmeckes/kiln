@@ -4,7 +4,7 @@
     <style name="Theme.Engine" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowActionModeOverlay">true</item>
     </style>
-    <!-- The starting theme: the splash is held until the engine presents its first frame (C3). -->
+    <!-- The starting theme: the activity's cover view takes over from it (C3). -->
     <style name="Theme.Engine.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">{{splash_background}}</item>
 {{#if splash_image}}

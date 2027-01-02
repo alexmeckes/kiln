@@ -131,7 +131,7 @@ The build number is never part of simulation or checkpoint identity; updates car
 - **Edge-to-edge (API 36):** the current opt-out is ignored at target 36, so the activity passes `WindowInsets` (system bars ∪ display cutout) to the Rust platform adapter even in version 0.
 - **Versioning:** `versionCode` from the release tool's planned build number; `versionName` from `marketing_version`.
 - **Signing:** Play App Signing is mandatory with an AAB; the developer generates the upload key (RSA ≥ 2048) and keeps an offline backup. The tool never generates release keys.
-- **Icons and splash:** adaptive and monochrome icons from art masters; the Android 12+ SplashScreen theme, dismissed after the first presented frame.
+- **Icons and splash:** adaptive and monochrome icons from art masters; the Android 12+ SplashScreen theme, handed over at the first draw to a cover with the same colour and picture that stays until the engine reports `EH_STATE_PRESENTED`.
 - **Symbols:** keep the unstripped `.so`; `ndk.debugSymbolLevel=FULL`; the mobile release profile uses `debug = "line-tables-only"`, `strip = "none"` and packed split debuginfo, and Gradle strips the shipped library.
 - **Static checks** (`engine verify-package`): the licence and disclosure checks below; `bundletool validate`; `aapt2 dump badging` (package, versionCode, SDK levels, permissions, category, orientation, not debuggable); `llvm-readelf -lW` on **every** `.so` including third-party SDKs (every `LOAD` segment aligned ≥ 0x4000); uncompressed native storage; signature verification; Play Billing major version ≥ 8 when a purchase module is present; size budget.
 

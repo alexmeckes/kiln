@@ -131,7 +131,8 @@ impl Host {
         }
         match self.devices.as_mut() {
             Some(devices) => devices.renderer.release_output(),
-            // Parked after a failed re-admission.
+            // Parked after a failed re-admission, or a renderer still opening: either owns no
+            // output to keep, and an opening one owns the surface.
             None => self.release_devices(),
         }
         self.surface.source = None;

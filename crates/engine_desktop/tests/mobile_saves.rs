@@ -506,7 +506,7 @@ fn autosave_every_10s_of_active_time() {
     let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
     let host = harness.running();
     // Admit the devices with frames that tick almost nothing, then count ACTIVE time at 0.5 s.
-    let mut t = frames(host, 10., 10, 0.001);
+    let mut t = frames(host, 10., 20, 0.001);
     // 9.5 s of ACTIVE time at 0.5 s frames.
     t = frames(host, t, 19, 0.5);
     // Settle first: an autosave queued too early would otherwise still be on the worker.
@@ -536,6 +536,53 @@ fn autosave_every_10s_of_active_time() {
     frames(host, t, 22, 0.5);
     assert_eq!(settled_report(host)["saves"]["autosaves"], 2);
     unsafe { engine_host_destroy(host) };
+}
+
+/// C3 and L4: an exact restore sets `EH_STATE_PRESENTED` on its first draw. A progress restore has
+/// not ticked: leaving ACTIVE writes nothing, so the exact slot and `previous` keep their bytes.
+#[test]
+fn presented_and_exit_saves_wait_for_a_tick() {
+    const EH_STATE_PRESENTED: u32 = 8;
+    let _serial = serial();
+    let _contract = contract_on();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    // Two jobs, so `previous` exists.
+    let host = harness.running();
+    let t = frames(host, 10., 20, 0.05);
+    assert_eq!(unsafe { engine_host_lifecycle(host, EH_INACTIVE) }, EH_OK);
+    assert_eq!(unsafe { engine_host_lifecycle(host, EH_ACTIVE) }, EH_OK);
+    frames(host, t, 20, 0.05);
+    assert_eq!(unsafe { engine_host_lifecycle(host, EH_BACKGROUND) }, EH_OK);
+    unsafe { engine_host_destroy(host) };
+
+    let host = relaunch(&harness);
+    assert_eq!(saves_report(host)["path"], "exact");
+    let restored = report(host)["tick"].clone();
+    attach_active(host);
+    let mut t = 10.;
+    while report(host)["presented_frames"].as_u64().unwrap_or(0) == 0 {
+        t = frames(host, t, 1, 0.001);
+    }
+    assert_eq!(report(host)["tick"], restored, "drawn before a step");
+    assert_ne!(harness.last_host_state() & EH_STATE_PRESENTED, 0);
+    unsafe { engine_host_destroy(host) };
+
+    harness.set_generations(1, 2);
+    let slots = [
+        harness.exact_slot(),
+        harness.progress_slot("auto"),
+        harness.progress_slot("previous"),
+    ];
+    let bytes = || slots.each_ref().map(|slot| std::fs::read(slot).unwrap());
+    let before = bytes();
+    let host = relaunch(&harness);
+    assert_eq!(saves_report(host)["path"], "progress");
+    attach_active(host);
+    assert_eq!(unsafe { engine_host_lifecycle(host, EH_INACTIVE) }, EH_OK);
+    assert_eq!(unsafe { engine_host_lifecycle(host, EH_BACKGROUND) }, EH_OK);
+    // Destroy drains the save worker.
+    unsafe { engine_host_destroy(host) };
+    assert_eq!(bytes(), before);
 }
 
 // ---- MH-07: the restore matrix (one test per branch) ----------------------------------------

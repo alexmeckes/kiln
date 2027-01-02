@@ -13,6 +13,9 @@ impl Host {
     // ---- lifecycle --------------------------------------------------------------------
 
     pub fn lifecycle(&mut self, os: OsState) -> CoreResult<()> {
+        if os == OsState::Background {
+            self.interrupted = false;
+        }
         let transition =
             self.lifecycle
                 .transition(os, self.overlay_open(), self.surface.source.is_some());
@@ -22,7 +25,8 @@ impl Host {
     }
 
     /// L4-L6: the steps of `transition`, in order. In FAULTED and RECOVERY the state is recorded
-    /// but no save runs.
+    /// but no save runs. A runtime that has not ticked is neither saved nor suspended: the slots on
+    /// disk are newer than it, and its world may not be valid yet.
     pub(super) fn run_transition(&mut self, transition: Transition) -> CoreResult<()> {
         let saving = self.phase == HandlePhase::Running;
         if transition.changed() {
@@ -41,13 +45,13 @@ impl Host {
                 }
                 Step::ResetAccumulator => self.reset_clock(),
                 Step::SaveExactAndProgress => {
-                    if saving {
+                    if saving && self.ticked {
                         self.saves
                             .on_exit_active(&mut self.runtime, &mut self.services)?;
                     }
                 }
                 Step::SuspendServices => {
-                    if saving {
+                    if saving && self.ticked {
                         self.services
                             .suspend(self.runtime.engine().world(), &mut self.cb)?;
                     }
@@ -72,7 +76,7 @@ impl Host {
                     }
                 }
                 Step::SuspendDevices => {
-                    if !self.suspended && (self.devices.is_some() || self.parked.is_some()) {
+                    if !self.suspended && self.has_devices() {
                         self.diag.lab.lifecycle(LabEvent::Suspended);
                         self.suspend_devices();
                         self.suspended = true;
@@ -109,7 +113,7 @@ impl Host {
             }
         }
         self.inactive_frame_pending = transition.to == Effective::Inactive
-            && self.devices.is_some()
+            && (self.devices.is_some() || self.opening.is_some())
             && self.surface.source.is_some();
         if transition.changed() {
             self.diag.breadcrumbs.push(&format!(
@@ -127,7 +131,8 @@ impl Host {
         Ok(())
     }
 
-    /// L5: release the output and silence the audio. Parked devices (a failed re-admission) go.
+    /// L5: release the output and silence the audio. Parked devices (a failed re-admission) and an
+    /// opening renderer go.
     fn suspend_devices(&mut self) {
         let Some(devices) = self.devices.as_mut() else {
             self.release_devices();
@@ -147,8 +152,11 @@ impl Host {
         }
         let suspended = std::mem::take(&mut self.suspended);
         if self.devices.is_none() {
-            self.open_devices()?;
-            self.diag.lab.lifecycle(LabEvent::Resumed);
+            // An opening that a transition finds under way goes on.
+            if self.opening.is_none() {
+                self.open_devices()?;
+                self.diag.lab.lifecycle(LabEvent::Resumed);
+            }
         } else if suspended {
             self.diag.resumes += 1;
             self.reopen_audio();
@@ -213,17 +221,41 @@ impl Host {
         }
     }
 
-    /// L6: re-create what was released, re-own resources and wait until ready.
+    /// L6: start re-creating what was released. `poll_opening` finishes it.
     fn open_devices(&mut self) -> CoreResult<()> {
         if self.surface.source.is_none() {
             return Ok(());
         }
-        let (renderer, resources) = self.create_gpu()?;
+        self.opening = Some(self.open_renderer()?);
+        // The new devices replace any that a failed re-admission parked.
         self.parked = None;
+        Ok(())
+    }
+
+    /// L6: one slice of the opening renderer. The last one re-owns the resources and admits the
+    /// devices.
+    pub(super) fn poll_opening(&mut self) -> CoreResult<()> {
+        let Some(opening) = self.opening.as_mut() else {
+            return Ok(());
+        };
+        let Poll::Ready(renderer) = opening
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            return Ok(());
+        };
+        self.opening = None;
+        let (renderer, resources) = self.create_gpu(renderer?)?;
+        let mut audio = NativeAudio::open()?;
+        if self.interrupted
+            && let Err(error) = audio.silence()
+        {
+            self.cb.log(1, &format!("interrupted audio: {error}"));
+        }
         self.devices = Some(Devices {
             resources,
             renderer,
-            audio: NativeAudio::open()?,
+            audio,
             ui: NativeUi::new(),
             input: fresh_input(),
             world_pointer: Default::default(),
@@ -242,24 +274,32 @@ impl Host {
         Ok(())
     }
 
-    /// The GPU half of the devices: a renderer on the retained surface and the resources it owns.
-    fn create_gpu(&mut self) -> CoreResult<(SceneRenderer, Resources)> {
+    /// A renderer on the retained surface, not yet created: the surface is made here.
+    fn open_renderer(&mut self) -> CoreResult<Opening> {
         let Some(source) = self.surface.source.clone() else {
             return arg("no surface is attached");
         };
-        let logical = logical_size(self.surface.size_px, self.surface.scale);
         let size = self.diag.lab.surface_size(self.surface.size_px);
-        let mut renderer = match &source {
-            SurfaceSource::Headless => {
-                pollster::block_on(SceneRenderer::create_native_offscreen(size))?
-            }
+        Ok(match &source {
+            SurfaceSource::Headless => Box::pin(SceneRenderer::create_native_offscreen(size)),
             other => {
                 let instance =
                     wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
                 let surface = create_surface(&instance, other)?;
-                pollster::block_on(SceneRenderer::create_native(instance, surface, size))?
+                Box::pin(SceneRenderer::create_native(instance, surface, size))
             }
-        };
+        })
+    }
+
+    /// The GPU half of the devices: the new renderer set up, and the resources it owns.
+    fn create_gpu(
+        &mut self,
+        mut renderer: SceneRenderer,
+    ) -> CoreResult<(SceneRenderer, Resources)> {
+        let logical = logical_size(self.surface.size_px, self.surface.scale);
+        // The surface may have been resized while the renderer was opening.
+        let [width, height] = self.diag.lab.surface_size(self.surface.size_px);
+        renderer.resize(width, height)?;
         renderer.set_grid(false);
         renderer.set_gizmos(false);
         renderer.set_logical_size([logical[0] as f32, logical[1] as f32])?;
@@ -308,7 +348,8 @@ impl Host {
             self.fail_readmissions -= 1;
             arg("test hook: the new device could not be created")
         } else {
-            self.create_gpu()
+            self.open_renderer()
+                .and_then(|opening| self.create_gpu(pollster::block_on(opening)?))
         };
         match created {
             Ok((renderer, resources)) => {
@@ -432,12 +473,14 @@ impl Host {
     }
 
     /// Audio session events (the shell owns the OS session). The simulation and its ticks are
-    /// untouched; with no devices the next admission opens a fresh stream anyway, and while
-    /// suspended it restarts the kept one, so nothing may start it before then.
+    /// untouched. With no devices the next admission opens a fresh stream, silenced if the last event
+    /// was an interruption. While suspended it restarts the kept one, so nothing may start it
+    /// before then. BACKGROUND ends an interruption: the return plays again.
     pub fn audio(&mut self, event: u32) -> CoreResult<()> {
         if event > 2 {
             return arg("unknown audio event");
         }
+        self.interrupted = event == AUDIO_INTERRUPTED && self.lifecycle.os() != OsState::Background;
         if self.suspended {
             return Ok(());
         }
@@ -527,6 +570,7 @@ impl Host {
         let checkpoint = runtime.engine().checkpoint()?;
         self.runtime = runtime;
         self.diag.restart(checkpoint);
+        self.ticked = false;
         self.release_devices();
         self.ui_scale.invalidate();
         self.reset_clock();
