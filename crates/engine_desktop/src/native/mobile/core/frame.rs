@@ -118,8 +118,8 @@ impl Host {
             .resources
             .own_audio(self.runtime.engine(), &devices.audio)?;
         // One `poll` starts at most a worker's share of assets and about 2 ms of uploads, which keeps
-        // a running game smooth. Before the first frame of these devices there is nothing to keep
-        // smooth, so from the second waiting callback on, it repeats within the budget.
+        // a running game smooth. Until a frame is presented there is nothing to keep smooth, so from
+        // the second waiting callback on, it repeats within the budget.
         let load_started = Instant::now();
         loop {
             devices
@@ -128,7 +128,7 @@ impl Host {
             if devices.resources.ready("active")? {
                 break;
             }
-            if devices.admitted || !waited || load_started.elapsed() >= FIRST_LOAD_BUDGET {
+            if self.presented || !waited || load_started.elapsed() >= FIRST_LOAD_BUDGET {
                 self.accumulator = 0.;
                 self.loading = true;
                 return Ok(());
@@ -186,6 +186,7 @@ impl Host {
                 self.services.step_failed();
                 return Err(error);
             }
+            self.ticked = true;
             devices.sprite_batches_dirty = true;
             if self.runtime.paused() != paused {
                 touch::cancel_all(devices);
@@ -440,7 +441,7 @@ impl Host {
         lab.time(Phase::Render, t);
         devices.admitted = true;
         self.ui_scale.after_draw(&devices.renderer);
-        self.presented = true;
+        self.presented = self.ticked;
         self.inactive_frame_pending = false;
         stage!(self, "H14");
         self.share

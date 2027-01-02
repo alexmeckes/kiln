@@ -22,7 +22,8 @@ impl Host {
     }
 
     /// L4-L6: the steps of `transition`, in order. In FAULTED and RECOVERY the state is recorded
-    /// but no save runs.
+    /// but no save runs. A runtime that has not ticked is neither saved nor suspended: the slots on
+    /// disk are newer than it, and its world may not be valid yet.
     pub(super) fn run_transition(&mut self, transition: Transition) -> CoreResult<()> {
         let saving = self.phase == HandlePhase::Running;
         if transition.changed() {
@@ -41,13 +42,13 @@ impl Host {
                 }
                 Step::ResetAccumulator => self.reset_clock(),
                 Step::SaveExactAndProgress => {
-                    if saving {
+                    if saving && self.ticked {
                         self.saves
                             .on_exit_active(&mut self.runtime, &mut self.services)?;
                     }
                 }
                 Step::SuspendServices => {
-                    if saving {
+                    if saving && self.ticked {
                         self.services
                             .suspend(self.runtime.engine().world(), &mut self.cb)?;
                     }
@@ -527,6 +528,7 @@ impl Host {
         let checkpoint = runtime.engine().checkpoint()?;
         self.runtime = runtime;
         self.diag.restart(checkpoint);
+        self.ticked = false;
         self.release_devices();
         self.ui_scale.invalidate();
         self.reset_clock();

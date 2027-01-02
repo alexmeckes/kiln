@@ -859,6 +859,31 @@ mod tests {
             PLAIN_STYLES.replace("@android:color/black", "@color/engine_splash_background")
         );
 
+        // The cover repeats the splash's colour and picture.
+        let cover = |background, image| {
+            let rendered = render(
+                &template_dir(),
+                &Params {
+                    splash_background: background,
+                    splash_image: image,
+                    ..params(ReleaseChannel::Lab)
+                },
+            )
+            .unwrap();
+            text(&rendered, "app/src/main/res/drawable/engine_cover.xml")
+        };
+        let with_image = cover(true, true);
+        golden("engine_cover.xml", with_image.as_bytes());
+        let colour_only = cover(true, false);
+        assert!(
+            colour_only.contains("<item android:drawable=\"@color/engine_splash_background\" />")
+        );
+        assert!(!colour_only.contains("engine_splash\"") && !colour_only.contains("oval"));
+        assert_eq!(
+            cover(false, false),
+            colour_only.replace("@color/engine_splash_background", "@android:color/black")
+        );
+
         let backup = render(
             &template_dir(),
             &Params {
@@ -1129,6 +1154,10 @@ mod tests {
                 "{path}"
             );
         }
+        assert!(
+            lab.files
+                .contains_key(Path::new("app/src/main/res/drawable/engine_cover.xml"))
+        );
         assert!(
             !lab.files
                 .keys()

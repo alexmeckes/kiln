@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The cover over the surface until the engine's first frame: the system splash's colour and
+     picture in the same place (the geometry of androidx core-splashscreen). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="{{splash_background}}" />
+{{#if splash_image}}
+    <item
+        android:drawable="@drawable/engine_splash"
+        android:width="288dp"
+        android:height="288dp"
+        android:gravity="center" />
+    <!-- The stroke leaves the 192 dp circle the system shows. -->
+    <item
+        android:width="410dp"
+        android:height="410dp"
+        android:gravity="center">
+        <shape android:shape="oval">
+            <stroke android:width="109dp" android:color="{{splash_background}}" />
+        </shape>
+    </item>
+{{/if}}
+</layer-list>

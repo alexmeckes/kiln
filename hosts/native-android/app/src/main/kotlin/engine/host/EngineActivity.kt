@@ -16,6 +16,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -36,13 +37,15 @@ import java.util.Locale
  * The Android shell over the Engine Embedding ABI (`docs/mobile-hosts.md`): a `SurfaceView`
  * whose `surfaceDestroyed` hands the window back synchronously (J6), `Choreographer` frames while
  * the engine asks for them (C4), edge-to-edge insets (U1), the engine's back callback toggled by
- * `EH_STATE_WANTS_BACK` with any other Back sending the task to the back (U4), audio focus, memory trims, a splash held until the first presented
- * frame (C3) and the fault screen (F2). The activity is never recreated (`configChanges`).
+ * `EH_STATE_WANTS_BACK` with any other Back sending the task to the back (U4), audio focus, memory trims, a cover
+ * with the splash picture over the surface until `EH_STATE_PRESENTED` (C3) and the fault screen (F2). The activity
+ * is never recreated (`configChanges`).
  */
 class EngineActivity : ComponentActivity() {
     private lateinit var host: EngineHost
     private lateinit var registry: Registry
     private lateinit var surfaceView: SurfaceView
+    private lateinit var cover: View
     private lateinit var faultView: FaultView
     private lateinit var environment: EnvironmentObserver
     private lateinit var clock: ClockObserver
@@ -69,7 +72,12 @@ class EngineActivity : ComponentActivity() {
         Log.i(TAG, "engine back home moved=${moveTaskToBack(true)}")
     }
 
-    @Volatile private var presented = false
+    private var coverHidePending = false
+    private val hideCover = Runnable {
+        coverHidePending = false
+        cover.visibility = View.GONE
+        cover.background = null // frees the bitmap
+    }
     private var started = false
     private var resumed = false
     private var framesWanted = false
@@ -96,18 +104,22 @@ class EngineActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // The splash is held until the engine presents its first frame (C3).
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
-        splash.setKeepOnScreenCondition { !presented }
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val root = FrameLayout(this)
         surfaceView = SurfaceView(this)
+        // A gesture that starts on the cover never reaches the surface.
+        cover = View(this).apply { isClickable = true }
         faultView = FaultView(this, ::restart, ::exportSaves, ::startNew)
         root.addView(surfaceView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        root.addView(cover, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         root.addView(faultView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         setContentView(root)
+        // The system splash goes at once: a fade or zoom would move over the same picture.
+        splash.setOnExitAnimationListener { it.remove() }
+        showCover()
         hideStatusBar()
 
         host = EngineHost(applicationContext, { registry.router }, hostListener)
@@ -174,7 +186,12 @@ class EngineActivity : ComponentActivity() {
             } else {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
-            if (flags and Eh.STATE_PRESENTED != 0) presented = true
+            if (flags and Eh.STATE_PRESENTED != 0 && cover.visibility == View.VISIBLE && !coverHidePending) {
+                // The surface's buffer and the window's buffer reach the screen separately: an
+                // immediate hide could show the previous frame for an instant.
+                coverHidePending = true
+                cover.postDelayed(hideCover, 100)
+            }
         }
 
         override fun onFrameRate(minHz: Float, maxHz: Float, preferredHz: Float) {
@@ -191,7 +208,6 @@ class EngineActivity : ComponentActivity() {
         }
 
         override fun onFault(code: String, message: String, recoveryOptions: Int) {
-            presented = true // release the splash so the fault screen is visible
             backCallback.isEnabled = false
             faultView.show(code, message, recoveryOptions)
         }
@@ -199,8 +215,15 @@ class EngineActivity : ComponentActivity() {
 
     private fun restart() {
         faultView.hide()
-        presented = true
         host.restart()
+        showCover() // after restart(): closing the old host can still send host states
+    }
+
+    private fun showCover() {
+        cover.removeCallbacks(hideCover)
+        coverHidePending = false
+        cover.setBackgroundResource(R.drawable.engine_cover)
+        cover.visibility = View.VISIBLE
     }
 
     /** F4: the fault screen stays; the chooser opens over it. */

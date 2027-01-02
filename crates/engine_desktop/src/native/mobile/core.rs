@@ -361,7 +361,11 @@ pub(crate) struct Host {
     touch_ids: BTreeSet<u64>,
     /// INACTIVE renders one frame, then asks for none (L3 table).
     inactive_frame_pending: bool,
+    /// `EH_STATE_PRESENTED`: a frame of a `ticked` runtime was presented since the last attach.
     presented: bool,
+    /// The runtime holds the state of a tick: an exact restore, or a step of the world. A paused
+    /// world steps without advancing its tick, so the tick number alone does not tell.
+    ticked: bool,
     environment: EhEnvironment,
     probe: Option<Vec<&'static str>>,
     /// F3: the quarantine came from a panic, so `poll` no longer pumps the services.
@@ -393,6 +397,7 @@ impl Host {
         let mut host = Self {
             platform: config.platform,
             package,
+            ticked: runtime.engine().tick() > 0,
             runtime,
             saves,
             services,
