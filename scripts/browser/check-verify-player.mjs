@@ -51,6 +51,8 @@ async function run(name, readiness, { stuck = false, hook = null, clipped = fals
   });
   const report = JSON.parse(await readFile(join(output, 'report.json'), 'utf8'));
   assert.equal(exit, report.passed ? 0 : 1, stderr);
+  for (const { capture_retries: retries } of report.backends)
+    if (retries) console.log(`::notice::verify-player ${name}: ${retries} screenshot retries`);
   return report;
 }
 const ready = `new Promise(resolve => setTimeout(() => resolve({build_id:'fixture',backend:'Gl'}), 200))`;

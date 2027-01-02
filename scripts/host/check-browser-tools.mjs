@@ -30,7 +30,7 @@ try {
   const previous = process.env.ENGINE_BROWSER_TOOLS;
   try {
     process.env.ENGINE_BROWSER_TOOLS = wrong;
-    const { distribution, launchBrowser, withPageStartup } =
+    const { captureScreenshot, distribution, launchBrowser, withPageStartup } =
       await import('../browser/performance-browser.mjs');
     assert.equal(distribution([3, 1, 2]).median, 2);
     await assert.rejects(launchBrowser(), /Expected Playwright .*found 0.0.1/);
@@ -52,6 +52,23 @@ try {
     assert.equal(page.listenerCount('pageerror'), 0);
     assert.equal(await withPageStartup(page, async () => 42, 1000, 'boot'), 42);
     assert.equal(page.listenerCount('pageerror'), 0);
+    // Only a capture with no picture is retried, and only twice.
+    const captures = async (message, failures) => {
+      let calls = 0;
+      const screenshot = async () => {
+        if (++calls <= failures) throw new Error(message);
+      };
+      const retries = await captureScreenshot({ screenshot }, {}, { delay: 0 }).catch(String);
+      return { calls, retries };
+    };
+    const empty = 'Protocol error (Page.captureScreenshot): Unable to capture screenshot';
+    assert.deepEqual(await captures(empty, 0), { calls: 1, retries: 0 });
+    assert.deepEqual(await captures(empty, 2), { calls: 3, retries: 2 });
+    assert.deepEqual(await captures(empty, 3), { calls: 3, retries: `Error: ${empty}` });
+    assert.deepEqual(await captures('Target crashed', 1), {
+      calls: 1,
+      retries: 'Error: Target crashed',
+    });
   } finally {
     if (previous === undefined) delete process.env.ENGINE_BROWSER_TOOLS;
     else process.env.ENGINE_BROWSER_TOOLS = previous;

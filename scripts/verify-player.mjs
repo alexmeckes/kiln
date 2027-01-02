@@ -8,6 +8,7 @@ import { checkLayout, uiPolicy } from './dev/ui-checks.mjs';
 import {
   argumentsMap,
   boundedInteger,
+  captureScreenshot,
   launchBrowser,
   staticServer,
   withTimeout,
@@ -55,7 +56,7 @@ try {
   browser = await launchBrowser();
   report.browser = browser.version();
   for (const backend of requested === 'both' ? ['webgl', 'webgpu'] : [requested]) {
-    const row = { backend, passed: false, errors: [], aborted_requests: [] };
+    const row = { backend, passed: false, errors: [], aborted_requests: [], capture_retries: 0 };
     report.backends.push(row);
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
@@ -77,6 +78,10 @@ try {
     // callback being scheduled in a shared or background browser context.
     const poll = { timeout, polling: 50 };
     let stage = 'navigation';
+    const capture = async (name) => {
+      const path = resolve(output, `${backend}-${name}.png`);
+      row.capture_retries += await captureScreenshot(page, { path });
+    };
     try {
       // Studio polling and asset requests need not become network-idle. The
       // player's promise resolves only after assets and the first submitted frame.
@@ -110,7 +115,7 @@ try {
         'Player reported a runtime fault',
       );
       stage = 'ready_screenshot';
-      await page.screenshot({ path: resolve(output, `${backend}-ready.png`) });
+      await capture('ready');
       // Consume Rust's live layout report at each viewport after the host has
       // rendered the resize. A passing authored layout alone misses startup UI.
       row.ui = [];
@@ -126,7 +131,7 @@ try {
         const layout = await page.evaluate(() => enginePlayer.uiState());
         const check = checkLayout(layout, policy);
         row.ui.push({ viewport: [width, height], layout, ...check });
-        await page.screenshot({ path: resolve(output, `${backend}-ui-${width}x${height}.png`) });
+        await capture(`ui-${width}x${height}`);
       }
       stage = 'layout';
       assert(
@@ -167,7 +172,7 @@ try {
       assert.deepEqual(row.errors, [], 'Browser exceptions or network failures');
       await writeFile(resolve(output, `${backend}-snapshot.json`), JSON.stringify(snapshot));
       stage = 'final_screenshot';
-      await page.screenshot({ path: resolve(output, `${backend}-final.png`) });
+      await capture('final');
       row.passed = true;
     } catch (error) {
       row.failed_stage = stage;

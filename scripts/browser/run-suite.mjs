@@ -504,6 +504,9 @@ async function main() {
         if (result.passed) {
           console.log(line);
           if (options.verbose) emitOutput(result, process.stdout);
+          // A passing check can still report something, such as a retried screenshot.
+          else
+            for (const notice of result.stdout.match(/^::notice.*$/gm) ?? []) console.log(notice);
         } else {
           console.error(line);
           if (result.error) console.error(`  spawn error: ${result.error}`);
