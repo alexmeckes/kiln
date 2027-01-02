@@ -502,6 +502,13 @@ as its opaque or tinted plate without adding a second entity. Because
 HP or XP bar with both a nine-slice image and a progress component on the same
 element displays its fill cleanly on top of the frame plate.
 
+On a phone, the UI stays inside the safe area, with one exception for what is drawn
+there: an element whose solid `background` covers the whole UI viewport (a modal's
+backdrop, for example) also tints the status bar and home indicator areas. It does
+not do so while hidden, fully transparent, clipped by a parent, or drawing an image,
+viewport, progress fill or border. To keep such an element inside the safe area,
+make it one unit smaller than the viewport.
+
 > **Upgrade note (intra-element paint order):** `engine.ui_progress@1` fills
 > paint **above** `engine.ui_image@1` and **below** style borders and
 > `engine.ui_style@1` `face_image`. Projects that previously placed a bar's
