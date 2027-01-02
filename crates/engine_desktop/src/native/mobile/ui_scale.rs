@@ -192,6 +192,8 @@ impl UiScale {
             aliased_fonts: raster.aliased_fonts.iter().cloned().collect(),
             nearest_images: raster.nearest_images.iter().cloned().collect(),
             snap: false,
+            // The surface is larger than the safe area the UI is laid out in.
+            bleed: true,
         };
         Self {
             raster,
@@ -366,6 +368,8 @@ impl UiScale {
         renderer.set_ui_views(surfaces)?;
         renderer.set_ui_overlay_nearest(paint.nearest);
         renderer.set_ui_overlay_placement(paint.origin_px, paint.divisor);
+        // Every frame: a re-created renderer needs it back even when no pixel changed.
+        renderer.set_ui_overlay_bleed(frame.bleed);
         let sent = match self.commit(paint) {
             Action::Nothing => Ok(()),
             Action::Full => renderer.set_ui_overlay(frame.width, frame.height, &frame.rgba),
@@ -706,5 +710,123 @@ mod tests {
             paint([1080, 2400], [0, 132, 0, 63], false),
             ([0, 134], 1, [1079, 2203], 2.625)
         );
+    }
+
+    #[test]
+    fn a_backdrop_dims_the_insets_without_a_seam() {
+        const PANEL: &str = "d8000000-0000-4000-8000-000000000003";
+        const BACKDROP: &str = "d8000000-0000-4000-8000-000000000004";
+        let scene = |grid: bool| {
+            const GRID: &str = "d8000000-0000-4000-8000-000000000001";
+            let mut builder = engine_core::EngineBuilder::new();
+            builder.add_plugin(engine_features::FeaturesPlugin).unwrap();
+            let full = serde_json::json!({"kind":"percent","value":100});
+            let mut scene = serde_json::json!({"schema_version":1,
+                "id":"d8000000-0000-4000-8000-000000000000","label":"Backdrop",
+                "entities":{
+                    PANEL:{"label":"Panel","parent":null,"components":{
+                        engine_features::UI:{"text":"","rect":[0,0,2000,12],"anchor":"bottom_left",
+                            "background":[0.1,0.6,0.9,1.0]}}},
+                    BACKDROP:{"label":"Backdrop","parent":null,"components":{
+                        engine_features::UI:{"kind":"button","text":"","z_index":1,
+                            "background":[0.8,0.2,0.1,0.55]},
+                        engine_features::UI_LAYOUT:{"width":full,"height":full}}}}});
+            if grid {
+                scene["entities"][GRID] = serde_json::json!({"label":"Grid","parent":null,
+                    "components":{engine_features::UI_GRID:{"unit":"world"}}});
+            }
+            builder
+                .build(serde_json::from_value(scene).unwrap(), 1)
+                .unwrap()
+        };
+        for (surface, insets, grid) in [
+            ([270, 600], [0, 33, 0, 16], false),
+            ([270, 600], [0, 33, 0, 16], true),
+            ([600, 270], [33, 0, 0, 16], false),
+        ] {
+            let rect = rect_minus_insets(surface[0] as i32, surface[1] as i32, insets);
+            let viewport = ui_viewport(logical_size(surface, 2.625), 2.625, rect, grid)
+                .unwrap()
+                .expect("a safe area");
+            let view = UiViewport {
+                surface_px: surface,
+                scale: 2.625,
+                origin_pt: viewport.origin,
+                size_pt: viewport.size,
+            };
+            let mut renderer =
+                pollster::block_on(SceneRenderer::create_native_offscreen(surface)).unwrap();
+            renderer.set_grid(false);
+            renderer.set_gizmos(false);
+            let mut ui = NativeUi::new();
+            let mut scale = UiScale::new(UiRaster::default());
+            let shown = scene(grid);
+            let mut draw = |alpha: Option<f32>| {
+                let engine = shown
+                    .edited_candidate(|world| {
+                        let backdrop = world
+                            .get_mut::<engine_features::UiElement>(BACKDROP)
+                            .unwrap();
+                        backdrop.visible = alpha.is_some();
+                        backdrop.background[3] = alpha.unwrap_or(0.);
+                        Ok(())
+                    })
+                    .unwrap();
+                let paint = scale
+                    .paint(
+                        &mut ui,
+                        engine.world(),
+                        &view,
+                        &UiWorldProjections::new(),
+                        &NativeUiImages::new(),
+                    )
+                    .unwrap();
+                scale.upload(&mut renderer, &paint).unwrap();
+                let frame = paint.frame;
+                // The raster on the surface, and the first surface row of the panel in it.
+                let [x0, y0] = paint.origin_px;
+                let x1 = x0 + frame.width * paint.divisor;
+                let y1 = y0 + frame.height * paint.divisor;
+                let top = frame.layout.elements[PANEL].rect[1] * frame.raster_scale;
+                let panel = y0 + top.floor() as u32 * paint.divisor;
+                renderer.draw_entities(&[], &[]).unwrap();
+                let rgba = renderer.capture_rgba().unwrap().rgba;
+                // The colours outside the raster, and inside it above the panel.
+                let mut outside = std::collections::BTreeSet::new();
+                let mut inside = std::collections::BTreeSet::new();
+                for (index, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
+                    let (x, y) = (index as u32 % surface[0], index as u32 / surface[0]);
+                    if !((x0..x1).contains(&x) && (y0..y1).contains(&y)) {
+                        outside.insert(*pixel);
+                    } else if y < panel {
+                        inside.insert(*pixel);
+                    }
+                }
+                (rgba, outside, inside)
+            };
+            let case = format!("{surface:?} grid {grid}");
+
+            let (hidden, outside, _) = draw(None);
+            assert_eq!(outside.len(), 1, "{case}: a plain scene behind the UI");
+            let plain = *outside.first().unwrap();
+
+            let [strong, weak] = [0.55, 0.3].map(|alpha| {
+                let (_, outside, inside) = draw(Some(alpha));
+                assert_eq!(outside.len(), 1, "{case} at {alpha}: {outside:?}");
+                assert_eq!(outside, inside, "{case} at {alpha}");
+                *outside.first().unwrap()
+            });
+            assert!(strong != plain && weak != plain && strong != weak, "{case}");
+            for channel in 0..3 {
+                let range =
+                    plain[channel].min(strong[channel])..=plain[channel].max(strong[channel]);
+                assert!(
+                    range.contains(&weak[channel]),
+                    "{case}: {plain:?} {weak:?} {strong:?}"
+                );
+            }
+
+            assert_eq!(draw(None).0, hidden, "{case}: the bands are gone");
+        }
     }
 }
